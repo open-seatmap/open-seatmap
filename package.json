@@ -1,0 +1,63 @@
+{
+  "name": "open-seatmap",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A seat map format, a seat picker and a chart editor for the web.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": [
+    "*.css"
+  ],
+  "files": [
+    "dist",
+    "spec"
+  ],
+  "exports": {
+    "./format": {
+      "types": "./dist/format.d.ts",
+      "default": "./dist/format.js"
+    },
+    "./picker": {
+      "types": "./dist/picker.d.ts",
+      "default": "./dist/picker.js"
+    },
+    "./picker.css": "./dist/picker.css",
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "default": "./dist/react.js"
+    },
+    "./mock": {
+      "types": "./dist/mock.d.ts",
+      "default": "./dist/mock.js"
+    },
+    "./build": {
+      "types": "./dist/build.d.ts",
+      "default": "./dist/build.js"
+    },
+    "./editor": {
+      "types": "./dist/editor.d.ts",
+      "default": "./dist/editor.js"
+    },
+    "./adapter-examples.json": "./dist/adapter-examples.json",
+    "./spec/v1/*": "./spec/v1/*"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "build": "tsup",
+    "check:public": "node scripts/check-public.mjs --tree",
+    "prepublishOnly": "node -e \"console.error('not published to the registry yet'); process.exit(1)\""
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.19.2",
+    "eslint": "10.14.0",
+    "globals": "17.14.0",
+    "tsup": "9.0.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.72.1",
+    "vite": "8.3.8",
+    "vitest": "5.0.5"
+  }
+}

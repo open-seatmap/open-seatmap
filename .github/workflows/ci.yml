@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The whole history: the last step reads every commit.
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      # The files, every commit, and the name of the branch or tag. On a pull
+      # request the checkout is a merge commit that exists only for this run;
+      # its second parent is the head of the pull request.
+      - run: node scripts/check-public.mjs --tree --range "$RANGE" --ref "$GITHUB_REF"
+        env:
+          RANGE: ${{ github.event_name == 'pull_request' && 'HEAD^2' || 'HEAD' }}

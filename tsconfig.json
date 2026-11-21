@@ -1,0 +1,22 @@
+{
+  // One configuration for now. `types: ["node"]` is here for the configuration
+  // files and the tests; once `src` holds code for the browser, that code
+  // needs a configuration of its own without Node's types, so that a Node
+  // global cannot pass the type check there.
+  "compilerOptions": {
+    "target": "ES2020",
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "types": ["node"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": ["src", "*.config.ts"]
+}
