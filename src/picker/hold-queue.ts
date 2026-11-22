@@ -1,0 +1,244 @@
+// The hold queue: what the buyer has asked for and the service has still to
+// answer. A buyer taps faster than a network answers, and a service takes
+// one change to a hold at a time, each naming the version it changes. So one
+// write is in flight at a time, and the taps made meanwhile are folded into
+// the fewest writes that say the same thing: one for the removals and then
+// one for the additions, because a change is one or the other.
+//
+// The queue holds no hold. It is told what the buyer holds each time it is
+// asked something, and answers the next write to make. It never sends, never
+// waits and reads no clock: the store does that.
+
+import type { CreateHoldRequest } from './adapter';
+
+/** The next write: what the queue hands the store to send. */
+export type QueueOp =
+  /** A new hold. */
+  | { kind: 'create'; ask: CreateHoldRequest }
+  /** A change that adds to the hold. */
+  | { kind: 'add'; ask: CreateHoldRequest }
+  /** A change that removes seats. */
+  | { kind: 'remove'; seats: string[] }
+  /** A change that removes places of one standing area. */
+  | { kind: 'remove-places'; areaId: string; quantity: number }
+  /** A release: the buyer gave up the last of what the hold had. A hold is never left empty. */
+  | { kind: 'release' };
+
+/** What the buyer holds now, as the service last answered it. */
+export interface HeldNow {
+  seats: ReadonlySet<string>;
+  /** Places by the id of their standing area. */
+  places: ReadonlyMap<string, number>;
+}
+
+/** What became of the write that was in flight. */
+export type Outcome =
+  /** The service carried it out. */
+  | 'done'
+  /** It was refused, or given up: what it asked is dropped. */
+  | 'undone'
+  /** It was not carried out and is to be asked again later: what it asked goes back to wait. */
+  | 'again';
+
+export interface HoldQueue {
+  /** Whether the buyer wants this seat, by everything tapped so far. */
+  wants(seatId: string, held: ReadonlySet<string>): boolean;
+  /** How many seats the buyer wants in all, by everything tapped so far. */
+  count(held: ReadonlySet<string>): number;
+  /** The seats the buyer wants that the service has still to answer as theirs. */
+  wanted(held: ReadonlySet<string>): string[];
+  /** A tap on a seat: wanted becomes not wanted, and the other way round. */
+  toggle(seatId: string, held: ReadonlySet<string>): void;
+  /** How many places of a standing area the buyer wants: the number wanted, not a number to add. */
+  setPlaces(areaId: string, quantity: number): void;
+  /** How many places of an area the buyer wants, when a number waits to be sent. */
+  placesWanted(areaId: string): number | undefined;
+  /** A request for the best seats of a category. `false` when one is waiting or in flight: two would double it. */
+  askBest(category: string, quantity: number): boolean;
+  /** How many seats a waiting or flying request for the best seats asks for. */
+  bestCount(): number;
+  /** The next write, which is then in flight, or `null` when nothing waits. Called only when none is in flight. */
+  next(held: HeldNow | null): QueueOp | null;
+  /** What became of the write in flight. `held` is what the buyer holds after it. */
+  settle(outcome: Outcome, held: ReadonlySet<string>): void;
+  /** Drops what waits and what is in flight: nothing more will be sent of it. */
+  clear(held: ReadonlySet<string>): void;
+  /** Drops the additions that wait: seats, places beyond those held, a request for the best seats. Removals that wait stay. */
+  clearAdditions(places: ReadonlyMap<string, number>): void;
+  /** What a picker shows as on its way: the seats being added and the seats being removed. */
+  pending(held: ReadonlySet<string>): { add: string[]; remove: string[] };
+  /** Whether nothing waits and nothing is in flight. */
+  idle(): boolean;
+}
+
+export function createHoldQueue(): HoldQueue {
+  // Seats tapped and still to be sent.
+  const wantAdd = new Set<string>();
+  const wantRemove = new Set<string>();
+  // Seats of the write in flight.
+  let flyAdd = new Set<string>();
+  let flyRemove = new Set<string>();
+  // The number of places wanted in an area, until the hold has that many.
+  const places = new Map<string, number>();
+  let flyPlaces: { areaId: string; target: number } | undefined;
+  // The numbers that waited when a release took their place: back to wait if the release is to be asked again.
+  let flyTargets: Map<string, number> | undefined;
+  let best: { category: string; quantity: number } | undefined;
+  let flyBest: { category: string; quantity: number } | undefined;
+
+  /** Whether the seat is the buyer's once the write in flight has landed. */
+  const coming = (seat: string, held: ReadonlySet<string>): boolean => (held.has(seat) && !flyRemove.has(seat)) || flyAdd.has(seat);
+  const wants = (seat: string, held: ReadonlySet<string>): boolean => wantAdd.has(seat) || (coming(seat, held) && !wantRemove.has(seat));
+
+  /** What waits must make sense for what is held: no removal of a seat the buyer has not, no addition of one they have. */
+  const tidy = (held: ReadonlySet<string>): void => {
+    for (const seat of wantRemove) if (!coming(seat, held)) wantRemove.delete(seat);
+    for (const seat of wantAdd) if (coming(seat, held)) wantAdd.delete(seat);
+  };
+
+  const takeAdditions = (): string[] => {
+    flyAdd = new Set(wantAdd);
+    wantAdd.clear();
+    return [...flyAdd];
+  };
+
+  /** The release of a hold whose last seats and places the buyer gave up. */
+  const release = (held: HeldNow): QueueOp => {
+    flyRemove = new Set(held.seats);
+    wantRemove.clear();
+    flyTargets = new Map(places);
+    places.clear();
+    return { kind: 'release' };
+  };
+
+  return {
+    wants,
+    count: (held) => {
+      let count = wantAdd.size;
+      for (const seat of held) if (!flyRemove.has(seat) && !wantRemove.has(seat)) count += 1;
+      for (const seat of flyAdd) if (!held.has(seat) && !wantRemove.has(seat)) count += 1;
+      return count;
+    },
+    wanted: (held) => [...[...flyAdd].filter((seat) => !held.has(seat) && !wantRemove.has(seat)), ...wantAdd],
+    toggle: (seat, held) => {
+      if (wantAdd.delete(seat) || wantRemove.delete(seat)) return;
+      if (coming(seat, held)) wantRemove.add(seat);
+      else wantAdd.add(seat);
+    },
+    setPlaces: (areaId, quantity) => {
+      places.set(areaId, quantity);
+    },
+    placesWanted: (areaId) => places.get(areaId),
+    askBest: (category, quantity) => {
+      if (best !== undefined || flyBest !== undefined) return false;
+      best = { category, quantity };
+      return true;
+    },
+    bestCount: () => (best?.quantity ?? 0) + (flyBest?.quantity ?? 0),
+    next: (held) => {
+      if (held === null) {
+        // No hold: nothing to remove, and the first thing wanted makes the hold.
+        wantRemove.clear();
+        if (wantAdd.size > 0) return { kind: 'create', ask: { seats: takeAdditions() } };
+        for (const [areaId, quantity] of places) {
+          if (quantity <= 0) {
+            places.delete(areaId);
+            continue;
+          }
+          flyPlaces = { areaId, target: quantity };
+          return { kind: 'create', ask: { places: { areaId, quantity } } };
+        }
+        if (best !== undefined) {
+          flyBest = best;
+          best = undefined;
+          return { kind: 'create', ask: { bestAvailable: flyBest } };
+        }
+        return null;
+      }
+      tidy(held.seats);
+      let placesHeld = 0;
+      for (const quantity of held.places.values()) placesHeld += quantity;
+      const morePlaces = [...places].some(([areaId, quantity]) => quantity > (held.places.get(areaId) ?? 0));
+      const toAdd = wantAdd.size > 0 || best !== undefined || morePlaces;
+
+      // The removals first, in one change.
+      const removals = [...wantRemove];
+      if (removals.length > 0) {
+        if (held.seats.size - removals.length + placesHeld > 0) {
+          flyRemove = new Set(removals);
+          wantRemove.clear();
+          return { kind: 'remove', seats: removals };
+        }
+        // They are all the hold has. With nothing to add, that is a release. With something to add, the addition goes
+        // first, so that the hold is never empty, and the removal follows it.
+        if (!toAdd) return release(held);
+      }
+      // Then the additions, in one change.
+      if (wantAdd.size > 0) return { kind: 'add', ask: { seats: takeAdditions() } };
+      for (const [areaId, quantity] of places) {
+        const has = held.places.get(areaId) ?? 0;
+        if (quantity === has) {
+          places.delete(areaId);
+        } else if (quantity > has) {
+          flyPlaces = { areaId, target: quantity };
+          return { kind: 'add', ask: { places: { areaId, quantity: quantity - has } } };
+        } else if (held.seats.size + placesHeld - (has - quantity) > 0) {
+          flyPlaces = { areaId, target: quantity };
+          return { kind: 'remove-places', areaId, quantity: has - quantity };
+        } else if (best === undefined && !morePlaces) {
+          // The last of what the hold has, and nothing to add in its place.
+          return release(held);
+        }
+      }
+      if (best !== undefined) {
+        flyBest = best;
+        best = undefined;
+        return { kind: 'add', ask: { bestAvailable: flyBest } };
+      }
+      return null;
+    },
+    settle: (outcome, held) => {
+      if (outcome === 'again') {
+        // Back to wait, in front of what was tapped since; a tap made since that undoes it cancels it.
+        const later = [...wantAdd];
+        wantAdd.clear();
+        for (const seat of flyAdd) if (!wantRemove.delete(seat)) wantAdd.add(seat);
+        for (const seat of later) wantAdd.add(seat);
+        for (const seat of flyRemove) if (!wantAdd.delete(seat)) wantRemove.add(seat);
+        if (flyBest !== undefined) best = flyBest;
+        for (const [areaId, quantity] of flyTargets ?? []) if (!places.has(areaId)) places.set(areaId, quantity);
+      } else if (flyPlaces !== undefined && places.get(flyPlaces.areaId) === flyPlaces.target) {
+        // The number that was sent is answered. A number the buyer set since stays to be sent.
+        places.delete(flyPlaces.areaId);
+      }
+      flyAdd = new Set();
+      flyRemove = new Set();
+      flyPlaces = undefined;
+      flyBest = undefined;
+      flyTargets = undefined;
+      tidy(held);
+    },
+    clear: (held) => {
+      wantAdd.clear();
+      wantRemove.clear();
+      places.clear();
+      best = undefined;
+      flyAdd = new Set();
+      flyRemove = new Set();
+      flyPlaces = undefined;
+      flyBest = undefined;
+      flyTargets = undefined;
+      tidy(held);
+    },
+    clearAdditions: (heldPlaces) => {
+      wantAdd.clear();
+      best = undefined;
+      for (const [areaId, quantity] of places) if (quantity > (heldPlaces.get(areaId) ?? 0)) places.delete(areaId);
+    },
+    pending: (held) => ({
+      add: [...[...flyAdd].filter((seat) => !held.has(seat)), ...wantAdd],
+      remove: [...[...flyRemove].filter((seat) => held.has(seat)), ...wantRemove],
+    }),
+    idle: () => wantAdd.size === 0 && wantRemove.size === 0 && places.size === 0 && best === undefined && flyAdd.size === 0 && flyRemove.size === 0 && flyPlaces === undefined && flyBest === undefined && flyTargets === undefined,
+  };
+}

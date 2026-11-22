@@ -116,7 +116,7 @@ Their addresses hold a tenant and an event key. The picker holds neither. **The 
 
 | Field | Type | May be absent | Mark | What it is |
 |---|---|---|---|---|
-| `state` | string | no | `provisional` | one of `on_sale`, `paused_admissions`, `paused_holds`, `paused_payments`, `closed`. What the picker does in each state is in the picker's own text. A later release may add a value; an adapter hands on whatever it reads |
+| `state` | string | no | `provisional` | one of `on_sale`, `paused_admissions`, `paused_holds`, `paused_payments`, `closed`. What the picker does in each state is in `docs/picker.md`, "The states of a map". A later release may add a value; an adapter hands on whatever it reads |
 | `chartHash` | string | no | `provisional` | the SHA-256 of the bytes of the chart file, as 64 lower-case hexadecimal digits. Another value means another chart. An adapter may check the file against it, and the picker may use it as a cache key |
 | `chartPath` | string | no | `provisional` | where the chart file is: a path that begins with `/`, on the origin the map was read from, for example `/charts/<chartHash>.json`. "The chart" says how an adapter resolves it |
 | `categories` | object | no | `provisional` | the seller's categories for the event: for each category id, an object with `priceRef` |

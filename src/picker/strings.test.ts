@@ -1,0 +1,78 @@
+import { describe, expect, it } from 'vitest';
+import { PICKER_CODES, SERVICE_CODES } from './codes';
+import { STRING_KEYS, defaultStrings, formatString, missingStringKeys, type PickerStrings, type StringKey } from './strings';
+
+describe('the strings of the picker', () => {
+  it('missingStringKeys(defaultStrings) is empty', () => {
+    expect(missingStringKeys(defaultStrings)).toEqual([]);
+  });
+
+  it('missingStringKeys({}) lists every key', () => {
+    expect(missingStringKeys({})).toEqual([...STRING_KEYS]);
+    expect(new Set(STRING_KEYS).size).toBe(STRING_KEYS.length);
+    expect(Object.keys(defaultStrings).sort()).toEqual([...STRING_KEYS].sort());
+  });
+
+  it('every code of PICKER_CODES that is a service code has a code. key, and so have NETWORK and unknown', () => {
+    const keys: readonly string[] = STRING_KEYS;
+    for (const code of Object.keys(PICKER_CODES)) {
+      if (SERVICE_CODES.includes(code)) expect(keys).toContain(`code.${code}`);
+    }
+    expect(SERVICE_CODES).toHaveLength(16);
+    expect(keys).toContain('code.NETWORK');
+    expect(keys).toContain('code.unknown');
+    // No `code.` key stands for a code the table does not have.
+    const codes = keys.filter((key) => key.startsWith('code.')).map((key) => key.slice('code.'.length));
+    expect(codes.sort()).toEqual([...Object.keys(PICKER_CODES), 'unknown'].sort());
+  });
+
+  it('has the keys a picker draws with: views, levels, sections, seats, the cart, the countdown and the map states', () => {
+    const wanted: StringKey[] = [
+      'view.list', 'view.map', 'level.name', 'level.switch', 'section.name', 'section.free', 'row.name',
+      'seat.name', 'seat.free', 'seat.taken', 'seat.yours', 'seat.pending', 'seat.wheelchair', 'seat.companion', 'seat.restrictedView',
+      'cart.heading', 'cart.empty', 'cart.remove', 'cart.release', 'countdown.label', 'countdown.announce', 'countdown.ended',
+      'best.heading', 'best.category', 'best.quantity', 'best.submit', 'area.quantity', 'area.submit', 'hint.stranded',
+      'limit.max', 'limit.category', 'other.heading', 'other.release', 'map.zoomIn', 'map.zoomOut', 'map.fit',
+      'status.loading', 'status.unavailable', 'status.viewOnly',
+      'state.paused_admissions', 'state.paused_holds', 'state.paused_payments', 'state.closed', 'hold.booked',
+    ];
+    const keys: readonly string[] = STRING_KEYS;
+    for (const key of wanted) expect(keys).toContain(key);
+  });
+
+  it('a key whose value is neither a text nor a function is missing, and so is an empty text', () => {
+    const strings = { ...defaultStrings, 'view.list': '', 'view.map': 7 } as unknown as Partial<PickerStrings>;
+    expect(missingStringKeys(strings)).toEqual(['view.list', 'view.map']);
+    expect(missingStringKeys(null as unknown as Partial<PickerStrings>)).toEqual([...STRING_KEYS]);
+  });
+
+  it('every default is a text that is not empty, and the defaults cannot be changed', () => {
+    for (const key of STRING_KEYS) {
+      const value = defaultStrings[key];
+      expect(typeof value).toBe('string');
+      expect((value as string).trim()).not.toBe('');
+    }
+    expect(Object.isFrozen(defaultStrings)).toBe(true);
+  });
+
+  it('formatString fills {name} placeholders, and falls back to the default for a key the host left out', () => {
+    expect(formatString({ 'level.name': 'Floor {name}' }, 'level.name', { name: 'Balcony' })).toBe('Floor Balcony');
+    expect(formatString({}, 'limit.max', { max: 8 })).toBe(formatString(undefined, 'limit.max', { max: 8 }));
+    expect(formatString(undefined, 'limit.max', { max: 8 })).toContain('8');
+    expect(formatString(undefined, 'code.HOLD_LIMIT_REACHED', { max: 4 })).toContain('4');
+  });
+
+  it('formatString leaves a placeholder it has no value for, and takes a value as text, never as a pattern', () => {
+    expect(formatString({ 'level.name': '{name} of {venue}' }, 'level.name', { name: '$&{name}' })).toBe('$&{name} of {venue}');
+    expect(formatString({ 'level.name': '{constructor}' }, 'level.name', {})).toBe('{constructor}');
+  });
+
+  it('formatString calls a function with the values, and uses the default when the function throws or answers no text', () => {
+    const plural = (vars: Record<string, string | number>): string => (vars.max === 1 ? 'one seat' : `${vars.max} seats`);
+    expect(formatString({ 'limit.max': plural }, 'limit.max', { max: 1 })).toBe('one seat');
+    expect(formatString({ 'limit.max': plural }, 'limit.max', { max: 3 })).toBe('3 seats');
+    const broken = { 'limit.max': () => { throw new Error('no'); }, 'view.map': () => 7 } as unknown as Partial<PickerStrings>;
+    expect(formatString(broken, 'limit.max', { max: 2 })).toBe(formatString(undefined, 'limit.max', { max: 2 }));
+    expect(formatString(broken, 'view.map')).toBe(defaultStrings['view.map']);
+  });
+});
