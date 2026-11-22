@@ -1,17 +1,16 @@
 // A sample venue of 30,000 seats, the ceiling of the format: an arena with a
 // stage in the middle of its floor and two tiers of curved sections around
-// an oval. It is made from the builders and one helper of theirs,
-// `originFor`, which places rows by the middle of their first row. It reads
-// no clock and no randomness, so it is the same chart every time, and a test
-// pins the SHA-256 of its text. `npm run gen:arena` writes it to a file, for
-// trying a picker or an editor at the largest size a reader of the format is
-// asked to take.
+// an oval. It is made from what `open-seatmap/build` exports and nothing
+// else, `originFor` placing each section by the middle of its first row. It
+// reads no clock and no randomness, so it is the same chart every time, and
+// a test pins the SHA-256 of its text. `npm run gen:arena` writes it to a
+// file, for trying a picker or an editor at the largest size a reader of the
+// format is asked to take.
 //
 // Coordinates are in centimetres, x to the right and y down, all of them
 // from 0 up.
 
-import { generateRows, rankByDistance, type Numbering, type RowsSpec } from '../build/index';
-import { originFor } from '../build/rows';
+import { generateRows, originFor, rankByDistance, type Numbering, type RowsSpec } from '../build/index';
 import type { Area, Category, Chart, Point, Section, Shape } from '../format/model';
 
 /** The middle of the stage and of the oval. Seats are ranked by their distance from it. */

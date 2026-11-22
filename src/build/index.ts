@@ -6,7 +6,7 @@
 
 export { labels } from './numbering';
 export type { Numbering } from './numbering';
-export { generateRows } from './rows';
+export { generateRows, originFor } from './rows';
 export type { RowsSpec } from './rows';
 export { generateTable } from './table';
 export type { TableSpec } from './table';

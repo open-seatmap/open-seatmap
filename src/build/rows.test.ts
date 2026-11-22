@@ -2,8 +2,7 @@ import { describe, expect, it } from 'vitest';
 import schema from '../../spec/v1/chart.schema.json';
 import { CEILINGS, validateChart, type Chart, type Point, type Row } from '../format/index';
 import { ID_PATTERN } from './checks';
-import { generateRows, type RowsSpec } from './index';
-import { originFor } from './rows';
+import { generateRows, originFor, type RowsSpec } from './index';
 
 const BASE: RowsSpec = {
   idPrefix: 'P',
@@ -136,6 +135,16 @@ describe('coordinates', () => {
     expect(() => generateRows(spec({ rows: 1, seatsPerRow: 4, origin: [limit - 100, 0] }))).toThrow(RangeError);
     expect(() => generateRows(spec({ rows: 1, seatsPerRow: 3, origin: [-limit + 50, 0], angle: 180 }))).toThrow(RangeError);
     expect(() => generateRows(spec({ rows: 2, origin: [0, limit - 50] }))).toThrow(RangeError);
+  });
+
+  it('stay inside the range of the format at a precision too, measured in units and not in hundredths', () => {
+    const limit = CEILINGS.coordinateAbs;
+    // At 2 decimals, seats 0.25 apart: the last of three lands on the largest coordinate, then half a unit past it.
+    const row = (from: number) => spec({ rows: 1, seatsPerRow: 3, seatPitch: 0.25, origin: [from, -limit], decimals: 2 });
+    expect(at(generateRows(row(limit - 0.5)))).toEqual([[limit - 0.5, -limit], [limit - 0.25, -limit], [limit, -limit]]);
+    expect(() => generateRows(row(limit))).toThrow(RangeError);
+    expect(() => generateRows(row(limit))).toThrow(/farther from zero/);
+    expect(() => generateRows({ ...row(limit - 0.5), origin: [limit - 0.5, -limit - 0.5] })).toThrow(/farther from zero/);
   });
 });
 

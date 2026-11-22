@@ -196,14 +196,31 @@ export function generateRows(spec: RowsSpec): Row[] {
 }
 
 /**
- * The `origin` that puts the middle of the first row of these rows at
- * `middle`: on the seat in the middle when the row has an odd number of
- * seats, between the two in the middle otherwise, and on the arc when the row
- * is curved. The point is before rounding: the seat there may be off by half
- * of 10^-decimals on each axis.
+ * Where to put `origin` so that a block of rows stands where you want it.
+ *
+ * `generateRows` places rows by their first seat, but where that seat falls
+ * depends on the turn and the bend. What you usually know is where the
+ * middle of the front row (the first row) should be: the place a section
+ * faces from, around a stage or an oval. Give `originFor` the spec without
+ * its `origin`, and that point as `middle`; it answers the `origin` that puts
+ * the middle of the first row there once the rows are turned by `angle` and
+ * bent by `curvature`. Put the answer in the spec and call `generateRows`:
+ *
+ * ```ts
+ * const shape = { idPrefix: 'S101', rows: 15, seatsPerRow: 20, seatPitch: 50, rowPitch: 85, angle: 30, curvature: 5000, rowLabels, seatLabels, rank: 1 };
+ * const rows = generateRows({ ...shape, origin: originFor(shape, [12000, 8000]) });
+ * ```
+ *
+ * The middle of a row is its middle seat when it has an odd number of seats,
+ * and the point between its two middle seats otherwise; on a curved row it
+ * is on the arc. The answer is not rounded, and `generateRows` rounds the
+ * seats, so the middle seat may stand off the point by up to half of
+ * 10^-decimals on each axis. Only the shape of the spec is read: the counts,
+ * the pitches, `angle` and `curvature`.
  *
  * @throws {TypeError} when the spec is not an object.
- * @throws {RangeError} for a shape `generateRows` refuses.
+ * @throws {RangeError} for a shape `generateRows` refuses, and a `middle`
+ * that is not two finite numbers.
  */
 export function originFor(spec: Omit<RowsSpec, 'origin'>, middle: Point): Point {
   checkSpec(spec, 'the spec of the rows');

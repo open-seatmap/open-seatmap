@@ -111,6 +111,14 @@ describe('generateTable', () => {
     expect(generateTable({ ...spec(), decimals: 0 })).toStrictEqual(generateTable(spec()));
   });
 
+  it('stays inside the range of the format at a precision too', () => {
+    const limit = CEILINGS.coordinateAbs;
+    // Four chairs 0.5 from the centre at 2 decimals: the second, to the right, lands on the largest coordinate, then half a unit past it.
+    const table = (x: number) => spec({ centre: [x, 0], chairs: 4, radius: 0.5, decimals: 2 });
+    expect(at(generateTable(table(limit - 0.5)))[1]).toEqual([limit, 0]);
+    expect(() => generateTable(table(limit))).toThrow(/farther from zero/);
+  });
+
   it('refuses decimals that are not a whole number from 0 to 3', () => {
     for (const decimals of [-1, 4, 1.5, Number.NaN]) {
       expect(() => generateTable(spec({ decimals })), String(decimals)).toThrow(/decimals/);
