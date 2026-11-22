@@ -36,6 +36,7 @@ interface SeatingAdapter {
   changeHold(holdId: string, request: ChangeHoldRequest, options: CallOptions): Promise<AdapterResult<Hold>>;
   releaseHold(holdId: string, options: CallOptions): Promise<AdapterResult<{ released: boolean; state?: string }>>;
   readHold(holdId: string): Promise<AdapterResult<Hold>>;
+  readCurrentHold?(): Promise<AdapterResult<Hold | null>>;
   refreshSession?(): Promise<void>;
 }
 
@@ -47,7 +48,7 @@ type AdapterResult<T> =
 interface CallOptions { idempotencyKey: string; signal?: AbortSignal }
 ```
 
-Eight methods are required. `readChartSection` and `refreshSession` may be left out.
+Eight methods are required. `readChartSection`, `readCurrentHold` and `refreshSession` may be left out.
 
 | Method | What it sends | What it answers |
 |---|---|---|
@@ -60,6 +61,7 @@ Eight methods are required. `readChartSection` and `refreshSession` may be left 
 | `changeHold(holdId, request, options)` | `PATCH /v1/holds/{holdId}` with the token; the body is `request` | the hold |
 | `releaseHold(holdId, options)` | `DELETE /v1/holds/{holdId}` with the token | whether it was released |
 | `readHold(holdId)` | `GET /v1/holds/{holdId}` with the token | the hold |
+| `readCurrentHold()` | whatever asks the service for the buyer's live hold for this event, with the token | that hold, or `null` when the buyer has none |
 | `refreshSession()` | whatever gets the host application a new session | nothing |
 
 ## Answers and refusals
@@ -167,6 +169,8 @@ Their addresses hold a tenant and an event key. The picker holds neither. **The 
 | `taken` | list of strings | no | `provisional` | the ids of the seats that are taken. Their order is not promised |
 | `v` | string | yes | `provisional` | a string that changes when the taken set of the section changes. An opaque string: compare it for equality only |
 
+**The two `v` of a section are one value.** The `v` that availability gives a section and the `v` of that section's document of taken seats are the same string for the same taken set. So they can be compared with each other, for equality: where they differ, one of the two documents is older than the other. Neither says which, and neither has an order.
+
 `sectionId` is the id of a section or of a table, as availability lists it. A standing area has no such document: the service answers `404` for it, a refusal whose code is `NOT_FOUND`, and the adapter hands it on like any other refusal.
 
 ## The chart
@@ -249,6 +253,13 @@ Which seats a service chooses for a best-available request is the service's. A s
 
 A service may keep one live hold for a buyer and an event. A new hold can then end an earlier hold of the same buyer, and the next change to that earlier hold is refused with `HOLD_ENDED`.
 
+**A new hold that got no answer.** A request for a new hold may be carried out and its answer lost. The picker sends it three times, and when none of the three is answered it has no hold id: `readHold` needs one. What it can do then depends on the adapter and on the service.
+
+- **With `readCurrentHold`** ("The buyer's live hold") the picker asks what the buyer's live hold is, and takes what is answered: the hold that was made, or `null` when none was.
+- **Without it**, the picker cannot learn of a hold that was made. It remembers the seats it asked for, for as long as a hold made then could live (`rules.holdSeconds`), and sends a tap on one of them whatever the documents say of the seat. On a service that keeps one live hold for a buyer and lets a new hold have the seats of the hold it replaces, that tap makes a new hold with the seat, and the unseen hold is ended. On a service that keeps several holds for a buyer, the tap is refused with `SEAT_NOT_AVAILABLE`, and the seat stays held by the unseen hold until that hold's time is up: the picker cannot release what it has no id for.
+
+A service that sells to many buyers at once should therefore keep one live hold for a buyer, or answer `readCurrentHold`, or both.
+
 ### Changing a hold
 
 `changeHold(holdId, request, options)` sends `PATCH /v1/holds/{holdId}` (`provisional`). The body is `request`: a `version` and **exactly one of** `add` and `remove`.
@@ -290,6 +301,26 @@ A hold is never left empty: a `remove` that would leave it with no seat and no p
 `readHold(holdId)` sends `GET /v1/holds/{holdId}` (`provisional`) and answers the hold. The picker calls it after `HOLD_CHANGED`, to learn the version it must name, and when it starts again with the id of a hold it had (after the page was loaded again).
 
 A read answers the hold in whatever state it is. The record of a hold outlives the hold for a while, so a hold that ended is still read, with the state `released`, `lapsed` or `booked`, and nothing of it can be changed. A read is never refused with `HOLD_ENDED`.
+
+The picker also reads the hold it shows from time to time, so that a hold which ended or changed somewhere else (in another window of the buyer, or by whoever runs the sale) is not shown as it was for long: when the picker becomes visible again, before a removal of the last seat it knows of, when its countdown reaches zero, and at an interval of its own, half a minute unless the host says otherwise. A service should expect these reads.
+
+### The buyer's live hold
+
+`readCurrentHold()` (`provisional`, and optional) answers the buyer's live hold for the event of the adapter's session: the one hold of that buyer whose state is `active` or `locked`. It takes nothing: the session says who the buyer is and which event it is.
+
+| Answer | What it means |
+|---|---|
+| `{ ok: true, value: <a hold> }` | the buyer's live hold, as `readHold` would answer it |
+| `{ ok: true, value: null }` | the buyer has no live hold: never made one, or the last one was released, has lapsed, or is booked |
+| `{ ok: false, code }` | the question could not be answered. It says nothing about whether there is a hold |
+
+`null` is an answer and a refusal is not: an adapter answers `null` only when the service said that there is no live hold, and never for a request that failed. A service that answers "no hold" with a status of its own, for one `404`, is translated by the adapter into `{ ok: true, value: null }`; the picker also reads a refusal with the code `HOLD_NOT_FOUND` as no live hold.
+
+**It makes nothing.** `readCurrentHold` creates no hold, changes none, and does not restart a hold's time. It is a read.
+
+No address is set here for it: a service that can answer it says where. An adapter leaves the method out when its service has no such read, or keeps more than one live hold for a buyer and an event, so that "the" live hold is not one thing. The picker then does without, as "Making a hold" says.
+
+The picker calls it when it starts with no hold to resume, so that a second window, or a page loaded again by a host that kept no hold id, takes the hold the buyer has in place of ending it with its first tap; after a new hold whose three sends got no answer; after `HOLD_ENDED` on a new hold; and when the hold it was to resume is gone.
 
 ### The header `Idempotency-Key`
 
@@ -352,6 +383,7 @@ The resends of `SEATING_BUSY` and `NETWORK` are the picker's. An adapter sends e
 7. **Supply the tenant of the three documents' addresses as a constant of its own, and take the event key from its session.**
 8. **Put no tenant into the address of a hold route.**
 9. **Send each call once.** The `idempotencyKey` is the caller's, so waiting, sending again and reading again are the picker's, by the table of codes.
+10. **Answer `null` from `readCurrentHold` only when the service said that the buyer has no live hold**, and leave the method out when the service cannot say.
 
 ## A sketch
 

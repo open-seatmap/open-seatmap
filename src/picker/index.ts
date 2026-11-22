@@ -19,11 +19,9 @@ export type {
 } from './adapter';
 export { PICKER_CODES, SERVICE_CODES, actionFor } from './codes';
 export type { CodeAction } from './codes';
-export { MAX_WAIT_SECONDS, RATE_WAITS, READ_DEADLINE_MS, RESEND_DELAYS_MS, WRITE_DEADLINE_MS, createPickerStore } from './store';
+export { HOLD_POLL_SECONDS, MAX_WAIT_SECONDS, RATE_WAITS, READ_DEADLINE_MS, RESEND_DELAYS_MS, SettleError, WRITE_DEADLINE_MS, createPickerStore } from './store';
 export type { CategoryText, PickerMessage, PickerOptions, PickerState, PickerStore } from './store';
 export { MAP_EVERY, POLL_SECONDS, pollSecondsOf } from './polling';
-export { remainingAt } from './countdown';
-export type { ClockBase } from './countdown';
 export { strandedSeats } from './stranded';
 export { STRING_KEYS, defaultStrings, formatString, missingStringKeys } from './strings';
 export type { PickerStrings, StringKey } from './strings';

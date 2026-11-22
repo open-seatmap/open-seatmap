@@ -150,6 +150,12 @@ export interface SeatingAdapter {
   changeHold(holdId: string, request: ChangeHoldRequest, options: CallOptions): Promise<AdapterResult<Hold>>;
   releaseHold(holdId: string, options: CallOptions): Promise<AdapterResult<{ released: boolean; state?: string }>>;
   readHold(holdId: string): Promise<AdapterResult<Hold>>;
+  /**
+   * The buyer's live hold for this event, `active` or `locked`, or `null`
+   * when the buyer has none. It makes nothing and changes nothing. An adapter
+   * whose service cannot answer it leaves it out.
+   */
+  readCurrentHold?(): Promise<AdapterResult<Hold | null>>;
   /** Asks the host application for a new session. An adapter whose host has none to give leaves it out. */
   refreshSession?(): Promise<void>;
 }

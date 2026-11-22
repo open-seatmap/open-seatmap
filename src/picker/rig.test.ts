@@ -1,9 +1,12 @@
 // A rig for the tests of the store: a mock service on a clock the test moves,
-// and a store that talks to it. It is not part of what the package exports,
-// and no build carries it.
+// and a store that talks to it. It is a test file by its name, so that
+// whatever leaves the tests out leaves it out: it is not part of what the
+// package exports, and no build carries it. The one test at its end runs
+// only when this file is the one being run.
 
 import { readFileSync } from 'node:fs';
-import { vi } from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { expect, it, vi } from 'vitest';
 import { parseChartBytes, type Chart } from '../format/index';
 import { createMockService, type MockOptions, type MockService } from '../mock/index';
 import type { AdapterResult, CallOptions, Hold, SeatingAdapter } from './adapter';
@@ -36,7 +39,7 @@ export const T0 = 1_800_000_000_000;
 export const T0S = T0 / 1000;
 /** Lifetimes of 0: every document is built at its read. */
 export const FRESH = { map: 0, availability: 0, section: 0 };
-export const HOLD_METHODS = ['createHold', 'changeHold', 'releaseHold', 'readHold', 'refreshSession'];
+export const HOLD_METHODS = ['createHold', 'changeHold', 'releaseHold', 'readHold', 'readCurrentHold', 'refreshSession'];
 
 export interface RigOptions {
   chart?: Chart;
@@ -48,6 +51,11 @@ export interface RigOptions {
   skewMs?: number;
   /** `false`: the store is made and not started. */
   start?: boolean;
+  /**
+   * `true`: the adapter has `readCurrentHold`. Otherwise it is left out, as
+   * by an adapter whose service cannot say what a buyer's live hold is.
+   */
+  current?: boolean;
   /**
    * Runs on the service before the store is made, and answers options for the
    * store: for a hold that exists before the page is loaded.
@@ -84,9 +92,26 @@ export interface Rig {
   advance: (ms: number) => Promise<void>;
   /** Lets every answer that is due arrive, without moving the clock. */
   settle: () => Promise<void>;
+  /** Another window of the same buyer: a store of its own on the same service, made and not started. */
+  twin: (picker?: Partial<PickerOptions>) => Twin;
   /** The answer of a call a test makes itself, with the timers moved until the service has answered it. */
   direct: <T>(call: Promise<T>) => Promise<T>;
 }
+
+/** A second store on the service of a rig. */
+export interface Twin {
+  store: PickerStore;
+  holds: (Hold | null)[];
+  errors: string[];
+  state: () => PickerState;
+}
+
+/**
+ * How often the rig's store reads the hold by itself: so seldom that no test
+ * meets it by chance. A test of that read hands over `holdPollSeconds` itself
+ * (`undefined` for the store's own number).
+ */
+export const HOLD_READS_OFF = 100_000;
 
 let direct = 0;
 /** The options of a write a test makes itself, with a key no other write has. */
@@ -129,7 +154,7 @@ export const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
  */
 export async function rig(options: RigOptions = {}): Promise<Rig> {
   vi.useFakeTimers({ now: T0 });
-  const service = createMockService({ chart: options.chart ?? THEATRE, now: () => Date.now(), lifetimesMs: FRESH, ...options.mock });
+  const service = createMockService({ chart: options.chart ?? THEATRE, now: () => Date.now(), lifetimesMs: FRESH, currentHold: options.current === true, ...options.mock });
   const inner = service.adapter('buyer-1');
   const holds: (Hold | null)[] = [];
   const errors: string[] = [];
@@ -156,9 +181,24 @@ export async function rig(options: RigOptions = {}): Promise<Rig> {
     newIdempotencyKey: () => `key-${(keys += 1)}`,
     onHoldChange: (hold) => holds.push(hold),
     onError: (error) => errors.push(error.code),
+    holdPollSeconds: HOLD_READS_OFF,
     ...options.picker,
     ...prepared,
   });
+  const twin = (picker: Partial<PickerOptions> = {}): Twin => {
+    const seen: (Hold | null)[] = [];
+    const failed: string[] = [];
+    const second = createPickerStore({
+      adapter: service.adapter('buyer-1'),
+      now: () => Date.now() + skew,
+      newIdempotencyKey: () => `twin-${(keys += 1)}`,
+      onHoldChange: (hold) => seen.push(hold),
+      onError: (error) => failed.push(error.code),
+      holdPollSeconds: HOLD_READS_OFF,
+      ...picker,
+    });
+    return { store: second, holds: seen, errors: failed, state: () => second.getState() };
+  };
   store.subscribe(() => {
     notified += 1;
   });
@@ -181,6 +221,7 @@ export async function rig(options: RigOptions = {}): Promise<Rig> {
     },
     advance,
     settle: () => advance(0),
+    twin,
     direct,
   };
   if (options.start !== false) {
@@ -219,4 +260,60 @@ export function refusing(method: keyof SeatingAdapter, refusal: Record<string, u
     const refused = (...args: unknown[]): Promise<unknown> => ((left -= 1) >= 0 ? Promise.resolve(refusal) : real(...args));
     return { ...inner, [method]: refused } as SeatingAdapter;
   };
+}
+
+/**
+ * Makes one method answer `code` while `on()` is true. With `carried`, the
+ * call is carried out first and its answer lost; without, it never reaches
+ * the service.
+ */
+export function failing(method: keyof SeatingAdapter, code: string, on: () => boolean = () => true, carried = false) {
+  return (inner: SeatingAdapter): SeatingAdapter => {
+    const real = inner[method] as unknown as (...args: unknown[]) => Promise<AdapterResult<unknown>>;
+    const answer = async (...args: unknown[]): Promise<unknown> => {
+      if (!on()) return real(...args);
+      if (carried) await real(...args);
+      return { ok: false, code };
+    };
+    return { ...inner, [method]: answer } as SeatingAdapter;
+  };
+}
+
+/**
+ * Writes down every call of one method that the store makes, before anything
+ * else happens to it: the service's own record has only the calls that
+ * reached it.
+ */
+export function noting(method: keyof SeatingAdapter, log: unknown[][]) {
+  return (inner: SeatingAdapter): SeatingAdapter => {
+    const real = inner[method] as unknown as (...args: unknown[]) => unknown;
+    const noted = (...args: unknown[]): unknown => {
+      log.push(args);
+      return real(...args);
+    };
+    return { ...inner, [method]: noted } as SeatingAdapter;
+  };
+}
+
+/** Several changes of an adapter, the first applied first. */
+export const wrapped = (...changes: ((inner: SeatingAdapter) => SeatingAdapter)[]) => (inner: SeatingAdapter): SeatingAdapter =>
+  changes.reduce((adapter, change) => change(adapter), inner);
+
+// Only when this file is the one being run: a file that imports the rig does not get this test with it.
+if (expect.getState().testPath === fileURLToPath(import.meta.url)) {
+  it('the rig starts a store on a clock the test moves, with an adapter that cannot say what the live hold is', async () => {
+    const made = await rig();
+    expect(made.state().status).toBe('ready');
+    expect(Date.now()).toBe(T0);
+    expect(made.calls('readCurrentHold')).toEqual([]);
+    made.store.toggleSeat('S1-B-3');
+    await made.settle();
+    expect(ids(made.state().hold)).toEqual(['S1-B-3']);
+    made.store.stop();
+    vi.useRealTimers();
+    const able = await rig({ current: true });
+    expect(able.calls('readCurrentHold')).toHaveLength(1);
+    able.store.stop();
+    vi.useRealTimers();
+  });
 }

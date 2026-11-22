@@ -74,8 +74,16 @@ describe('SeatingAdapter', () => {
     adapter(rest);
   });
 
-  test('readChartSection and refreshSession may be left out, and have these signatures', () => {
-    expectTypeOf<Exclude<keyof SeatingAdapter, RequiredKeys<SeatingAdapter>>>().toEqualTypeOf<'readChartSection' | 'refreshSession'>();
+  test('readChartSection, readCurrentHold and refreshSession may be left out, and have these signatures', () => {
+    expectTypeOf<Exclude<keyof SeatingAdapter, RequiredKeys<SeatingAdapter>>>().toEqualTypeOf<'readChartSection' | 'readCurrentHold' | 'refreshSession'>();
+    // The buyer's live hold takes nothing: no id, no key. It answers the hold, or null where there is none.
+    expectTypeOf<NonNullable<SeatingAdapter['readCurrentHold']>>().toEqualTypeOf<() => Promise<AdapterResult<Hold | null>>>();
+    adapter({ ...eight, readCurrentHold: () => Promise.resolve({ ok: true, value: null }) });
+    adapter({ ...eight, readCurrentHold: () => Promise.resolve({ ok: false, code: 'NETWORK' }) });
+    // @ts-expect-error a hold that is absent is null, never a key without a value
+    adapter({ ...eight, readCurrentHold: () => Promise.resolve({ ok: true, value: undefined }) });
+    // @ts-expect-error it reads the buyer's own hold and is handed no id
+    adapter({ ...eight, readCurrentHold: (holdId: string) => Promise.resolve({ ok: true as const, value: null, holdId }) });
     expectTypeOf<NonNullable<SeatingAdapter['readChartSection']>>().toEqualTypeOf<
       (map: MapDocument, sectionId: string) => Promise<AdapterResult<SectionDocument>>
     >();

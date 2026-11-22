@@ -3,25 +3,49 @@
 The store is the state a seat picker is drawn from, and the one part of the picker that talks to a seating service. It talks through the adapter its host supplies (`docs/adapter.md`), draws nothing, and needs no framework and no document: `createPickerStore(options)` runs wherever JavaScript does. This text says what the store does. The types are in `src/picker/store.ts`.
 
 ```ts
-const store = createPickerStore({ adapter, onHoldChange, onError });
+const store = createPickerStore({ adapter, onError });
 const end = store.subscribe(() => draw(store.getState()));
 store.start();
-// the buyer taps a seat
+
+// The buyer taps a seat.
 store.toggleSeat('S1-A-3');
-// the buyer goes on to pay: the hold is what onHoldChange last gave
-store.stop();
+
+// The buyer goes on to pay. The host takes the hold from settle(), and from nowhere else.
+try {
+  const hold = await store.settle();
+  store.stop();
+  if (hold !== null) pay(hold.holdId);
+} catch (error) {
+  // A SettleError: the service could not be brought to say what the hold is. Not "no hold":
+  // the picker stays open, getState().message says why, and the buyer tries again.
+}
 ```
 
 `getState()` answers the same object until something changes, and every change makes a new one. What did not change keeps its identity: the index, the record of sections, each section, each set of taken seats. A tap copies no seat.
 
+## Going on to payment
+
+**A host goes to payment with what `settle()` resolves, and with nothing else.** Not with `getState().hold`, not with what `onHoldChange` last gave, and not after `stop()` alone.
+
+`settle()` resolves once nothing is in flight, nothing waits to be sent and no read of the hold is owed, with the hold as the service has it: the answer of the last hold call, where one came since `settle()` was called, and else the answer of one read of the hold that it makes for this. So a tap that was on its way is in the hold it resolves with, and a hold that ended or changed in another window is not handed over as it was. It resolves `null` when the buyer has no hold.
+
+**When the hold cannot be confirmed, `settle()` is rejected**, with a `SettleError` whose `code` is the code of the answer that stood in the way (`NETWORK` where no answer came; `STOPPED` where `stop()` was called while it waited). It is rejected, and not resolved with `null`, because `null` says "the buyer holds nothing", which a host acts on, and "nobody can tell" is not that: the service may hold seats for the buyer that the picker does not show. A host that awaits it cannot go on to payment by mistake. `message` says why, and `settle()` can be called again. It works after `stop()` too.
+
+`busy` is true while the store is not done with the hold: a call is in flight or waits, or a read of the hold is owed, which is also so while that read cannot be had. A picker disables its way to payment while `busy` is true. It is a sign for the screen; the hand-off itself is `settle()`.
+
+`stop()` releases nothing, and gives up the call that is in flight through its signal. Whether the service carried that call out, nobody reads: the store then owes a read of the hold, `busy` stays true, and the next `settle()` or `start()` makes that read.
+
+A page that goes on counting the hold down after the picker is stopped counts from the hold `settle()` gave: `expiresAt - now` seconds were left when the service answered, and the page counts them from the moment it called `settle()`, so that it shows no time that is not there. `remainingSeconds` does not go on after `stop()`.
+
 ## Loading
 
-`start()` reads the map, and then the chart and availability together. `status` is `loading` until all three are read, and then `ready`.
+`start()` reads the map, and then the chart and availability together. `status` is `loading` until all three are read, and then `ready`, in one step: no subscriber sees `ready` without the chart, the map and the counts.
 
 - A chart that comes whole is validated and split with `splitChart`, and all its sections are loaded. A chart that comes as an index has no section loaded until `openSection` asks for it. The state is the same in both cases: `index`, and `sections` with what is loaded.
-- A chart that is not a chart, an index that has not the shape of one, an index from an adapter that has no `readChartSection`, and a map, a chart or availability answered `NOT_FOUND` give `status: 'unavailable'`. Nothing is thrown, and nothing more is read.
-- While a document cannot be had for a reason that may pass (`NETWORK`, `SEATING_BUSY`, `INTERNAL_ERROR`), the store stays `loading` and asks again: after 400 ms, after another 1,200 ms, and from then on after 2 s, 4 s, 8 s, 16 s and every 30 s. After the third try it shows the code's message.
-- With `resumeHoldId`, that hold is read once the chart is loaded ("A hold that is read").
+- A chart that is not a chart, an index that has not the shape of one, an index from an adapter that has no `readChartSection`, and a map, a chart or availability answered `NOT_FOUND` give `status: 'unavailable'`. Nothing is thrown, and no document is read any more.
+- While a document cannot be had for a reason that may pass (`NETWORK`, `SEATING_BUSY`, `INTERNAL_ERROR`), the store stays `loading` and asks again: after 400 ms, after another 1,200 ms, and from then on after 2 s, 4 s, 8 s, 16 s and every 30 s. After the third try it shows the code's message. A chart that could not be had is asked for by a map that is read again.
+- **`unavailable` is the end of a run.** Nothing more is read until `stop()` and `start()`. A picker that shows the map as unavailable offers the buyer a way to try again, and that is what it calls. A hold the buyer has stays theirs, its countdown goes on, and it can be released.
+- Once the chart is loaded, the buyer's hold is read: the one `resumeHoldId` names; or, with none, the buyer's live hold, where the adapter has `readCurrentHold` ("A hold that is read").
 
 ## The states of a map
 
@@ -48,29 +72,58 @@ A service may refuse a hold with `NOT_ON_SALE` while the map the picker read sti
 | the map | at every third poll |
 | the taken seats of a section or table | only while it is open, only when availability says it changed, and never sooner than `pollSeconds` after it was last read |
 | the chart | when the map names another `chartHash` |
+| the hold, while one is shown | every `holdPollSeconds` (30 unless the host says otherwise), counted in polls from the service's last answer about the hold, so never more often than `pollSeconds` |
 
 - `pollSeconds` is the map's, when it is a number from 1 to 30. Any other value, a missing one, a text, 0, 31, is 2. The three numbers are `POLL_SECONDS`.
 - A section changed when the `v` availability gives it differs from the `v` availability gave it when its taken seats were last asked for. Where there is no `v`, it changed when its free counts did. `v` is compared for equality and for nothing else.
-- Nothing is read while `setVisible(false)`. Becoming visible reads availability at once, and the interval begins again from then.
+- Nothing is read while `setVisible(false)`, but a hold whose count reaches zero ("The countdown"). Becoming visible reads availability, the map and the hold at once, and the interval begins again from then.
 - Every read has a number. An answer that arrives after a newer one was applied is dropped, and so is an answer for a section the buyer has closed.
-- A read has a deadline, 10 s unless `readDeadlineMs` says otherwise. A read that takes longer no longer stands in the way of the next one; while it does, no second read of the same document is sent.
+- A read has a deadline, 10 s unless `readDeadlineMs` says otherwise. A read that is not answered by then is a read that got no answer: it is counted, the buyer is told after three in a row, and it is asked for again at the next poll. While a read is within its deadline, no second read of the same document is sent. An answer that comes after the deadline is still taken, when no newer one was.
 - A standing area has no document of taken seats and is never asked for one.
 
 ## The hold
 
-`toggleSeat(seatId)` is a tap: a seat the buyer wants becomes not wanted, and the other way round. `pending` holds the seats on their way, and `busy` says whether any hold call is in flight or waits.
+`toggleSeat(seatId)` is a tap: a seat the buyer wants becomes not wanted, and the other way round. `pending` holds the seats on their way.
 
 - **One write at a time.** The first tap is a new hold of that seat. Taps made while a write is in flight are folded into the next writes: one change for the removals, then one for the additions. A seat tapped twice before it is sent is never sent. A seat tapped again while it is being added is removed afterwards.
-- **A hold is never left empty.** Removing the last of what it has is a release. Swapping the only seat for another adds first and removes afterwards.
-- **What is not sent.** A tap on a seat that is shown as taken, on a seat of a section that is not loaded, beyond `maxSeats` (`limit.max`), or, with `oneCategoryPerHold`, on a seat of another category than what is held (`limit.category`). `maxSeats` is the smallest of the option, the map's `rules.maxSeatsPerOrder`, and the `max` of a `HOLD_LIMIT_REACHED` the service answered.
+- **A hold is never left empty.** Removing the last of what it has is a release. Before that release the hold is read: where another window of the buyer added to it, the seats this window knew of are removed at the version read, and nothing is released.
+- **These in place of those.** Swapping every seat for others adds first and removes afterwards, so that the hold is never empty. The removal belongs to the addition: when the addition is refused (the seat is taken, the limit is reached), the removal is not sent, and the buyer keeps what they had. At the seat limit such a swap is therefore refused with the limit's message; the buyer gives a seat up first and chooses the other then.
+- **What is not sent, and what the buyer is told.** A tap on a seat that is shown as taken (`code.SEAT_NOT_AVAILABLE`); beyond `maxSeats` (`limit.max`); with `oneCategoryPerHold`, on a seat of another category than what is held (`limit.category`); on a hold that is in payment (`code.HOLD_LOCKED`); on a map whose seats cannot be chosen (the text of its state, or `code.NOT_ON_SALE`). A tap on a seat the loaded chart does not have does nothing and says nothing: no picker draws such a seat. `maxSeats` is the smallest of the option, the map's `rules.maxSeatsPerOrder`, and the `max` of a `HOLD_LIMIT_REACHED` the service answered in this run.
 - **`requestBestAvailable(category, quantity)`** asks for that many more seats of one of the seller's categories. A second request while one is on its way is not taken: it would double the seats.
 - **`requestPlaces(area, quantity)`** sets how many places of a standing area the buyer wants in all. The store sends the difference, and the same number twice asks for nothing.
-- **`releaseHold()`** drops what waits to be sent, lets a write that is in flight land, and releases the hold. It resolves when the service has answered or could not be reached, and is never rejected. It works after `stop()` too, for a host that stopped the picker to take payment and has to give the seats up.
-- **`stop()` releases nothing.** It gives up the write in flight through its signal, and whether the service carried that write out is not read. A host that goes on to payment waits until `busy` is false, so that the hold it pays for is the hold the buyer saw. After `stop()`, `start()` begins again: it reads the documents, and reads the hold the store had.
-- **`unavailable` is the end of a run.** Nothing more is read until `stop()` and `start()`. A picker that shows the map as unavailable offers the buyer a way to try again, and that is what it calls.
+- **`releaseHold()`** drops what waits to be sent, lets a write that is in flight land, and releases the hold. It resolves when the service has answered or could not be reached, and is never rejected: `true` when the buyer holds nothing now (released, gone already, or there was none), `false` when the hold is still there, its seats are sold, or nobody can tell. It needs no read of the hold first: it is what it says. It releases a hold the store only knows by the id it was to resume. It works after `stop()` too.
 - **A write has a deadline**, 15 s unless `writeDeadlineMs` says otherwise. At the deadline it is given up through `options.signal` and counts as an answer that did not come.
 
 A seat the buyer holds is theirs whatever a document says: every document lists it as taken, and `hold` wins over `taken`.
+
+### A hold that ended or changed somewhere else
+
+The service may end or change a hold without this window asking: another window of the buyer makes a hold or adds a seat, whoever runs the sale releases it, a payment locks it. So the store reads the hold it shows:
+
+- every `holdPollSeconds` while one is shown and the picker is visible;
+- at once when the picker becomes visible again;
+- before a removal of the last it knows of the hold becomes a release;
+- when its countdown reaches zero;
+- when `settle()` is called.
+
+What the read answers is applied before anything else is sent of the hold. A hold that has ended is dropped, the host is told `null`, and the message is `code.HOLD_ENDED` (`countdown.ended` for one that lapsed, `hold.booked` for one whose seats are sold). A seat the buyer tapped meanwhile then makes a new hold, as a refused addition does after `HOLD_ENDED`.
+
+### A read of the hold that is owed
+
+A read of the hold is owed after a call whose outcome nobody knows, after `HOLD_CHANGED`, and at the moments above. While it is owed:
+
+- **nothing else is sent of the hold**: a new hold made meanwhile would take the place of the one the buyer has. A release is the exception;
+- **`busy` is true**, also while the read cannot be had;
+- **a read that fails stays owed.** Only an answer that says the hold is gone or is not the buyer's (`HOLD_NOT_FOUND`, `HOLD_NOT_YOURS`, `HOLD_ENDED`, a state other than `active` and `locked`) ends it. No answer, a fault, a code the table does not have, an answer that cannot be read: none of them says so, and none is taken to. The buyer is told, and the read is made again at the next poll, never sooner. After `SESSION_INVALID` twice, and after `ORIGIN_REFUSED`, it is made again when the buyer or the host next acts, not at the polls.
+
+Two reads are let go when they fail: the look for the buyer's live hold at the start, which is worth one try; and any read of the live hold that is answered with something nobody can use, after which the picker goes on as one without `readCurrentHold`.
+
+### A new hold that got no answer
+
+Three sends of a new hold that are not answered leave the picker with no hold and no id. `docs/adapter.md`, "Making a hold", says what can be recovered; this is what the store does.
+
+- **With `readCurrentHold`**, it reads the buyer's live hold and takes it. `null` means none was made. While that read gets no answer it stays owed, until no hold made by those sends could still be live (`rules.holdSeconds` after the last of them).
+- **Without it**, the store remembers the seats it asked for, for that long. The documents will come to list such a seat as taken, because the service holds it, for this buyer. A tap on it is sent all the same: a service that keeps one live hold for a buyer answers with a new hold that has the seat; any other answers `SEAT_NOT_AVAILABLE`, and the seat is then a taken seat like any other. What a buyer sees meanwhile: the message of `NETWORK`, no hold, and their seat drawn as taken until they tap it again.
 
 ### The idempotency key
 
@@ -80,9 +133,15 @@ The store does not count on a service acting on the key. A new hold that was sen
 
 ## The countdown
 
-`remainingSeconds` is worked out from the hold's `expiresAt` and the service's `now`, less what has passed on this device since the answer arrived. This device's clock is read for the time that passed and for nothing else, so a clock that is wrong by minutes or hours changes nothing. It is worked out again at every tick and never counted down: after the device slept, the next tick reads what is left.
+`remainingSeconds` is worked out from the hold's `expiresAt` and the service's `now`, less what has passed on this device **since the request was sent** whose answer gave the two. From the sending, and not from the answer's arrival: the service read its clock after the request reached it, so the count can only be early, by the round trip at most, and never shows time the service does not give.
 
-The last second reads 1, and it reads 0 exactly when no time is left. At 0 the hold is dropped here, `onHoldChange(null)` is called once, the message is `countdown.ended`, and nothing is released. The countdown goes on while the picker is hidden.
+- This device's clock is read for the time that passed and for nothing else, so a clock that is wrong by minutes or hours changes nothing.
+- It is worked out again at every tick and never counted down: after the device slept, the next tick reads what is left.
+- **The time that passed never goes down.** A device clock that is set back gives a hold no time. Where the platform has a clock that only goes forward, the store reads it beside the device's, and the larger of the two counts; a host that hands over a clock of its own (`now`) hands over the only one.
+- The last second reads 1, and it reads 0 exactly when no time is left.
+- **At 0 the hold is read once, and the answer decides.** A clock that leapt forward looks from here like a hold whose time is up. Where the service says the hold has lapsed, it is dropped, `onHoldChange(null)` is called once, the message is `countdown.ended`, and nothing is released. Where it says the hold is live, the count goes on from that answer. Where the read cannot be had, the hold is dropped as the count says. This read is made while the picker is hidden too.
+
+The other hold of `HOLD_IN_PAYMENT` counts the same way, from when the refused request was sent.
 
 ## What each code does
 
@@ -90,30 +149,33 @@ The table of codes is in `docs/adapter.md`. The store does what a row says on th
 
 | Code | On a new hold | On a change | On a release | On a read of the hold |
 |---|---|---|---|---|
-| `SEAT_NOT_AVAILABLE` | the request is undone; the seats it names are shown as taken | the same; the hold and its version stay | | |
-| `NOT_ON_SALE` | undone; view-only | undone; view-only; a removal that waited is still sent | | |
+| `SEAT_NOT_AVAILABLE` | the request is undone; the seats it names are shown as taken | the same; the hold and its version stay | | stays owed |
+| `NOT_ON_SALE` | undone; view-only | undone; view-only; a removal that waited is still sent | | stays owed |
 | `HOLD_IN_PAYMENT` | undone; `otherHold` | | | |
-| `HOLD_LIMIT_REACHED` | undone; `maxSeats` is the `max` it carries | the same; a removal that waited is still sent | | |
-| `HOLD_LOCKED` | | undone with what waits; the hold is `locked`; it is read once, for its expiry | | |
-| `HOLD_ENDED` | undone with what waits; nothing is sent again | an addition is sent once as a new hold; a removal: no hold | no hold | |
+| `HOLD_LIMIT_REACHED` | undone; `maxSeats` is the `max` it carries | the same; a removal that waited is still sent, but one that belonged to the refused addition | | |
+| `HOLD_LOCKED` | | undone with what waits; the hold is `locked`; it is read once, for its expiry | the same | |
+| `HOLD_ENDED` | undone with what waits; nothing is sent again; the live hold is read where the adapter can | an addition is sent once as a new hold; a removal: no hold | no hold | no hold |
 | `HOLD_CHANGED` | | the hold is read, and the change made once more at that version | | |
 | `HOLD_RATE_LIMITED` | waits, then sends | waits, then sends | waits, then sends | waits, then reads |
-| `SESSION_INVALID` | one refresh, one repeat | the same | the same | the same |
+| `SESSION_INVALID` | one refresh, one repeat | the same | the same | the same; then owed until the buyer or the host acts |
 | `HOLD_NOT_FOUND`, `HOLD_NOT_YOURS` | | no hold | no hold, no message | no hold |
-| `SEATING_BUSY`, `NETWORK` | three sends, then undone | three sends, then undone | three sends; the hold stays | three sends; asked again at a poll |
-| `BAD_REQUEST` | undone; `onError` | undone; `onError` | the hold stays; `onError` | given up |
-| `INTERNAL_ERROR` | undone; `onError` | undone; `onError` | the hold stays; `onError` | asked again at a poll |
-| `ORIGIN_REFUSED` | the map is unavailable; `onError` | the same | the same | the same |
-| any other code | undone; `code.unknown` | undone; `code.unknown` | the hold stays; `code.unknown` | given up |
+| `SEATING_BUSY`, `NETWORK` | three sends, then undone | three sends, then undone | three sends; the hold stays | three sends; stays owed |
+| `BAD_REQUEST` | undone; `onError` | undone; `onError` | the hold stays; `onError` | stays owed |
+| `INTERNAL_ERROR` | undone; `onError` | undone; `onError` | the hold stays; `onError` | stays owed |
+| `ORIGIN_REFUSED` | the map is unavailable; `onError` | the same | the same | the same; owed until the buyer or the host acts |
+| any other code | undone; `code.unknown` | undone; `code.unknown` | the hold stays; `code.unknown` | stays owed; `code.unknown` |
+
+"Stays owed" is "A read of the hold that is owed", above.
 
 - **What is undone.** The refused request always. What waited behind it too, but after `SEAT_NOT_AVAILABLE`, where the other taps are about other seats, and after `NOT_ON_SALE` and `HOLD_LIMIT_REACHED`, where a removal that waited is still worth sending.
 - **`SEAT_NOT_AVAILABLE`.** The refusal may name only the first seat that was refused. Those it names are marked as taken at once. Nothing is concluded of the others: they are what the documents say. A seat of the buyer's own hold is never marked. The section is read again `pollSeconds` after the refusal, and a mark is dropped only by a document that was asked for at least `pollSeconds` after it: one asked for sooner may be older than the refusal and show the seat free.
-- **`HOLD_IN_PAYMENT`.** `otherHold` has the other hold's id and the seconds it has left, from the refusal's `expiresAt` and `now`. `releaseOtherHold()` releases it. A refusal that lacks one of the three shows the message and offers nothing: a countdown is never made up.
+- **`HOLD_IN_PAYMENT`.** `otherHold` has the other hold's id and the seconds it has left, from the refusal's `expiresAt` and `now`. `releaseOtherHold()` releases it. A refusal that lacks one of the three, or whose two times do not hold together, shows the message and offers nothing: a countdown is never made up.
 - **`HOLD_ENDED` on a new hold.** There is no addition to send again and the refusal names no other hold. The store sends nothing by itself: two windows of one buyer would otherwise end each other's holds in turn.
 - **`HOLD_CHANGED`.** The `version` beside the code is not what the store goes by: it reads the hold. A second `HOLD_CHANGED` in a row sets the message; the hold is read once more, so that the seats shown are the seats held, and the change is not made again.
-- **`HOLD_RATE_LIMITED`.** Nothing is undone: the change waits `retryAfterSec`, with whatever is tapped meanwhile, and is sent then. Without `retryAfterSec` the wait is `pollSeconds`. A wait is at least one second and at most an hour. After three waits in a row the change is undone.
-- **`SEATING_BUSY` and `NETWORK`.** Three sends in all, 400 ms and then 1,200 ms apart, with one key. After `NETWORK` on a change or a release nobody knows whether the service carried it out, so the hold is read once.
-- **An answer that cannot be read** (`UNREADABLE`, or anything that is neither an answer nor a refusal) is `unknown`. On a change or a release the hold is read once, because the call may have been carried out. That read is not repeated.
+- **`HOLD_RATE_LIMITED`.** Nothing is undone: the change waits `retryAfterSec`, with whatever is tapped meanwhile, and is sent then. Without `retryAfterSec` the wait is `pollSeconds`. A wait is at least one second, at most an hour, and never longer than the hold has left. After three waits in a row the change is undone.
+- **`SESSION_INVALID`.** One refresh, and the same call once more with the same key. The renewed session has the three sends of any call.
+- **`SEATING_BUSY` and `NETWORK`.** Three sends in all, 400 ms and then 1,200 ms apart, with one key. After `NETWORK` on a change or a release nobody knows whether the service carried it out, so a read of the hold is owed.
+- **An answer that cannot be read** (`UNREADABLE`, or anything that is neither an answer nor a refusal) is `unknown`. On a change or a release a read of the hold is owed, because the call may have been carried out; on a new hold, "A new hold that got no answer" holds.
 
 On a document:
 
@@ -121,15 +183,18 @@ On a document:
 |---|---|---|
 | `NOT_FOUND` | unavailable | the map and availability: unavailable. A section's taken seats: the section has none, and is not asked again until `chartHash` changes |
 | `ORIGIN_REFUSED` | unavailable; `onError` | unavailable; polling stops; `onError` |
-| `NETWORK`, `SEATING_BUSY` | asked again, as "Loading" says | the last document is kept, and it is read at the next poll. After three in a row, the code's message |
+| `NETWORK`, `SEATING_BUSY`, and a read that is not answered by its deadline | asked again, as "Loading" says | the last document is kept, and it is read at the next poll. After three in a row, the code's message |
 | `INTERNAL_ERROR`, `HOLD_RATE_LIMITED` | asked again, as "Loading" says | the last document is kept, and it is read at the next poll. Nothing that is shown changes |
 | any other code | unavailable; `code.unknown` | the last document is kept; `code.unknown` once; read at the next poll and no sooner |
-
-`unavailable` ends the polling until `start()` is called again. A hold the buyer has stays theirs, its countdown goes on, and it can be released.
 
 ## What the store reads is checked
 
 The types of `src/picker/adapter.ts` say what an adapter hands over, and the store does not take their word for it. A document or a refusal with a field of the wrong type is an answer that cannot be read: a map without a `state`, a `taken` that is not a list, a hold whose `seats` are not a list or whose `version` is a text, a `retryAfterSec` that is no number. None of them is taken as zero, as empty or as on sale.
+
+A hold must hold together too:
+
+- a hold that is answered for a change or a read of another hold, under another `holdId`, cannot be read;
+- a hold that holds its seats (`active`, `locked`) ends after its `now`, and no more than a day after it. One whose `expiresAt` is at or before its `now`, or in milliseconds, or beside a `now` of 0, cannot be read: no countdown is made from it. A hold that has ended may end at or before its `now`.
 
 Of a refusal the store reads the fields that come with its code and no others: `seats` and `area` with `SEAT_NOT_AVAILABLE`; `holdId`, `expiresAt` and `now` with `HOLD_IN_PAYMENT`; `max` with `HOLD_LIMIT_REACHED`; `retryAfterSec` with `HOLD_RATE_LIMITED`. The `version` beside `HOLD_CHANGED` is not read at all.
 
@@ -139,23 +204,24 @@ An adapter that throws, or whose promise is rejected, is answered as an answer t
 
 ## A hold that is read
 
-The store reads a hold in three cases: to resume it (`resumeHoldId`), after `HOLD_CHANGED`, and after a call whose outcome nobody knows.
-
 | What the read answers | The store | `onHoldChange` | The message |
 |---|---|---|---|
 | `active` | has the hold | the hold | none |
 | `locked` | has the hold, and sends no change of it | the hold | `code.HOLD_LOCKED` at a tap |
-| `released` | has no hold | `null` | none |
+| `released` | has no hold | `null` | `code.HOLD_ENDED`; none when resuming, or when the buyer had asked for the release |
 | `lapsed` | has no hold | `null` | `countdown.ended` |
 | `booked` | has no hold; its seats are shown as taken | `null` | `hold.booked` |
-| any other state | has no hold | `null` | none |
+| any other state | has no hold | `null` | as `released` |
 | `HOLD_NOT_FOUND`, `HOLD_NOT_YOURS` | has no hold | `null` | none when resuming, else the code's |
+| anything else | keeps what it had; the read stays owed | nothing | the code's |
+
+Every answer of the service about the hold is a new object, and `onHoldChange` is called with it: a host is told of a hold again when it was read again, and never twice with the same object.
+
+**At the start.** With `resumeHoldId` the store reads that hold. Where it is gone, and the adapter has `readCurrentHold`, the buyer's live hold is looked for: another window may have made one since. With no `resumeHoldId`, the live hold is looked for where the adapter can say what it is: a second window, or a page that was loaded again by a host that kept no id, then takes the hold the buyer has, and its first tap changes that hold in place of ending it. That look is worth one try, and says nothing when it finds none. A tap made while it is under way waits for its answer. In `view` mode no hold is read.
+
+`level` becomes the level of the first seat of a hold that was taken at the start, unless the buyer chose a level meanwhile.
 
 A release answers `{ released: true }`, also for a hold that had already ended: the store has no hold. It answers `{ released: false, state: 'booked' }` for a hold whose seats were sold to the buyer: the store has no hold, the host is told `null`, the message is `hold.booked`, and the seats are shown as taken, never as free.
-
-While a hold that is to be read cannot be read, no other hold call is sent: a new hold made meanwhile would take the place of the one the buyer has. The read is tried again at the next poll and at the buyer's next tap.
-
-With `resumeHoldId`, `level` becomes the level of the hold's first seat, unless the buyer chose a level meanwhile.
 
 ## Categories and flags
 
@@ -165,7 +231,9 @@ Every category id the store reads from a service is the seller's. `categories` h
 
 With `oneCategoryPerHold`, a seat's category is the map's `overlay` when it names one, else `seatCategory` of the chart. Where the service answers another category for a seat than the picker would have said, the picker cannot tell what a seat is sold as, and leaves the rule to the service.
 
-## Hints
+## Messages and hints
+
+`message` is one text at a time, the first there is of: the answer to what the buyer last did; a document or a hold that cannot be read; why there is no map; why seats cannot be chosen; the hint below. The answer to what the buyer did stays until they next act.
 
 `stranded` lists the free seats the buyer's selection would leave on their own: `strandedSeats` says which. The message is `hint.stranded`. It is a hint: no call is held back for it.
 
@@ -175,8 +243,9 @@ With `oneCategoryPerHold`, a seat's category is the map's `overlay` when it name
 |---|---|---|
 | `POLL_SECONDS` | 1, 30, 2 | the range of the polling interval, and the interval where the map gives none in range |
 | `MAP_EVERY` | 3 | the map is read at every third poll |
+| `HOLD_POLL_SECONDS` | 30 | how often the hold is read while one is shown; the option `holdPollSeconds` |
 | `RESEND_DELAYS_MS` | 400, 1200 | the waits between the three sends of a call that was not answered |
 | `READ_DEADLINE_MS` | 10000 | how long a read may take; the option `readDeadlineMs` |
 | `WRITE_DEADLINE_MS` | 15000 | how long a write may take; the option `writeDeadlineMs` |
 | `RATE_WAITS` | 3 | waits in a row after `HOLD_RATE_LIMITED` before the change is undone |
-| `MAX_WAIT_SECONDS` | 3600 | the longest wait after `HOLD_RATE_LIMITED` |
+| `MAX_WAIT_SECONDS` | 3600 | the longest wait after `HOLD_RATE_LIMITED`, where there is no hold whose time is shorter |

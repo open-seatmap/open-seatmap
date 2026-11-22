@@ -21,8 +21,13 @@ export type QueueOp =
   | { kind: 'remove'; seats: string[] }
   /** A change that removes places of one standing area. */
   | { kind: 'remove-places'; areaId: string; quantity: number }
-  /** A release: the buyer gave up the last of what the hold had. A hold is never left empty. */
-  | { kind: 'release' };
+  /**
+   * A release: the buyer gave up the last of what the hold had, and a hold is
+   * never left empty. `of` is what the buyer gave up, as this window knows
+   * the hold: the store reads the hold before it releases, and where the hold
+   * has more than that, it removes these and releases nothing.
+   */
+  | { kind: 'release'; of: { seats: string[]; places?: never } | { places: { areaId: string; quantity: number }; seats?: never } };
 
 /** What the buyer holds now, as the service last answered it. */
 export interface HeldNow {
@@ -85,6 +90,9 @@ export function createHoldQueue(): HoldQueue {
   let flyTargets: Map<string, number> | undefined;
   let best: { category: string; quantity: number } | undefined;
   let flyBest: { category: string; quantity: number } | undefined;
+  // The removals that wait behind the addition in flight because they would have left the hold empty: the buyer
+  // asked for these seats in place of those. When the addition is refused, they are dropped with it.
+  let flyInPlaceOf: string[] | undefined;
 
   /** Whether the seat is the buyer's once the write in flight has landed. */
   const coming = (seat: string, held: ReadonlySet<string>): boolean => (held.has(seat) && !flyRemove.has(seat)) || flyAdd.has(seat);
@@ -103,12 +111,12 @@ export function createHoldQueue(): HoldQueue {
   };
 
   /** The release of a hold whose last seats and places the buyer gave up. */
-  const release = (held: HeldNow): QueueOp => {
+  const release = (held: HeldNow, of: Extract<QueueOp, { kind: 'release' }>['of']): QueueOp => {
     flyRemove = new Set(held.seats);
     wantRemove.clear();
     flyTargets = new Map(places);
     places.clear();
-    return { kind: 'release' };
+    return { kind: 'release', of };
   };
 
   return {
@@ -171,7 +179,8 @@ export function createHoldQueue(): HoldQueue {
         }
         // They are all the hold has. With nothing to add, that is a release. With something to add, the addition goes
         // first, so that the hold is never empty, and the removal follows it.
-        if (!toAdd) return release(held);
+        if (!toAdd) return release(held, { seats: removals });
+        if (wantAdd.size > 0) flyInPlaceOf = removals;
       }
       // Then the additions, in one change.
       if (wantAdd.size > 0) return { kind: 'add', ask: { seats: takeAdditions() } };
@@ -187,7 +196,7 @@ export function createHoldQueue(): HoldQueue {
           return { kind: 'remove-places', areaId, quantity: has - quantity };
         } else if (best === undefined && !morePlaces) {
           // The last of what the hold has, and nothing to add in its place.
-          return release(held);
+          return release(held, { places: { areaId, quantity: has - quantity } });
         }
       }
       if (best !== undefined) {
@@ -207,6 +216,9 @@ export function createHoldQueue(): HoldQueue {
         for (const seat of flyRemove) if (!wantAdd.delete(seat)) wantRemove.add(seat);
         if (flyBest !== undefined) best = flyBest;
         for (const [areaId, quantity] of flyTargets ?? []) if (!places.has(areaId)) places.set(areaId, quantity);
+      } else if (outcome === 'undone' && flyInPlaceOf !== undefined) {
+        // "These in place of those", and these were refused: the buyer keeps those.
+        for (const seat of flyInPlaceOf) wantRemove.delete(seat);
       } else if (flyPlaces !== undefined && places.get(flyPlaces.areaId) === flyPlaces.target) {
         // The number that was sent is answered. A number the buyer set since stays to be sent.
         places.delete(flyPlaces.areaId);
@@ -216,6 +228,7 @@ export function createHoldQueue(): HoldQueue {
       flyPlaces = undefined;
       flyBest = undefined;
       flyTargets = undefined;
+      flyInPlaceOf = undefined;
       tidy(held);
     },
     clear: (held) => {
@@ -228,6 +241,7 @@ export function createHoldQueue(): HoldQueue {
       flyPlaces = undefined;
       flyBest = undefined;
       flyTargets = undefined;
+      flyInPlaceOf = undefined;
       tidy(held);
     },
     clearAdditions: (heldPlaces) => {

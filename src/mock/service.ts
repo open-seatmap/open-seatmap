@@ -136,6 +136,13 @@ export interface MockOptions {
    * `changeHold` meets `HOLD_CHANGED`.
    */
   honourIdempotencyKey?: boolean;
+  /**
+   * Whether the adapters have `readCurrentHold`, which answers the buyer's
+   * live hold. Default `true`. `false`: the adapters leave it out, as an
+   * adapter does whose service cannot answer it, so that a picker's
+   * behaviour without it can be tested.
+   */
+  currentHold?: boolean;
 }
 
 /** A mock service: adapters for buyers, and the controls of a test. */
@@ -143,8 +150,9 @@ export interface MockService {
   /**
    * An adapter for one buyer, the subject: what the session of that buyer
    * would be. Two adapters of one subject are two windows of one buyer, and
-   * share the buyer's holds. Each adapter has all ten methods, but
-   * `readChartSection` only when the service is split. It never throws and
+   * share the buyer's holds. Each adapter has all eleven methods, but
+   * `readChartSection` only when the service is split, and `readCurrentHold`
+   * unless `options.currentHold` is `false`. It never throws and
    * never rejects: whatever it is handed, it answers a result. Each call
    * reads what it was handed as JSON would send it, when it is made. Every
    * answer is frozen, so a picker that changes what it was answered fails
@@ -229,7 +237,7 @@ type Released = { released: boolean; state?: string };
 type Method = keyof SeatingAdapter;
 type Status = 'active' | 'locked' | 'released' | 'booked';
 
-/** The ten methods of an adapter, and which of them carry the session's token. */
+/** The eleven methods of an adapter, and which of them carry the session's token. */
 const METHODS: Readonly<Record<Method, 'document' | 'hold' | 'session'>> = Object.freeze({
   readMap: 'document',
   readChart: 'document',
@@ -240,6 +248,7 @@ const METHODS: Readonly<Record<Method, 'document' | 'hold' | 'session'>> = Objec
   changeHold: 'hold',
   releaseHold: 'hold',
   readHold: 'hold',
+  readCurrentHold: 'hold',
   refreshSession: 'session',
 });
 
@@ -431,6 +440,10 @@ interface Session {
  *   ended has as `expiresAt` the second it ended; a released or lapsed one
  *   holds nothing (`seats` empty, no `places`), a booked one holds what it
  *   held.
+ * - **`readCurrentHold`** answers the buyer's one live hold, `active` or
+ *   `locked`, as `readHold` would, or `null` when the buyer has none: never
+ *   made one, or the last one was released, lapsed or booked. It makes
+ *   nothing and changes nothing.
  * - **Every hold answer** carries `now` in epoch seconds. Seats are in the
  *   order of the chart, with `section`, `row`, `seat` and `area` the printed
  *   names and labels, and no `row` for a seat at a table.
@@ -494,6 +507,8 @@ export function createMockService(options: MockOptions): MockService {
   if (options.honourIdempotencyKey !== undefined && typeof options.honourIdempotencyKey !== 'boolean') {
     throw new TypeError('options.honourIdempotencyKey is true or false');
   }
+  if (options.currentHold !== undefined && typeof options.currentHold !== 'boolean') throw new TypeError('options.currentHold is true or false');
+  const answersCurrent = options.currentHold !== false;
   const split = options.split === true;
   const honour = options.honourIdempotencyKey === true;
   const latency = options.latencyMs ?? 0;
@@ -809,6 +824,12 @@ export function createMockService(options: MockOptions): MockService {
     return { ok: true, value: holdAnswer(found.hold, s) };
   };
 
+  const readCurrentHold = (subject: string): AdapterResult<Hold | null> => {
+    const { s } = clock();
+    const hold = liveHoldOf(subject, s);
+    return { ok: true, value: hold === undefined ? null : holdAnswer(hold, s) };
+  };
+
   // The documents.
   const served = <T>(entry: Cached<T> | undefined, ms: number, lifetime: number, build: () => T): Cached<T> =>
     entry !== undefined && ms - entry.builtAt < lifetime ? entry : { value: frozen(build()), builtAt: ms };
@@ -979,6 +1000,7 @@ export function createMockService(options: MockOptions): MockService {
       readHold: (holdId) => dispatch(session, 'readHold', [holdId], undefined, ([id]) => readHold(subject, id)),
       refreshSession: () => refresh(session),
     };
+    if (answersCurrent) methods.readCurrentHold = () => dispatch(session, 'readCurrentHold', [], undefined, () => readCurrentHold(subject));
     if (split) {
       methods.readChartSection = (map, sectionId) => dispatch(session, 'readChartSection', [map, sectionId], undefined, ([sentMap, sentId]) => readChartSection(sentMap, sentId));
     }
@@ -1033,6 +1055,7 @@ export function createMockService(options: MockOptions): MockService {
     failNext: (method, result) => {
       if (!isMethod(method)) throw new TypeError(`failNext: ${String(method)} is not a method of an adapter`);
       if (method === 'readChartSection' && !split) throw new TypeError('failNext: the chart of this service is not split, so its adapters have no readChartSection');
+      if (method === 'readCurrentHold' && !answersCurrent) throw new TypeError('failNext: the adapters of this service have no readCurrentHold');
       const answer = refusalOf(result);
       failures.set(method, [...(failures.get(method) ?? []), answer]);
     },

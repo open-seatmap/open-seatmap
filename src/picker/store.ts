@@ -12,10 +12,12 @@
 import { seatCategory, splitChart, type ChartIndex, type Row, type Seat, type SeatFlag, type Section, type SectionDocument, type Table } from '../format/index';
 import type { AdapterResult, CallOptions, Hold, MapDocument, SeatingAdapter } from './adapter';
 import { actionFor } from './codes';
-import { remainingAt, untilNextSecond, type ClockBase } from './countdown';
+import { clockBase, remainingAt, untilNextSecond, type ClockBase } from './countdown';
 import {
+  MAX_HOLD_SECONDS,
   NETWORK,
   UNREADABLE,
+  holdsSeats,
   overlayCategory,
   readAvailabilityDocument,
   readChartIndex,
@@ -44,8 +46,28 @@ export const WRITE_DEADLINE_MS = 15_000;
 export const RESEND_DELAYS_MS: readonly number[] = Object.freeze([400, 1200]);
 /** After `HOLD_RATE_LIMITED` the store waits and sends again this many times in a row; then the change is undone. */
 export const RATE_WAITS = 3;
-/** The longest the store waits after `HOLD_RATE_LIMITED`, in seconds, whatever `retryAfterSec` says. */
+/** The longest the store waits after `HOLD_RATE_LIMITED`, in seconds, whatever `retryAfterSec` says. With a hold it never waits longer than the hold has left. */
 export const MAX_WAIT_SECONDS = 3600;
+/** How often the store reads the hold by itself while one is shown, in seconds, unless the host says otherwise. Never more often than it polls. */
+export const HOLD_POLL_SECONDS = 30;
+
+/** The `code` of a `SettleError` when `stop()` was called while `settle()` waited. No service answers it. */
+const STOPPED = 'STOPPED';
+
+/**
+ * What `settle()` is rejected with when the hold cannot be confirmed. `code`
+ * is the code of the answer that stood in the way: `NETWORK` where no answer
+ * came; `STOPPED` where `stop()` was called while it waited.
+ */
+export class SettleError extends Error {
+  readonly code: string;
+
+  constructor(code: string) {
+    super(`the hold could not be confirmed by the service (${code})`);
+    this.name = 'SettleError';
+    this.code = code;
+  }
+}
 
 export interface PickerOptions {
   adapter: SeatingAdapter;
@@ -55,6 +77,7 @@ export interface PickerOptions {
   theme?: Partial<PickerTheme>;
   /** `view` shows the map and makes no hold call of any kind. Default `select`. */
   mode?: 'select' | 'view';
+  /** Which of its two views a picker shows first. The store does not read it: it is for whatever draws the picker. */
   initialView?: 'list' | 'map';
   /** The most seats the buyer may choose. The map's `rules.maxSeatsPerOrder` applies as well, and the smaller wins. */
   maxSeats?: number;
@@ -64,8 +87,20 @@ export interface PickerOptions {
   categoryText?: Record<string, { name?: string; price?: string }>;
   /** The id of a hold the buyer had before the page was loaded again. It is read once the chart is loaded. */
   resumeHoldId?: string;
-  /** The clock of this device, in milliseconds. Default `Date.now`. It is read for the time that passed, and for nothing else. */
+  /**
+   * The clock of this device, in milliseconds. Default `Date.now`, with the
+   * platform's steady clock beside it where there is one. It is read for the
+   * time that passed, and for nothing else. A clock that is handed over is
+   * the only one read.
+   */
   now?: () => number;
+  /**
+   * How often the hold is read while one is shown, in seconds, so that a hold
+   * that ended or changed somewhere else is not shown as it was for long.
+   * Default `HOLD_POLL_SECONDS`. It is read at a poll, so never more often
+   * than the polling interval, and not while the picker is hidden.
+   */
+  holdPollSeconds?: number;
   /** Makes the idempotency key of a write. Default `newIdempotencyKey`. */
   newIdempotencyKey?: () => string;
   /** How long a read may take, in milliseconds. Default `READ_DEADLINE_MS`. */
@@ -126,7 +161,13 @@ export interface PickerState {
   stranded: string[];
   /** The most seats the buyer may choose, as far as the store knows. */
   maxSeats: number;
-  /** Whether a hold call is in flight or waits to be sent. */
+  /**
+   * Whether the store is not done with the hold: a hold call is in flight or
+   * waits to be sent, or a read of the hold is owed, which is also so while
+   * that read cannot be had. While it is true, `hold` may not be what the
+   * service has. A host goes on to payment with what `settle()` gives, not
+   * with `hold` when `busy` happens to be false.
+   */
   busy: boolean;
   /** For each of the seller's categories: its name, its price and its colour, where the host or the chart gives one. */
   categories: Record<string, CategoryText>;
@@ -140,16 +181,38 @@ export interface PickerStore {
   subscribe(listener: () => void): () => void;
   /** Reads the documents and begins to poll. */
   start(): void;
-  /** Ends the polling, every timer and everything that waits to be sent. It releases nothing: a purchase goes on with the hold. */
+  /**
+   * Ends the polling, every timer and everything that waits to be sent, and
+   * gives up the call that is in flight. It releases nothing: a purchase goes
+   * on with the hold. Whether a call it gave up was carried out, nobody
+   * reads: a host that goes on to payment awaits `settle()` first, and stops
+   * afterwards.
+   */
   stop(): void;
+  /**
+   * What a host goes to payment with. Resolves, once nothing is in flight,
+   * nothing waits to be sent and no read of the hold is owed, with the hold
+   * as the service has it: the answer of the last hold call, or of one read
+   * made for this. `null`: the buyer has no hold. It is rejected with a
+   * `SettleError` when the service could not be brought to say what the hold
+   * is, so that "cannot tell" is never taken for "no hold"; `message` says
+   * why, and `settle()` can be called again. It works after `stop()` too.
+   */
+  settle(): Promise<Hold | null>;
   /** A tap on a seat: chosen becomes not chosen, and the other way round. */
   toggleSeat(seatId: string): void;
   /** Asks the service for the best free seats of one of the seller's categories, in addition to what is held. */
   requestBestAvailable(category: string, quantity: number): void;
   /** Sets how many places of a standing area the buyer wants: the number wanted in all, 0 for none. */
   requestPlaces(area: string, quantity: number): void;
-  /** Gives up the hold. Resolves when the service has answered, or could not be reached; it is never rejected. */
-  releaseHold(): Promise<void>;
+  /**
+   * Gives up the hold. Resolves when the service has answered, or could not
+   * be reached; it is never rejected. `true`: the buyer holds nothing now,
+   * because the hold was released, was gone already, or there was none.
+   * `false`: the hold is still there, or its seats are sold, or nobody can
+   * tell; `hold` and `message` say which.
+   */
+  releaseHold(): Promise<boolean>;
   /** Gives up the buyer's other hold, the one `otherHold` names. */
   releaseOtherHold(): Promise<void>;
   /** Shows the seats of a section or a table: reads its taken seats, and for a split chart its seats. */
@@ -196,13 +259,48 @@ interface Watch {
   again: boolean;
 }
 
+/** A read of the hold: by its id, or, with `null`, of the buyer's live hold, whichever it is. */
+interface ReadOp {
+  kind: 'read';
+  holdId: string | null;
+  /** The hold is read to resume it: nothing is said when it is gone. */
+  quiet: boolean;
+  /** Worth one try and no more. */
+  soft: boolean;
+  /** Read because the count of the hold reached zero. */
+  atZero: boolean;
+  /** Read after a release whose answer nobody got: when the hold is gone, that is what the buyer asked for. */
+  wished: boolean;
+}
+
 /** What the store sends: a write of the queue, a release the buyer asked for, or a read of the hold. */
-type Op = QueueOp | { kind: 'release-all' } | { kind: 'release-other'; holdId: string } | { kind: 'read'; holdId: string; quiet: boolean };
+type Op = QueueOp | { kind: 'release-all'; holdId: string } | { kind: 'release-other'; holdId: string } | ReadOp;
+
+/** A read of the hold that is owed. Until it is answered, nothing else is asked of the hold, and the store is not done. */
+interface Owed {
+  holdId: string | null;
+  quiet: boolean;
+  soft: boolean;
+  atZero: boolean;
+  wished: boolean;
+  /** Owed from the start: it waits until the chart is loaded. */
+  gated: boolean;
+  /**
+   * `false`: it is sent as soon as nothing is in flight. Else it could not
+   * be had, and is tried again: `poll`, at the next poll; `act`, when the
+   * buyer or the host next does something.
+   */
+  parked: false | 'poll' | 'act';
+  /** The code that stood in the way the last time. */
+  code?: string;
+  /** For the buyer's live hold: this device's clock from when no hold that was made before can be live. */
+  until?: number;
+}
 
 /** The one hold call in flight, with what was already tried for it. */
 interface Flight {
   op: Op;
-  /** The idempotency key: the same for every send of one request. */
+  /** The idempotency key: the same for every send of one request. Made when the request is first sent; a read has none. */
   key: string;
   /** How many times this request was sent. */
   sends: number;
@@ -214,12 +312,13 @@ interface Flight {
   after?: QueueOp;
   /** How many seats the hold had when the change was first sent. */
   seatsBefore: number;
+  /** This device's clock when it was last sent, and the steady clock beside it where there is one. */
+  sentAt: number;
+  steadyAt: number | undefined;
   controller?: AbortController;
 }
 
 const NO_ANSWER = Object.freeze({ ok: false, code: NETWORK });
-/** What a removal is answered with when the hold it was of has ended meanwhile: there is nothing left to remove. */
-const NOTHING_LEFT = Object.freeze({ ok: false, code: 'HOLD_ENDED' });
 const NO_SEATS: ReadonlySet<string> = new Set<string>();
 const NO_PLACES: ReadonlyMap<string, number> = new Map<string, number>();
 const STATE_KEYS: Readonly<Record<string, StringKey>> = Object.freeze({
@@ -265,6 +364,15 @@ function sameJson(a: unknown, b: unknown): boolean {
   }
 }
 
+/** A value as JSON would write it, or `undefined` for one it cannot write. */
+function jsonOf(value: unknown): string | undefined {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return undefined;
+  }
+}
+
 /** The value of an answer that says it is one, or `undefined` for a refusal and for what is neither. */
 function valueOf(result: unknown): { value: unknown } | undefined {
   try {
@@ -297,9 +405,10 @@ function verdictOf(code: string): Verdict {
 /**
  * Makes a store for one event. Nothing is read until `start()`.
  *
- * The store never throws at its host and never rejects: an adapter that
- * throws is answered as an answer that did not come, and a callback or a
- * subscriber of the host that throws is not let stop it.
+ * The store never throws at its host: an adapter that throws is answered as
+ * an answer that did not come, and a callback or a subscriber of the host
+ * that throws is not let stop it. Of its promises one may be rejected:
+ * `settle()`, with a `SettleError`, when the hold cannot be confirmed.
  */
 export function createPickerStore(options: PickerOptions): PickerStore {
   const adapter = options.adapter;
@@ -308,6 +417,7 @@ export function createPickerStore(options: PickerOptions): PickerStore {
   const readDeadline = duration(options.readDeadlineMs, READ_DEADLINE_MS);
   const writeDeadline = duration(options.writeDeadlineMs, WRITE_DEADLINE_MS);
   const optionMax = isWhole(options.maxSeats, 1) ? options.maxSeats : undefined;
+  const holdEveryMs = duration(options.holdPollSeconds, HOLD_POLL_SECONDS) * 1000;
 
   /** This device's clock, in milliseconds. */
   const deviceNow = (): number => {
@@ -316,6 +426,16 @@ export function createPickerStore(options: PickerOptions): PickerStore {
       return typeof value === 'number' && Number.isFinite(value) ? value : Date.now();
     } catch {
       return Date.now();
+    }
+  };
+  /** A clock that only goes forward, where the platform has one and the host handed over no clock of its own. */
+  const steadyNow = (): number | undefined => {
+    if (options.now !== undefined) return undefined;
+    try {
+      const value: unknown = typeof performance === 'object' && performance !== null ? performance.now() : undefined;
+      return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+    } catch {
+      return undefined;
     }
   };
   const makeKey = (): string => {
@@ -386,8 +506,10 @@ export function createPickerStore(options: PickerOptions): PickerStore {
   const noSection = new Set<string>();
   const sectionReads = new Map<string, number>();
   let sectionRead = 0;
-  /** Seats a hold call's answer said are gone, with this device's clock at the answer. */
-  const marks = new Map<string, number>();
+  /** Seats a hold call's answer said are gone: this device's clock at the answer, and the seat's section where it was known. */
+  const marks = new Map<string, { at: number; sectionId: string | undefined }>();
+  /** The map as JSON would write it, so that the next one is compared with a text and written once. */
+  let mapText: string | undefined;
   /** For a section with such a seat: when to read its document again, whatever availability says. */
   const forced = new Map<string, number>();
 
@@ -403,12 +525,22 @@ export function createPickerStore(options: PickerOptions): PickerStore {
   let flight: Flight | undefined;
   let waitTimer: Timer | undefined;
   let rateWaits = 0;
-  /** A hold to read before anything else is asked of it. `parked`: the read failed, and is tried again at a poll or a tap. */
-  let sync: { holdId: string; quiet: boolean; parked: boolean } | undefined;
+  /** The read of the hold that is owed, if one is. */
+  let sync: Owed | undefined;
+  /** By this device's count the hold's time is up, and the service was asked: it is asked once for each time the count reaches zero. */
+  let zeroAsked = false;
+  /** The polls since the service last answered about the hold. */
+  let ticksSinceHold = 0;
+  /** Seats of a new hold that nobody answered: they may be the buyer's own, until the time each is kept with. */
+  const unsure = new Map<string, number>();
+  /** Those who wait in `settle()`. */
+  const settlers: { resolve: (hold: Hold | null) => void; reject: (error: SettleError) => void }[] = [];
+  /** Somebody waits in `settle()`, and no answer of the service has said what the hold is since they began to. */
+  let confirm = false;
   let resumed = false;
   let releaseAsked = false;
   let otherAsked = false;
-  const releaseWaiters: (() => void)[] = [];
+  const releaseWaiters: ((released: boolean) => void)[] = [];
   const otherWaiters: (() => void)[] = [];
   /** What the host was last told through `onHoldChange`; `undefined` before it was told anything. */
   let told: Hold | null | undefined;
@@ -565,12 +697,14 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     const pending = queue.pending(held);
     if (flight?.op.kind === 'release-all') pending.remove = [...held];
     next.pending = sameList(pending.add, state.pending.add) && sameList(pending.remove, state.pending.remove) ? state.pending : pending;
-    next.busy = flight !== undefined || waitTimer !== undefined || releaseAsked || otherAsked || !queue.idle();
+    // Not done while a call is in flight or waits, and not while a read of the hold is owed, though it cannot be had.
+    next.busy = flight !== undefined || waitTimer !== undefined || releaseAsked || otherAsked || !queue.idle() || sync !== undefined;
 
     const now = deviceNow();
-    next.remainingSeconds = next.hold !== null && holdBase !== undefined ? remainingAt(holdBase, now) : ranOut ? 0 : null;
+    const steady = steadyNow();
+    next.remainingSeconds = next.hold !== null && holdBase !== undefined ? remainingAt(holdBase, now, steady) : ranOut ? 0 : null;
     if (next.otherHold !== null && otherBase !== undefined) {
-      const left = remainingAt(otherBase, now);
+      const left = remainingAt(otherBase, now, steady);
       if (left !== next.otherHold.remainingSeconds) next.otherHold = { ...next.otherHold, remainingSeconds: left };
     }
 
@@ -584,14 +718,14 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     const alone = next.status === 'ready' ? stranded(next.taken) : [];
     next.stranded = sameList(alone, state.stranded) ? state.stranded : alone;
 
-    // One text at a time: the answer to what the buyer did; a document that cannot be read; the hint; why seats
-    // cannot be chosen.
+    // One text at a time: the answer to what the buyer did; a document or a hold that cannot be read; why there is
+    // no map; why seats cannot be chosen; the hint.
     let message: PickerMessage | null = notice ?? troubles.values().next().value ?? null;
-    if (message === null && next.stranded.length > 0) message = { key: 'hint.stranded' };
     if (message === null && next.status === 'unavailable') message = why;
     if (message === null && next.status === 'ready' && mode === 'select' && map !== null && map.state !== 'on_sale') {
       message = { key: own(STATE_KEYS, map.state) ? (STATE_KEYS[map.state] ?? 'status.viewOnly') : 'status.viewOnly' };
     }
+    if (message === null && next.stranded.length > 0) message = { key: 'hint.stranded' };
     next.message = sameJson(message, state.message) ? state.message : message;
 
     const keys = Object.keys(next) as (keyof PickerState)[];
@@ -617,9 +751,14 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     why = message;
     cancel(pollTimer);
     pollTimer = undefined;
+    // What is said of the hold stays: it is the buyer's still.
+    const ofHold = troubles.get('hold');
     troubles.clear();
+    if (ofHold !== undefined) troubles.set('hold', ofHold);
     queue.clear(held);
     publish({ status: 'unavailable' });
+    // A read of the hold that waited for the chart waits no longer: there will be none.
+    pump();
   }
 
   /** The service refuses this page: the map is unavailable, nothing more is asked, and the host is told. */
@@ -671,9 +810,9 @@ export function createPickerStore(options: PickerOptions): PickerStore {
       }
       for (const area of level.areas ?? []) places.set(area.id, { kind: 'area', levelId: level.id, name: area.name });
     }
-    for (const document of model.sections ?? []) {
-      sections[document.section.id] = document.section;
-      addRefs(document.section, document.levelId);
+    for (const answer of model.sections ?? []) {
+      sections[answer.section.id] = answer.section;
+      addRefs(answer.section, answer.levelId);
     }
     // What was open stays open where the chart still has it, and is read again.
     const taken = record<ReadonlySet<string>>();
@@ -731,13 +870,13 @@ export function createPickerStore(options: PickerOptions): PickerStore {
         // A section the buyer has left, or left and opened again since: this answer is not for it.
         if (mine !== run || sectionReads.get(id) !== number || !watches.has(id)) return;
         const got = valueOf(result);
-        const document = got === undefined ? undefined : readSectionDocument(got.value, id, place.levelId);
-        if (document !== undefined) {
+        const answer = got === undefined ? undefined : readSectionDocument(got.value, id, place.levelId);
+        if (answer !== undefined) {
           sectionReads.delete(id);
-          addRefs(document.section, document.levelId);
+          addRefs(answer.section, answer.levelId);
           const sections = record<Section | undefined>();
           Object.assign(sections, state.sections);
-          sections[id] = document.section;
+          sections[id] = answer.section;
           publish({ sections });
           rebuildTaken(id);
           return;
@@ -770,8 +909,9 @@ export function createPickerStore(options: PickerOptions): PickerStore {
   /**
    * Asks for a document, unless a read of it is in flight. `apply` is handed
    * the answer and when it was asked for, unless a newer answer was applied
-   * before this one came. A read that takes longer than the deadline no
-   * longer stands in the way of the next one.
+   * before this one came. A read that takes longer than the deadline is
+   * answered as one that got no answer, and no longer stands in the way of
+   * the next one.
    */
   function ask(tracked: Track, call: () => Promise<AdapterResult<unknown>>, apply: (result: unknown, sentAt: number) => void): void {
     if (tracked.flying !== 0) return;
@@ -779,15 +919,23 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     const mine = run;
     const sentAt = deviceNow();
     tracked.flying = number;
-    const free = later(readDeadline, () => {
-      if (tracked.flying === number) tracked.flying = 0;
-    });
-    const arrived = (result: unknown): void => {
-      cancel(free);
-      if (tracked.flying === number) tracked.flying = 0;
+    let came = false;
+    const taken = (result: unknown): void => {
       if (mine !== run || number < tracked.applied) return;
       tracked.applied = number;
       apply(result, sentAt);
+    };
+    // At the deadline the read is what a read is that got no answer: counted, and asked for again. It stands in the
+    // way of the next one no longer. Should its answer come after all, with no newer one applied, it is taken.
+    const deadline = later(readDeadline, () => {
+      if (tracked.flying === number) tracked.flying = 0;
+      if (!came) taken(NO_ANSWER);
+    });
+    const arrived = (result: unknown): void => {
+      came = true;
+      cancel(deadline);
+      if (tracked.flying === number) tracked.flying = 0;
+      taken(result);
     };
     try {
       Promise.resolve(call()).then(arrived, () => arrived(NO_ANSWER));
@@ -816,14 +964,14 @@ export function createPickerStore(options: PickerOptions): PickerStore {
   function readAvailabilityNow(): void {
     ask(availabilityTrack, () => adapter.readAvailability(), (result) => {
       const got = valueOf(result);
-      const document = got === undefined ? undefined : readAvailabilityDocument(got.value);
-      if (document === undefined) {
+      const answer = got === undefined ? undefined : readAvailabilityDocument(got.value);
+      if (answer === undefined) {
         pollFailed('availability', availabilityTrack, got === undefined ? readRefusal(result).code : UNREADABLE);
         return;
       }
       availabilityTrack.fails = 0;
       troubles.delete('availability');
-      applyAvailability(document.sections);
+      applyAvailability(answer.sections);
       checkSections();
     });
   }
@@ -850,25 +998,28 @@ export function createPickerStore(options: PickerOptions): PickerStore {
   function readMapNow(): void {
     ask(mapTrack, () => adapter.readMap(), (result, sentAt) => {
       const got = valueOf(result);
-      const document = got === undefined ? undefined : readMapDocument(got.value);
-      if (document === undefined) {
+      const answer = got === undefined ? undefined : readMapDocument(got.value);
+      if (answer === undefined) {
         pollFailed('map', mapTrack, got === undefined ? readRefusal(result).code : UNREADABLE);
         return;
       }
       mapTrack.fails = 0;
       troubles.delete('map');
-      applyMap(document, sentAt);
+      applyMap(answer, sentAt);
     });
   }
 
-  function applyMap(document: MapDocument, sentAt: number): void {
+  function applyMap(answer: MapDocument, sentAt: number): void {
     // After NOT_ON_SALE the map is believed again once it was read pollSeconds after the refusal: one read sooner
     // may be the document the refusal contradicted.
     if (notOnSaleAt !== undefined && sentAt >= notOnSaleAt + pollMs()) {
       notOnSaleAt = undefined;
       if (notice?.key === 'code.NOT_ON_SALE') notice = null;
     }
-    const map = state.map !== null && sameJson(state.map, document) ? state.map : document;
+    // Compared as texts, and the new one written once: a map may carry a large overlay.
+    const text = jsonOf(answer);
+    const map = state.map !== null && text !== undefined && text === mapText ? state.map : answer;
+    mapText = text;
     publish({ map });
     if (state.status === 'ready' && map.chartHash !== loadedHash) reloadChart(map);
   }
@@ -880,7 +1031,8 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     const watch = watches.get(id);
     if (watch === undefined) return;
     const set = new Set(watch.listed);
-    for (const seat of marks.keys()) if (refs.get(seat)?.sectionId === id) set.add(seat);
+    // By the section the seat was in when it was marked: its section may not be loaded now.
+    for (const [seat, marked] of marks) if ((marked.sectionId ?? refs.get(seat)?.sectionId) === id) set.add(seat);
     if (watch.listed === undefined && set.size === 0) return;
     const taken = record<ReadonlySet<string>>();
     Object.assign(taken, state.taken);
@@ -899,8 +1051,8 @@ export function createPickerStore(options: PickerOptions): PickerStore {
       // A section the buyer has left, or left and opened again: this answer is not for it.
       if (watches.get(id) !== watch) return;
       const got = valueOf(result);
-      const document = got === undefined ? undefined : readSectionTakenDocument(got.value);
-      if (document === undefined) {
+      const answer = got === undefined ? undefined : readSectionTakenDocument(got.value);
+      if (answer === undefined) {
         const code = got === undefined ? readRefusal(result).code : UNREADABLE;
         const verdict = verdictOf(code);
         if (verdict === 'unavailable') {
@@ -918,10 +1070,10 @@ export function createPickerStore(options: PickerOptions): PickerStore {
         return;
       }
       troubles.delete('section');
-      watch.listed = new Set(document.taken);
+      watch.listed = new Set(answer.taken);
       // A seat a refusal named stays marked until a document that was asked for pollSeconds after the refusal: an
       // earlier one may be older than the refusal, and show the seat free.
-      for (const [seat, at] of marks) if (sentAt >= at + pollMs() && refs.get(seat)?.sectionId === id) marks.delete(seat);
+      for (const [seat, marked] of marks) if (sentAt >= marked.at + pollMs() && (marked.sectionId ?? refs.get(seat)?.sectionId) === id) marks.delete(seat);
       rebuildTaken(id);
       publish();
     });
@@ -956,11 +1108,22 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     readAvailabilityNow();
     if (ticks % MAP_EVERY === 0) readMapNow();
     checkSections();
-    // A hold that could not be read is asked for again, and so are the flags of seats that could not be found.
-    if (sync?.parked === true) {
+    // A read of the hold that could not be had is asked for again. And while a hold is shown it is read on a slow
+    // turn of its own, counted in polls from the service's last answer about it: a hold that ended or changed
+    // somewhere else is then not shown as it was for the rest of its time.
+    if (sync?.parked === 'poll') {
       sync.parked = false;
       pump();
+    } else if (sync !== undefined) {
+      pump();
+    } else if (state.hold !== null) {
+      ticksSinceHold += 1;
+      if (ticksSinceHold * pollMs() >= holdEveryMs) {
+        owe(state.hold.holdId);
+        pump();
+      }
     }
+    // So are the flags of seats that could not be found.
     locate();
     schedule();
   }
@@ -1022,6 +1185,7 @@ export function createPickerStore(options: PickerOptions): PickerStore {
       }
       if (map !== undefined && model !== undefined && sections !== undefined) {
         troubles.delete('load');
+        mapText = jsonOf(map);
         // Ready in one step: nobody is shown a map that is ready and has no chart or no counts.
         applyAvailability(sections);
         applyModel(model, map.chartHash, { map, status: 'ready' });
@@ -1032,6 +1196,9 @@ export function createPickerStore(options: PickerOptions): PickerStore {
       // Not there yet. After the third try in a row the buyer is told, and the store goes on asking, more slowly.
       const code = again as string | undefined;
       if (tries >= RESEND_DELAYS_MS.length && code !== undefined) say('load', codeMessage(code));
+      // A chart that could not be had is asked for again by a map that is read again: the one read before may name
+      // a chart that is no longer the event's.
+      if (model === undefined) map = undefined;
       await pause(retryDelay(tries));
       if (mine !== run) return;
     }
@@ -1039,29 +1206,68 @@ export function createPickerStore(options: PickerOptions): PickerStore {
 
   // --- the hold -----------------------------------------------------------------------------------------------------
 
-  /** The countdowns: works out what is left, ends what has run out, and sets the timer for the next second. */
+  /**
+   * Owes a read of the hold: by its id, or, with `null`, of the buyer's live
+   * hold, whichever it is. One read is owed at a time, and it is sent before
+   * anything else is asked of the hold. A read that is owed already is asked
+   * for at once, and answers for this one too.
+   */
+  function owe(holdId: string | null, how: { quiet?: boolean; soft?: boolean; atZero?: boolean; wished?: boolean; gated?: boolean; until?: number; parked?: 'act' } = {}): void {
+    if (holdId === null && adapter.readCurrentHold === undefined) return;
+    if (sync !== undefined) {
+      if (how.parked === undefined) sync.parked = false;
+      if (how.atZero === true) sync.atZero = true;
+      return;
+    }
+    sync = { holdId, quiet: how.quiet === true, soft: how.soft === true, atZero: how.atZero === true, wished: how.wished === true, gated: how.gated === true, parked: how.parked ?? false };
+    if (how.until !== undefined) sync.until = how.until;
+  }
+
+  /** A new hold may have been made that nobody answered: what the store keeps of it, and the read it owes where it can read. */
+  function unanswered(flying: Flight): void {
+    const op = flying.op;
+    if (op.kind !== 'create') return;
+    // A hold made by one of these sends has ended, at the latest, a hold's time after the last of them.
+    const until = flying.sentAt + (state.map?.rules.holdSeconds ?? 0) * 1000;
+    for (const seat of op.ask.seats ?? []) unsure.set(seat, until);
+    owe(null, { until });
+  }
+
+  /** The countdowns: works out what is left, asks about a hold whose count is at zero, and sets the timer for the next second. */
   function clock(): void {
     cancel(clockTimer);
     clockTimer = undefined;
     const now = deviceNow();
-    if (state.hold !== null && holdBase !== undefined && remainingAt(holdBase, now) === 0) {
-      // The hold's time ran out. It is dropped here; nothing is released, because there is nothing left to release.
-      ranOut = true;
-      sync = undefined;
-      queue.clear(NO_SEATS);
-      notice = { key: 'countdown.ended' };
-      dropHold();
+    const steady = steadyNow();
+    let ask = false;
+    if (state.hold !== null && holdBase !== undefined && !zeroAsked && remainingAt(holdBase, now, steady) === 0) {
+      // By this device's count the hold's time is up. Whether it is, the service says: a clock that leapt forward
+      // looks the same from here. The hold is read once, and the answer decides.
+      zeroAsked = true;
+      owe(state.hold.holdId, { atZero: true });
+      ask = true;
     }
-    if (state.otherHold !== null && otherBase !== undefined && remainingAt(otherBase, now) === 0) {
+    if (state.otherHold !== null && otherBase !== undefined && remainingAt(otherBase, now, steady) === 0) {
       otherBase = undefined;
       publish({ otherHold: null });
     }
     publish();
-    if (!started) return;
-    const waits: number[] = [];
-    if (state.hold !== null && holdBase !== undefined) waits.push(untilNextSecond(holdBase, now));
-    if (state.otherHold !== null && otherBase !== undefined) waits.push(untilNextSecond(otherBase, now));
-    if (waits.length > 0) clockTimer = later(Math.min(...waits), clock);
+    if (started) {
+      const waits: number[] = [];
+      if (state.hold !== null && holdBase !== undefined && !zeroAsked) waits.push(untilNextSecond(holdBase, now, steady));
+      if (state.otherHold !== null && otherBase !== undefined) waits.push(untilNextSecond(otherBase, now, steady));
+      if (waits.length > 0) clockTimer = later(Math.min(...waits), clock);
+    }
+    if (ask) pump();
+  }
+
+  /** The hold's time ran out, as far as anybody can tell. It is dropped here; nothing is released, because there is nothing left to release. */
+  function expire(): void {
+    ranOut = true;
+    queue.clear(NO_SEATS);
+    notice = { key: 'countdown.ended' };
+    dropHold();
+    clock();
   }
 
   /** The buyer has no hold any more. `gone`: the host is told so though the store had none, of a hold it asked to be read. */
@@ -1072,6 +1278,11 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     heldInfo.clear();
     locating += 1;
     searching = false;
+    zeroAsked = false;
+    confirm = false;
+    // Whatever was owed of it is answered: there is none.
+    sync = undefined;
+    troubles.delete('hold');
     const had = state.hold !== null;
     publish({ hold: null });
     if (had || gone) tell(null);
@@ -1084,8 +1295,10 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     for (const seat of seats) {
       // Never a seat of the buyer's own hold, whatever a refusal names.
       if (held.has(seat)) continue;
-      marks.set(seat, now);
+      // The service has answered for the seat: it is no longer one that may be the buyer's.
+      unsure.delete(seat);
       const sectionId = refs.get(seat)?.sectionId;
+      marks.set(seat, { at: now, sectionId });
       if (sectionId === undefined) continue;
       forced.set(sectionId, now + pollMs());
       touched.add(sectionId);
@@ -1095,31 +1308,44 @@ export function createPickerStore(options: PickerOptions): PickerStore {
 
   /** Seats the buyer gave up, by an answer of the service: free at once, though the document read before lists them. */
   function freed(seats: Iterable<string>): void {
-    const touched = new Set<string>();
+    const changed = new Map<string, Set<string>>();
     for (const seat of seats) {
       const sectionId = refs.get(seat)?.sectionId;
       const watch = sectionId === undefined ? undefined : watches.get(sectionId);
       if (sectionId === undefined || watch?.listed === undefined || !watch.listed.has(seat)) continue;
-      const listed = new Set(watch.listed);
+      // One copy of a section's set, however many of its seats were given up.
+      let listed = changed.get(sectionId);
+      if (listed === undefined) {
+        listed = new Set(watch.listed);
+        changed.set(sectionId, listed);
+        watch.listed = listed;
+      }
       listed.delete(seat);
-      watch.listed = listed;
-      touched.add(sectionId);
     }
-    for (const sectionId of touched) rebuildTaken(sectionId);
+    for (const sectionId of changed.keys()) rebuildTaken(sectionId);
   }
 
-  /** A hold the service answered, which holds its seats: it is the buyer's hold from now. */
-  function takeHold(hold: Hold): void {
-    holdBase = { expiresAt: hold.expiresAt, serverNow: hold.now, readAt: deviceNow() };
+  /** A hold the service answered, which holds its seats: it is the buyer's hold from now. `sentAt`: when its request was sent. */
+  function takeHold(hold: Hold, sentAt: number, steadyAt: number | undefined): void {
+    holdBase = clockBase(hold.expiresAt, hold.now, sentAt, steadyAt);
     ranOut = false;
+    zeroAsked = false;
+    confirm = false;
+    ticksSinceHold = 0;
+    // The service has said what the hold is: no read of it is owed, and no seat is in doubt.
+    sync = undefined;
+    troubles.delete('hold');
+    unsure.clear();
     held = new Set(hold.seats.map((seat) => seat.seatId));
     heldPlaces = new Map((hold.places ?? []).map((entry) => [entry.areaId, entry.quantity]));
     for (const seat of [...heldInfo.keys()]) if (!held.has(seat)) heldInfo.delete(seat);
     // A seat the buyer came to hold is theirs, and no longer marked as gone.
     const unmarked = new Set<string>();
     for (const seat of held) {
-      if (!marks.delete(seat)) continue;
-      const sectionId = refs.get(seat)?.sectionId;
+      const marked = marks.get(seat);
+      if (marked === undefined) continue;
+      marks.delete(seat);
+      const sectionId = refs.get(seat)?.sectionId ?? marked.sectionId;
       if (sectionId !== undefined) unmarked.add(sectionId);
     }
     // A locked hold cannot be changed: nothing that waits will be sent.
@@ -1135,18 +1361,29 @@ export function createPickerStore(options: PickerOptions): PickerStore {
    * A hold as the service answered it, whatever its state. `active` and
    * `locked` hold their seats. Any other state is of a hold that has ended:
    * the buyer has none, and for one that was booked the seats are sold, so
-   * they are shown as taken and never as free.
+   * they are shown as taken and never as free. `quiet`: the hold was read to
+   * resume it, and nothing is said of one that was released. What waits to
+   * be sent is left to the caller: a seat that was tapped meanwhile makes a
+   * new hold, as a refused addition does after `HOLD_ENDED`.
    */
-  function applyHold(hold: Hold, quiet: boolean): boolean {
-    if (hold.state === 'active' || hold.state === 'locked') {
-      takeHold(hold);
+  function applyHold(hold: Hold, quiet: boolean, sentAt: number, steadyAt: number | undefined, wished = false): boolean {
+    if (holdsSeats(hold.state)) {
+      takeHold(hold, sentAt, steadyAt);
       return true;
     }
     const seats = hold.seats.length > 0 ? hold.seats.map((seat) => seat.seatId) : [...held];
-    sync = undefined;
-    queue.clear(NO_SEATS);
-    if (hold.state === 'booked') notice = { key: 'hold.booked' };
-    else if (hold.state === 'lapsed') notice = { key: 'countdown.ended' };
+    if (hold.state === 'booked') {
+      notice = { key: 'hold.booked' };
+    } else if (hold.state === 'lapsed') {
+      ranOut = true;
+      notice = { key: 'countdown.ended' };
+    } else if (wished) {
+      // The buyer gave it up, and it is given up: what was said of the answer that did not come no longer holds.
+      notice = null;
+    } else if (!quiet) {
+      // Released, here or somewhere else: another window of the buyer, or whoever runs the sale.
+      notice = codeMessage('HOLD_ENDED');
+    }
     dropHold(quiet);
     if (hold.state === 'booked') mark(seats);
     clock();
@@ -1207,14 +1444,14 @@ export function createPickerStore(options: PickerOptions): PickerStore {
       void within(readDeadline, () => read.call(adapter, map, next)).then((result) => {
         if (mine !== run || job !== locating) return;
         const got = valueOf(result);
-        const document = got === undefined ? undefined : readSectionDocument(got.value, next, levelId);
-        if (document === undefined) {
+        const answer = got === undefined ? undefined : readSectionDocument(got.value, next, levelId);
+        if (answer === undefined) {
           // Not now: the next answer of a hold, or the next poll, looks again. Anything else: the next section.
           if (verdictOf(got === undefined ? readRefusal(result).code : UNREADABLE) === 'later') end();
           else step();
           return;
         }
-        for (const row of document.section.rows) {
+        for (const row of answer.section.rows) {
           for (const seat of row.seats) if (held.has(seat.id)) heldInfo.set(seat.id, { sectionId: next, levelId, flags: seat.flags });
         }
         step();
@@ -1246,30 +1483,68 @@ export function createPickerStore(options: PickerOptions): PickerStore {
    * flight and the state says so. Until then they are kept here.
    */
   const answeredWaiters: (() => void)[] = [];
-  const resolveAll = (waiters: (() => void)[]): void => {
-    answeredWaiters.push(...waiters.splice(0));
-  };
+  function resolveAll(waiters: (() => void)[]): void;
+  function resolveAll(waiters: ((released: boolean) => void)[], released: boolean): void;
+  function resolveAll(waiters: ((released: boolean) => void)[], released = false): void {
+    for (const resolve of waiters.splice(0)) answeredWaiters.push(() => resolve(released));
+  }
   const tellWaiters = (): void => {
     for (const resolve of answeredWaiters.splice(0)) resolve();
   };
 
+  /**
+   * Answers those who wait in `settle()`, once nothing is in flight, nothing
+   * waits and no read is owed: with the hold as the service last answered
+   * it. A hold that no answer of the service has confirmed since they began
+   * to wait is read first. A read that is owed and cannot be had is a hold
+   * that cannot be confirmed: they are refused, with the code that stood in
+   * the way.
+   */
+  function settleUp(): void {
+    if (settlers.length === 0 || flight !== undefined || waitTimer !== undefined || releaseAsked || otherAsked) return;
+    if (sync !== undefined && sync.parked === false) return;
+    if (sync === undefined && confirm && state.hold !== null) {
+      owe(state.hold.holdId);
+      pump();
+      return;
+    }
+    const waiting = settlers.splice(0);
+    const code = sync === undefined ? undefined : (sync.code ?? NETWORK);
+    for (const waiter of waiting) {
+      if (code === undefined) waiter.resolve(state.hold);
+      else waiter.reject(new SettleError(code));
+    }
+  }
+
   /** The next hold call, when none is in flight and the store is not waiting. */
   function plan(): Op | null {
+    if (sync?.until !== undefined && deviceNow() >= sync.until) {
+      // No hold that was made then can still be live: there is nothing left to look for.
+      sync = undefined;
+      troubles.delete('hold');
+    }
     if (otherAsked) {
       if (state.otherHold !== null) return { kind: 'release-other', holdId: state.otherHold.holdId };
       otherAsked = false;
       resolveAll(otherWaiters);
     }
     if (releaseAsked) {
-      if (state.hold !== null) return { kind: 'release-all' };
-      releaseAsked = false;
-      resolveAll(releaseWaiters);
+      // The hold the store has, or the one it only knows by the id it was to read.
+      const holdId = state.hold?.holdId ?? sync?.holdId ?? null;
+      if (holdId !== null) return { kind: 'release-all', holdId };
+      if (sync === undefined || sync.parked !== false) {
+        // Nothing to release, as far as anybody knows; or a live hold that cannot be looked for, and then nobody can tell.
+        releaseAsked = false;
+        resolveAll(releaseWaiters, sync === undefined);
+      }
+      // Else the buyer's live hold is being looked for, and the release waits for that read.
     }
     if (sync !== undefined) {
       // The hold is read before anything else is asked of it. Until it can be, nothing is: a new hold made meanwhile
       // would take the place of the one the buyer has.
-      if (sync.parked || state.status !== 'ready') return null;
-      return { kind: 'read', holdId: sync.holdId, quiet: sync.quiet };
+      if (sync.parked !== false) return null;
+      if (sync.gated && state.status === 'loading' && settlers.length === 0) return null;
+      return { kind: 'read', holdId: sync.holdId, quiet: sync.quiet, soft: sync.soft, atZero: sync.atZero, wished: sync.wished };
     }
     if (state.hold?.state === 'locked') return null;
     return queue.next(state.hold === null ? null : { seats: held, places: heldPlaces });
@@ -1279,22 +1554,28 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     if (flight === undefined && waitTimer === undefined) {
       const op = plan();
       if (op !== null) {
-        flight = { op, key: makeKey(), sends: 0, refreshed: false, reread: false, unsure: false, seatsBefore: held.size };
-        void fly(flight, run);
+        const made: Flight = { op, key: '', sends: 0, refreshed: false, reread: false, unsure: false, seatsBefore: held.size, sentAt: deviceNow(), steadyAt: undefined };
+        if (op.kind === 'release' && state.hold !== null) {
+          // A removal of the last this window knows of the hold. The hold is read first: where another window added
+          // to it, these are removed at the version read, and nothing is released.
+          made.op = { kind: 'read', holdId: state.hold.holdId, quiet: false, soft: false, atZero: false, wished: false };
+          made.after = op.of.seats !== undefined ? { kind: 'remove', seats: op.of.seats } : { kind: 'remove-places', areaId: op.of.places.areaId, quantity: op.of.places.quantity };
+        }
+        flight = made;
+        void fly(made, run);
       }
     }
     publish();
-    if (flight === undefined) tellWaiters();
+    if (flight === undefined) {
+      tellWaiters();
+      settleUp();
+    }
   }
 
   async function fly(flying: Flight, mine: number): Promise<void> {
     for (;;) {
       const result = await send(flying);
       if (mine !== run || flight !== flying) return;
-      if (result === NOTHING_LEFT) {
-        queue.settle('undone', held);
-        break;
-      }
       const next = await answered(flying, result, mine);
       if (mine !== run || flight !== flying) return;
       if (next === 'done') break;
@@ -1309,30 +1590,35 @@ export function createPickerStore(options: PickerOptions): PickerStore {
   /** Sends the call of a flight once. A write is handed its key and a signal, and is given up at its deadline. */
   function send(flying: Flight): Promise<unknown> {
     flying.sends += 1;
+    // The countdown of whatever this is answered with runs from here.
+    flying.sentAt = deviceNow();
+    flying.steadyAt = steadyNow();
     const op = flying.op;
     const hold = state.hold;
     const write = (call: (options: CallOptions) => Promise<AdapterResult<unknown>>): Promise<unknown> => {
       const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
       flying.controller = controller;
+      if (flying.key === '') flying.key = makeKey();
       const callOptions: CallOptions = controller === undefined ? { idempotencyKey: flying.key } : { idempotencyKey: flying.key, signal: controller.signal };
       return within(writeDeadline, () => call(callOptions), () => controller?.abort());
     };
     switch (op.kind) {
-      case 'read':
-        return within(readDeadline, () => adapter.readHold(op.holdId));
+      case 'read': {
+        const holdId = op.holdId;
+        const current = adapter.readCurrentHold;
+        if (holdId !== null) return within(readDeadline, () => adapter.readHold(holdId));
+        return current === undefined ? Promise.resolve({ ok: true, value: null }) : within(readDeadline, () => current.call(adapter));
+      }
       case 'create':
         return write((callOptions) => adapter.createHold(op.ask, callOptions));
       case 'release-other':
+      case 'release-all':
         return write((callOptions) => adapter.releaseHold(op.holdId, callOptions));
       default:
     }
-    // The rest are of the buyer's hold, whose time may have run out while the call waited to be sent again. An
-    // addition is then what HOLD_ENDED says of one, and is sent as a new hold. A release has nothing to release. A
-    // removal has nothing to remove, and says nothing: the buyer was told that the time ran out.
-    if (hold === null) {
-      if (op.kind === 'add') return Promise.resolve({ ok: false, code: 'HOLD_ENDED' });
-      return Promise.resolve(op.kind === 'remove' || op.kind === 'remove-places' ? NOTHING_LEFT : { ok: true, value: { released: true } });
-    }
+    // The rest are of the buyer's hold. A change is planned only for a hold there is, and nothing drops the hold
+    // while a call is in flight; were there none all the same, the call is what a change of an ended hold is.
+    if (hold === null) return Promise.resolve({ ok: false, code: 'HOLD_ENDED' });
     switch (op.kind) {
       case 'add':
         return write((callOptions) => adapter.changeHold(hold.holdId, { version: hold.version, add: op.ask }, callOptions));
@@ -1348,13 +1634,14 @@ export function createPickerStore(options: PickerOptions): PickerStore {
   /**
    * The flight came to nothing: what it asked is undone. `all` drops what
    * waits behind it too; `additions` drops the additions that wait and
-   * leaves the removals; `this` leaves what waits to be sent.
+   * leaves the removals; `this` leaves what waits to be sent. Those who wait
+   * for a release are told that nothing was released.
    */
   function undo(flying: Flight, scope: 'this' | 'additions' | 'all'): void {
     const kind = flying.op.kind;
     if (kind === 'release-all') {
       releaseAsked = false;
-      resolveAll(releaseWaiters);
+      resolveAll(releaseWaiters, false);
     } else if (kind === 'release-other') {
       otherAsked = false;
       resolveAll(otherWaiters);
@@ -1363,6 +1650,17 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     }
     if (scope === 'all') queue.clear(held);
     else if (scope === 'additions') queue.clearAdditions(heldPlaces);
+  }
+
+  /** The hold the flight was about is no hold of the buyer's any more: nothing of it is sent, and a release of it is done. */
+  function gone(flying: Flight): void {
+    if (flying.op.kind === 'release-all') {
+      releaseAsked = false;
+      resolveAll(releaseWaiters, true);
+    } else if (flying.op.kind !== 'release-other') {
+      queue.settle('undone', held);
+    }
+    queue.clear(NO_SEATS);
   }
 
   /** A hold call was accepted: `value` is what the service answered. */
@@ -1389,31 +1687,48 @@ export function createPickerStore(options: PickerOptions): PickerStore {
         // What was tapped since the release was sent is the buyer's next choice, and stays to be sent.
         if (op.kind === 'release') queue.settle('done', NO_SEATS);
         releaseAsked = false;
-        sync = undefined;
         if (!answer.released) notice = { key: 'hold.booked' };
-        dropHold();
+        dropHold(true);
         // Released: the seats are free. Booked: they are sold to the buyer, nothing was released, and they are not free.
         if (answer.released) freed(seats);
         else mark(seats);
-        resolveAll(releaseWaiters);
+        resolveAll(releaseWaiters, answer.released);
         clock();
         return 'done';
       }
       // Nothing was released, and the hold is in a state the picker does not know: it is read, to learn which.
       undo(flying, 'all');
       notice = codeMessage(UNREADABLE);
-      if (state.hold !== null) sync = { holdId: state.hold.holdId, quiet: false, parked: false };
+      if (state.hold !== null) owe(state.hold.holdId);
+      return 'done';
+    }
+
+    if (op.kind === 'read' && op.holdId === null) {
+      // The buyer's live hold, or null where there is none. A hold that has ended is none.
+      const hold = value === null ? null : readHoldDocument(value);
+      if (hold === undefined) return refused(flying, { code: UNREADABLE });
+      sync = undefined;
+      troubles.delete('hold');
+      if (hold === null || !holdsSeats(hold.state)) unsure.clear();
+      else takeHold(hold, flying.sentAt, flying.steadyAt);
       return 'done';
     }
 
     const hold = readHoldDocument(value);
     if (hold === undefined) return refused(flying, { code: UNREADABLE });
+    // An answer about another hold than the one that was asked about is no answer to it.
+    const asked = op.kind === 'read' ? op.holdId : op.kind === 'create' ? null : (state.hold?.holdId ?? null);
+    if (asked !== null && hold.holdId !== asked) return refused(flying, { code: UNREADABLE });
     if (op.kind === 'read') {
       sync = undefined;
       troubles.delete('hold');
-      const lives = applyHold(hold, op.quiet);
+      const lives = applyHold(hold, op.quiet, flying.sentAt, flying.steadyAt, op.wished);
       const after = flying.after;
-      if (after === undefined) return 'done';
+      if (after === undefined) {
+        // The hold that was to be resumed is gone. Another window may have made one since: it is looked for, once.
+        if (!lives && op.quiet) owe(null, { quiet: true, soft: true });
+        return 'done';
+      }
       if (!lives || hold.state === 'locked') {
         queue.clear(held);
         if (hold.state === 'locked') notice = codeMessage('HOLD_LOCKED');
@@ -1423,19 +1738,22 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     }
     if (op.kind === 'remove') freed(op.seats.filter((seat) => !hold.seats.some((kept) => kept.seatId === seat)));
     queue.settle('done', new Set(hold.seats.map((seat) => seat.seatId)));
-    if (!applyHold(hold, false)) queue.clear(NO_SEATS);
+    if (!applyHold(hold, false, flying.sentAt, flying.steadyAt)) queue.clear(NO_SEATS);
     return 'done';
   }
 
   /**
-   * After `HOLD_CHANGED` the hold was read: the change is made once more, at
-   * the version that was read, as far as it is still to be made. A seat that
-   * is in the hold already is not added again, and one that is gone is not
+   * The hold was read before a change is made: after `HOLD_CHANGED`, or
+   * before a removal that would be a release. The change is made at the
+   * version that was read, as far as it is still to be made. A seat that is
+   * in the hold already is not added again, and one that is gone is not
    * removed again: a change that was sent twice may have been carried out
-   * the first time.
+   * the first time. A removal that leaves the hold with nothing is a
+   * release, and one that leaves it with something is not.
    */
   function repeat(flying: Flight, change: QueueOp, hold: Hold): 'again' | 'done' {
     let next: QueueOp | undefined;
+    const placesHeld = [...heldPlaces.values()].reduce((sum, quantity) => sum + quantity, 0);
     if (change.kind === 'add' && change.ask.seats !== undefined) {
       const seats = change.ask.seats.filter((seat) => !held.has(seat));
       if (seats.length > 0) next = { kind: 'add', ask: { seats } };
@@ -1450,12 +1768,12 @@ export function createPickerStore(options: PickerOptions): PickerStore {
       if (!(flying.unsure && hold.seats.length - flying.seatsBefore >= change.ask.bestAvailable.quantity)) next = change;
     } else if (change.kind === 'remove') {
       const seats = change.seats.filter((seat) => held.has(seat));
-      // A removal that would now leave the hold empty is a release.
-      if (seats.length > 0) next = held.size - seats.length + [...heldPlaces.values()].reduce((sum, quantity) => sum + quantity, 0) > 0 ? { kind: 'remove', seats } : { kind: 'release' };
+      if (seats.length > 0) next = held.size - seats.length + placesHeld > 0 ? { kind: 'remove', seats } : { kind: 'release', of: { seats } };
     } else if (change.kind === 'remove-places') {
       const wanted = queue.placesWanted(change.areaId) ?? 0;
       const fewer = (heldPlaces.get(change.areaId) ?? 0) - wanted;
-      if (fewer > 0) next = held.size + [...heldPlaces.values()].reduce((sum, quantity) => sum + quantity, 0) - fewer > 0 ? { kind: 'remove-places', areaId: change.areaId, quantity: fewer } : { kind: 'release' };
+      const places = { areaId: change.areaId, quantity: fewer };
+      if (fewer > 0) next = held.size + placesHeld - fewer > 0 ? { kind: 'remove-places', ...places } : { kind: 'release', of: { places } };
     }
     flying.after = undefined;
     if (next === undefined) {
@@ -1464,7 +1782,7 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     }
     // Another request than the one that was refused: it has a key of its own.
     flying.op = next;
-    flying.key = makeKey();
+    flying.key = '';
     flying.sends = 0;
     return 'again';
   }
@@ -1475,39 +1793,71 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     const code = refusal.code;
     const action = actionFor(code);
     if (action !== 'wait') rateWaits = 0;
-    const reading = op.kind === 'read';
     const releasing = op.kind === 'release-all' || op.kind === 'release-other' || op.kind === 'release';
-    /** The hold the call was about cannot be read now: it is asked for again at a poll, or when the buyer taps. */
-    const park = (): void => {
-      if (op.kind !== 'read') return;
-      sync = { holdId: op.holdId, quiet: op.quiet, parked: true };
-      troubles.set('hold', codeMessage(code));
+    /** The text for the code: its own, or the general one for a code the table does not have. */
+    const said = codeMessage(action === 'unknown' ? UNREADABLE : code);
+
+    /**
+     * A read of the hold could not be had. It stays owed: nobody said the
+     * hold is gone, so nobody acts as if it were. `poll`: it is asked for
+     * again at the next poll; `act`: when the buyer or the host next does
+     * something. Three reads are let go instead: one that was only worth a
+     * try, one of the buyer's live hold that got an answer nobody can use,
+     * and one that was made because the count was at zero, where the hold is
+     * dropped as the count says.
+     */
+    const park = (how: 'poll' | 'act'): 'done' => {
+      if (op.kind !== 'read') return 'done';
+      if (op.atZero || sync?.atZero === true) {
+        expire();
+        return 'done';
+      }
+      if (op.soft || (op.holdId === null && verdictOf(code) !== 'later')) {
+        // Let go: the picker goes on as one whose adapter cannot say what the live hold is, and what waits is sent.
+        sync = undefined;
+        troubles.delete('hold');
+        return 'done';
+      }
+      // While the hold cannot be read, nothing is sent of it: what waited is dropped, and the buyer is told.
+      if (flying.after !== undefined || !queue.idle()) notice = said;
+      queue.clear(held);
+      if (sync === undefined) sync = { holdId: op.holdId, quiet: op.quiet, soft: false, atZero: false, wished: op.wished, gated: false, parked: how };
+      sync.parked = how;
+      sync.code = code;
+      troubles.set('hold', said);
+      return 'done';
     };
 
     switch (action) {
       case 'resend': {
         // An answer that did not come: nobody knows whether the call was carried out. SEATING_BUSY is a refusal: it was not.
         if (code === NETWORK) flying.unsure = true;
-        const delay = RESEND_DELAYS_MS[flying.sends - 1];
+        // A read that is only worth a try is tried once: the buyer's first tap waits behind it.
+        const delay = op.kind === 'read' && op.soft ? undefined : RESEND_DELAYS_MS[flying.sends - 1];
         if (delay !== undefined) return pause(delay).then(() => 'again' as const);
+        if (op.kind === 'read') return park('poll');
         undo(flying, 'all');
-        if (reading) park();
-        else notice = codeMessage(code);
+        notice = said;
         // After a write nobody knows the outcome of, the hold is read, so that the seats shown are the seats held.
-        if (!reading && flying.unsure && state.hold !== null && op.kind !== 'release-other') sync = { holdId: state.hold.holdId, quiet: false, parked: false };
+        if (flying.unsure && op.kind !== 'release-other') {
+          if (state.hold !== null) owe(state.hold.holdId, { wished: releasing });
+          else unanswered(flying);
+        }
         return 'done';
       }
       case 'refresh-session': {
         const refresh = adapter.refreshSession;
         if (refresh === undefined || flying.refreshed) {
-          undo(flying, 'all');
-          if (reading) sync = undefined;
-          notice = codeMessage(code);
           report(code);
+          if (op.kind === 'read') return park('act');
+          undo(flying, 'all');
+          notice = said;
           return 'done';
         }
-        // Once, and then the same call once more, with the same key.
+        // Once, and then the same call once more, with the same key. The renewed session is given the three sends
+        // of any call: those that went before it were refused for the session, not for want of an answer.
         flying.refreshed = true;
+        flying.sends = 0;
         return new Promise<void>((resolve) => {
           const timer = later(writeDeadline, resolve);
           const done = (): void => {
@@ -1524,18 +1874,24 @@ export function createPickerStore(options: PickerOptions): PickerStore {
       case 'wait': {
         rateWaits += 1;
         const seconds = refusal.retryAfterSec ?? pollSecondsOf(state.map?.pollSeconds);
-        notice = { key: 'code.HOLD_RATE_LIMITED', vars: { seconds } };
         if (rateWaits > RATE_WAITS) {
           rateWaits = 0;
+          notice = { key: 'code.HOLD_RATE_LIMITED', vars: { seconds } };
+          if (op.kind === 'read') return park('poll');
           undo(flying, 'all');
-          if (reading) park();
           return 'done';
         }
+        notice = { key: 'code.HOLD_RATE_LIMITED', vars: { seconds } };
         // Nothing is undone: what was asked waits, with whatever is tapped meanwhile, and is sent when the time is up.
-        if (op.kind === 'read') sync = { holdId: op.holdId, quiet: op.quiet, parked: false };
-        else if (op.kind !== 'release-all' && op.kind !== 'release-other') queue.settle('again', held);
-        // At least a second, so that a service that says 0 is not asked in a loop; at most an hour, whatever it says.
-        waitTimer = later(Math.max(POLL_SECONDS.min, Math.min(seconds, MAX_WAIT_SECONDS)) * 1000, () => {
+        if (op.kind === 'read') {
+          if (sync === undefined) sync = { holdId: op.holdId, quiet: op.quiet, soft: op.soft, atZero: op.atZero, wished: op.wished, gated: false, parked: false };
+        } else if (op.kind !== 'release-all' && op.kind !== 'release-other') {
+          queue.settle('again', held);
+        }
+        // At least a second, so that a service that says 0 is not asked in a loop. At most an hour, whatever it says,
+        // and never longer than the hold has left: a wait that outlives the hold serves nobody.
+        const left = state.hold !== null && holdBase !== undefined ? Math.max(POLL_SECONDS.min, remainingAt(holdBase, deviceNow(), steadyNow())) : MAX_WAIT_SECONDS;
+        waitTimer = later(Math.max(POLL_SECONDS.min, Math.min(seconds, left, MAX_WAIT_SECONDS)) * 1000, () => {
           waitTimer = undefined;
           if (notice?.key === 'code.HOLD_RATE_LIMITED') notice = null;
           pump();
@@ -1550,36 +1906,44 @@ export function createPickerStore(options: PickerOptions): PickerStore {
           resolveAll(otherWaiters);
           return 'done';
         }
+        if (op.kind === 'read' && op.holdId === null) {
+          // The buyer has no live hold.
+          sync = undefined;
+          troubles.delete('hold');
+          unsure.clear();
+          return 'done';
+        }
         // The service knows no such hold of this buyer. When the buyer was giving it up, or it was only being read to
         // resume it, there is nothing to say.
-        undo(flying, 'all');
-        sync = undefined;
-        queue.clear(NO_SEATS);
-        if (!(releasing || (op.kind === 'read' && op.quiet))) notice = codeMessage(code);
-        dropHold(op.kind === 'read' && op.quiet);
+        const quiet = op.kind === 'read' && op.quiet;
+        gone(flying);
+        if (!(releasing || quiet)) notice = said;
+        dropHold(quiet || releasing);
+        if (quiet) owe(null, { quiet: true, soft: true });
         clock();
         return 'done';
       }
       case 'stop':
-        undo(flying, 'all');
-        if (reading) sync = undefined;
-        halt(code);
+        if (op.kind === 'read') park('act');
+        else undo(flying, 'all');
+        // Said once: a store that has stopped asking stays stopped.
+        if (!halted) halt(code);
         return 'done';
       default:
     }
 
-    if (reading) {
-      // What is left is nothing a read of a hold should meet. A fault of the service is worth another read later;
-      // anything else is given up, so that the store never asks in a loop.
-      queue.clear(held);
-      if (action === 'fault') {
-        park();
-      } else {
-        sync = undefined;
-        if (!op.quiet) notice = codeMessage(action === 'unknown' ? UNREADABLE : code);
-      }
+    if (op.kind === 'read' && action === 'restart' && op.holdId !== null) {
+      // A read is not refused with HOLD_ENDED. Where one is, it says what it says: the hold has ended.
+      gone(flying);
+      if (!op.quiet) notice = said;
+      dropHold(op.quiet);
+      clock();
       return 'done';
     }
+    // What is left is nothing a read of a hold should meet: a fault of the service, a code of another call, a code
+    // nobody knows, an answer that cannot be read. None of them says that the hold is gone. The read stays owed, the
+    // buyer is told, and it is asked for again at the next poll, never sooner: a poll is no loop.
+    if (op.kind === 'read') return park('poll');
 
     switch (action) {
       case 'mark-taken':
@@ -1587,21 +1951,22 @@ export function createPickerStore(options: PickerOptions): PickerStore {
         // say, and the section is read again.
         undo(flying, 'this');
         mark(refusal.seats ?? []);
-        notice = codeMessage(code);
+        notice = said;
         return 'done';
       case 'view-only':
         notOnSaleAt = deviceNow();
         undo(flying, 'additions');
-        notice = codeMessage(code);
+        notice = said;
         return 'done';
       case 'show-other-hold': {
         undo(flying, 'additions');
-        notice = codeMessage(code);
+        notice = said;
         const { holdId, expiresAt, now } = refusal;
-        // A countdown is shown from the service's two times, or not at all.
-        if (holdId !== undefined && expiresAt !== undefined && now !== undefined) {
-          otherBase = { expiresAt, serverNow: now, readAt: deviceNow() };
-          publish({ otherHold: { holdId, expiresAt, remainingSeconds: remainingAt(otherBase, deviceNow()) } });
+        // A countdown is shown from the service's two times, where they hold together, or not at all. It counts from
+        // when the refused request was sent.
+        if (holdId !== undefined && expiresAt !== undefined && now !== undefined && expiresAt - now > 0 && expiresAt - now <= MAX_HOLD_SECONDS) {
+          otherBase = clockBase(expiresAt, now, flying.sentAt, flying.steadyAt);
+          publish({ otherHold: { holdId, expiresAt, remainingSeconds: remainingAt(otherBase, deviceNow(), steadyNow()) } });
           clock();
         }
         return 'done';
@@ -1614,14 +1979,14 @@ export function createPickerStore(options: PickerOptions): PickerStore {
         return 'done';
       case 'freeze': {
         undo(flying, 'all');
-        notice = codeMessage(code);
+        notice = said;
         const hold = state.hold;
         if (hold !== null) {
           // It is in payment. What the store has of it says so from now; one read gives its state and its expiry,
           // which a lock moves, so that the countdown does not end before the hold does.
           publish({ hold: hold.state === 'locked' ? hold : { ...hold, state: 'locked' } });
           tell(state.hold);
-          sync = { holdId: hold.holdId, quiet: false, parked: false };
+          owe(hold.holdId);
         }
         return 'done';
       }
@@ -1629,53 +1994,58 @@ export function createPickerStore(options: PickerOptions): PickerStore {
         if (op.kind === 'add') {
           // The hold has ended. The refused addition is sent once as a new hold: a new call, with a key of its own.
           // Once: what is in flight from here is a new hold, and a new hold that is refused is not sent again.
-          notice = codeMessage(code);
+          notice = said;
           dropHold();
           flying.op = { kind: 'create', ask: op.ask };
-          flying.key = makeKey();
+          flying.key = '';
           flying.sends = 0;
           return 'again';
         }
         // On a new hold, on the second in a row, and on a removal there is nothing to send again by itself: two
         // windows of one buyer would otherwise end each other's holds in turn. The buyer chooses again.
-        undo(flying, 'all');
-        queue.clear(NO_SEATS);
-        notice = codeMessage(code);
+        gone(flying);
+        notice = said;
         dropHold();
+        // Where the adapter can say what the buyer's live hold is, the one another window made is read and taken.
+        if (op.kind === 'create') owe(null, { soft: true });
         clock();
         return 'done';
       case 'reread-and-repeat': {
         const hold = state.hold;
         if (hold === null || releasing || op.kind === 'create') {
           undo(flying, 'all');
-          notice = codeMessage(code);
+          notice = said;
           return 'done';
         }
         if (flying.reread) {
           // A second one in a row: only the message. The hold is read once more, and the change is not made again.
           undo(flying, 'all');
-          notice = codeMessage(code);
-          sync = { holdId: hold.holdId, quiet: false, parked: false };
+          notice = said;
+          owe(hold.holdId);
           return 'done';
         }
         flying.reread = true;
         flying.after = op;
-        flying.op = { kind: 'read', holdId: hold.holdId, quiet: false };
+        flying.op = { kind: 'read', holdId: hold.holdId, quiet: false, soft: false, atZero: false, wished: false };
         flying.sends = 0;
         return 'again';
       }
       case 'reject':
       case 'fault':
         undo(flying, 'all');
-        notice = codeMessage(code);
+        notice = said;
         report(code);
         return 'done';
       default:
         // `unavailable` on a hold call, and every code the table does not have: undone, said, and nothing more sent.
         undo(flying, 'all');
-        notice = codeMessage(action === 'unknown' ? UNREADABLE : code);
-        // An answer that could not be read may be the answer of a call that was carried out: the hold is read once.
-        if (code === UNREADABLE && state.hold !== null && op.kind !== 'release-other') sync = { holdId: state.hold.holdId, quiet: false, parked: false };
+        notice = said;
+        // An answer that could not be read may be the answer of a call that was carried out: the hold is read once,
+        // and for a new hold, the buyer's live hold where the adapter can say what it is.
+        if (code === UNREADABLE && op.kind !== 'release-other') {
+          if (state.hold !== null) owe(state.hold.holdId, { wished: releasing });
+          else unanswered(flying);
+        }
         return 'done';
     }
   }
@@ -1696,15 +2066,27 @@ export function createPickerStore(options: PickerOptions): PickerStore {
 
   // --- what the buyer does ------------------------------------------------------------------------------------------
 
-  /** Whether the buyer can choose now. A tap on a hold that is in payment says why it does nothing. */
+  /**
+   * Whether the buyer can choose now. A tap that is not sent says why: on a
+   * hold that is in payment, and on a map whose seats cannot be chosen.
+   */
   function choosing(): boolean {
-    if (!started || state.status !== 'ready' || !state.selectable) return false;
+    if (!started || state.status !== 'ready') return false;
+    if (!state.selectable) {
+      if (mode === 'select') {
+        // Whatever was being said gives way to why nothing can be chosen: the refusal, or the text of the map's state.
+        notice = notOnSaleAt !== undefined ? codeMessage('NOT_ON_SALE') : null;
+        publish();
+      }
+      return false;
+    }
     notice = null;
     if (state.hold?.state === 'locked') {
       notice = codeMessage('HOLD_LOCKED');
       publish();
       return false;
     }
+    // A read of the hold that could not be had is tried again before the tap is sent.
     if (sync !== undefined) sync.parked = false;
     return true;
   }
@@ -1736,9 +2118,13 @@ export function createPickerStore(options: PickerOptions): PickerStore {
       return;
     }
     if (!queue.wants(seatId, held)) {
-      // A seat that is shown as taken is not asked for.
-      const gone = !held.has(seatId) && (marks.has(seatId) || state.taken[ref.sectionId]?.has(seatId) === true);
-      if (gone) {
+      // A seat that is shown as taken is not asked for, and the buyer is told. But a seat of a new hold that nobody
+      // answered may be the buyer's own, held by a hold the picker cannot see: it is asked for, whatever the
+      // documents say, and the service's answer decides.
+      const perhapsMine = (unsure.get(seatId) ?? -Infinity) > deviceNow();
+      const taken = !held.has(seatId) && !perhapsMine && (marks.has(seatId) || state.taken[ref.sectionId]?.has(seatId) === true);
+      if (taken) {
+        notice = codeMessage('SEAT_NOT_AVAILABLE');
         publish();
         return;
       }
@@ -1789,19 +2175,21 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     pump();
   }
 
-  function releaseHold(): Promise<void> {
-    if (mode === 'view') return Promise.resolve();
+  function releaseHold(): Promise<boolean> {
+    if (mode === 'view') return Promise.resolve(false);
     notice = null;
     // Everything that waits to be sent is dropped. A write in flight is let land, and what it made is released.
-    const creating = flight !== undefined && (flight.op.kind === 'create' || flight.op.kind === 'add');
     queue.clearAdditions(NO_PLACES);
-    if (state.hold === null && !creating) {
+    if (state.hold === null && flight === undefined && sync === undefined) {
+      // No hold, none on its way, and none that is still to be read: there is nothing to release.
       queue.clear(held);
       pump();
-      return Promise.resolve();
+      return Promise.resolve(true);
     }
     releaseAsked = true;
-    const done = new Promise<void>((resolve) => {
+    // Where the buyer's live hold is still being looked for, it is looked for at once.
+    if (sync !== undefined && sync.holdId === null) sync.parked = false;
+    const done = new Promise<boolean>((resolve) => {
       releaseWaiters.push(resolve);
     });
     // A release waits behind a write that is in flight, and behind a wait the service asked for, like any other call.
@@ -1818,6 +2206,18 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     });
     pump();
     return done;
+  }
+
+  function settle(): Promise<Hold | null> {
+    if (mode === 'view') return Promise.resolve(null);
+    return new Promise((resolve, reject) => {
+      settlers.push({ resolve, reject });
+      // The hold is handed on as the service has it now, not as it was when it was last heard of.
+      confirm = state.hold !== null;
+      // A read that could not be had is tried once more for this.
+      if (sync !== undefined) sync.parked = false;
+      pump();
+    });
   }
 
   function openSection(sectionId: string): void {
@@ -1878,6 +2278,7 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     availability = record();
     chartFlying = false;
     loadedHash = undefined;
+    mapText = undefined;
     refs.clear();
     places.clear();
     watches.clear();
@@ -1892,21 +2293,33 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     notice = null;
     why = null;
     notOnSaleAt = undefined;
+    // A limit a refusal gave is the service's for the buyer then: a new run learns it again.
+    learnedMax = undefined;
     levelChosen = false;
     rateWaits = 0;
+    ticksSinceHold = 0;
     queue.clear(held);
-    sync = undefined;
     levelFromHold = false;
     locating += 1;
     searching = false;
     if (mode === 'select') {
-      if (state.hold !== null) {
+      if (sync !== undefined) {
+        // A read that was owed when the store was stopped is owed still.
+        sync.parked = false;
+        sync.gated = true;
+        if (sync.code !== undefined) troubles.set('hold', codeMessage(actionFor(sync.code) === 'unknown' ? UNREADABLE : sync.code));
+      } else if (state.hold !== null) {
         // The hold the store had before it was stopped: read again, to learn what became of it meanwhile.
-        sync = { holdId: state.hold.holdId, quiet: false, parked: false };
+        owe(state.hold.holdId, { gated: true });
       } else if (!resumed && isName(options.resumeHoldId)) {
         resumed = true;
         levelFromHold = true;
-        sync = { holdId: options.resumeHoldId, quiet: true, parked: false };
+        owe(options.resumeHoldId, { quiet: true, gated: true });
+      } else {
+        // No hold to resume. Where the adapter can say what the buyer's live hold is, it is asked once: another
+        // window, or this page before it was loaded again, may have made one, and the first tap here would end it.
+        levelFromHold = adapter.readCurrentHold !== undefined;
+        owe(null, { quiet: true, soft: true, gated: true });
       }
     }
     publish({ status: 'loading', map: null, index: null, levels: [], level: null, sections: record(), free: record(), taken: record() });
@@ -1915,10 +2328,14 @@ export function createPickerStore(options: PickerOptions): PickerStore {
   }
 
   function stop(): void {
-    if (!started) return;
+    // A store that is stopped may still have a release or a settling in flight, begun after it was stopped: a second
+    // stop() gives that up.
+    if (!started && flight === undefined && timers.size === 0) return;
     started = false;
     run += 1;
-    // The write in flight is given up. Whether the service carried it out, nobody will read here.
+    // The write in flight is given up. Whether the service carried it out, nobody will read here: the hold is to be
+    // read before it is trusted again.
+    const given = flight;
     flight?.controller?.abort();
     flight = undefined;
     for (const timer of timers) clearTimeout(timer);
@@ -1930,10 +2347,16 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     queue.clear(held);
     releaseAsked = false;
     otherAsked = false;
+    if (given !== undefined && given.op.kind !== 'read' && given.op.kind !== 'release-other') {
+      if (state.hold !== null) owe(state.hold.holdId, { parked: 'act' });
+      else unanswered(given);
+    }
+    if (sync !== undefined && sync.parked === false) sync.parked = 'act';
     publish();
-    resolveAll(releaseWaiters);
+    resolveAll(releaseWaiters, false);
     resolveAll(otherWaiters);
     tellWaiters();
+    for (const waiter of settlers.splice(0)) waiter.reject(new SettleError(STOPPED));
   }
 
   function setVisible(next: boolean): void {
@@ -1948,11 +2371,17 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     }
     for (const resolve of seers.splice(0)) resolve();
     clock();
-    if (state.status !== 'ready' || halted) return;
-    // One read at once, and the interval begins again from now.
-    readAvailabilityNow();
-    checkSections();
-    schedule();
+    // The hold may have ended or changed while nobody looked: it is read at once.
+    if (state.hold !== null) owe(state.hold.holdId);
+    else if (sync !== undefined && sync.parked === 'poll') sync.parked = false;
+    if (state.status === 'ready' && !halted) {
+      // One read of each at once, and the interval begins again from now. The map too: the sale may have closed.
+      readAvailabilityNow();
+      readMapNow();
+      checkSections();
+      schedule();
+    }
+    pump();
   }
 
   return {
@@ -1965,6 +2394,7 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     },
     start,
     stop,
+    settle,
     toggleSeat,
     requestBestAvailable,
     requestPlaces,

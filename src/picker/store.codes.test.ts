@@ -6,7 +6,7 @@ import type { MockService } from '../mock/index';
 import type { MapState, SeatingAdapter } from './adapter';
 import { actionFor } from './codes';
 import { POLL_SECONDS } from './polling';
-import { HALL, T0S, THEATRE, copy, fresh, ids, ok, override, refusing, rig, tampering, without, type Rig } from './rig';
+import { HALL, T0S, THEATRE, copy, fresh, ids, ok, override, refusing, rig, tampering, without, type Rig } from './rig.test';
 import { RATE_WAITS, RESEND_DELAYS_MS } from './store';
 
 afterEach(() => {
@@ -1379,25 +1379,33 @@ describe('INTERNAL_ERROR: fault', () => {
     expect(r.errors).toEqual([]);
     await r.advance(1999);
     expect(r.calls('readHold')).toHaveLength(1);
+    expect(r.state().busy).toBe(true);
     await r.advance(1);
     expect(r.calls('readHold')).toHaveLength(2);
-    expect(r.state().message).toBeNull();
+    expect(r.state().busy).toBe(false);
+    // The hold is read. The buyer's change was undone, and the message that says so stays until they act.
+    expect(r.state().message).toEqual({ key: 'code.INTERNAL_ERROR' });
     await r.advance(10 * SECOND);
     expect(r.calls('readHold')).toHaveLength(2);
     // The change was undone, not kept for later: it is the buyer's to make again.
     expect(r.calls('changeHold')).toHaveLength(1);
   });
 
-  it('BAD_REQUEST on a read of the hold is given up: the hold is kept as it was and is not read again by itself', async () => {
+  it('BAD_REQUEST on a read of the hold says nothing of the hold: it is kept as it was, the read stays owed, and it is read again at the next poll', async () => {
     const r = await holding(['S1-B-3']);
     r.service.failNext('changeHold', refuse('HOLD_CHANGED'));
     r.service.failNext('readHold', refuse('BAD_REQUEST'));
     r.store.toggleSeat('S1-B-4');
-    await r.advance(10 * SECOND);
+    await r.advance(1999);
     expect(methods(r.holdCalls())).toEqual(['changeHold', 'readHold']);
     expect(ids(r.state().hold)).toEqual(['S1-B-3']);
     expect(r.state().pending).toEqual(NONE);
     expect(r.state().message).toEqual({ key: 'code.BAD_REQUEST' });
+    expect(r.state().busy).toBe(true);
+    expect(r.errors).toEqual([]);
+    await r.advance(10 * SECOND);
+    expect(methods(r.holdCalls())).toEqual(['changeHold', 'readHold', 'readHold']);
+    expect(r.state().busy).toBe(false);
   });
 
   it('at the start it keeps loading', async () => {
@@ -1408,7 +1416,8 @@ describe('INTERNAL_ERROR: fault', () => {
     expect(r.state().status).toBe('loading');
     await r.advance(400);
     expect(r.state().status).toBe('ready');
-    expect(r.calls('readMap')).toHaveLength(1);
+    // The chart could not be had: it is asked for again by a map that is read again.
+    expect(r.calls('readMap')).toHaveLength(2);
     expect(r.calls('readChart')).toHaveLength(2);
     expect(r.calls('readAvailability')).toHaveLength(1);
   });

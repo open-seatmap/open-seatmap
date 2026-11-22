@@ -179,11 +179,30 @@ const isHeldSeat = (value: unknown): value is HeldSeat =>
 const isHeldPlaces = (value: unknown): value is HeldPlaces =>
   isObject(value) && isName(value.areaId) && isText(value.area) && isText(value.category) && isCount(value.quantity);
 
-/** A hold, when every field of it is of its type: the version a whole number from 0 up, the two times numbers. */
+/**
+ * The most seconds a live hold may say it has left. A hold that says more
+ * was answered with times that are not what they are said to be, in
+ * milliseconds for one, or with no clock at all: a day is far above what any
+ * hold lasts.
+ */
+export const MAX_HOLD_SECONDS = 86_400;
+
+/** Whether a hold's state says that it holds its seats. Any other state is of a hold that has ended. */
+export const holdsSeats = (state: string): boolean => state === 'active' || state === 'locked';
+
+/**
+ * A hold, when every field of it is of its type: the version a whole number
+ * from 0 up, the two times numbers. For a hold that holds its seats the two
+ * times must hold together too: it ends after the service's `now`, and no
+ * more than `MAX_HOLD_SECONDS` after it. A hold that has ended may end at or
+ * before its `now`.
+ */
 export function readHoldDocument(value: unknown): Hold | undefined {
   return guarded(() => {
     if (!isObject(value) || !isName(value.holdId) || !isName(value.state) || !isCount(value.version)) return undefined;
     if (!isNumber(value.expiresAt) || !isNumber(value.now)) return undefined;
+    const left = value.expiresAt - value.now;
+    if (holdsSeats(value.state) && !(left > 0 && left <= MAX_HOLD_SECONDS)) return undefined;
     if (!isList(value.seats) || !value.seats.every(isHeldSeat)) return undefined;
     if (value.places !== undefined && (!isList(value.places) || !value.places.every(isHeldPlaces))) return undefined;
     return value as unknown as Hold;

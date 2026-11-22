@@ -1215,6 +1215,75 @@ describe('the controls', () => {
   });
 });
 
+describe('readCurrentHold: the live hold of the buyer', () => {
+  /** The answer of `readCurrentHold`, which the mock's adapters have unless they are told otherwise. */
+  const current = async (adapter: SeatingAdapter): Promise<Hold | null> => {
+    if (adapter.readCurrentHold === undefined) throw new Error('the adapter has no readCurrentHold');
+    return ok(await adapter.readCurrentHold());
+  };
+
+  it('answers null for a buyer who has none, and the hold as readHold answers it for one who has', async () => {
+    const { service, one, two, advance } = rig();
+    expect(await one.readCurrentHold?.()).toStrictEqual({ ok: true, value: null });
+    const hold = ok(await one.createHold({ seats: ['S1-B-1', 'S1-B-2'] }, fresh()));
+    advance(5 * SECOND);
+    const answer = await current(one);
+    expect(answer).toStrictEqual(ok(await one.readHold(hold.holdId)));
+    expect(answer?.now).toBe(T0S + 5);
+    // It is the buyer's own: another buyer has none, and another window of the buyer has the same.
+    expect(await current(two)).toBeNull();
+    expect((await current(service.adapter('buyer-1')))?.holdId).toBe(hold.holdId);
+    expect(service.calls.filter((call) => call.method === 'readCurrentHold').map((call) => call.args)).toStrictEqual([[], [], [], []]);
+  });
+
+  it('answers the locked hold, the newer of two holds, and null once the hold is released, lapsed or booked', async () => {
+    const { service, one, advance } = rig();
+    const first = ok(await one.createHold({ seats: ['S1-B-1'] }, fresh()));
+    const second = ok(await one.createHold({ seats: ['S1-B-2'] }, fresh()));
+    expect(second.holdId).not.toBe(first.holdId);
+    expect((await current(one))?.holdId).toBe(second.holdId);
+    service.lock(second.holdId);
+    expect((await current(one))?.state).toBe('locked');
+    ok(await one.releaseHold(second.holdId, fresh()));
+    expect(await current(one)).toBeNull();
+    ok(await one.createHold({ seats: ['S1-B-3'] }, fresh()));
+    advance(600 * SECOND);
+    expect(await current(one)).toBeNull();
+    const fourth = ok(await one.createHold({ seats: ['S1-B-3'] }, fresh()));
+    service.book(fourth.holdId);
+    expect(await current(one)).toBeNull();
+  });
+
+  it('makes nothing and changes nothing: no hold, no version, no time', async () => {
+    const { one, two } = rig({ lifetimesMs: FRESH });
+    await current(one);
+    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual([]);
+    const hold = ok(await one.createHold({ seats: ['S1-B-1'] }, fresh()));
+    await current(one);
+    await current(one);
+    expect(ok(await one.readHold(hold.holdId))).toStrictEqual(hold);
+  });
+
+  it('carries the token of the session like the other hold calls, and can be made to fail', async () => {
+    const { service, one } = rig();
+    service.failNext('readCurrentHold', { ok: false, code: 'SEATING_BUSY' });
+    expect(await one.readCurrentHold?.()).toStrictEqual({ ok: false, code: 'SEATING_BUSY' });
+    expect(await one.readCurrentHold?.()).toStrictEqual({ ok: true, value: null });
+    // A session that could not be renewed refuses the next hold call, this one included.
+    service.failNext('refreshSession', { ok: false, code: 'SESSION_INVALID' });
+    await one.refreshSession?.();
+    expect(await one.readCurrentHold?.()).toStrictEqual({ ok: false, code: 'SESSION_INVALID' });
+  });
+
+  it('with currentHold false the adapter leaves it out, and failNext refuses it', () => {
+    const { service, one } = rig({ currentHold: false });
+    expect(one.readCurrentHold).toBeUndefined();
+    expect('readCurrentHold' in one).toBe(false);
+    expect(() => service.failNext('readCurrentHold', { ok: false, code: 'NETWORK' })).toThrow(TypeError);
+    expect(() => createMockService({ chart: THEATRE, now: () => T0, currentHold: 'no' as unknown as boolean })).toThrow(TypeError);
+  });
+});
+
 describe('failNext', () => {
   it('failNext makes exactly one call fail', async () => {
     const busy = { ok: false as const, code: 'SEATING_BUSY' };
@@ -1229,6 +1298,7 @@ describe('failNext', () => {
       changeHold: (adapter, _map, hold) => adapter.changeHold(hold.holdId, { version: 0, remove: { seats: ['S1-A-3'] } }, fresh()),
       releaseHold: (adapter, _map, hold) => adapter.releaseHold(hold.holdId, fresh()),
       readHold: (adapter, _map, hold) => adapter.readHold(hold.holdId),
+      readCurrentHold: async (adapter) => (adapter.readCurrentHold === undefined ? { ok: false, code: 'MISSING' } : adapter.readCurrentHold()),
     };
     for (const [method, call] of Object.entries(scenarios)) {
       const { service, one } = rig({ split: true });

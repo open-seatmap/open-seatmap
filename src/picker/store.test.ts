@@ -3,10 +3,10 @@ import { seatCategory, splitChart, type Chart, type ChartIndex } from '../format
 import type { MockService } from '../mock/index';
 import { generateArena } from '../samples/arena';
 import type { AdapterResult, AvailabilityDocument, Hold, MapDocument, MapState, SeatingAdapter, SectionTakenDocument } from './adapter';
-import { remainingAt, type ClockBase } from './countdown';
+import { clockBase, remainingAt, type ClockBase } from './countdown';
 import { newIdempotencyKey } from './ids';
 import { POLL_SECONDS, pollSecondsOf } from './polling';
-import { BALCONY, HALL, MIXED, T0S, THEATRE, copy, deferred, fresh, ids, ok, override, rig, tampering, without } from './rig';
+import { BALCONY, HALL, MIXED, T0S, THEATRE, copy, deferred, fresh, ids, ok, override, rig, tampering, without } from './rig.test';
 import { READ_DEADLINE_MS, WRITE_DEADLINE_MS, type PickerState } from './store';
 import { defaultTheme } from './theme';
 
@@ -449,9 +449,10 @@ describe('polling', () => {
     expect(r.calls()).toEqual([]);
     r.store.setVisible(true);
     await r.settle();
+    // One read of availability, and one of the map: the sale may have closed while nobody looked.
     expect(methods(r.calls())[0]).toBe('readAvailability');
     expect(r.calls('readAvailability')).toHaveLength(1);
-    expect(r.calls('readMap')).toHaveLength(0);
+    expect(r.calls('readMap')).toHaveLength(1);
     // The section's v changed while it was hidden, so its document is read as soon as availability says so.
     expect(r.calls('readSectionTaken')).toHaveLength(1);
     expect(r.state().taken.S1?.has('S1-C-9')).toBe(true);
@@ -801,11 +802,16 @@ describe('the hold queue', () => {
     r.store.toggleSeat('S1-B-3');
     expect(r.state().pending).toEqual({ add: [], remove: ['S1-B-3'] });
     await r.settle();
-    expect(r.holdCalls()).toEqual([{ method: 'releaseHold', args: [holdId, { idempotencyKey: 'key-2' }] }]);
+    // The hold is read first, in case another window added to it; it is as it was, and so it is released.
+    expect(r.holdCalls()).toEqual([
+      { method: 'readHold', args: [holdId] },
+      { method: 'releaseHold', args: [holdId, { idempotencyKey: 'key-2' }] },
+    ]);
     expect(r.state().hold).toBeNull();
     expect(r.state().remainingSeconds).toBeNull();
     expect(r.holds[r.holds.length - 1]).toBeNull();
-    expect(r.holds).toHaveLength(2);
+    // The hold, the hold as it was read, and none.
+    expect(r.holds).toHaveLength(3);
   });
 
   it('a swap of the only seat adds the new one first, so that the hold is never empty', async () => {
@@ -814,10 +820,10 @@ describe('the hold queue', () => {
     await r.advance(50);
     r.forget();
     r.store.toggleSeat('S1-B-1');
-    // The release is in flight already: the new seat waits for it, and makes a new hold.
+    // The release is on its way already: the new seat waits for it, and makes a new hold.
     r.store.toggleSeat('S1-B-2');
-    await r.advance(100);
-    expect(methods(r.holdCalls())).toEqual(['releaseHold', 'createHold']);
+    await r.advance(150);
+    expect(methods(r.holdCalls())).toEqual(['readHold', 'releaseHold', 'createHold']);
     expect(ids(r.state().hold)).toEqual(['S1-B-2']);
     // Both taps queued behind another write: the addition first, then the removal.
     r.store.toggleSeat('S1-B-3');
@@ -1068,7 +1074,7 @@ describe('the hold queue', () => {
     r.forget();
     r.store.requestPlaces('GA1', 0);
     await r.settle();
-    expect(methods(r.holdCalls())).toEqual(['releaseHold']);
+    expect(methods(r.holdCalls())).toEqual(['readHold', 'releaseHold']);
     expect(r.state().hold).toBeNull();
   });
 
@@ -1208,13 +1214,14 @@ describe('the countdown', () => {
     expect(r.holds).toEqual([hold, null]);
     await r.advance(10 * SECOND);
     expect(r.holds).toEqual([hold, null]);
-    expect(r.holdCalls()).toEqual([]);
+    // The service was asked once whether the time is up, and said so. Nothing was released.
+    expect(methods(r.holdCalls())).toEqual(['readHold']);
     expect(r.state().remainingSeconds).toBe(0);
     // A new hold has a countdown of its own.
     r.store.toggleSeat('S1-B-4');
     await r.settle();
     expect(r.state().remainingSeconds).toBe(600);
-    expect(methods(r.holdCalls())).toEqual(['createHold']);
+    expect(methods(r.holdCalls())).toEqual(['readHold', 'createHold']);
   });
 
   it('the hold ends when its time does, to the second, and not a second before', async () => {
@@ -1237,7 +1244,7 @@ describe('the countdown', () => {
     expect(r.state().pending).toEqual({ add: [], remove: [] });
   });
 
-  it('a change that waits to be sent again when the time runs out: a removal is dropped, an addition makes a new hold', async () => {
+  it('a change that waits to be sent again when the count reaches zero is sent, and the service decides: a removal of a hold that ended drops it, an addition makes a new hold', async () => {
     const removal = await rig();
     removal.store.toggleSeat('S1-B-3');
     removal.store.toggleSeat('S1-B-4');
@@ -1246,14 +1253,13 @@ describe('the countdown', () => {
     removal.forget();
     removal.service.failNext('changeHold', { ok: false, code: 'SEATING_BUSY' });
     removal.store.toggleSeat('S1-B-4');
-    // Refused at 599.7 s, to be sent again at 600.1 s; the time runs out at 600 s.
+    // Refused at 599.7 s, to be sent again at 600.1 s; the count is at zero at 600 s, and the service says the same.
     await removal.advance(1000);
-    expect(removal.calls('changeHold')).toHaveLength(1);
-    expect(removal.holdCalls()).toHaveLength(1);
+    expect(methods(removal.holdCalls())).toEqual(['changeHold', 'changeHold']);
     expect(removal.state().hold).toBeNull();
     expect(removal.state().pending).toEqual({ add: [], remove: [] });
     expect(removal.state().busy).toBe(false);
-    expect(removal.state().message).toEqual({ key: 'countdown.ended' });
+    expect(removal.state().message).toEqual({ key: 'code.HOLD_ENDED' });
 
     vi.useRealTimers();
     const addition = await rig();
@@ -1264,7 +1270,7 @@ describe('the countdown', () => {
     addition.service.failNext('changeHold', { ok: false, code: 'SEATING_BUSY' });
     addition.store.toggleSeat('S1-C-1');
     await addition.advance(1000);
-    expect(methods(addition.holdCalls())).toEqual(['changeHold', 'createHold']);
+    expect(methods(addition.holdCalls())).toEqual(['changeHold', 'changeHold', 'createHold']);
     expect(ids(addition.state().hold)).toEqual(['S1-C-1']);
     expect(addition.state().remainingSeconds).toBe(600);
     expect(addition.holds.slice(-2)).toEqual([null, addition.state().hold]);
@@ -1294,23 +1300,41 @@ describe('the countdown', () => {
     expect(r.state().remainingSeconds).toBe(0);
     expect(r.state().hold).toBeNull();
     expect(r.holds[r.holds.length - 1]).toBeNull();
-    expect(r.calls()).toEqual([]);
+    // No document was read. The hold was, once, when its count was at zero.
+    expect(methods(r.calls())).toEqual(['readHold']);
   });
 
-  it('remainingAt goes by the service\'s clock and what has passed on this device since the answer, and never below zero', () => {
-    const base: ClockBase = { expiresAt: T0S + 600, serverNow: T0S, readAt: 5000 };
-    expect(remainingAt(base, 5000)).toBe(600);
-    expect(remainingAt(base, 5999)).toBe(600);
-    expect(remainingAt(base, 6000)).toBe(599);
-    expect(remainingAt(base, 6001)).toBe(599);
+  it('remainingAt goes by the service\'s clock and what has passed on this device since the request was sent, and never below zero', () => {
+    const base = (): ClockBase => clockBase(T0S + 600, T0S, 5000);
+    expect(remainingAt(base(), 5000)).toBe(600);
+    expect(remainingAt(base(), 5999)).toBe(600);
+    expect(remainingAt(base(), 6000)).toBe(599);
+    expect(remainingAt(base(), 6001)).toBe(599);
     // The last second reads 1 until it is over, and 0 exactly when no time is left.
-    expect(remainingAt(base, 5000 + 599_000)).toBe(1);
-    expect(remainingAt(base, 5000 + 599_999)).toBe(1);
-    expect(remainingAt(base, 5000 + 600_000)).toBe(0);
-    expect(remainingAt(base, 5000 + 9_000_000)).toBe(0);
-    // A device clock that was set back shows no more than the answer gave.
-    expect(remainingAt(base, 0)).toBe(600);
-    expect(remainingAt({ expiresAt: T0S - 5, serverNow: T0S, readAt: 0 }, 0)).toBe(0);
+    expect(remainingAt(base(), 5000 + 599_000)).toBe(1);
+    expect(remainingAt(base(), 5000 + 599_999)).toBe(1);
+    expect(remainingAt(base(), 5000 + 600_000)).toBe(0);
+    expect(remainingAt(base(), 5000 + 9_000_000)).toBe(0);
+    // A device clock that reads earlier than when the request was sent shows no more than the answer gave.
+    expect(remainingAt(base(), 0)).toBe(600);
+    expect(remainingAt(clockBase(T0S - 5, T0S, 0), 0)).toBe(0);
+  });
+
+  it('the time that passed never goes down, and the steady clock counts where the device\'s clock was set back', () => {
+    const one = clockBase(T0S + 600, T0S, 5000);
+    expect(remainingAt(one, 5000 + 300_000)).toBe(300);
+    // Set back an hour: no time comes back.
+    expect(remainingAt(one, 5000 + 300_000 - 3_600_000)).toBe(300);
+    expect(remainingAt(one, 5000 + 100_000)).toBe(300);
+    expect(remainingAt(one, 5000 + 301_000)).toBe(299);
+    // With a steady clock read beside it, the count goes on through the step.
+    const two = clockBase(T0S + 600, T0S, 5000, 70);
+    expect(remainingAt(two, 5000 + 300_000, 70 + 300_000)).toBe(300);
+    expect(remainingAt(two, 5000 + 400_000 - 3_600_000, 70 + 400_000)).toBe(200);
+    // And the larger of the two counts: a steady clock that stood still while the device slept loses nothing.
+    expect(remainingAt(two, 5000 + 500_000, 70 + 400_000)).toBe(100);
+    // A base without a steady reading takes none.
+    expect(remainingAt(clockBase(T0S + 600, T0S, 5000), 5000, 9_000_000)).toBe(600);
   });
 });
 
@@ -2168,17 +2192,31 @@ describe('the store checks the type of every document it reads', () => {
     expect(methods(r.holdCalls())).toEqual(['changeHold', 'readHold']);
   });
 
-  it.each(holds)('a read of the hold answered with %s is given up, with no loop', async (_name, change) => {
+  it.each(holds)('a read of the hold answered with %s says nothing of the hold: it stays to be read, at the polls and no faster, and no tap makes a hold in its place', async (_name, change) => {
+    let on = true;
     const r = await rig({
       setup: async (service) => ({ resumeHoldId: ok(await service.adapter('buyer-1').createHold({ seats: ['S1-B-3'] }, fresh())).holdId }),
-      wrap: tampering('readHold', change),
+      wrap: tampering('readHold', change, () => on),
     });
-    await r.advance(10 * SECOND);
-    expect(r.state().hold).toBeNull();
+    await r.advance(1999);
     expect(r.calls('readHold')).toHaveLength(1);
+    expect(r.state().hold).toBeNull();
+    expect(r.state().busy).toBe(true);
+    expect(r.state().message).toEqual({ key: 'code.unknown' });
+    expect(r.holds).toEqual([]);
+    await r.advance(1 + 8 * SECOND);
+    // No loop: one read a poll.
+    expect(r.calls('readHold')).toHaveLength(6);
+    r.forget();
     r.store.toggleSeat('S1-B-4');
     await r.settle();
-    expect(r.calls('readHold')).toHaveLength(1);
+    // The tap asks for the hold once more, and is not sent.
+    expect(methods(r.holdCalls())).toEqual(['readHold']);
+    expect(r.state().pending).toEqual({ add: [], remove: [] });
+    on = false;
+    await r.advance(2000);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    expect(r.state().busy).toBe(false);
   });
 
   it.each([['a text', 'yes'], ['a number', 1], ['nothing', undefined]])('a release answered with released as %s keeps the hold and reads it once', async (_name, released) => {
@@ -2186,12 +2224,14 @@ describe('the store checks the type of every document it reads', () => {
     r.store.toggleSeat('S1-B-3');
     await r.settle();
     r.forget();
-    await r.store.releaseHold();
+    // An answer that cannot be read: nobody can say that it was released.
+    expect(await r.store.releaseHold()).toBe(false);
     await r.settle();
-    expect(r.state().message).toEqual({ key: 'code.unknown' });
     expect(methods(r.holdCalls())).toEqual(['releaseHold', 'readHold']);
-    // The release had landed, and the read says so.
+    // The release had landed, and the read says so: the hold is gone, as the buyer asked, and there is nothing to say.
     expect(r.state().hold).toBeNull();
+    expect(r.state().message).toBeNull();
+    expect(r.holds[r.holds.length - 1]).toBeNull();
   });
 
   it('a release answered released: false with a state the picker does not know keeps the hold and reads it', async () => {
