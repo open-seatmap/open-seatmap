@@ -8,9 +8,11 @@
 // The chart. The mock is handed a chart and validates it. It serves the chart
 // as a file whose text is the chart as `documentText` writes it (the form of
 // "The bytes of a document" in `spec/v1/SPEC.md`), and `chartHash` is the
-// SHA-256 of that text's UTF-8 bytes. What `readChart` answers is that text,
-// read again with `parseChartBytes`, so it equals the chart handed in, and
-// shares nothing with it.
+// SHA-256 of that text's UTF-8 bytes, worked out once, when the service is
+// made, by the mock's own `sha256.ts`: the mock needs nothing of the platform
+// for a hash, and answers the map as soon as any other document. What
+// `readChart` answers is that text, read again with `parseChartBytes`, so it
+// equals the chart handed in, and shares nothing with it.
 //
 // The categories. The mock sells the chart as the chart's own categories: the
 // map document has one entry for each category of the chart, whose
@@ -23,7 +25,9 @@
 // reaches it. A document's lifetime is counted in milliseconds of `now()`.
 // The clock is taken to move forward.
 //
-// See `MockOptions` and `MockService` for the rest.
+// See `MockOptions`, `MockService` and `createMockService` for the rest: what
+// the mock keeps, what a service answers that the mock answers only when a
+// test asks, and the choices of this mock, on which a picker must not lean.
 
 import {
   documentText,
@@ -52,6 +56,7 @@ import type {
   SectionTakenDocument,
 } from '../picker/adapter';
 import { bestAvailable } from './best-available';
+import { sha256 } from './sha256';
 
 /** What a mock service is made from. */
 export interface MockOptions {
@@ -84,17 +89,50 @@ export interface MockOptions {
   lifetimesMs?: { map: number; availability: number; section: number };
   /** The map document's `pollSeconds`. Default 2. */
   pollSeconds?: number;
-  /** The rules the mock keeps, which the map document gives. Default `{ holdSeconds: 600, maxSeatsPerOrder: 8 }`. */
+  /**
+   * The rules the mock keeps, which the map document gives. Default
+   * `{ holdSeconds: 600, maxSeatsPerOrder: 8 }`. Whatever `maxSeatsPerOrder`
+   * says, a hold never holds more than 20 seats and places together: a
+   * larger rule shows in the map document, and a hold meets
+   * `HOLD_LIMIT_REACHED` with `max: 20`.
+   */
   rules?: { holdSeconds: number; maxSeatsPerOrder: number };
+  /**
+   * The buyer's limit: the most seats and places one hold of any buyer may
+   * have, which `HOLD_LIMIT_REACHED` gives as `max`. A service may hold a
+   * buyer to less than the map's `maxSeatsPerOrder`, and a picker reads the
+   * limit it met from the refusal; this lets a test show that. A limit above
+   * the rule is the rule. Default: the rule.
+   */
+  buyerLimit?: number;
+  /**
+   * Whether best available may choose a seat flagged `wheelchair` or
+   * `companion` like any other seat. Default `false`: it never does, which is
+   * the rule of `docs/adapter.md`. `true` stands for a service that does
+   * otherwise, so that a picker's handling of a flagged seat in a hold it did
+   * not choose seat by seat can be tested.
+   */
+  bestAvailableTakesFlagged?: boolean;
+  /**
+   * What the mock's ids and orders are made from: a hold's id, and the order
+   * of a section's `taken`. They look like a service's, long and in no
+   * order, and they are the same from run to run for one seed, so that tests
+   * stay the same. Two services with one seed make the same ids. Default
+   * `'mock'`.
+   */
+  seed?: string;
   /**
    * Whether a write that repeats the idempotency key of an earlier write gets
    * that write's answer again and changes nothing. A key is one buyer's and
-   * one method's. An answer that did not come from carrying the call out (one
-   * of `failNext`, or one for a call given up) is not kept under its key.
-   * Default `false`: a repeated key is not recognised, as by a service that
-   * accepts the header without acting on it. Then a repeated `createHold`
-   * makes a second hold that replaces the first, and a repeated `changeHold`
-   * meets `HOLD_CHANGED`.
+   * one method's. The body is not compared: the same key with another body
+   * gets the first answer, and the new body is dropped. A refusal is kept
+   * too, so a corrected body under the same key is refused again. A write
+   * without a key is carried out. An answer that did not come from carrying
+   * the call out (one of `failNext`, or one for a call given up) is not kept
+   * under its key. Default `false`: a repeated key is not recognised, as by a
+   * service that accepts the header without acting on it. Then a repeated
+   * `createHold` makes a second hold that replaces the first, and a repeated
+   * `changeHold` meets `HOLD_CHANGED`.
    */
   honourIdempotencyKey?: boolean;
 }
@@ -164,10 +202,19 @@ export interface MockService {
    * was handed as JSON would send it: an `AbortSignal` is not recorded, and a
    * value that JSON cannot write is `undefined`. Each record is frozen and
    * shares nothing with the caller's values. The service appends to this
-   * list, and a test may empty it.
+   * list, and a test may empty it. It grows for as long as the service
+   * lives, and so does the record of every hold the service made: a page
+   * that keeps a mock for hours, polling all the while, empties this list
+   * from time to time.
    */
   calls: { method: string; args: unknown[] }[];
 }
+
+/** The most seats and places one hold ever has, whatever the rules say. */
+const HOLD_CEILING = 20;
+
+/** The SHA-256 of a text's UTF-8 bytes, in hexadecimal. */
+const hashOf = (text: string): string => sha256(new TextEncoder().encode(text));
 
 /** A refusal, whatever the call. */
 type Refusal = Exclude<AdapterResult<never>, { ok: true }>;
@@ -315,7 +362,7 @@ interface Session {
 
 /**
  * Makes a mock service for one event, sold on `options.chart`. Two services
- * share nothing: each has its own holds, numbered `hold-1`, `hold-2` and on.
+ * share nothing: each has its own holds.
  *
  * What it keeps:
  *
@@ -324,38 +371,47 @@ interface Session {
  *   their lifetime has passed; then the next read builds them again. Every
  *   adapter of the service is served the same documents. A held seat whose
  *   hold's time has passed is free when a document is built, with no write. A
- *   section's document holds seat ids only. `v` is a string that changes
- *   whenever the taken set of that section, table or area changes, and is
- *   the same in availability and in the section's document. A standing area,
- *   or an id the chart does not have, has no section document: `NOT_FOUND`.
+ *   section's document holds seat ids only, in no promised order. `v` is
+ *   eight hexadecimal digits worked out from the place's id and its taken
+ *   set: it changes whenever the taken set of that section, table or area
+ *   changes (two sets share eight digits with a chance of one in 2^32, as
+ *   any `v` of eight characters may), is the same for the same set, in
+ *   availability and in the section's document, and has no order (it is no
+ *   count). A standing area, or an id the chart does
+ *   not have, has no section document: `NOT_FOUND`.
  * - **Holds.** A hold lasts `holdSeconds` from its creation, which is its
  *   first seat; a change does not restart the clock. One buyer has one live
  *   hold: a `createHold` replaces the buyer's active hold, whose seats are
  *   free for the new one, and ends it (`released`); a hold that is locked and
  *   in time refuses it with `HOLD_IN_PAYMENT`, with that hold's `holdId`,
- *   `expiresAt` and `now`. A refused create changes nothing.
+ *   `expiresAt` and `now`. A refused create changes nothing. A hold's id is
+ *   `h_` and 24 hexadecimal digits from `options.seed`: opaque, in no order.
  * - **Refusals of a take**, in this order: a request that is not one of the
  *   shapes, or names a seat, an area or a category the chart does not have,
  *   or asks for a quantity that is not a whole number from 1, or for a seat
  *   twice: `BAD_REQUEST`. A state other than `on_sale`: `NOT_ON_SALE`. For a
  *   create, a hold of the buyer's that is locked and in time:
- *   `HOLD_IN_PAYMENT`. More
- *   seats and places together than `maxSeatsPerOrder`: `HOLD_LIMIT_REACHED`
- *   with `max`. A seat that is taken: `SEAT_NOT_AVAILABLE` with `seats`, every
- *   seat of the request that is taken, in its order. More places than are
- *   free: `SEAT_NOT_AVAILABLE` with `area`, the id of the area. A
- *   `bestAvailable` that finds no seats (`bestAvailable` of this module):
+ *   `HOLD_IN_PAYMENT`. More seats and places together than the limit:
+ *   `HOLD_LIMIT_REACHED` with `max`, the limit, which is the least of
+ *   `maxSeatsPerOrder`, `options.buyerLimit` and 20. A seat that is taken:
+ *   `SEAT_NOT_AVAILABLE` with `seats`, which names the first taken seat of
+ *   the request, in its order, and only that one, though others may be taken
+ *   too. More places than are free: `SEAT_NOT_AVAILABLE` with `area`, the id
+ *   of the area. A best available that finds no seats (`bestAvailable` of
+ *   this module, which never chooses a seat flagged `wheelchair` or
+ *   `companion` unless `options.bestAvailableTakesFlagged`):
  *   `SEAT_NOT_AVAILABLE` with no `seats`.
  * - **`changeHold`**, in this order: a body that is not one of the shapes,
  *   `BAD_REQUEST`; no such hold, `HOLD_NOT_FOUND`; another buyer's hold,
  *   `HOLD_NOT_YOURS`; a hold that has ended (released, lapsed or booked),
  *   `HOLD_ENDED`; a locked hold, `HOLD_LOCKED`; an add while not `on_sale`,
  *   `NOT_ON_SALE`; another `version`, `HOLD_CHANGED` with the version now;
- *   an add of a seat the hold has, or a remove of what it has not,
- *   `BAD_REQUEST`; then the refusals of a take. A refused change leaves the
- *   hold's seats, places and version as they were; an accepted one adds 1 to
- *   the version. A remove of everything leaves an active hold that holds
- *   nothing, whose clock runs on, and which may be added to.
+ *   an add of a seat the hold has, a remove of what it has not, or a remove
+ *   that would leave it with no seat and no place, `BAD_REQUEST`; then the
+ *   refusals of a take. A refused change leaves the hold's seats, places and
+ *   version as they were; an accepted one adds 1 to the version. A hold is
+ *   never left empty: to give up the last of what it holds, a picker
+ *   releases it.
  * - **`releaseHold`** is answered in every state of the map. An active or
  *   locked hold is released: `{ released: true }`. A hold that had already
  *   ended, released or lapsed, answers `{ released: true }` and stays as it
@@ -372,8 +428,44 @@ interface Session {
  *   `NETWORK` and is not carried out. A call whose carrying out fails, for
  *   one when `now()` throws, answers `INTERNAL_ERROR`.
  *
- * @throws {Error} when the chart is not valid, or when the platform has no
- * `crypto.subtle` (a browser gives it only to a secure context).
+ * A service answers these; here only on request. The mock never answers
+ * them by itself, and a test makes it answer them with `failNext` (or, for
+ * the limit, with `options.buyerLimit`):
+ *
+ * - `HOLD_RATE_LIMITED` with `retryAfterSec`: the mock takes any number of
+ *   changes a minute;
+ * - `SESSION_INVALID`: a session never runs out here;
+ * - `HOLD_ENDED` on a create, when another request of the buyer replaced the
+ *   hold while it was being made;
+ * - `SEATING_BUSY`, `ORIGIN_REFUSED`, and `NOT_FOUND` for the map or
+ *   availability;
+ * - `INTERNAL_ERROR`, but for a clock that fails;
+ * - `HOLD_LIMIT_REACHED` with a `max` below the map's `maxSeatsPerOrder`.
+ *
+ * Choices of this mock. Where a service may answer otherwise, the mock has
+ * chosen as below, and a picker must not lean on any of these:
+ *
+ * - A read of a hold that has ended: a released or lapsed one has `seats`
+ *   empty and no `places`, and as `expiresAt` the second it ended; a booked
+ *   one has what it held, and as `expiresAt` the second it was booked.
+ * - A create by a buyer whose last hold was booked makes a new hold.
+ * - Places count toward the limit, with the seats.
+ * - An add of a seat the hold already has is `BAD_REQUEST`. A service may
+ *   answer `SEAT_NOT_AVAILABLE` naming the buyer's own seat: a picker never
+ *   sends such an add, and never marks a seat of its own hold taken.
+ * - A create that asks for seats of the buyer's own active hold may have
+ *   them: they count as free for the new hold. A service may refuse them.
+ * - When several refusals apply, the first of the orders above.
+ * - With `honourIdempotencyKey`: the body is not compared, a refusal is kept
+ *   under its key, and a write without a key is carried out.
+ * - A best available that finds nothing names neither `seats` nor `area`.
+ * - Documents only move forward: there is one cache, so a read never meets a
+ *   document older than one read before it. Caches in front of a service
+ *   need not agree.
+ * - The order of `taken` and a hold's id come from `options.seed`; `v` is
+ *   worked out from the place and its taken set alone.
+ *
+ * @throws {Error} when the chart is not valid.
  * @throws {TypeError} or {RangeError} when an option is not of its kind.
  */
 export function createMockService(options: MockOptions): MockService {
@@ -399,17 +491,21 @@ export function createMockService(options: MockOptions): MockService {
     throw new RangeError('options.rules holds holdSeconds and maxSeatsPerOrder, each a whole number from 1 up');
   }
   const holdSeconds = rules.holdSeconds;
-  const maxSeats = rules.maxSeatsPerOrder;
+  if (options.buyerLimit !== undefined && !isWhole(options.buyerLimit, 1)) throw new RangeError('options.buyerLimit is a whole number from 1 up');
+  if (options.bestAvailableTakesFlagged !== undefined && typeof options.bestAvailableTakesFlagged !== 'boolean') {
+    throw new TypeError('options.bestAvailableTakesFlagged is true or false');
+  }
+  const takesFlagged = options.bestAvailableTakesFlagged === true;
+  if (options.seed !== undefined && typeof options.seed !== 'string') throw new TypeError('options.seed is a string');
+  const seed = options.seed ?? 'mock';
+  // The most seats and places one hold may have: the map's rule, the buyer's limit, and never more than 20.
+  const limit = Math.min(rules.maxSeatsPerOrder, options.buyerLimit ?? rules.maxSeatsPerOrder, HOLD_CEILING);
 
   const problems = validateChart(options.chart);
   const first = problems[0];
   if (first !== undefined) {
     const others = problems.length > 1 ? `, and ${problems.length - 1} more` : '';
     throw new Error(`the mock is handed a chart that is not valid: ${first.rule} at ${first.path === '' ? 'the chart' : first.path}: ${first.message}${others}`);
-  }
-  const subtle = typeof crypto === 'undefined' ? undefined : crypto.subtle;
-  if (subtle === undefined || typeof subtle.digest !== 'function') {
-    throw new Error('the mock needs crypto.subtle for the SHA-256 of its chart, and a browser gives it only to a secure context: https, or localhost');
   }
 
   // The chart file: the chart as `documentText` writes it. What is served is that file, read again.
@@ -420,15 +516,9 @@ export function createMockService(options: MockOptions): MockService {
   const parts = split ? splitChart(chart) : undefined;
   const index: ChartIndex | undefined = parts === undefined ? undefined : frozen(parts.index);
   const sectionDocuments = new Map<string, SectionDocument>((parts?.sections ?? []).map((document) => [document.section.id, frozen(document)]));
-  let hashing: Promise<string> | undefined;
-  const chartHash = (): Promise<string> => {
-    if (hashing === undefined) {
-      hashing = subtle.digest('SHA-256', bytes).then((digest) => Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join(''));
-    }
-    return hashing;
-  };
-  const chartPath = (hash: string): string => `/charts/${hash}.json`;
-  const indexPath = (hash: string): string => `/charts/${hash}.index.json`;
+  const chartHash = sha256(bytes);
+  const chartPath = `/charts/${chartHash}.json`;
+  const indexPath = `/charts/${chartHash}.index.json`;
   const categories: MapDocument['categories'] = frozen(Object.fromEntries(chart.categories.map((category) => [category.id, { priceRef: `mock-${category.id}` }])));
 
   // The seats and places of the chart, in its order: in each level its sections, its tables, its standing areas.
@@ -476,7 +566,6 @@ export function createMockService(options: MockOptions): MockService {
   let state: string = 'on_sale';
   const otherTaken = new Set<string>();
   const holds = new Map<string, HoldRecord>();
-  const versions = new Map<string, { key: string; n: number }>();
   const failures = new Map<Method, Refusal[]>();
   const createAnswers = new Map<string, Map<string, AdapterResult<Hold>>>();
   const changeAnswers = new Map<string, Map<string, AdapterResult<Hold>>>();
@@ -603,11 +692,12 @@ export function createMockService(options: MockOptions): MockService {
     if (ask.kind === 'seats' && ask.seats.some((id) => content.seats.has(id))) return refusal('BAD_REQUEST');
     let count = content.seats.size;
     for (const quantity of content.places.values()) count += quantity;
-    if (count + (ask.kind === 'seats' ? ask.seats.length : ask.quantity) > maxSeats) return { ok: false, code: 'HOLD_LIMIT_REACHED', max: maxSeats };
+    if (count + (ask.kind === 'seats' ? ask.seats.length : ask.quantity) > limit) return { ok: false, code: 'HOLD_LIMIT_REACHED', max: limit };
     const next: Content = { seats: new Set(content.seats), places: new Map(content.places) };
     if (ask.kind === 'seats') {
-      const refused = ask.seats.filter((id) => taken.seats.has(id));
-      if (refused.length > 0) return { ok: false, code: 'SEAT_NOT_AVAILABLE', seats: refused };
+      // The first seat refused, in the order of the request, and only that one: others may be taken too.
+      const refused = ask.seats.find((id) => taken.seats.has(id));
+      if (refused !== undefined) return { ok: false, code: 'SEAT_NOT_AVAILABLE', seats: [refused] };
       for (const id of ask.seats) next.seats.add(id);
     } else if (ask.kind === 'places') {
       const free = areaOf(ask.areaId).capacity - (taken.places.get(ask.areaId) ?? 0);
@@ -615,7 +705,7 @@ export function createMockService(options: MockOptions): MockService {
       next.places.set(ask.areaId, (next.places.get(ask.areaId) ?? 0) + ask.quantity);
     } else {
       // For an add, `taken` holds the hold's own seats; for a create, `content` is empty.
-      const chosen = bestAvailable(chart, taken.seats, ask.category, ask.quantity);
+      const chosen = bestAvailable(chart, taken.seats, ask.category, ask.quantity, { takesFlagged });
       if (chosen === null) return { ok: false, code: 'SEAT_NOT_AVAILABLE' };
       for (const id of chosen) next.seats.add(id);
     }
@@ -643,7 +733,8 @@ export function createMockService(options: MockOptions): MockService {
     const result = take(ask, { seats: new Set(), places: new Map() }, takenAt(s, current));
     if (!result.ok) return result;
     if (current !== undefined) end(current, 'released', s);
-    const hold: HoldRecord = { id: `hold-${holds.size + 1}`, subject, version: 0, createdAt: s, expiresAt: s + holdSeconds, status: 'active', ...result.content };
+    // Opaque and in no order, like a service's, and the same from run to run for one seed.
+    const hold: HoldRecord = { id: `h_${hashOf(`${seed}\nhold\n${holds.size + 1}`).slice(0, 24)}`, subject, version: 0, createdAt: s, expiresAt: s + holdSeconds, status: 'active', ...result.content };
     holds.set(hold.id, hold);
     return { ok: true, value: holdAnswer(hold, s) };
   };
@@ -675,6 +766,8 @@ export function createMockService(options: MockOptions): MockService {
       if (change.quantity === held) content.places.delete(change.areaId);
       else content.places.set(change.areaId, held - change.quantity);
     }
+    // A hold is never left empty: to give up the last of what it holds, a picker releases it.
+    if (content.seats.size === 0 && content.places.size === 0) return refusal('BAD_REQUEST');
     hold.seats = content.seats;
     hold.places = content.places;
     hold.version += 1;
@@ -701,21 +794,26 @@ export function createMockService(options: MockOptions): MockService {
   // The documents.
   const served = <T>(entry: Cached<T> | undefined, ms: number, lifetime: number, build: () => T): Cached<T> =>
     entry !== undefined && ms - entry.builtAt < lifetime ? entry : { value: frozen(build()), builtAt: ms };
-  /** The `v` of a place for its taken set, as a key: it changes whenever the key does. */
-  const versionOf = (id: string, key: string): string => {
-    const entry = versions.get(id) ?? { key, n: 0 };
-    if (entry.key !== key) {
-      entry.key = key;
-      entry.n += 1;
-    }
-    versions.set(id, entry);
-    return entry.n.toString(16).padStart(8, '0');
-  };
+  /**
+   * The `v` of a place: eight hexadecimal digits of the SHA-256 of its id and its taken set, so that it changes whenever
+   * the set does, is the same for the same set, and has no order.
+   */
+  const versionOf = (id: string, taken: string): string => hashOf(`${id}\n${taken}`).slice(0, 8);
+  /** The taken seats of a place, in the chart's order, which the `v` is worked out from. */
   const takenIn = (place: SeatPlace, taken: Taken): string[] => place.seatIds.filter((id) => taken.seats.has(id));
+  /** Where a seat stands in the order of `taken`: no order a picker can lean on, the same for one seed. */
+  const orderKeys = new Map<string, string>();
+  const orderKey = (id: string): string => {
+    const known = orderKeys.get(id);
+    if (known !== undefined) return known;
+    const key = hashOf(`${seed}\ntaken\n${id}`);
+    orderKeys.set(id, key);
+    return key;
+  };
   const availabilityEntry = (place: Place, taken: Taken): { v: string; free: Record<string, number> } => {
     if (place.kind === 'area') {
       const held = taken.places.get(place.id) ?? 0;
-      return { v: versionOf(place.id, String(held)), free: { [place.area.defaultCategory]: place.area.capacity - held } };
+      return { v: versionOf(place.id, `places ${held}`), free: { [place.area.defaultCategory]: place.area.capacity - held } };
     }
     const free: Record<string, number> = {};
     for (const category of place.categories) free[category] = 0;
@@ -725,29 +823,26 @@ export function createMockService(options: MockOptions): MockService {
     }
     return { v: versionOf(place.id, takenIn(place, taken).join(',')), free };
   };
-  const mapDocument = (hash: string): MapDocument => {
-    const map: MapDocument = { state, chartHash: hash, chartPath: chartPath(hash), categories, rules: { holdSeconds, maxSeatsPerOrder: maxSeats }, pollSeconds };
-    if (split) map.chartIndexPath = indexPath(hash);
+  const mapDocument = (): MapDocument => {
+    const map: MapDocument = { state, chartHash, chartPath, categories, rules: { holdSeconds, maxSeatsPerOrder: rules.maxSeatsPerOrder }, pollSeconds };
+    if (split) map.chartIndexPath = indexPath;
     return map;
   };
 
-  const readMap = async (): Promise<AdapterResult<MapDocument>> => {
-    const hash = await chartHash();
+  const readMap = (): AdapterResult<MapDocument> => {
     const { ms } = clock();
-    mapCache = served(mapCache, ms, lifetimes.map, () => mapDocument(hash));
+    mapCache = served(mapCache, ms, lifetimes.map, mapDocument);
     return { ok: true, value: mapCache.value };
   };
-  const readChart = async (map: unknown): Promise<AdapterResult<Chart | ChartIndex>> => {
-    const hash = await chartHash();
+  const readChart = (map: unknown): AdapterResult<Chart | ChartIndex> => {
     if (!isRecord(map)) return refusal('NOT_FOUND');
     // The index only when the map names it, and only when the chart is split.
-    if (map.chartIndexPath !== undefined) return index !== undefined && map.chartIndexPath === indexPath(hash) ? { ok: true, value: index } : refusal('NOT_FOUND');
-    return map.chartPath === chartPath(hash) ? { ok: true, value: chart } : refusal('NOT_FOUND');
+    if (map.chartIndexPath !== undefined) return index !== undefined && map.chartIndexPath === indexPath ? { ok: true, value: index } : refusal('NOT_FOUND');
+    return map.chartPath === chartPath ? { ok: true, value: chart } : refusal('NOT_FOUND');
   };
-  const readChartSection = async (map: unknown, sectionId: unknown): Promise<AdapterResult<SectionDocument>> => {
-    const hash = await chartHash();
+  const readChartSection = (map: unknown, sectionId: unknown): AdapterResult<SectionDocument> => {
     const document = typeof sectionId === 'string' ? sectionDocuments.get(sectionId) : undefined;
-    if (!isRecord(map) || map.chartIndexPath !== indexPath(hash) || document === undefined) return refusal('NOT_FOUND');
+    if (!isRecord(map) || map.chartIndexPath !== indexPath || document === undefined) return refusal('NOT_FOUND');
     return { ok: true, value: document };
   };
   const readAvailability = (): AdapterResult<AvailabilityDocument> => {
@@ -767,7 +862,9 @@ export function createMockService(options: MockOptions): MockService {
     if (place === undefined || place.kind === 'area') return refusal('NOT_FOUND');
     const entry = served(sectionCache.get(place.id), ms, lifetimes.section, () => {
       const taken = takenIn(place, takenAt(s));
-      return { v: versionOf(place.id, taken.join(',')), taken };
+      // No order is promised, and none is given: a picker that leans on one fails here.
+      const scrambled = [...taken].sort((a, b) => (orderKey(a) < orderKey(b) ? -1 : 1));
+      return { v: versionOf(place.id, taken.join(',')), taken: scrambled };
     });
     sectionCache.set(place.id, entry);
     return { ok: true, value: entry.value };

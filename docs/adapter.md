@@ -74,7 +74,7 @@ The fields a refusal may carry, all `provisional`:
 
 | Field | Type | Comes with | What it is |
 |---|---|---|---|
-| `seats` | list of strings | `SEAT_NOT_AVAILABLE` | ids of seats that could not be had. The list may name only the first seat that was refused: other seats of the request may be taken too, which is why the picker reads the section again |
+| `seats` | list of strings | `SEAT_NOT_AVAILABLE` | ids of seats that could not be had. The list may name only the first seat that was refused. A picker may conclude that the seats named are taken, and nothing of the other seats of the request: they may be taken too, which is why the picker reads the section again |
 | `area` | string | `SEAT_NOT_AVAILABLE`, when places were asked for | the `id` of the standing area whose places could not be had: the one the request named as `areaId`. This is not the `area` of a hold, which is the printed name |
 | `holdId` | string | `HOLD_IN_PAYMENT` | the buyer's other hold, the one that is in payment |
 | `expiresAt` | number | `HOLD_IN_PAYMENT` | when that hold ends, in epoch seconds |
@@ -164,7 +164,7 @@ Their addresses hold a tenant and an event key. The picker holds neither. **The 
 
 | Field | Type | May be absent | Mark | What it is |
 |---|---|---|---|---|
-| `taken` | list of strings | no | `provisional` | the ids of the seats that are taken |
+| `taken` | list of strings | no | `provisional` | the ids of the seats that are taken. Their order is not promised |
 | `v` | string | yes | `provisional` | a string that changes when the taken set of the section changes. An opaque string: compare it for equality only |
 
 `sectionId` is the id of a section or of a table, as availability lists it. A standing area has no such document: the service answers `404` for it, a refusal whose code is `NOT_FOUND`, and the adapter hands it on like any other refusal.
@@ -245,6 +245,8 @@ The four hold routes carry the token of the adapter's session as `Authorization:
 
 A body has one of the keys `seats`, `places` and `bestAvailable`, and never two. The TypeScript type refuses a value with two of them. An adapter in another language has only this sentence, and sends the one key it was given.
 
+Best available never chooses a seat flagged `wheelchair` or `companion`: those seats are for the buyers who need them, who choose them on the map, and a request for the best seats may come from anyone. A hold may still hold such a seat, asked for by its id.
+
 A service may keep one live hold for a buyer and an event. A new hold can then end an earlier hold of the same buyer, and the next change to that earlier hold is refused with `HOLD_ENDED`.
 
 ### Changing a hold
@@ -266,6 +268,8 @@ A service may keep one live hold for a buyer and an event. A new hold can then e
 A body has `add` or `remove`, never both and never neither. Inside `add` there is exactly one of `seats`, `places` and `bestAvailable`. Inside `remove` there is exactly one of `seats` and `places`. The TypeScript types refuse a value with two keys in any of the three places.
 
 A refused `add` leaves the hold's seats, its places and its version as they were. Only `HOLD_CHANGED` says that the version moved.
+
+A hold is never left empty: a `remove` that would leave it with no seat and no place is refused with `BAD_REQUEST`, and nothing changes. To give up the last of what it holds, a picker releases the hold.
 
 ### Releasing a hold
 

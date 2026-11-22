@@ -1,7 +1,9 @@
 // The mock's own way of choosing the best free seats of a category: a
 // demonstration, so that a picker's "best available" can be shown and
-// tested. It is not a rule of the format or of the adapter, and a seating
-// service chooses in a way of its own.
+// tested. How it ranks runs and sections is not a rule of the format or of
+// the adapter, and a seating service ranks in a way of its own. That it never
+// chooses a seat flagged `wheelchair` or `companion` is the rule of
+// `docs/adapter.md`, "Making a hold".
 
 import { seatCategory, type Chart, type Row, type Seat, type Section, type Table } from '../format/index';
 
@@ -42,24 +44,35 @@ interface Choice {
  * The category of a seat is the format's `seatCategory`: its own, else its
  * row's, else the default of its section or table. A seat that is in `taken`
  * is not free. A seat flagged `wheelchair` or `companion` is never chosen:
- * such seats are for those who ask for them by seat. A seat with a
- * restricted view may be chosen; a chart prices it by its category.
+ * such seats are for the buyers who need them, who choose them on the map,
+ * and a request for the best seats may come from anyone. With
+ * `options.takesFlagged` they are chosen like any seat, so that a picker's
+ * handling of a flagged seat in a hold it did not choose seat by seat can be
+ * tested against a service that does so. A seat with a restricted view may
+ * always be chosen; a chart prices it by its category.
  *
  * The chart is taken as valid, and neither it nor `taken` is changed.
  *
  * @throws {RangeError} when `quantity` is not a whole number from 1 up.
  */
-export function bestAvailable(chart: Chart, taken: ReadonlySet<string>, category: string, quantity: number): string[] | null {
+export function bestAvailable(
+  chart: Chart,
+  taken: ReadonlySet<string>,
+  category: string,
+  quantity: number,
+  options?: { takesFlagged?: boolean },
+): string[] | null {
   if (!Number.isInteger(quantity) || quantity < 1) {
     throw new RangeError(`bestAvailable takes a quantity that is a whole number from 1 up, not ${String(quantity)}`);
   }
+  const takesFlagged = options?.takesFlagged === true;
 
   const rows: Candidate[][] = [];
   const places: Candidate[][] = [];
   let order = 0;
   const candidate = (seat: Seat, row: Row | undefined, place: Section | Table): Candidate => {
-    const eligible =
-      !taken.has(seat.id) && seatCategory(seat, row, place) === category && !seat.flags.includes('wheelchair') && !seat.flags.includes('companion');
+    const flagged = seat.flags.includes('wheelchair') || seat.flags.includes('companion');
+    const eligible = !taken.has(seat.id) && seatCategory(seat, row, place) === category && (takesFlagged || !flagged);
     order += 1;
     return { id: seat.id, rank: seat.rank, order, eligible };
   };

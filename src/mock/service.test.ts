@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { documentText, parseChartBytes, splitChart, type Chart } from '../format/index';
-import type { AdapterResult, CallOptions, ChangeHoldRequest, CreateHoldRequest, Hold, MapDocument, MapState, SeatingAdapter } from '../picker/adapter';
+import type { AdapterResult, CallOptions, ChangeHoldRequest, CreateHoldRequest, Hold, MapDocument, MapState, SeatingAdapter, SectionTakenDocument } from '../picker/adapter';
 import { createMockService, type MockOptions, type MockService } from './index';
 
 const SPEC = new URL('../../spec/v1/', import.meta.url);
@@ -64,6 +64,8 @@ function ok<T>(result: AdapterResult<T>): T {
 }
 
 const seatIds = (hold: Hold): string[] => hold.seats.map((seat) => seat.seatId);
+/** The taken seats of a section's document, sorted: their order is not promised. */
+const takenIds = (result: AdapterResult<SectionTakenDocument>): string[] => [...ok(result).taken].sort();
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 const range = (prefix: string, from: number, to: number): string[] => Array.from({ length: to - from + 1 }, (_, i) => `${prefix}${from + i}`);
 const add = (version: number, what: CreateHoldRequest): ChangeHoldRequest => ({ version, add: what });
@@ -99,16 +101,16 @@ describe('documents are served stale: each is rebuilt at most once per its lifet
 
   it('what is written within a lifetime shows only when the document is next built', async () => {
     const { service, one, two, advance } = rig();
-    expect(ok(await two.readSectionTaken('S1')).taken).toStrictEqual([]);
+    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual([]);
     expect(ok(await two.readMap()).state).toBe('on_sale');
     ok(await one.createHold({ seats: ['S1-A-3'] }, fresh()));
     service.setState('closed');
     advance(1999);
-    expect(ok(await two.readSectionTaken('S1')).taken).toStrictEqual([]);
+    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual([]);
     // A take is answered by the state as it is, not as the map document says.
     expect(await two.createHold({ seats: ['S1-A-4'] }, fresh())).toStrictEqual({ ok: false, code: 'NOT_ON_SALE' });
     advance(1);
-    expect(ok(await two.readSectionTaken('S1')).taken).toStrictEqual(['S1-A-3']);
+    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual(['S1-A-3']);
     expect(ok(await two.readMap()).state).toBe('on_sale');
     advance(3000);
     expect(ok(await two.readMap()).state).toBe('closed');
@@ -145,10 +147,10 @@ describe('a held seat whose time has passed is free at the read', () => {
   it('a held seat is free 601 s later without any write', async () => {
     const { one, two, advance } = rig();
     const hold = ok(await one.createHold({ seats: ['S1-A-3'] }, fresh()));
-    expect(ok(await two.readSectionTaken('S1')).taken).toStrictEqual(['S1-A-3']);
+    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual(['S1-A-3']);
     expect(ok(await two.readAvailability()).sections.S1?.free).toStrictEqual({ A: 29 });
     advance(601 * SECOND);
-    expect(ok(await two.readSectionTaken('S1')).taken).toStrictEqual([]);
+    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual([]);
     expect(ok(await two.readAvailability()).sections.S1?.free).toStrictEqual({ A: 30 });
     expect(ok(await one.readHold(hold.holdId)).state).toBe('lapsed');
     expect(seatIds(ok(await two.createHold({ seats: ['S1-A-3'] }, fresh())))).toStrictEqual(['S1-A-3']);
@@ -163,12 +165,12 @@ describe('a held seat whose time has passed is free at the read', () => {
     // T0S + 599 s and 999 ms: in time.
     advance(599 * SECOND + 1000 - 999 - 1);
     expect(ok(await one.readHold(hold.holdId))).toMatchObject({ state: 'active', now: T0S + 599 });
-    expect(ok(await two.readSectionTaken('S1')).taken).toStrictEqual(['S1-A-3']);
+    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual(['S1-A-3']);
     expect(ok(await two.readAvailability()).sections.S1?.free).toStrictEqual({ A: 29 });
     // T0S + 600: ended, by every answer alike.
     advance(1);
     expect(ok(await one.readHold(hold.holdId))).toMatchObject({ state: 'lapsed', now: T0S + 600, expiresAt: T0S + 600, seats: [] });
-    expect(ok(await two.readSectionTaken('S1')).taken).toStrictEqual([]);
+    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual([]);
     expect(ok(await two.readAvailability()).sections.S1?.free).toStrictEqual({ A: 30 });
     expect(await one.changeHold(hold.holdId, add(0, { seats: ['S1-A-4'] }), fresh())).toStrictEqual({ ok: false, code: 'HOLD_ENDED' });
     expect(seatIds(ok(await two.createHold({ seats: ['S1-A-3'] }, fresh())))).toStrictEqual(['S1-A-3']);
@@ -186,8 +188,23 @@ describe('a section document holds ids only', () => {
     const document = ok(await service.adapter('buyer-3').readSectionTaken('S1'));
     expect(Object.keys(document).sort()).toStrictEqual(['taken', 'v']);
     expect(typeof document.v).toBe('string');
-    // Held, booked or taken by another, a seat is its id, in the order of the chart.
-    expect(document.taken).toStrictEqual(['S1-A-5', 'S1-A-7', 'S1-B-2', 'S1-B-9']);
+    // Held, booked or taken by another, a seat is its id.
+    expect([...document.taken].sort()).toStrictEqual(['S1-A-5', 'S1-A-7', 'S1-B-2', 'S1-B-9']);
+  });
+
+  it('the order of taken is not promised: it is neither the chart\'s nor sorted, and it follows the seed', async () => {
+    const order = async (seed?: string): Promise<string[]> => {
+      const { service, one } = rig({ chart: HALL, ...(seed === undefined ? {} : { seed }) });
+      service.takeAsOther(range('S1-A-', 1, 10));
+      return [...ok(await one.readSectionTaken('S1')).taken];
+    };
+    const chartOrder = range('S1-A-', 1, 10);
+    const first = await order();
+    expect([...first].sort()).toStrictEqual([...chartOrder].sort());
+    expect(first).not.toStrictEqual(chartOrder);
+    expect(first).not.toStrictEqual([...chartOrder].sort());
+    expect(await order()).toStrictEqual(first);
+    expect(await order('another seed')).not.toStrictEqual(first);
   });
 });
 
@@ -242,6 +259,24 @@ describe('holds last 600 s from the first seat', () => {
   });
 });
 
+describe('hold ids', () => {
+  it('a hold id is long and opaque, does not count up, and is the same from run to run for one seed', async () => {
+    const ids = async (seed?: string): Promise<string[]> => {
+      const { one } = rig(seed === undefined ? {} : { seed });
+      const made: string[] = [];
+      for (const seat of range('S1-B-', 1, 10)) made.push(ok(await one.createHold({ seats: [seat] }, fresh())).holdId);
+      return made;
+    };
+    const first = await ids();
+    for (const id of first) expect(id).toMatch(/^h_[0-9a-f]{24}$/);
+    expect(new Set(first).size).toBe(10);
+    expect([...first].sort()).not.toStrictEqual(first);
+    expect(await ids()).toStrictEqual(first);
+    const other = await ids('another seed');
+    expect(other.filter((id) => first.includes(id))).toStrictEqual([]);
+  });
+});
+
 describe('one live hold per subject', () => {
   it('two adapters of one subject: the second create replaces the first hold', async () => {
     const { service, two } = rig({ lifetimesMs: FRESH });
@@ -252,7 +287,7 @@ describe('one live hold per subject', () => {
     expect(second.holdId).not.toBe(first.holdId);
     expect(ok(await window1.readHold(first.holdId))).toMatchObject({ state: 'released', seats: [] });
     expect(ok(await window1.readHold(second.holdId))).toMatchObject({ state: 'active' });
-    expect(ok(await two.readSectionTaken('S1')).taken).toStrictEqual(['S1-A-5']);
+    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual(['S1-A-5']);
     expect(await window1.changeHold(first.holdId, add(0, { seats: ['S1-A-4'] }), fresh())).toStrictEqual({ ok: false, code: 'HOLD_ENDED' });
   });
 
@@ -271,7 +306,7 @@ describe('one live hold per subject', () => {
     });
     // Nothing changed: the locked hold holds its seat, and no other hold was made.
     expect(ok(await one.readHold(hold.holdId))).toMatchObject({ state: 'locked', expiresAt: T0S + 700 });
-    expect(ok(await two.readSectionTaken('S1')).taken).toStrictEqual(['S1-A-3']);
+    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual(['S1-A-3']);
   });
 
   it('a locked hold that has lapsed is no obstacle: a create makes a new hold', async () => {
@@ -305,7 +340,7 @@ describe('one live hold per subject', () => {
     expect(seatIds(second)).toStrictEqual(['S1-A-4', 'S1-A-5']);
     expect(ok(await one.readHold(first.holdId)).state).toBe('released');
     expect(ok(await two.readHold(theirs.holdId))).toMatchObject({ state: 'active', seats: [{ seatId: 'S1-C-1' }] });
-    expect(ok(await two.readSectionTaken('S1')).taken).toStrictEqual(['S1-A-4', 'S1-A-5', 'S1-C-1']);
+    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual(['S1-A-4', 'S1-A-5', 'S1-C-1']);
   });
 });
 
@@ -314,7 +349,7 @@ describe('HOLD_LIMIT_REACHED', () => {
     const { one, two } = rig({ lifetimesMs: FRESH });
     expect(await one.createHold({ seats: range('S1-B-', 1, 9) }, fresh())).toStrictEqual({ ok: false, code: 'HOLD_LIMIT_REACHED', max: 8 });
     expect(await one.createHold({ bestAvailable: { category: 'A', quantity: 9 } }, fresh())).toStrictEqual({ ok: false, code: 'HOLD_LIMIT_REACHED', max: 8 });
-    expect(ok(await two.readSectionTaken('S1')).taken).toStrictEqual([]);
+    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual([]);
     const hold = ok(await one.createHold({ seats: range('S1-B-', 1, 8) }, fresh()));
     expect(await one.changeHold(hold.holdId, add(0, { seats: ['S1-B-9'] }), fresh())).toStrictEqual({ ok: false, code: 'HOLD_LIMIT_REACHED', max: 8 });
     expect(await one.changeHold(hold.holdId, add(0, { bestAvailable: { category: 'B', quantity: 1 } }), fresh())).toStrictEqual({
@@ -349,20 +384,44 @@ describe('HOLD_LIMIT_REACHED', () => {
     });
     expect(ok(await one.changeHold(places.holdId, add(0, { seats: ['S1-B-1'] }), fresh())).seats).toHaveLength(1);
   });
+
+  it('a hold never holds more than 20 seats and places, whatever the rule says', async () => {
+    const { one } = rig({ chart: HALL, rules: { holdSeconds: 600, maxSeatsPerOrder: 40 } });
+    expect(ok(await one.readMap()).rules).toStrictEqual({ holdSeconds: 600, maxSeatsPerOrder: 40 });
+    const all = [...range('S1-A-', 1, 10), ...range('S1-B-', 1, 10), 'S2-A-1'];
+    expect(await one.createHold({ seats: all }, fresh())).toStrictEqual({ ok: false, code: 'HOLD_LIMIT_REACHED', max: 20 });
+    const hold = ok(await one.createHold({ seats: all.slice(0, 18) }, fresh()));
+    expect(await one.changeHold(hold.holdId, add(0, { places: { areaId: 'GA1', quantity: 3 } }), fresh())).toStrictEqual({ ok: false, code: 'HOLD_LIMIT_REACHED', max: 20 });
+    expect(ok(await one.changeHold(hold.holdId, add(0, { places: { areaId: 'GA1', quantity: 2 } }), fresh())).version).toBe(1);
+  });
+
+  it("the buyer's limit, the max a refusal gives, may be set lower than the map's rule", async () => {
+    const { one } = rig({ buyerLimit: 4 });
+    expect(ok(await one.readMap()).rules.maxSeatsPerOrder).toBe(8);
+    expect(await one.createHold({ seats: range('S1-B-', 1, 5) }, fresh())).toStrictEqual({ ok: false, code: 'HOLD_LIMIT_REACHED', max: 4 });
+    const hold = ok(await one.createHold({ seats: range('S1-B-', 1, 4) }, fresh()));
+    expect(await one.changeHold(hold.holdId, add(0, { bestAvailable: { category: 'A', quantity: 1 } }), fresh())).toStrictEqual({ ok: false, code: 'HOLD_LIMIT_REACHED', max: 4 });
+    // A limit above the rule is the rule.
+    const above = rig({ buyerLimit: 12 });
+    expect(await above.one.createHold({ seats: range('S1-B-', 1, 9) }, fresh())).toStrictEqual({ ok: false, code: 'HOLD_LIMIT_REACHED', max: 8 });
+  });
 });
 
 describe('SEAT_NOT_AVAILABLE', () => {
   it('a taken seat: SEAT_NOT_AVAILABLE with seats', async () => {
     const { service, one, two } = rig({ lifetimesMs: FRESH });
     ok(await two.createHold({ seats: ['S1-A-4', 'S1-A-6'] }, fresh()));
-    // Every seat of the request that is taken, in the order of the request; and none of the request is held.
-    expect(await one.createHold({ seats: ['S1-A-6', 'S1-A-5', 'S1-A-4'] }, fresh())).toStrictEqual({ ok: false, code: 'SEAT_NOT_AVAILABLE', seats: ['S1-A-6', 'S1-A-4'] });
-    expect(ok(await one.readSectionTaken('S1')).taken).toStrictEqual(['S1-A-4', 'S1-A-6']);
+    // Only the first taken seat of the request, in the order of the request, though another is taken too; and none of
+    // the request is held.
+    expect(await one.createHold({ seats: ['S1-A-5', 'S1-A-6', 'S1-A-4'] }, fresh())).toStrictEqual({ ok: false, code: 'SEAT_NOT_AVAILABLE', seats: ['S1-A-6'] });
+    expect(await one.createHold({ seats: ['S1-A-4', 'S1-A-6'] }, fresh())).toStrictEqual({ ok: false, code: 'SEAT_NOT_AVAILABLE', seats: ['S1-A-4'] });
+    expect(takenIds(await one.readSectionTaken('S1'))).toStrictEqual(['S1-A-4', 'S1-A-6']);
     // Taken as another buyer's, or booked: taken all the same.
     service.takeAsOther(['S1-B-1']);
     const booked = ok(await service.adapter('buyer-3').createHold({ seats: ['S1-B-2'] }, fresh()));
     service.book(booked.holdId);
-    expect(await one.createHold({ seats: ['S1-B-1', 'S1-B-2', 'S1-B-3'] }, fresh())).toStrictEqual({ ok: false, code: 'SEAT_NOT_AVAILABLE', seats: ['S1-B-1', 'S1-B-2'] });
+    expect(await one.createHold({ seats: ['S1-B-3', 'S1-B-2', 'S1-B-1'] }, fresh())).toStrictEqual({ ok: false, code: 'SEAT_NOT_AVAILABLE', seats: ['S1-B-2'] });
+    expect(await one.createHold({ seats: ['S1-B-1'] }, fresh())).toStrictEqual({ ok: false, code: 'SEAT_NOT_AVAILABLE', seats: ['S1-B-1'] });
   });
 
   it('two subjects racing for one seat: one wins, and the other is refused naming it', async () => {
@@ -439,16 +498,30 @@ describe('changeHold', () => {
     }
   });
 
-  it('a remove of the last seat leaves a hold with nothing, whose clock runs on and which may be added to', async () => {
-    const { one, two, advance } = rig({ lifetimesMs: FRESH });
-    const hold = ok(await one.createHold({ seats: ['S1-A-3'] }, fresh()));
-    advance(100 * SECOND);
-    const empty = ok(await one.changeHold(hold.holdId, { version: 0, remove: { seats: ['S1-A-3'] } }, fresh()));
-    expect(empty).toStrictEqual({ holdId: hold.holdId, state: 'active', version: 1, expiresAt: T0S + 600, now: T0S + 100, seats: [] });
-    expect(ok(await two.readSectionTaken('S1')).taken).toStrictEqual([]);
-    advance(100 * SECOND);
-    expect(ok(await one.changeHold(hold.holdId, add(1, { seats: ['S1-A-4'] }), fresh()))).toMatchObject({ version: 2, expiresAt: T0S + 600, seats: [{ seatId: 'S1-A-4' }] });
-    expect(ok(await one.releaseHold(hold.holdId, fresh()))).toStrictEqual({ released: true });
+  it('a remove that would leave the hold with no seat and no place is BAD_REQUEST, and changes nothing', async () => {
+    const { one, two } = rig({ chart: HALL, lifetimesMs: FRESH });
+    const bad = { ok: false, code: 'BAD_REQUEST' };
+    // The last seat of a hold of seats.
+    const seats = ok(await one.createHold({ seats: ['S1-A-3', 'S1-A-4'] }, fresh()));
+    ok(await one.changeHold(seats.holdId, { version: 0, remove: { seats: ['S1-A-4'] } }, fresh()));
+    const before = ok(await one.readHold(seats.holdId));
+    expect(await one.changeHold(seats.holdId, { version: 1, remove: { seats: ['S1-A-3'] } }, fresh())).toStrictEqual(bad);
+    expect(ok(await one.readHold(seats.holdId))).toStrictEqual(before);
+    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual(['S1-A-3']);
+    // The places of a hold of places.
+    const places = ok(await two.createHold({ places: { areaId: 'GA1', quantity: 3 } }, fresh()));
+    expect(await two.changeHold(places.holdId, { version: 0, remove: { places: { areaId: 'GA1', quantity: 3 } } }, fresh())).toStrictEqual(bad);
+    expect(ok(await two.changeHold(places.holdId, { version: 0, remove: { places: { areaId: 'GA1', quantity: 2 } } }, fresh())).places).toStrictEqual([
+      { areaId: 'GA1', area: 'Standing', category: 'A', quantity: 1 },
+    ]);
+    // A hold of a seat and places may give up either, but not the last of both.
+    const both = ok(await one.createHold({ seats: ['S2-A-1'] }, fresh()));
+    ok(await one.changeHold(both.holdId, add(0, { places: { areaId: 'GA1', quantity: 2 } }), fresh()));
+    const placesOnly = ok(await one.changeHold(both.holdId, { version: 1, remove: { seats: ['S2-A-1'] } }, fresh()));
+    expect(placesOnly).toMatchObject({ version: 2, seats: [], places: [{ areaId: 'GA1', quantity: 2 }] });
+    expect(await one.changeHold(both.holdId, { version: 2, remove: { places: { areaId: 'GA1', quantity: 2 } } }, fresh())).toStrictEqual(bad);
+    // To give up the last of what it holds, a picker releases the hold.
+    expect(ok(await one.releaseHold(both.holdId, fresh()))).toStrictEqual({ released: true });
   });
 
   it('a remove of what the hold does not have is BAD_REQUEST, and changes nothing', async () => {
@@ -569,7 +642,7 @@ describe('releaseHold', () => {
       const hold = ok(await one.createHold({ seats: ['S1-A-3'] }, fresh()));
       service.setState(state);
       expect(await one.releaseHold(hold.holdId, fresh()), state).toStrictEqual({ ok: true, value: { released: true } });
-      expect(ok(await two.readSectionTaken('S1')).taken, state).toStrictEqual([]);
+      expect(takenIds(await two.readSectionTaken('S1')), state).toStrictEqual([]);
     }
   });
 
@@ -579,7 +652,7 @@ describe('releaseHold', () => {
     service.lock(hold.holdId);
     expect(ok(await one.releaseHold(hold.holdId, fresh()))).toStrictEqual({ released: true });
     expect(ok(await one.readHold(hold.holdId)).state).toBe('released');
-    expect(ok(await two.readSectionTaken('S1')).taken).toStrictEqual([]);
+    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual([]);
   });
 
   it("a booked hold answers { released: false, state: 'booked' } and its seats stay sold", async () => {
@@ -588,7 +661,7 @@ describe('releaseHold', () => {
     service.book(hold.holdId);
     expect(await one.releaseHold(hold.holdId, fresh())).toStrictEqual({ ok: true, value: { released: false, state: 'booked' } });
     advance(100_000 * SECOND);
-    expect(ok(await two.readSectionTaken('S1')).taken).toStrictEqual(['S1-A-3']);
+    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual(['S1-A-3']);
     expect(ok(await one.readHold(hold.holdId)).state).toBe('booked');
   });
 
@@ -642,7 +715,7 @@ describe('the idempotency key', () => {
     expect(second.holdId).not.toBe(first.holdId);
     expect(ok(await one.readHold(first.holdId)).state).toBe('released');
     expect(ok(await one.readHold(second.holdId)).state).toBe('active');
-    expect(ok(await two.readSectionTaken('S1')).taken).toStrictEqual(['S1-A-3']);
+    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual(['S1-A-3']);
   });
 
   it('the same key twice on an add answers HOLD_CHANGED the second time and the seat is held once', async () => {
@@ -666,7 +739,7 @@ describe('the idempotency key', () => {
     expect(await one.createHold({ seats: ['S1-A-3'] }, create)).toStrictEqual(first);
     expect(await one.changeHold(hold.holdId, add(0, { seats: ['S1-A-4'] }), change)).toStrictEqual(changed);
     expect(ok(await one.readHold(hold.holdId))).toMatchObject({ state: 'active', version: 1, seats: [{ seatId: 'S1-A-3' }, { seatId: 'S1-A-4' }] });
-    expect(ok(await two.readSectionTaken('S1')).taken).toStrictEqual(['S1-A-3', 'S1-A-4']);
+    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual(['S1-A-3', 'S1-A-4']);
     // A refusal is an answer too.
     const refused = await two.createHold({ seats: ['S1-A-3'] }, { idempotencyKey: 'refused' });
     ok(await one.releaseHold(hold.holdId, { idempotencyKey: 'release' }));
@@ -691,6 +764,22 @@ describe('the idempotency key', () => {
     expect(await one.createHold({ seats: ['S1-A-3'] }, options)).toStrictEqual({ ok: false, code: 'SEATING_BUSY' });
     expect(seatIds(ok(await one.createHold({ seats: ['S1-A-3'] }, options)))).toStrictEqual(['S1-A-3']);
   });
+
+  it('with honourIdempotencyKey the body is not compared, a refusal is kept, and a write without a key is carried out', async () => {
+    const { one, two } = rig({ honourIdempotencyKey: true, lifetimesMs: FRESH });
+    const first = await one.createHold({ seats: ['S1-A-3'] }, { idempotencyKey: 'k' });
+    // Another body under the same key: the first answer, and the new body is dropped.
+    expect(await one.createHold({ seats: ['S1-A-9'] }, { idempotencyKey: 'k' })).toStrictEqual(first);
+    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual(['S1-A-3']);
+    // A refusal is kept: a corrected body under the same key is refused again.
+    expect((await two.createHold({ seats: ['S1-A-3'] }, { idempotencyKey: 'r' })).ok).toBe(false);
+    expect((await two.createHold({ seats: ['S1-A-4'] }, { idempotencyKey: 'r' })).ok).toBe(false);
+    // No key: each write is carried out.
+    const none = {} as CallOptions;
+    const a = ok(await two.createHold({ seats: ['S1-A-5'] }, none));
+    const b = ok(await two.createHold({ seats: ['S1-A-5'] }, none));
+    expect(b.holdId).not.toBe(a.holdId);
+  });
 });
 
 describe("a section's document", () => {
@@ -700,13 +789,13 @@ describe("a section's document", () => {
     expect(await one.readSectionTaken('S3')).toStrictEqual({ ok: false, code: 'NOT_FOUND' });
     expect(await one.readSectionTaken('S1-A')).toStrictEqual({ ok: false, code: 'NOT_FOUND' });
     expect(await one.readSectionTaken('constructor')).toStrictEqual({ ok: false, code: 'NOT_FOUND' });
-    expect(ok(await one.readSectionTaken('S2')).taken).toStrictEqual([]);
+    expect(takenIds(await one.readSectionTaken('S2'))).toStrictEqual([]);
   });
 
   it('a table has a document of its own', async () => {
     const { one, two } = rig({ chart: MIXED });
     ok(await one.createHold({ seats: ['T2-4'] }, fresh()));
-    expect(ok(await two.readSectionTaken('T2')).taken).toStrictEqual(['T2-4']);
+    expect(takenIds(await two.readSectionTaken('T2'))).toStrictEqual(['T2-4']);
   });
 
   it("v is a string that changes whenever that section's taken set changes", async () => {
@@ -714,7 +803,7 @@ describe("a section's document", () => {
     const seen: { taken: string; v: string | undefined }[] = [];
     const look = async (): Promise<void> => {
       const document = ok(await two.readSectionTaken('S1'));
-      seen.push({ taken: document.taken.join(' '), v: document.v });
+      seen.push({ taken: [...document.taken].sort().join(' '), v: document.v });
     };
     await look();
     const s2 = ok(await two.readSectionTaken('S2')).v;
@@ -733,17 +822,28 @@ describe("a section's document", () => {
     advance(600 * SECOND);
     await look();
     expect(seen.map((entry) => entry.taken)).toStrictEqual(['', 'S1-A-3', 'S1-A-3 S1-A-4', 'S1-A-3 S1-A-4 S1-B-1', 'S1-B-1', 'S1-B-1 S1-C-1', 'S1-B-1']);
-    // Any two documents with different taken sets have different v; one looked at twice with nothing between has the same.
+    // v is a function of the taken set: different sets have different v, and the same set the same v, however it came back.
     for (const first of seen) {
       for (const second of seen) {
         if (first.taken !== second.taken) expect(first.v, `${first.taken} | ${second.taken}`).not.toBe(second.v);
+        else expect(first.v, first.taken).toBe(second.v);
       }
     }
-    const last = seen[seen.length - 1];
-    await look();
-    expect(seen[seen.length - 1]).toStrictEqual(last);
-    // Another section was not touched.
+    // Another section was not touched, and two sections with nothing taken have two v.
     expect(ok(await two.readSectionTaken('S2')).v).toBe(s2);
+    expect(s2).not.toBe(seen[0]?.v);
+  });
+
+  it('v is eight hexadecimal digits with no order: it is not a count', async () => {
+    const { service, two } = rig({ lifetimesMs: FRESH });
+    const vs: string[] = [];
+    for (const seat of range('S1-B-', 1, 10)) {
+      service.takeAsOther([seat]);
+      vs.push(ok(await two.readSectionTaken('S1')).v ?? '');
+    }
+    for (const v of vs) expect(v).toMatch(/^[0-9a-f]{8}$/);
+    expect([...vs].sort()).not.toStrictEqual(vs);
+    expect(vs).not.toContain('00000000');
   });
 
   it('v is the same in availability as in the section document, for every section, table and area', async () => {
@@ -835,12 +935,26 @@ describe('best available, in a hold', () => {
   });
 
   it('bestAvailable that finds no seats answers SEAT_NOT_AVAILABLE with no seats', async () => {
-    const { one, two } = rig({ rules: { holdSeconds: 600, maxSeatsPerOrder: 50 }, lifetimesMs: FRESH });
-    const refused = await one.createHold({ bestAvailable: { category: 'A', quantity: 29 } }, fresh());
+    const { service, one, two } = rig({ rules: { holdSeconds: 600, maxSeatsPerOrder: 20 }, lifetimesMs: FRESH });
+    // Row C taken: S1 has 18 seats of A that may be chosen, and rows of ten.
+    service.takeAsOther(range('S1-C-', 1, 10));
+    const refused = await one.createHold({ bestAvailable: { category: 'A', quantity: 19 } }, fresh());
     expect(refused).toStrictEqual({ ok: false, code: 'SEAT_NOT_AVAILABLE' });
-    expect(ok(await two.readSectionTaken('S1')).taken).toStrictEqual([]);
-    expect(seatIds(ok(await one.createHold({ bestAvailable: { category: 'A', quantity: 28 } }, fresh())))).toHaveLength(28);
+    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual([...range('S1-C-', 1, 10)].sort());
+    expect(seatIds(ok(await one.createHold({ bestAvailable: { category: 'A', quantity: 18 } }, fresh())))).toHaveLength(18);
     expect(await two.createHold({ bestAvailable: { category: 'A', quantity: 1 } }, fresh())).toStrictEqual({ ok: false, code: 'SEAT_NOT_AVAILABLE' });
+  });
+
+  it('best available never chooses a seat flagged wheelchair or companion; with bestAvailableTakesFlagged it chooses them like any seat', async () => {
+    const plain = rig({ chart: MIXED });
+    // Row 1 of P begins with a wheelchair seat and its companion.
+    expect(seatIds(ok(await plain.one.createHold({ bestAvailable: { category: 'P', quantity: 2 } }, fresh())))).toStrictEqual(['S1-1-3', 'S1-1-4']);
+    // Asked for by their ids, such seats may be held.
+    expect(seatIds(ok(await plain.two.createHold({ seats: ['S1-1-1', 'S1-1-2'] }, fresh())))).toStrictEqual(['S1-1-1', 'S1-1-2']);
+    const takes = rig({ chart: MIXED, bestAvailableTakesFlagged: true });
+    expect(seatIds(ok(await takes.one.createHold({ bestAvailable: { category: 'P', quantity: 2 } }, fresh())))).toStrictEqual(['S1-1-1', 'S1-1-2']);
+    const theatre = rig({ bestAvailableTakesFlagged: false });
+    expect(seatIds(ok(await theatre.one.createHold({ bestAvailable: { category: 'A', quantity: 2 } }, fresh())))).toStrictEqual(['S1-A-3', 'S1-A-4']);
   });
 
   it('bestAvailable of a category the map does not sell, or of a quantity that is not a whole number from 1, is BAD_REQUEST', async () => {
@@ -950,15 +1064,56 @@ describe('the map and the chart', () => {
     expect(made({ rules: { holdSeconds: 600, maxSeatsPerOrder: 1.5 } })).toThrow(RangeError);
     expect(made({ split: 'yes' as unknown as boolean })).toThrow(TypeError);
     expect(made({ honourIdempotencyKey: 1 as unknown as boolean })).toThrow(TypeError);
+    expect(made({ bestAvailableTakesFlagged: 'no' as unknown as boolean })).toThrow(TypeError);
+    expect(made({ seed: 7 as unknown as string })).toThrow(TypeError);
+    expect(made({ buyerLimit: 0 })).toThrow(RangeError);
+    expect(made({ buyerLimit: 2.5 })).toThrow(RangeError);
     const service = createMockService({ chart: THEATRE, now });
     expect(() => service.adapter('')).toThrow(TypeError);
     expect(() => service.adapter(7 as unknown as string)).toThrow(TypeError);
     expect(() => service.setState('' as MapState)).toThrow(TypeError);
   });
 
-  it('the mock needs crypto.subtle, which a browser gives only to a secure context, and says so', () => {
+  it("the mock's hash is its own: it needs no crypto of the platform, and agrees with node:crypto", async () => {
     vi.stubGlobal('crypto', undefined);
-    expect(() => createMockService({ chart: THEATRE, now: () => T0 })).toThrow(/crypto\.subtle/);
+    for (const chart of [THEATRE, MIXED]) {
+      const map = ok(await createMockService({ chart, now: () => T0 }).adapter('buyer-1').readMap());
+      expect(map.chartHash).toBe(sha256(documentText(chart)));
+    }
+  });
+
+  it('under fake timers the first readMap and readChart are answered with no real time, before and after a latency', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    const flush = async (): Promise<void> => {
+      for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+    };
+    const service = createMockService({ chart: THEATRE, now: () => Date.now() });
+    let map: AdapterResult<MapDocument> | undefined;
+    void service.adapter('buyer-1').readMap().then((answer) => {
+      map = answer;
+    });
+    await flush();
+    expect(map?.ok).toBe(true);
+    const slow = createMockService({ chart: THEATRE, now: () => Date.now(), latencyMs: 300 }).adapter('buyer-1');
+    let first: AdapterResult<MapDocument> | undefined;
+    void slow.readMap().then((answer) => {
+      first = answer;
+    });
+    await flush();
+    expect(first).toBeUndefined();
+    vi.advanceTimersByTime(300);
+    await flush();
+    expect(first?.ok).toBe(true);
+    let chart: AdapterResult<unknown> | undefined;
+    if (first?.ok === true) {
+      void slow.readChart(first.value).then((answer) => {
+        chart = answer;
+      });
+    }
+    vi.advanceTimersByTime(300);
+    await flush();
+    expect(chart?.ok).toBe(true);
   });
 });
 
@@ -999,8 +1154,8 @@ describe('the controls', () => {
     service.takeAsOther(['S1-1-4', 'T3-6']);
     expect(await one.createHold({ seats: ['T3-6'] }, fresh())).toStrictEqual({ ok: false, code: 'SEAT_NOT_AVAILABLE', seats: ['T3-6'] });
     advance(100_000 * SECOND);
-    expect(ok(await one.readSectionTaken('S1')).taken).toStrictEqual(['S1-1-4']);
-    expect(ok(await one.readSectionTaken('T3')).taken).toStrictEqual(['T3-6']);
+    expect(takenIds(await one.readSectionTaken('S1'))).toStrictEqual(['S1-1-4']);
+    expect(takenIds(await one.readSectionTaken('T3'))).toStrictEqual(['T3-6']);
   });
 
   it('takeAsOther of a seat a subject holds throws, and takes none of the seats it was given', async () => {
@@ -1013,11 +1168,11 @@ describe('the controls', () => {
       expect(() => service.takeAsOther(['S1-B-1', seat]), seat).toThrow(seat);
     }
     expect(() => service.takeAsOther(['S1-B-2', 'S1-B-2'])).toThrow('S1-B-2');
-    expect(ok(await one.readSectionTaken('S1')).taken).toStrictEqual(['S1-A-3', 'S1-A-4', 'S1-A-5']);
+    expect(takenIds(await one.readSectionTaken('S1'))).toStrictEqual(['S1-A-3', 'S1-A-4', 'S1-A-5']);
     // Once the hold has lapsed its seat is free, and may be taken.
     advance(600 * SECOND);
     service.takeAsOther(['S1-A-3']);
-    expect(ok(await one.readSectionTaken('S1')).taken).toStrictEqual(['S1-A-3', 'S1-A-4', 'S1-A-5']);
+    expect(takenIds(await one.readSectionTaken('S1'))).toStrictEqual(['S1-A-3', 'S1-A-4', 'S1-A-5']);
   });
 
   it('takeAsOther of an id that is not a seat of the chart throws', () => {
@@ -1078,7 +1233,7 @@ describe('failNext', () => {
     const { service, one, two } = rig({ lifetimesMs: FRESH });
     service.failNext('createHold', { ok: false, code: 'INTERNAL_ERROR' });
     expect((await one.createHold({ seats: ['S1-A-3'] }, fresh())).ok).toBe(false);
-    expect(ok(await two.readSectionTaken('S1')).taken).toStrictEqual([]);
+    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual([]);
     const hold = ok(await one.createHold({ seats: ['S1-A-3'] }, fresh()));
     service.failNext('changeHold', { ok: false, code: 'SEATING_BUSY' });
     expect((await one.changeHold(hold.holdId, add(0, { seats: ['S1-A-4'] }), fresh())).ok).toBe(false);
@@ -1109,6 +1264,37 @@ describe('failNext', () => {
     const { service, one } = rig();
     service.failNext('createHold', { ok: false, code: 'HOLD_ENDED' });
     expect(await one.createHold({ seats: ['S1-A-3'] }, fresh())).toStrictEqual({ ok: false, code: 'HOLD_ENDED' });
+    expect((await one.createHold({ seats: ['S1-A-3'] }, fresh())).ok).toBe(true);
+  });
+
+  it('failNext can answer HOLD_RATE_LIMITED with retryAfterSec, which the mock never answers by itself', async () => {
+    const { service, one } = rig();
+    const hold = ok(await one.createHold({ seats: ['S1-A-3'] }, fresh()));
+    // However many changes are made, the mock limits none: fourteen here, one after another.
+    let version = 0;
+    for (const seat of range('S1-B-', 1, 7)) {
+      ok(await one.changeHold(hold.holdId, add(version, { seats: [seat] }), fresh()));
+      version += 1;
+    }
+    for (const seat of range('S1-B-', 1, 7)) {
+      ok(await one.changeHold(hold.holdId, { version, remove: { seats: [seat] } }, fresh()));
+      version += 1;
+    }
+    expect(version).toBe(14);
+    service.failNext('changeHold', { ok: false, code: 'HOLD_RATE_LIMITED', retryAfterSec: 30 });
+    expect(await one.changeHold(hold.holdId, add(14, { seats: ['S1-A-4'] }), fresh())).toStrictEqual({ ok: false, code: 'HOLD_RATE_LIMITED', retryAfterSec: 30 });
+    expect(ok(await one.changeHold(hold.holdId, add(14, { seats: ['S1-A-4'] }), fresh())).version).toBe(15);
+  });
+
+  it('failNext can answer SESSION_INVALID, which the mock never answers by itself', async () => {
+    const { service, one, advance } = rig();
+    // However long a buyer waits, a session does not run out here.
+    advance(100_000 * SECOND);
+    expect((await one.createHold({ seats: ['S1-A-3'] }, fresh())).ok).toBe(true);
+    service.failNext('createHold', { ok: false, code: 'SESSION_INVALID' });
+    expect(await one.createHold({ seats: ['S1-A-4'] }, fresh())).toStrictEqual({ ok: false, code: 'SESSION_INVALID' });
+    await one.refreshSession?.();
+    expect(seatIds(ok(await one.createHold({ seats: ['S1-A-4'] }, fresh())))).toStrictEqual(['S1-A-4']);
   });
 
   it('a refresh that failed resolves all the same, and the next hold call of that adapter is refused with what it was given', async () => {
@@ -1253,7 +1439,7 @@ describe('time, latency and signals', () => {
     const taken = async (): Promise<string[]> => {
       const read = service.adapter('buyer-2').readSectionTaken('S1');
       await vi.advanceTimersByTimeAsync(100);
-      return ok(await read).taken;
+      return [...ok(await read).taken].sort();
     };
     // Given up on the way.
     const during = new AbortController();
@@ -1283,7 +1469,7 @@ describe('time, latency and signals', () => {
     const controller = new AbortController();
     controller.abort();
     expect(await one.createHold({ seats: ['S1-A-3'] }, { idempotencyKey: 'k', signal: controller.signal })).toStrictEqual({ ok: false, code: 'NETWORK' });
-    expect(ok(await two.readSectionTaken('S1')).taken).toStrictEqual([]);
+    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual([]);
   });
 
   it('no method throws or rejects, whatever it is handed', async () => {
@@ -1374,18 +1560,18 @@ describe('time, latency and signals', () => {
     first.service.takeAsOther(['S1-A-4']);
     first.service.failNext('readMap', { ok: false, code: 'SEATING_BUSY' });
     expect(ok(await second.one.readMap()).state).toBe('on_sale');
-    expect(ok(await second.one.readSectionTaken('S1')).taken).toStrictEqual([]);
+    expect(takenIds(await second.one.readSectionTaken('S1'))).toStrictEqual([]);
     const theirs = ok(await second.one.createHold({ seats: ['S1-A-3', 'S1-A-4'] }, fresh()));
-    // Each service numbers its own holds.
+    // Each service makes its own holds; with one seed, two services make the same ids.
     expect(theirs.holdId).toBe(hold.holdId);
     expect(ok(await first.one.readHold(hold.holdId)).seats.map((seat) => seat.seatId)).toStrictEqual(['S1-A-3']);
     expect(second.service.calls.map((call) => call.method)).toStrictEqual(['readMap', 'readSectionTaken', 'createHold']);
   });
 
-  it('the mock reads no clock and no randomness of its own, and keeps nothing at the level of a module', () => {
-    for (const file of ['service.ts', 'best-available.ts', 'index.ts']) {
+  it('the mock reads no clock, no randomness and no crypto of the platform, and keeps nothing at the level of a module', () => {
+    for (const file of ['service.ts', 'best-available.ts', 'sha256.ts', 'index.ts']) {
       const text = readFileSync(new URL(file, import.meta.url), 'utf8');
-      expect(text, file).not.toMatch(/\bDate\b|Math\.random|performance\.|getRandomValues|randomUUID/);
+      expect(text, file).not.toMatch(/\bDate\b|Math\.random|performance\.|getRandomValues|randomUUID|\bcrypto\b|\bsubtle\b/);
       expect(text, file).not.toMatch(/^(?:export )?(?:let|var) /m);
       expect(text, file).not.toMatch(/^(?:export )?const \w+(?::[^=]+)? = new (?:Map|Set|WeakMap|Array)\b/m);
     }

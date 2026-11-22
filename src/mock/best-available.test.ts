@@ -131,6 +131,17 @@ describe('bestAvailable', () => {
     expect(bestAvailable(MIXED, new Set(['T2-3']), 'B', 6)).toStrictEqual(range('T3-', 1, 6));
   });
 
+  it('never a seat flagged wheelchair or companion, unless takesFlagged says so; a restricted view is always taken', () => {
+    expect(bestAvailable(THEATRE, NONE, 'A', 2)).toStrictEqual(['S1-A-3', 'S1-A-4']);
+    expect(bestAvailable(THEATRE, NONE, 'A', 2, { takesFlagged: false })).toStrictEqual(['S1-A-3', 'S1-A-4']);
+    expect(bestAvailable(THEATRE, NONE, 'A', 2, { takesFlagged: true })).toStrictEqual(['S1-A-1', 'S1-A-2']);
+    expect(bestAvailable(THEATRE, NONE, 'A', 1, { takesFlagged: true })).toStrictEqual(['S1-A-1']);
+    expect(bestAvailable(MIXED, NONE, 'P', 7, { takesFlagged: true })).toStrictEqual(range('S1-1-', 1, 7));
+    expect(bestAvailable(MIXED, NONE, 'P', 6)).toBeNull();
+    // S1 has 30 seats of A, all of which may now be chosen.
+    expect(bestAvailable(THEATRE, NONE, 'A', 30, { takesFlagged: true })).toHaveLength(30);
+  });
+
   it('quantity is a whole number from 1 up', () => {
     for (const quantity of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(() => bestAvailable(THEATRE, NONE, 'A', quantity), String(quantity)).toThrow(RangeError);
