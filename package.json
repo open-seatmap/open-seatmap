@@ -47,6 +47,8 @@
     "test": "vitest run",
     "build": "tsup",
     "build:schema": "node scripts/build-schema.mjs",
+    "spec:manifest": "node scripts/build-manifest.mjs",
+    "spec:check": "node scripts/build-manifest.mjs --check",
     "check:public": "node scripts/check-public.mjs --tree",
     "prepublishOnly": "node -e \"console.error('not published to the registry yet'); process.exit(1)\""
   },

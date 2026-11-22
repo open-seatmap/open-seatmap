@@ -34,5 +34,9 @@
   {
     "binary": "spec/v1/samples/invalid/bytes-utf8-encoded-surrogate-pair\\.chart\\.json",
     "reason": "a fixture of the format that a reader must refuse: a chart with a pair of surrogates written as six bytes, which is not well-formed UTF-8, so the file is not text"
+  },
+  {
+    "pattern": "\": \"[0-9a-f]{64}\",?$",
+    "reason": "a SHA-256 in lower-case hexadecimal, as the value of a JSON member at the end of its line: spec/v1/MANIFEST.json holds one for every file of the format and spec/v1/split.vectors.json one for every document, and among that many hashes some have twelve digits in a row"
   }
 ]

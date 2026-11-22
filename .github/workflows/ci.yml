@@ -26,6 +26,8 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+      # Every file of spec/v1 has the hash its manifest lists, and no file is unlisted.
+      - run: npm run spec:check
       # The files, every commit, and the name of the branch or tag. On a pull
       # request the checkout is a merge commit that exists only for this run;
       # its second parent is the head of the pull request.

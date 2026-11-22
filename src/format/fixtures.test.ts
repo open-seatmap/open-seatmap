@@ -121,7 +121,10 @@ describe('the index of the samples', () => {
         .filter((entry) => entry.isFile())
         .map((entry) => `${folder}${entry.name}`),
     );
-    expect(files.length).toBe(4 + index.counts.valid + index.counts.fixtures + 1);
+    // The six files of the folder itself, then the samples, the fixtures and their index.
+    const ofFolder = ['MANIFEST.json', 'SPEC.md', 'ceilings.json', 'chart.schema.json', 'split.vectors.json', 'text.json'];
+    expect(files.filter((file) => !file.includes('/')).sort()).toEqual(ofFolder);
+    expect(files.length).toBe(ofFolder.length + index.counts.valid + index.counts.fixtures + 1);
     const ofBytes = OF_BYTES.map((name) => `samples/invalid/${name}.chart.json`);
     for (const file of ofBytes) expect(files).toContain(file);
     for (const file of files) {
