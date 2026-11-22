@@ -32,7 +32,7 @@ export interface Refusal {
   now?: number;
   /** Beside `HOLD_LIMIT_REACHED`: how many seats one buyer may hold. */
   max?: number;
-  /** Beside `HOLD_RATE_LIMITED`: how many seconds to send nothing. */
+  /** Beside `HOLD_RATE_LIMITED`, and beside `SEATING_BUSY` where a service gives one: how many seconds to send nothing. */
   retryAfterSec?: number;
 }
 
@@ -105,6 +105,7 @@ export function readRefusal(result: unknown): Refusal {
         }
         break;
       case 'HOLD_RATE_LIMITED':
+      case 'SEATING_BUSY':
         if (retryAfterSec !== undefined) {
           if (!isNumber(retryAfterSec) || retryAfterSec < 0) return undefined;
           refusal.retryAfterSec = retryAfterSec;
@@ -193,18 +194,21 @@ export const holdsSeats = (state: string): boolean => state === 'active' || stat
 /**
  * A hold, when every field of it is of its type: the version a whole number
  * from 0 up, the two times numbers. For a hold that holds its seats the two
- * times must hold together too: it ends after the service's `now`, and no
- * more than `MAX_HOLD_SECONDS` after it. A hold that has ended may end at or
- * before its `now`.
+ * times must hold together too: it ends at the service's `now` or after it,
+ * and no more than `MAX_HOLD_SECONDS` after it. One that ends at its `now`
+ * has no time left, which the store takes as such. A hold that has ended may
+ * end before its `now`. And a hold that holds its seats holds something: a
+ * seat or a place, because a hold is never left empty.
  */
 export function readHoldDocument(value: unknown): Hold | undefined {
   return guarded(() => {
     if (!isObject(value) || !isName(value.holdId) || !isName(value.state) || !isCount(value.version)) return undefined;
     if (!isNumber(value.expiresAt) || !isNumber(value.now)) return undefined;
     const left = value.expiresAt - value.now;
-    if (holdsSeats(value.state) && !(left > 0 && left <= MAX_HOLD_SECONDS)) return undefined;
+    if (holdsSeats(value.state) && !(left >= 0 && left <= MAX_HOLD_SECONDS)) return undefined;
     if (!isList(value.seats) || !value.seats.every(isHeldSeat)) return undefined;
     if (value.places !== undefined && (!isList(value.places) || !value.places.every(isHeldPlaces))) return undefined;
+    if (holdsSeats(value.state) && value.seats.length === 0 && (value.places === undefined || value.places.length === 0)) return undefined;
     return value as unknown as Hold;
   });
 }

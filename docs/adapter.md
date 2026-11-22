@@ -302,7 +302,7 @@ A hold is never left empty: a `remove` that would leave it with no seat and no p
 
 A read answers the hold in whatever state it is. The record of a hold outlives the hold for a while, so a hold that ended is still read, with the state `released`, `lapsed` or `booked`, and nothing of it can be changed. A read is never refused with `HOLD_ENDED`.
 
-The picker also reads the hold it shows from time to time, so that a hold which ended or changed somewhere else (in another window of the buyer, or by whoever runs the sale) is not shown as it was for long: when the picker becomes visible again, before a removal of the last seat it knows of, when its countdown reaches zero, and at an interval of its own, half a minute unless the host says otherwise. A service should expect these reads.
+The picker also reads the hold it shows from time to time, so that a hold which ended or changed somewhere else (in another window of the buyer, or by whoever runs the sale) is not shown as it was for long: when the picker becomes visible again, before a removal of the last seat it knows of, when its countdown reaches zero, and at an interval of its own, half a minute unless the host says otherwise. A service should expect these reads. A read that fails is asked for again with one send and less often each time, up to that interval: a service that answers `SEATING_BUSY` is not asked the more for it. It is not asked for sooner than the `retryAfterSec` of a `HOLD_RATE_LIMITED`. The picker holds a read back in the same way for a `retryAfterSec` that a service sends beside `SEATING_BUSY`, though the table of codes gives that code no field.
 
 ### The buyer's live hold
 

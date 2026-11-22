@@ -1402,9 +1402,11 @@ describe('INTERNAL_ERROR: fault', () => {
     expect(r.state().pending).toEqual(NONE);
     expect(r.state().message).toEqual({ key: 'code.BAD_REQUEST' });
     expect(r.state().busy).toBe(true);
-    expect(r.errors).toEqual([]);
+    // The host is told once of a read that failed with a code that will not pass by itself.
+    expect(r.errors).toEqual(['BAD_REQUEST']);
     await r.advance(10 * SECOND);
     expect(methods(r.holdCalls())).toEqual(['changeHold', 'readHold', 'readHold']);
+    expect(r.errors).toEqual(['BAD_REQUEST']);
     expect(r.state().busy).toBe(false);
   });
 

@@ -810,8 +810,8 @@ describe('the hold queue', () => {
     expect(r.state().hold).toBeNull();
     expect(r.state().remainingSeconds).toBeNull();
     expect(r.holds[r.holds.length - 1]).toBeNull();
-    // The hold, the hold as it was read, and none.
-    expect(r.holds).toHaveLength(3);
+    // The hold, and none: the read before the release changed nothing a host can show.
+    expect(r.holds).toHaveLength(2);
   });
 
   it('a swap of the only seat adds the new one first, so that the hold is never empty', async () => {
@@ -2205,8 +2205,8 @@ describe('the store checks the type of every document it reads', () => {
     expect(r.state().message).toEqual({ key: 'code.unknown' });
     expect(r.holds).toEqual([]);
     await r.advance(1 + 8 * SECOND);
-    // No loop: one read a poll.
-    expect(r.calls('readHold')).toHaveLength(6);
+    // No loop, and less often each time: after 2 s, then after 4 s more.
+    expect(r.calls('readHold')).toHaveLength(3);
     r.forget();
     r.store.toggleSeat('S1-B-4');
     await r.settle();
@@ -2214,7 +2214,7 @@ describe('the store checks the type of every document it reads', () => {
     expect(methods(r.holdCalls())).toEqual(['readHold']);
     expect(r.state().pending).toEqual({ add: [], remove: [] });
     on = false;
-    await r.advance(2000);
+    await r.advance(16 * SECOND);
     expect(ids(r.state().hold)).toEqual(['S1-B-3']);
     expect(r.state().busy).toBe(false);
   });

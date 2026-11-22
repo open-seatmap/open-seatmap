@@ -4,9 +4,9 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MockService } from '../mock/index';
-import type { AdapterResult, AvailabilityDocument, Hold, SectionTakenDocument } from './adapter';
-import { BALCONY, T0S, deferred, failing, fresh, ids, noting, ok, override, rig, tampering, wrapped, type Rig } from './rig.test';
-import { HOLD_POLL_SECONDS, SettleError } from './store';
+import type { AdapterResult, AvailabilityDocument, Hold, SeatingAdapter, SectionTakenDocument } from './adapter';
+import { BALCONY, T0S, deferred, failing, fresh, ids, noting, ok, override, refusing, rig, tampering, wrapped, type Rig } from './rig.test';
+import { CURRENT_HOLD_DEADLINE_MS, HOLD_POLL_SECONDS, HOLD_POLL_SECONDS_MIN, SettleError } from './store';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -78,10 +78,12 @@ describe('a hold that ended or changed somewhere else', () => {
     expect(r.state().message).toBeNull();
 
     vi.useRealTimers();
-    // A number below the polling interval is the polling interval: one read a poll, not two.
-    const quick = await holding(['S1-B-3'], { picker: { holdPollSeconds: 0.5 } });
-    await quick.advance(6 * SECOND);
-    expect(quick.calls('readHold')).toHaveLength(3);
+    // A number above the floor and between two polls is the poll at or after it: 7 s at a poll every 2 s is 8 s.
+    const between = await holding(['S1-B-3'], { picker: { holdPollSeconds: 7 } });
+    await between.advance(6 * SECOND);
+    expect(between.calls('readHold')).toHaveLength(0);
+    await between.advance(2 * SECOND);
+    expect(between.calls('readHold')).toHaveLength(1);
     vi.useRealTimers();
     for (const bad of [0, -5, Number.NaN, '10', null]) {
       const usual = await holding(['S1-B-3'], { picker: { holdPollSeconds: bad as number } });
@@ -112,17 +114,29 @@ describe('a hold that ended or changed somewhere else', () => {
     expect(r.calls('readHold')).toHaveLength(2);
   });
 
-  it('on visible, a hold that ended meanwhile is dropped before anything is sent of it', async () => {
+  it('on visible, a hold that ended meanwhile is dropped by the read; a tap in the same moment does not wait for it, and the refusal of its change says the same', async () => {
+    const gone = await holding(['S1-B-3']);
+    gone.store.setVisible(false);
+    ok(await gone.window.releaseHold(gone.state().hold?.holdId ?? '', fresh()));
+    gone.forget();
+    gone.store.setVisible(true);
+    await gone.settle();
+    expect(methods(gone.holdCalls())).toEqual(['readHold']);
+    expect(gone.state().hold).toBeNull();
+    expect(gone.state().message).toEqual({ key: 'code.HOLD_ENDED' });
+
+    vi.useRealTimers();
     const r = await holding(['S1-B-3']);
     r.store.setVisible(false);
     ok(await r.window.releaseHold(r.state().hold?.holdId ?? '', fresh()));
     r.forget();
     r.store.setVisible(true);
-    // A tap in the same moment: the read goes first, and the tap makes a new hold, not a change of the dead one.
+    // The tap is sent as a change of the hold that is shown. The hold has ended: the seat makes a new one.
     r.store.toggleSeat('S1-B-4');
     await r.settle();
-    expect(methods(r.holdCalls())).toEqual(['readHold', 'createHold']);
+    expect(methods(r.holdCalls())).toEqual(['readHold', 'changeHold', 'createHold']);
     expect(ids(r.state().hold)).toEqual(['S1-B-4']);
+    expect(r.state().message).toEqual({ key: 'code.HOLD_ENDED' });
     // With no hold, becoming visible reads none.
     await r.store.releaseHold();
     r.store.setVisible(false);
@@ -487,6 +501,8 @@ describe('a new hold whose three sends got no answer', () => {
     await never.advance(6 * SECOND);
     expect(never.state().busy).toBe(false);
     expect(never.state().message).toEqual({ key: 'code.NETWORK' });
+    // There was no hold to tell the host of, and there is none now: it is told nothing.
+    expect(never.holds).toEqual([]);
     asked.length = 0;
     await never.advance(10 * SECOND);
     expect(asked).toEqual([]);
@@ -692,8 +708,9 @@ describe('a hold to resume whose read cannot be read', () => {
     expect(reads).toHaveLength(1);
     await r.advance(1);
     expect(reads).toHaveLength(2);
+    // Less often each time: after 2 s, then after 4 s more.
     await r.advance(8 * SECOND);
-    expect(reads).toHaveLength(6);
+    expect(reads).toHaveLength(3);
     r.forget();
     expect(await r.store.releaseHold()).toBe(true);
     expect(r.holdCalls().map((call) => call.method)).toEqual(['releaseHold']);
@@ -917,8 +934,8 @@ describe('the countdown never shows time that is not there', () => {
     expect(ids(r.state().hold)).toEqual(['S1-B-1']);
     expect(r.state().remainingSeconds).toBe(589);
     expect(r.state().message).toBeNull();
-    // The host is told of the hold as it was read, and never that it is gone.
-    expect(r.holds).toHaveLength(2);
+    // The host was told of the hold once. The read changed nothing a host can show, and it is never told that the hold is gone.
+    expect(r.holds).toHaveLength(1);
     expect(r.holds.every((hold) => hold !== null)).toBe(true);
     // Once: the count goes on from the answer.
     await r.advance(10 * SECOND);
@@ -1139,7 +1156,6 @@ describe('answers that do not hold together', () => {
   const times: [string, (value: Record<string, unknown>) => unknown][] = [
     ['an expiresAt in milliseconds', (value) => ({ ...value, expiresAt: (value.expiresAt as number) * 1000 })],
     ['a now of 0', (value) => ({ ...value, now: 0 })],
-    ['an expiresAt at its now', (value) => ({ ...value, expiresAt: value.now })],
     ['an expiresAt before its now', (value) => ({ ...value, expiresAt: (value.now as number) - 5 })],
   ];
   it.each(times)('a live hold with %s cannot be read: no hold is shown from it and no countdown', async (_name, change) => {
@@ -1402,6 +1418,449 @@ describe('smaller things', () => {
     await r.advance(400);
     expect(r.state().status).toBe('ready');
     expect(methods(r.calls())).toEqual(['readMap', 'readChart', 'readAvailability', 'readMap', 'readChart']);
+  });
+});
+
+describe('a check of the hold never stands between the buyer and a change of the hold that is shown', () => {
+  /** An adapter whose reads of the hold answer what the service had when they were asked, and only once `hang` is resolved. */
+  const slowly = (hang: Promise<void>, reads: unknown[][]) => (inner: SeatingAdapter): SeatingAdapter =>
+    override(inner, {
+      readHold: async (holdId) => {
+        reads.push([holdId]);
+        const answer = inner.readHold(holdId);
+        await hang;
+        return answer;
+      },
+    });
+
+  it.each(['NETWORK', 'INTERNAL_ERROR', 'UNREADABLE', 'HOLD_RATE_LIMITED', 'SEATING_BUSY'])(
+    'while the read of the hold is answered %s a seat can still be added and removed: the answer of the change is the word of the service, and what was owed is settled by it',
+    async (code) => {
+      const reads: unknown[][] = [];
+      const r = await holding(['S1-B-1'], { picker: SLOW_READ, wrap: wrapped(failing('readHold', code), noting('readHold', reads)) });
+      await r.advance(31 * SECOND);
+      expect(reads.length).toBeGreaterThan(0);
+      expect(r.state().busy).toBe(true);
+      expect(r.state().message).not.toBeNull();
+      // The hand-off stays strict: while nobody has answered about the hold, it is not handed over.
+      const refused = r.store.settle().catch((error: unknown) => error);
+      await r.settle();
+      expect(await refused).toBeInstanceOf(SettleError);
+      r.forget();
+      r.store.toggleSeat('S1-B-2');
+      await r.settle();
+      expect(methods(r.holdCalls())).toEqual(['changeHold']);
+      expect(ids(r.state().hold)).toEqual(['S1-B-1', 'S1-B-2']);
+      expect(r.state().busy).toBe(false);
+      expect(r.state().message).toBeNull();
+      r.store.toggleSeat('S1-B-2');
+      await r.settle();
+      expect(methods(r.holdCalls())).toEqual(['changeHold', 'changeHold']);
+      expect(ids(r.state().hold)).toEqual(['S1-B-1']);
+    },
+  );
+
+  it('a tap takes the place of a check that is in flight: the change is sent at once, and the answer of the read, which was sent before it, is dropped', async () => {
+    const hang = deferred<void>();
+    const reads: unknown[][] = [];
+    const r = await holding(['S1-B-3'], { picker: SLOW_READ, wrap: slowly(hang.promise, reads) });
+    await r.advance(30 * SECOND);
+    expect(reads).toHaveLength(1);
+    r.store.toggleSeat('S1-B-4');
+    await r.settle();
+    expect(r.calls('changeHold')).toHaveLength(1);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3', 'S1-B-4']);
+    expect(r.state().busy).toBe(false);
+    // The read was sent before the change: what it answers is older than what the change answered.
+    hang.resolve();
+    await r.settle();
+    expect(r.state().hold?.version).toBe(1);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3', 'S1-B-4']);
+    expect(reads).toHaveLength(1);
+    expect(r.state().busy).toBe(false);
+  });
+
+  it('the read on becoming visible gives way to a tap too, and a change that is refused leaves the read owed', async () => {
+    const hang = deferred<void>();
+    const reads: unknown[][] = [];
+    const r = await holding(['S1-B-3'], { wrap: slowly(hang.promise, reads) });
+    r.store.setVisible(false);
+    r.store.setVisible(true);
+    await r.settle();
+    expect(reads).toHaveLength(1);
+    r.other.createHold({ seats: ['S1-B-4'] }, fresh()).then(ok, () => undefined);
+    await r.settle();
+    r.store.toggleSeat('S1-B-4');
+    await r.settle();
+    expect(r.calls('changeHold')).toHaveLength(1);
+    expect(r.state().message).toEqual({ key: 'code.SEAT_NOT_AVAILABLE' });
+    // The change said nothing of the hold: the check is made again.
+    expect(reads).toHaveLength(2);
+    expect(r.state().busy).toBe(true);
+    hang.resolve();
+    await r.settle();
+    expect(r.state().busy).toBe(false);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+  });
+
+  it('giving the hold up does not wait for a check that is in flight', async () => {
+    const hang = deferred<void>();
+    const reads: unknown[][] = [];
+    const r = await holding(['S1-B-3'], { picker: SLOW_READ, wrap: slowly(hang.promise, reads) });
+    await r.advance(30 * SECOND);
+    expect(reads).toHaveLength(1);
+    const released = r.store.releaseHold();
+    await r.settle();
+    expect(await released).toBe(true);
+    expect(r.calls('releaseHold')).toHaveLength(1);
+    hang.resolve();
+    await r.settle();
+    expect(r.state().hold).toBeNull();
+    expect(r.state().busy).toBe(false);
+  });
+
+  /** An adapter whose look for the live hold answers what the service had when it was asked, and only once `hang` is resolved. */
+  const looking = (hang: Promise<void>) => (inner: SeatingAdapter): SeatingAdapter =>
+    override(inner, {
+      readCurrentHold: async () => {
+        const answer = inner.readCurrentHold?.() ?? Promise.resolve<AdapterResult<Hold | null>>({ ok: true, value: null });
+        await hang;
+        return answer;
+      },
+    });
+  const elsewhere = async (service: MockService) => {
+    ok(await service.adapter('buyer-1').createHold({ seats: ['S1-C-1'] }, fresh()));
+    return {};
+  };
+
+  it('the look for the live hold at the start has a short deadline of its own: after it the tap that waited is sent, and the late answer of the look is dropped', async () => {
+    const hang = deferred<void>();
+    const r = await rig({ current: true, wrap: looking(hang.promise), setup: elsewhere });
+    expect(r.state().status).toBe('ready');
+    r.store.toggleSeat('S1-B-3');
+    await r.advance(CURRENT_HOLD_DEADLINE_MS - 1);
+    expect(r.calls('createHold')).toEqual([]);
+    expect(r.state().busy).toBe(true);
+    await r.advance(1);
+    expect(r.calls('createHold')).toHaveLength(1);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    expect(r.state().message).toBeNull();
+    hang.resolve();
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    expect(r.holds).toHaveLength(1);
+
+    vi.useRealTimers();
+    const short = await rig({ current: true, wrap: looking(deferred<void>().promise), picker: { currentHoldDeadlineMs: 500 } });
+    short.store.toggleSeat('S1-B-3');
+    await short.advance(499);
+    expect(short.calls('createHold')).toEqual([]);
+    await short.advance(1);
+    expect(short.calls('createHold')).toHaveLength(1);
+  });
+
+  it('a late answer of that look is taken when nothing was done meanwhile', async () => {
+    const hang = deferred<void>();
+    const r = await rig({ current: true, wrap: looking(hang.promise), setup: elsewhere });
+    await r.advance(CURRENT_HOLD_DEADLINE_MS);
+    expect(r.state().busy).toBe(false);
+    expect(r.state().hold).toBeNull();
+    expect(r.state().message).toBeNull();
+    await r.advance(5 * SECOND);
+    hang.resolve();
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-C-1']);
+    expect(r.holds).toHaveLength(1);
+    // Counted from when the look was sent, not from when its answer came.
+    expect(r.state().remainingSeconds).toBe(592);
+  });
+
+  it('a late answer of that look is dropped when a hold was made and given up meanwhile: it is older than both', async () => {
+    const hang = deferred<void>();
+    const r = await rig({ current: true, wrap: looking(hang.promise), setup: elsewhere });
+    await r.advance(CURRENT_HOLD_DEADLINE_MS);
+    r.store.toggleSeat('S1-B-3');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    expect(await r.direct(r.store.releaseHold())).toBe(true);
+    expect(r.state().hold).toBeNull();
+    hang.resolve();
+    await r.settle();
+    expect(r.state().hold).toBeNull();
+    expect(last(r.holds)).toBeNull();
+  });
+
+  it('where the store shows no hold, a tap waits for the read that is owed: when the read finds the hold to resume ended, the tap makes a new hold', async () => {
+    const r = await rig({ ...seated(['S1-B-3'], (service, hold) => service.adapter('buyer-1').releaseHold(hold.holdId, fresh())), mock: { latencyMs: 100 }, start: false });
+    r.store.start();
+    await r.advance(200);
+    expect(r.state().status).toBe('ready');
+    r.store.toggleSeat('S1-B-4');
+    expect(r.state().pending).toEqual({ add: ['S1-B-4'], remove: [] });
+    expect(r.calls('createHold')).toEqual([]);
+    await r.advance(300);
+    expect(methods(r.holdCalls())).toEqual(['readHold', 'createHold']);
+    expect(ids(r.state().hold)).toEqual(['S1-B-4']);
+  });
+
+  it('HOLD_RATE_LIMITED on the read after HOLD_CHANGED: the change is not made, the buyer is told, and nothing waits behind that read', async () => {
+    const r = await holding(['S1-B-3']);
+    r.service.failNext('changeHold', { ok: false, code: 'HOLD_CHANGED', version: 5 });
+    r.service.failNext('readHold', { ok: false, code: 'HOLD_RATE_LIMITED', retryAfterSec: 30 });
+    r.store.toggleSeat('S1-B-4');
+    await r.settle();
+    expect(methods(r.holdCalls())).toEqual(['changeHold', 'readHold']);
+    expect(r.state().pending).toEqual(NONE);
+    expect(r.state().message).toEqual({ key: 'code.HOLD_RATE_LIMITED', vars: { seconds: 30 } });
+    expect(r.state().busy).toBe(true);
+    // The buyer taps again: sent at once, as a change of the hold that is shown.
+    r.store.toggleSeat('S1-B-4');
+    await r.settle();
+    expect(methods(r.holdCalls())).toEqual(['changeHold', 'readHold', 'changeHold']);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3', 'S1-B-4']);
+    expect(r.state().busy).toBe(false);
+  });
+});
+
+describe('a read of the hold that cannot be had is asked for again less and less often', () => {
+  const LONG = { rules: { holdSeconds: 1800, maxSeatsPerOrder: 8 } };
+
+  it('a busy service is asked once a try, after 2 s, 4 s, 8 s and 16 s and then at the slow read\'s own turn: 7 reads in the two minutes after the first, 23 in ten', async () => {
+    const reads: unknown[][] = [];
+    const r = await holding(['S1-B-3'], { picker: SLOW_READ, mock: LONG, wrap: wrapped(failing('readHold', 'SEATING_BUSY'), noting('readHold', reads)) });
+    await r.advance(30 * SECOND);
+    expect(reads).toHaveLength(1);
+    reads.length = 0;
+    let passed = 0;
+    for (const [after, count] of [[1, 0], [2, 1], [5, 1], [6, 2], [13, 2], [14, 3], [29, 3], [30, 4], [59, 4], [60, 5], [90, 6], [119, 6], [120, 7]] as const) {
+      await r.advance((after - passed) * SECOND);
+      passed = after;
+      expect([after, reads.length]).toEqual([after, count]);
+    }
+    expect(r.state().busy).toBe(true);
+    expect(r.state().message).toEqual({ key: 'code.SEATING_BUSY' });
+    await r.advance(480 * SECOND);
+    expect(reads).toHaveLength(23);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+  });
+
+  it.each(['INTERNAL_ERROR', 'UNREADABLE', 'NETWORK'])('answered %s it is the same: one send a try', async (code) => {
+    const reads: unknown[][] = [];
+    const r = await holding(['S1-B-3'], { picker: SLOW_READ, mock: LONG, wrap: wrapped(failing('readHold', code), noting('readHold', reads)) });
+    await r.advance(30 * SECOND);
+    reads.length = 0;
+    await r.advance(120 * SECOND);
+    expect(reads).toHaveLength(7);
+  });
+
+  it('where the refusal says how long to wait, the read is not asked for sooner', async () => {
+    for (const [refusal, first, second] of [
+      [{ ok: false, code: 'SEATING_BUSY', retryAfterSec: 45 }, 46, 46],
+      [{ ok: false, code: 'HOLD_RATE_LIMITED', retryAfterSec: 7 }, 8, 8],
+    ] as const) {
+      const reads: unknown[][] = [];
+      const r = await holding(['S1-B-3'], { picker: SLOW_READ, mock: LONG, wrap: wrapped(refusing('readHold', refusal, 1000), noting('readHold', reads)) });
+      await r.advance(30 * SECOND);
+      expect(reads).toHaveLength(1);
+      await r.advance((first - 2) * SECOND);
+      expect(reads).toHaveLength(1);
+      await r.advance(2 * SECOND);
+      expect(reads).toHaveLength(2);
+      await r.advance((second - 2) * SECOND);
+      expect(reads).toHaveLength(2);
+      await r.advance(2 * SECOND);
+      expect(reads).toHaveLength(3);
+      // Nothing waits behind the wait of a read: a change of the hold is sent.
+      r.store.toggleSeat('S1-B-4');
+      await r.settle();
+      expect(ids(r.state().hold)).toEqual(['S1-B-3', 'S1-B-4']);
+      vi.useRealTimers();
+    }
+  });
+
+  it('a wait that cannot be read is an answer that cannot be read', async () => {
+    const r = await rig({ wrap: refusing('createHold', { ok: false, code: 'SEATING_BUSY', retryAfterSec: 'soon' }) });
+    r.store.toggleSeat('S1-B-3');
+    await r.advance(5 * SECOND);
+    expect(r.calls('createHold')).toEqual([]);
+    expect(r.state().message).toEqual({ key: 'code.unknown' });
+  });
+});
+
+describe('a hold to resume that cannot be read, for good', () => {
+  it('the host is told once that it will not pass; when no hold of that id can still be live the id is forgotten, the host is told null, and the buyer can choose', async () => {
+    const reads: unknown[][] = [];
+    const r = await rig({ ...seated(['S1-B-3']), wrap: wrapped(failing('readHold', 'UNREADABLE'), noting('readHold', reads)) });
+    await r.advance(10 * SECOND);
+    expect(r.errors).toEqual(['UNREADABLE']);
+    expect(r.state().busy).toBe(true);
+    expect(r.state().message).toEqual({ key: 'code.unknown' });
+    r.store.toggleSeat('S1-C-1');
+    await r.settle();
+    expect(r.calls('createHold')).toEqual([]);
+    await r.advance(588 * SECOND);
+    expect(r.state().busy).toBe(true);
+    expect(r.holds).toEqual([]);
+    await r.advance(2 * SECOND);
+    expect(r.state().busy).toBe(false);
+    expect(r.holds).toEqual([null]);
+    // What was said stays until the buyer acts.
+    expect(r.state().message).toEqual({ key: 'code.unknown' });
+    expect(r.errors).toEqual(['UNREADABLE']);
+    // 2 s, 4 s, 8 s, 16 s, and then every half minute; and the one the tap asked for.
+    expect(reads.length).toBeLessThanOrEqual(26);
+    const asked = reads.length;
+    await r.advance(60 * SECOND);
+    expect(reads).toHaveLength(asked);
+    r.store.toggleSeat('S1-C-1');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-C-1']);
+    expect(r.state().message).toBeNull();
+  });
+
+  it('answered with what may pass, the host is not told; the bound is the same', async () => {
+    const r = await rig({ ...seated(['S1-B-3']), wrap: failing('readHold', 'INTERNAL_ERROR') });
+    await r.advance(598 * SECOND);
+    expect(r.errors).toEqual([]);
+    expect(r.state().busy).toBe(true);
+    await r.advance(2 * SECOND);
+    expect(r.state().busy).toBe(false);
+    expect(r.holds).toEqual([null]);
+    expect(r.errors).toEqual([]);
+    // What was said of the read stays, though the buyer did nothing meanwhile that was answered with it.
+    expect(r.state().message).toEqual({ key: 'code.INTERNAL_ERROR' });
+  });
+
+  it('a session that cannot be renewed is told once, however often the read is tried', async () => {
+    const r = await rig({ ...seated(['S1-B-3']), wrap: failing('readHold', 'SESSION_INVALID') });
+    await r.advance(10 * SECOND);
+    r.store.toggleSeat('S1-C-1');
+    await r.settle();
+    r.store.toggleSeat('S1-C-1');
+    await r.settle();
+    expect(r.errors).toEqual(['SESSION_INVALID']);
+  });
+});
+
+describe('smaller things of the hold that is read', () => {
+  it('settle() hands over a hold that is in payment as it is: its state says so', async () => {
+    const r = await holding(['S1-B-3']);
+    r.service.lock(r.state().hold?.holdId ?? '');
+    const hold = await r.direct(r.store.settle());
+    expect(hold?.state).toBe('locked');
+    expect(ids(hold)).toEqual(['S1-B-3']);
+  });
+
+  it('settle() before start() reads the hold that was to be resumed', async () => {
+    const r = await rig({ ...seated(['S1-B-3']), start: false });
+    expect(ids(await r.direct(r.store.settle()))).toEqual(['S1-B-3']);
+    expect(methods(r.holdCalls())).toEqual(['readHold']);
+    r.store.start();
+    await r.settle();
+    expect(r.state().status).toBe('ready');
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+  });
+
+  it('null for the live hold after a new hold nobody answered: no seat is in doubt any more, and a tap on one that is taken is not sent', async () => {
+    let lost = true;
+    const r = await rig({ current: true, wrap: failing('createHold', 'NETWORK', () => lost) });
+    await r.settle();
+    r.store.openSection('S1');
+    r.store.toggleSeat('S1-B-3');
+    await r.advance(4 * SECOND);
+    expect(last(methods(r.holdCalls()))).toBe('readCurrentHold');
+    expect(r.state().busy).toBe(false);
+    lost = false;
+    ok(await r.direct(r.other.createHold({ seats: ['S1-B-3'] }, fresh())));
+    await r.advance(4 * SECOND);
+    expect(r.state().taken.S1?.has('S1-B-3')).toBe(true);
+    r.forget();
+    r.store.toggleSeat('S1-B-3');
+    await r.settle();
+    expect(r.holdCalls()).toEqual([]);
+    expect(r.state().message).toEqual({ key: 'code.SEAT_NOT_AVAILABLE' });
+  });
+
+  it('a live hold whose time is up to the second is a hold whose time is up: one more read decides, and no more', async () => {
+    const reads: unknown[][] = [];
+    const r = await rig({ ...seated(['S1-B-3']), wrap: wrapped(tampering('readHold', (value) => ({ ...value, expiresAt: value.now })), noting('readHold', reads)) });
+    await r.advance(5 * SECOND);
+    expect(reads).toHaveLength(2);
+    expect(r.state().hold).toBeNull();
+    expect(r.state().remainingSeconds).toBe(0);
+    expect(r.state().message).toEqual({ key: 'countdown.ended' });
+    expect(last(r.holds)).toBeNull();
+    expect(r.state().busy).toBe(false);
+  });
+
+  it('a live hold with no seat and no place cannot be read: a hold is never empty', async () => {
+    const r = await rig({ ...seated(['S1-B-3']), wrap: tampering('readHold', (value) => ({ ...value, seats: [] })) });
+    await r.settle();
+    expect(r.state().hold).toBeNull();
+    expect(r.state().message).toEqual({ key: 'code.unknown' });
+    expect(r.state().busy).toBe(true);
+    expect(r.holds).toEqual([]);
+  });
+
+  it('holdPollSeconds has a floor: below it the hold is read every HOLD_POLL_SECONDS_MIN seconds, and never more often than the polls', async () => {
+    expect(HOLD_POLL_SECONDS_MIN).toBe(5);
+    for (const given of [0.001, 0.5, 1, 4.9]) {
+      const r = await holding(['S1-B-3'], { picker: { holdPollSeconds: given } });
+      // At a poll every 2 s, the first poll at or after 5 s is the third.
+      await r.advance(4 * SECOND);
+      expect(r.calls('readHold')).toHaveLength(0);
+      await r.advance(2 * SECOND);
+      expect(r.calls('readHold')).toHaveLength(1);
+      await r.advance(114 * SECOND);
+      expect(r.calls('readHold')).toHaveLength(20);
+      vi.useRealTimers();
+    }
+    const slow = await holding(['S1-B-3'], { picker: { holdPollSeconds: 5 }, mock: { pollSeconds: 30 } });
+    await slow.advance(29 * SECOND);
+    expect(slow.calls('readHold')).toHaveLength(0);
+    await slow.advance(1 * SECOND);
+    expect(slow.calls('readHold')).toHaveLength(1);
+  });
+
+  it('the host is told of a hold when something it can show has changed, and not for a read that only moved the service\'s clock', async () => {
+    const r = await holding(['S1-B-3'], { picker: SLOW_READ });
+    expect(r.holds).toHaveLength(1);
+    const first = r.state().hold;
+    await r.advance(65 * SECOND);
+    expect(r.calls('readHold')).toHaveLength(2);
+    expect(r.holds).toHaveLength(1);
+    // The state has the hold as it was last answered, with the service's clock of that answer.
+    expect(r.state().hold).not.toBe(first);
+    expect(r.state().hold?.now).toBe((first?.now ?? 0) + 60);
+    // Another window adds a seat: that is something to show.
+    ok(await r.direct(r.window.changeHold(first?.holdId ?? '', { version: 0, add: { seats: ['S1-C-1'] } }, fresh())));
+    await r.advance(30 * SECOND);
+    expect(r.holds).toHaveLength(2);
+    expect(ids(last(r.holds) ?? null)).toEqual(['S1-B-3', 'S1-C-1']);
+    // A lock moves the state and the expiry.
+    r.service.lock(first?.holdId ?? '');
+    await r.advance(30 * SECOND);
+    expect(r.holds).toHaveLength(3);
+    expect(last(r.holds)?.state).toBe('locked');
+  });
+
+  const shown: [string, (value: Record<string, unknown>) => Record<string, unknown>][] = [
+    ['state', (value) => ({ ...value, state: 'locked' })],
+    ['version', (value) => ({ ...value, version: (value.version as number) + 1 })],
+    ['expiresAt', (value) => ({ ...value, expiresAt: (value.expiresAt as number) + 60 })],
+    ['seats', (value) => ({ ...value, seats: [...(value.seats as Record<string, unknown>[]), { ...(value.seats as Record<string, unknown>[])[0], seatId: 'S1-C-9', seat: '9' }] })],
+    ['places', (value) => ({ ...value, places: [{ areaId: 'GA1', area: 'Standing', category: 'A', quantity: 2 }] })],
+  ];
+  it.each(shown)('the host is told when only the %s of the hold differs', async (_name, change) => {
+    let on = false;
+    const r = await holding(['S1-B-3'], { picker: SLOW_READ, wrap: tampering('readHold', change, () => on) });
+    await r.advance(30 * SECOND);
+    expect(r.holds).toHaveLength(1);
+    on = true;
+    await r.advance(30 * SECOND);
+    expect(r.holds).toHaveLength(2);
+    await r.advance(30 * SECOND);
+    expect(r.holds).toHaveLength(2);
   });
 });
 
