@@ -1,0 +1,405 @@
+# Writing an adapter
+
+The picker makes no network call of its own. Everything it asks of a seating service, it asks through an adapter: an object with the methods of `SeatingAdapter`, which the host application supplies. This text is for whoever writes that object for a service that speaks the documents and routes below. It names every document and every call with all their fields, the codes a refusal carries, and what an adapter must do.
+
+No adapter for a real service is part of this package. The types are in `src/picker/adapter.ts` and the table of codes in `src/picker/codes.ts`.
+
+## How to read this
+
+**The marks.** Every field and route here carries one of two marks.
+
+- `provisional`: it may still change before the first release of this package.
+- `reserved`: the name and the shape are set aside, a service may leave the field out, and the picker never requires it.
+
+**Absent.** A field that may be absent is absent as a key. No document here holds a `null`.
+
+**Ids.** A section id, a seat id and an area id are ids of the chart the map names (`spec/v1/SPEC.md`, "A chart"). Every category id in these documents and requests is the seller's, as "The map" says.
+
+**Times.** `expiresAt` and `now` are epoch seconds. Every other time in a document or a refusal is a number of seconds.
+
+**The service.** "The service" is whatever seating service the adapter talks to. Its origin (scheme, host and port) is a constant of the adapter.
+
+**The session, the tenant and the event key.** A session is what the host application got from its own backend before it opened the picker: a token for the hold routes, and the event key. How it gets one is outside this text. The tenant is the name the service knows the host application by: one constant for every event that application shows.
+
+**Addresses.** An adapter percent-encodes whatever it puts into an address: the tenant, the event key, a section id, a hold id.
+
+## The interface
+
+```ts
+interface SeatingAdapter {
+  readMap(): Promise<AdapterResult<MapDocument>>;
+  readChart(map: MapDocument): Promise<AdapterResult<Chart | ChartIndex>>;
+  readChartSection?(map: MapDocument, sectionId: string): Promise<AdapterResult<SectionDocument>>;
+  readAvailability(): Promise<AdapterResult<AvailabilityDocument>>;
+  readSectionTaken(sectionId: string): Promise<AdapterResult<SectionTakenDocument>>;
+  createHold(request: CreateHoldRequest, options: CallOptions): Promise<AdapterResult<Hold>>;
+  changeHold(holdId: string, request: ChangeHoldRequest, options: CallOptions): Promise<AdapterResult<Hold>>;
+  releaseHold(holdId: string, options: CallOptions): Promise<AdapterResult<{ released: boolean; state?: string }>>;
+  readHold(holdId: string): Promise<AdapterResult<Hold>>;
+  refreshSession?(): Promise<void>;
+}
+
+type AdapterResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; code: string; seats?: string[]; area?: string; holdId?: string; expiresAt?: number; now?: number;
+      max?: number; version?: number; retryAfterSec?: number };
+
+interface CallOptions { idempotencyKey: string; signal?: AbortSignal }
+```
+
+Eight methods are required. `readChartSection` and `refreshSession` may be left out.
+
+| Method | What it sends | What it answers |
+|---|---|---|
+| `readMap()` | `GET /v1/{tenant}/events/{eventKey}/map`, no token | the map |
+| `readChart(map)` | a request for the chart the map names | the chart, or its index |
+| `readChartSection(map, sectionId)` | a request for one section of a chart that was answered as an index | that section's document |
+| `readAvailability()` | `GET /v1/{tenant}/events/{eventKey}/availability`, no token | availability |
+| `readSectionTaken(sectionId)` | `GET /v1/{tenant}/events/{eventKey}/sections/{sectionId}/taken`, no token | the taken seats of one section |
+| `createHold(request, options)` | `POST /v1/holds` with the token; the body is `request` | the hold |
+| `changeHold(holdId, request, options)` | `PATCH /v1/holds/{holdId}` with the token; the body is `request` | the hold |
+| `releaseHold(holdId, options)` | `DELETE /v1/holds/{holdId}` with the token | whether it was released |
+| `readHold(holdId)` | `GET /v1/holds/{holdId}` with the token | the hold |
+| `refreshSession()` | whatever gets the host application a new session | nothing |
+
+## Answers and refusals
+
+Every method but `refreshSession` answers an `AdapterResult`, and **an adapter never throws**: no method throws, and no promise it returns is rejected.
+
+- **The service answered with a success status.** The adapter answers `{ ok: true, value }`, where `value` is the body, parsed from JSON and otherwise untouched. An adapter renames nothing, adds nothing and leaves nothing out: the types of this package are the shapes on the wire, field for field. An adapter is a request and a check of its status.
+- **The service refused.** A refusal is an answer with any other status. Its body is a JSON object whose `detail` is the code, a string, and it may carry fields beside it. The adapter answers `{ ok: false, code }`, where `code` is `detail` unchanged, and copies those of the eight fields below that the body has, under the same names.
+- **No answer came.** The request failed, timed out, or was given up through `options.signal`. The adapter answers `{ ok: false, code: 'NETWORK' }`. `NETWORK` is the adapter's own word: no service answers it.
+
+The fields a refusal may carry, all `provisional`:
+
+| Field | Type | Comes with | What it is |
+|---|---|---|---|
+| `seats` | list of strings | `SEAT_NOT_AVAILABLE` | ids of seats that could not be had. The list may name only the first seat that was refused: other seats of the request may be taken too, which is why the picker reads the section again |
+| `area` | string | `SEAT_NOT_AVAILABLE`, when places were asked for | the `id` of the standing area whose places could not be had: the one the request named as `areaId`. This is not the `area` of a hold, which is the printed name |
+| `holdId` | string | `HOLD_IN_PAYMENT` | the buyer's other hold, the one that is in payment |
+| `expiresAt` | number | `HOLD_IN_PAYMENT` | when that hold ends, in epoch seconds |
+| `now` | number | `HOLD_IN_PAYMENT` | the service's clock when it answered, in epoch seconds |
+| `max` | number | `HOLD_LIMIT_REACHED` | how many seats one buyer may hold |
+| `version` | number | `HOLD_CHANGED` | a version of the hold, as the service answers it. The picker reads the hold all the same |
+| `retryAfterSec` | number | `HOLD_RATE_LIMITED` | how many seconds to send nothing |
+
+Each may be absent, and is absent for every other code.
+
+**An answer with no code that can be read** (`provisional`). An answer may come and be neither of the first two: a refusal whose body is not JSON, or has no `detail`, or whose `detail` is not a string; or a success whose body is not JSON. A proxy or a gateway in front of a service, and a server of static files, answer with a status of their own and no `detail`. The chart file is such a static file, so a refusal of it never carries a code. The adapter still does not throw, and still answers `{ ok: false, code }`. For an answer with no code that can be read:
+
+1. a status of 500 or more, or 429, is answered as `NETWORK`: the call may or may not have been carried out, as when no answer came;
+2. otherwise, a refused chart file is answered as `NOT_FOUND`;
+3. anything else is answered as `UNREADABLE`, which is not in the table of codes and so is `unknown`.
+
+`UNREADABLE` is the one word for the third case, so that adapters agree. No adapter makes up another.
+
+## The three documents
+
+The map, availability and the taken seats of a section are public: a request for one carries no token.
+
+Their addresses hold a tenant and an event key. The picker holds neither. **The tenant is a constant of the adapter**, like the origin, and **the event key comes from the adapter's session**.
+
+### The map
+
+`GET /v1/{tenant}/events/{eventKey}/map` (`provisional`)
+
+```json
+{
+  "state": "on_sale",
+  "chartHash": "07b06b1383aa636aa9b3a58594cc361393cb92420162836cda1a520c68130491",
+  "chartPath": "/charts/07b06b1383aa636aa9b3a58594cc361393cb92420162836cda1a520c68130491.json",
+  "categories": { "stalls": { "priceRef": "stalls-evening" }, "balcony": { "priceRef": "balcony-evening" } },
+  "rules": { "holdSeconds": 600, "maxSeatsPerOrder": 8 },
+  "pollSeconds": 5
+}
+```
+
+| Field | Type | May be absent | Mark | What it is |
+|---|---|---|---|---|
+| `state` | string | no | `provisional` | one of `on_sale`, `paused_admissions`, `paused_holds`, `paused_payments`, `closed`. What the picker does in each state is in the picker's own text. A later release may add a value; an adapter hands on whatever it reads |
+| `chartHash` | string | no | `provisional` | the SHA-256 of the bytes of the chart file, as 64 lower-case hexadecimal digits. Another value means another chart. An adapter may check the file against it, and the picker may use it as a cache key |
+| `chartPath` | string | no | `provisional` | where the chart file is: a path that begins with `/`, on the origin the map was read from, for example `/charts/<chartHash>.json`. "The chart" says how an adapter resolves it |
+| `categories` | object | no | `provisional` | the seller's categories for the event: for each category id, an object with `priceRef` |
+| `categories.<id>.priceRef` | string | no | `provisional` | the host application's own reference to what it sells in that category. The host application resolves it; this package holds no price and no currency |
+| `rules` | object | no | `provisional` | the two rules below |
+| `rules.holdSeconds` | number | no | `provisional` | how long a hold lasts, in seconds |
+| `rules.maxSeatsPerOrder` | number | no | `provisional` | the most seats one order may have |
+| `pollSeconds` | number | yes | `provisional` | the interval at which the picker polls, in seconds. After `SEAT_NOT_AVAILABLE` it reads the section again no sooner than this. When it is absent, the picker uses an interval of its own |
+| `chartIndexPath` | string | yes | `reserved` | where the index of the chart is, for a chart that is split (`spec/v1/SPEC.md`, "Splitting a chart"). A path like `chartPath`, resolved the same way |
+| `overlay` | object | yes | `reserved` | for an event that sells part of the chart in another category than the chart gives it. Its two fields may each be absent |
+| `overlay.sections` | object | yes | `reserved` | for a section id, the seller's category id its seats are sold in |
+| `overlay.seats` | object | yes | `reserved` | for a seat id, the seller's category id that seat is sold in |
+
+**The seller's categories.** Every category id on the wire is the seller's for this event, what a seat is sold as: the keys of `categories` here, the keys of `free` in availability, the `category` of a held seat and of held places, and the `category` a `bestAvailable` request names. They may differ from the categories the chart gives its seats, because an event may price seats otherwise than the chart groups them. Where an event sells its seats as the chart's own categories, the ids are the same. An adapter derives neither from the other.
+
+**What a category is called, and what it costs.** The map gives a category no name, no colour and no price. `priceRef` is the host application's own reference to what it sells in that category: the host resolves it into the name and the price a buyer reads, and hands them to the picker by the category id. The picker takes what the host gives first. For a colour, and for a name where the host gives none, the picker uses the chart's category of the same id when the chart has one.
+
+### Availability
+
+`GET /v1/{tenant}/events/{eventKey}/availability` (`provisional`)
+
+```json
+{
+  "sections": {
+    "S1": { "v": "9f2c41ab", "free": { "stalls": 112, "balcony": 0 } },
+    "T4": { "v": "03d7e6b0", "free": { "stalls": 6 } },
+    "pit": { "v": "c48a1f52", "free": { "standing": 240 } }
+  }
+}
+```
+
+| Field | Type | May be absent | Mark | What it is |
+|---|---|---|---|---|
+| `sections` | object | no | `provisional` | one entry for each section, each table and each standing area of the chart, under its id. All three kinds are under this one key |
+| `sections.<id>.free` | object | no | `provisional` | for each of the seller's category ids, how many places of it are free there |
+| `sections.<id>.v` | string | yes | `provisional` | a string that changes when the taken set of that section changes. An opaque string: compare it for equality only |
+
+### The taken seats of one section
+
+`GET /v1/{tenant}/events/{eventKey}/sections/{sectionId}/taken` (`provisional`)
+
+```json
+{ "v": "9f2c41ab", "taken": ["S1-A-1", "S1-A-2", "S1-C-14"] }
+```
+
+| Field | Type | May be absent | Mark | What it is |
+|---|---|---|---|---|
+| `taken` | list of strings | no | `provisional` | the ids of the seats that are taken |
+| `v` | string | yes | `provisional` | a string that changes when the taken set of the section changes. An opaque string: compare it for equality only |
+
+`sectionId` is the id of a section or of a table, as availability lists it. A standing area has no such document: the service answers `404` for it, a refusal whose code is `NOT_FOUND`, and the adapter hands it on like any other refusal.
+
+## The chart
+
+`readChart(map)` answers the chart the map names. The map names it by `chartPath`, and the picker hands the adapter the map document it read.
+
+`chartPath` is a path on the origin the map document was read from, and it begins with `/`. **An adapter resolves it against the address it read the map from, as a URL reference**, and reads the chart file there: with the map at `https://seats.example/v1/demo/events/e1/map`, the path `/charts/abc.json` is `https://seats.example/charts/abc.json`. The chart file is public like the three documents: the request for it carries no token.
+
+The bytes of the file have the SHA-256 that `chartHash` names, in lower-case hexadecimal. An adapter may check them against it, and need not. The body is a chart of `spec/v1`, and the adapter hands it on as it parsed it: `Chart` in `open-seatmap/format` is its type.
+
+**The index** (`reserved`). A chart may be split into an index and one document for each section (`spec/v1/SPEC.md`, "Splitting a chart"). When the map has a `chartIndexPath`, `readChart` may answer the index (`ChartIndex`) in place of the chart, and the picker then asks for one section at a time with `readChartSection(map, sectionId)`, which answers that section's document (`SectionDocument`). `chartIndexPath` is resolved as `chartPath` is. An adapter answers the index only when the map names one, and an adapter that never answers an index leaves `readChartSection` out. No address for a section's document is set here: a service that splits its charts says where they are.
+
+## Holds
+
+The four hold routes carry the token of the adapter's session as `Authorization: Bearer <token>`. **Their addresses hold no tenant.** **The adapter holds the session and the token itself**: the picker never sees either, and no method takes one. The body of a `POST` and of a `PATCH` is the request, as JSON.
+
+### A hold
+
+`createHold`, `changeHold` and `readHold` answer a hold.
+
+```json
+{
+  "holdId": "h_8f3a",
+  "state": "active",
+  "version": 2,
+  "expiresAt": 1800000600,
+  "now": 1800000000,
+  "seats": [
+    { "seatId": "S1-A-1", "section": "Stalls", "row": "A", "seat": "1", "category": "stalls" },
+    { "seatId": "T4-2", "section": "Table 4", "seat": "2", "category": "stalls" }
+  ],
+  "places": [{ "areaId": "pit", "area": "Pit", "category": "standing", "quantity": 2 }]
+}
+```
+
+| Field | Type | May be absent | Mark | What it is |
+|---|---|---|---|---|
+| `holdId` | string | no | `provisional` | the hold |
+| `state` | string | no | `provisional` | `active` or `locked` while the hold holds its seats. A hold that is read after it ended has another value (`released`, `lapsed` or `booked`), and nothing of it can be changed. An adapter hands on whatever it reads |
+| `version` | number | no | `provisional` | the version of the hold. A whole number from 0 up: a new hold has version 0. A change names the version it changes |
+| `expiresAt` | number | no | `provisional` | when the hold ends, in epoch seconds |
+| `now` | number | no | `provisional` | the service's clock when it answered, in epoch seconds. The picker shows a countdown from `expiresAt` and `now` |
+| `seats` | list of objects | no | `provisional` | the seats of the hold. An empty list when it has none |
+| `seats[].seatId` | string | no | `provisional` | the `id` of the seat in the chart |
+| `seats[].section` | string | no | `provisional` | printed text: the name of the section the seat is in, or of its table |
+| `seats[].row` | string | yes | `provisional` | printed text: the label of its row. Left out for a seat at a table |
+| `seats[].seat` | string | no | `provisional` | printed text: the label of the seat |
+| `seats[].category` | string | no | `provisional` | the seller's category the seat is held in |
+| `places` | list of objects | yes | `provisional` | the places of the hold in standing areas. Left out when it has none |
+| `places[].areaId` | string | no | `provisional` | the `id` of the standing area in the chart |
+| `places[].area` | string | no | `provisional` | printed text: the name of the standing area |
+| `places[].category` | string | no | `provisional` | the seller's category the places are held in |
+| `places[].quantity` | number | no | `provisional` | how many places |
+
+`category` here is the seller's category for the event, what the seat is sold as, which may differ from the category the chart gives that seat when an event prices seats otherwise.
+
+`seatId` and `areaId` are ids of the chart. `section`, `row`, `seat` and `area` are printed texts, what a ticket prints: a host application shows them as they are and never looks them up in the chart. So one name has two readings, and neither carries over to the other: `area` in a hold is the printed name of the area, and `area` beside the code `SEAT_NOT_AVAILABLE` is the area's `id`.
+
+### Making a hold
+
+`createHold(request, options)` sends `POST /v1/holds` (`provisional`). The body is `request`, which is **exactly one of** three objects:
+
+| Body | Asks for |
+|---|---|
+| `{ "seats": ["S1-A-1", "S1-A-2"] }` | these seats, by id |
+| `{ "places": { "areaId": "pit", "quantity": 2 } }` | this many places in one standing area |
+| `{ "bestAvailable": { "category": "stalls", "quantity": 2 } }` | this many of the best free seats of one of the seller's categories |
+
+| Field | Type | Mark |
+|---|---|---|
+| `seats` | list of strings: seat ids of the chart | `provisional` |
+| `places.areaId` | string: the id of a standing area of the chart | `provisional` |
+| `places.quantity` | number | `provisional` |
+| `bestAvailable.category` | string: a category id of the seller's | `provisional` |
+| `bestAvailable.quantity` | number | `provisional` |
+
+A body has one of the keys `seats`, `places` and `bestAvailable`, and never two. The TypeScript type refuses a value with two of them. An adapter in another language has only this sentence, and sends the one key it was given.
+
+A service may keep one live hold for a buyer and an event. A new hold can then end an earlier hold of the same buyer, and the next change to that earlier hold is refused with `HOLD_ENDED`.
+
+### Changing a hold
+
+`changeHold(holdId, request, options)` sends `PATCH /v1/holds/{holdId}` (`provisional`). The body is `request`: a `version` and **exactly one of** `add` and `remove`.
+
+| Body | What it does |
+|---|---|
+| `{ "version": 2, "add": <a body of "Making a hold"> }` | adds to the hold what a new hold could ask for: exactly one of `seats`, `places`, `bestAvailable` |
+| `{ "version": 2, "remove": { "seats": ["S1-A-2"] } }` | takes these seats out of the hold |
+| `{ "version": 2, "remove": { "places": { "areaId": "pit", "quantity": 1 } } }` | takes this many places of one standing area out of the hold |
+
+| Field | Type | May be absent | Mark | What it is |
+|---|---|---|---|---|
+| `version` | number | no | `provisional` | the version of the hold that the picker last read |
+| `add` | object | when `remove` is there | `provisional` | exactly one of the three bodies of "Making a hold" |
+| `remove` | object | when `add` is there | `provisional` | exactly one of `seats` and `places`, with the shapes they have in "Making a hold" |
+
+A body has `add` or `remove`, never both and never neither. Inside `add` there is exactly one of `seats`, `places` and `bestAvailable`. Inside `remove` there is exactly one of `seats` and `places`. The TypeScript types refuse a value with two keys in any of the three places.
+
+A refused `add` leaves the hold's seats, its places and its version as they were. Only `HOLD_CHANGED` says that the version moved.
+
+### Releasing a hold
+
+`releaseHold(holdId, options)` sends `DELETE /v1/holds/{holdId}` (`provisional`), with no body. Both answers below are answers and not refusals: each comes with a success status and is handed on as `{ ok: true, value }`.
+
+| Answer | What it means |
+|---|---|
+| `{ "released": true }` | the hold is ended and holds no seat any more. This is also the answer when the hold had already ended |
+| `{ "released": false, "state": "booked" }` | nothing was released and nothing changed: the seats of the hold have been sold to its buyer, so there is no hold left to release. `state` says what the hold is, and `booked` is the one value this text knows |
+
+| Field | Type | May be absent | Mark |
+|---|---|---|---|
+| `released` | boolean | no | `provisional` |
+| `state` | string | yes: it is there when `released` is `false` | `provisional` |
+
+### Reading a hold
+
+`readHold(holdId)` sends `GET /v1/holds/{holdId}` (`provisional`) and answers the hold. The picker calls it after `HOLD_CHANGED`, to learn the version it must name, and when it starts again with the id of a hold it had (after the page was loaded again).
+
+A read answers the hold in whatever state it is. The record of a hold outlives the hold for a while, so a hold that ended is still read, with the state `released`, `lapsed` or `booked`, and nothing of it can be changed. A read is never refused with `HOLD_ENDED`.
+
+### The header `Idempotency-Key`
+
+The picker makes one key for every write and hands it over as `options.idempotencyKey`. The key is an opaque string of printable ASCII (`provisional`). **The adapter sends it unchanged as the header `Idempotency-Key`** on `POST`, `PATCH` and `DELETE`. It makes none of its own and changes none. When the picker sends a call again, it hands over the same key.
+
+A service may accept the header without acting on it. So neither the picker nor an adapter may count on it: a call that is sent twice may be carried out twice.
+
+### `options.signal`
+
+When `options.signal` is there, the adapter hands it to its request, so that the picker can give a call up. A call that was given up has no answer: the adapter answers `NETWORK` for it, and does not throw.
+
+## The session
+
+`refreshSession()` asks the host application for a new session, and resolves when the adapter has one to call with. The picker calls it after `SESSION_INVALID`, once, and then repeats the refused call once. It is the one method that answers no `AdapterResult`, and it does not throw either: when no new session could be had, it resolves all the same, the repeated call is refused with `SESSION_INVALID` again, and the picker stops there.
+
+An adapter whose host application has no way to renew a session leaves the method out.
+
+## The codes
+
+The table is `provisional`. A refusal's code is the `detail` of its body. "Carries" names the fields that come beside the code, which the adapter copies into its answer. "Action" is the value of `PICKER_CODES` in `src/picker/codes.ts` for the code, which `actionFor` answers. `SERVICE_CODES` there lists the sixteen codes a service answers: every code of the table but `NETWORK`.
+
+| Code | Carries | Action | What the picker does |
+|---|---|---|---|
+| `SEAT_NOT_AVAILABLE` | `seats`, or `area` for places | `mark-taken` | marks the named seats taken at once, in a set of its own; undoes the pending change; reads their section again no sooner than `pollSeconds` |
+| `NOT_ON_SALE` | | `view-only` | shows the map as view-only; a hold that exists can still be released |
+| `HOLD_IN_PAYMENT` | `holdId`, `expiresAt`, `now` | `show-other-hold` | shows that hold's countdown, from `expiresAt` and `now`, and offers to release it |
+| `HOLD_LIMIT_REACHED` | `max` | `revert` | undoes the pending change and says how many seats one buyer may hold |
+| `HOLD_LOCKED` | | `freeze` | keeps the hold as it is and sends no further change |
+| `HOLD_ENDED` | | `restart` | drops the hold and sends the refused addition once as a new hold; a second one in a row only shows the message |
+| `HOLD_CHANGED` | `version` | `reread-and-repeat` | reads the hold with `GET` and repeats the change once at the version it read |
+| `HOLD_RATE_LIMITED` | `retryAfterSec` | `wait` | sends nothing for that long, then the queued change |
+| `SESSION_INVALID` | | `refresh-session` | asks its host for a new session once and repeats the call once; a second one goes to `onError` |
+| `HOLD_NOT_FOUND`, `HOLD_NOT_YOURS` | | `forget` | forgets the hold |
+| `SEATING_BUSY` | | `resend` | three sends in all, 400 ms and then 1,200 ms apart, then the message |
+| `BAD_REQUEST` | | `reject` | undoes the pending change, shows the message, calls `onError`; never resends. It means a defect of the client, or a chart older than the map |
+| `NOT_FOUND` | | `unavailable` | on the map, the chart or availability: the map is unavailable. On one section's document: that section has no document, is read as nothing taken, and is not asked again until `chartHash` changes |
+| `ORIGIN_REFUSED` | | `stop` | the adapter points at an address the service refuses: the map is unavailable, polling stops, `onError`; never resends |
+| `INTERNAL_ERROR` | | `fault` | on a write: undoes the pending change, shows the message, calls `onError`, no resend. On a read: keeps the last document and reads again at the next poll |
+| `NETWORK`, the adapter's own word for an answer that did not come | | `resend` | as `SEATING_BUSY` |
+| any other code | | `unknown` | undoes the pending change, shows the one generic string, releases nothing and sends nothing more |
+
+`HOLD_ENDED` has two cases. On a change that adds, the row above holds: the picker sends the refused addition once as a new hold. On `createHold` there is no addition, and the refusal names no other hold: the picker drops what it was making and sends nothing again by itself, and the buyer chooses again. A resend there would let two windows of one buyer end each other's holds in turn.
+
+`NOT_FOUND` for the chart is the adapter's answer for a refused chart file, which carries no code ("Answers and refusals").
+
+`ORIGIN_REFUSED` comes, for example, from a service that takes requests only through the address it publishes.
+
+`HOLD_BUDGET_SPENT` is reserved: a service may answer it. This table has no row for it, so it is `unknown`, like any other code the table does not have.
+
+The resends of `SEATING_BUSY` and `NETWORK` are the picker's. An adapter sends each call once and answers what came of it: the `idempotencyKey` is the caller's, so sending a call again is the picker's decision, made with the same key.
+
+## What an adapter must do
+
+1. **Never throw.** Every method but `refreshSession` answers an `AdapterResult`; none throws and none rejects.
+2. **For a refusal, answer `{ ok: false, code }`** with the service's code, the body's `detail`, unchanged, and with the fields that came beside it, under their own names.
+3. **For an answer that did not come, answer `NETWORK`.** For an answer with no code that can be read, answer `NETWORK`, `NOT_FOUND` or `UNREADABLE`, as "Answers and refusals" says which.
+4. **Rename nothing.** A document is handed on as it was read, and a request is sent as it was given.
+5. **Send `options.idempotencyKey` unchanged as the header `Idempotency-Key`** on every write.
+6. **Hold the session and the token itself.** The picker sees neither.
+7. **Supply the tenant of the three documents' addresses as a constant of its own, and take the event key from its session.**
+8. **Put no tenant into the address of a hold route.**
+9. **Send each call once.** The `idempotencyKey` is the caller's, so waiting, sending again and reading again are the picker's, by the table of codes.
+
+## A sketch
+
+Not part of the package, and not a whole adapter: two reads, one write and the function they go through. `ORIGIN`, `TENANT` and `session` are the adapter's own.
+
+```ts
+const BESIDE = ['seats', 'area', 'holdId', 'expiresAt', 'now', 'max', 'version', 'retryAfterSec'] as const;
+
+async function call<T>(address: string, init?: RequestInit, chartFile = false): Promise<AdapterResult<T>> {
+  let status: number;
+  let body: unknown;
+  try {
+    const response = await fetch(address, init);
+    status = response.status;
+    body = await response.json().catch(() => undefined);
+  } catch {
+    return { ok: false, code: 'NETWORK' }; // no answer came
+  }
+  const success = status >= 200 && status < 300;
+  const fields = typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : undefined;
+  if (success && fields !== undefined) return { ok: true, value: body as T };
+  if (!success && fields !== undefined && typeof fields.detail === 'string') {
+    const beside = Object.fromEntries(BESIDE.filter((name) => name in fields).map((name) => [name, fields[name]]));
+    return { ok: false, code: fields.detail, ...beside };
+  }
+  // An answer with no code that can be read.
+  if (status >= 500 || status === 429) return { ok: false, code: 'NETWORK' };
+  if (!success && chartFile) return { ok: false, code: 'NOT_FOUND' };
+  return { ok: false, code: 'UNREADABLE' };
+}
+
+const mapAddress = (): string =>
+  `${ORIGIN}/v1/${encodeURIComponent(TENANT)}/events/${encodeURIComponent(session.eventKey)}/map`;
+
+const readMap = (): Promise<AdapterResult<MapDocument>> => call(mapAddress());
+
+const readChart = (map: MapDocument): Promise<AdapterResult<Chart>> =>
+  call(new URL(map.chartPath, mapAddress()).href, undefined, true); // a path on the origin the map was read from; no token
+
+const createHold = (request: CreateHoldRequest, options: CallOptions): Promise<AdapterResult<Hold>> =>
+  call(`${ORIGIN}/v1/holds`, {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${session.token}`,
+      'Content-Type': 'application/json',
+      'Idempotency-Key': options.idempotencyKey,
+    },
+    body: JSON.stringify(request),
+    signal: options.signal,
+  });
+```
+
+## What a later release may add
+
+Optional methods on `SeatingAdapter`, and values of `state`: an adapter written for this release keeps working, and hands on a state it does not know. A table is a group of seats and a hold is a list of seat ids, so a table that is taken whole is a request for its seat ids.

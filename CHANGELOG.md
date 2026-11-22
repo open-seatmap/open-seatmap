@@ -10,3 +10,7 @@ What changes in each release. Versions follow [Semantic Versioning](https://semv
 - Splitting a chart, in `spec/v1`: the rule that turns one chart into an index and one document for each section, the exact bytes of those documents, and `split.vectors.json`, the vectors a splitter must reproduce. The specification now has two conformance levels, a validator's and a splitter's.
 - `open-seatmap/format`: `splitChart`, `joinChart`, `documentText` and `documentBytes`, the errors `InvalidChartError` and `DocumentError`, and the types of the index and of a section document.
 - `spec/v1/MANIFEST.json`: the SHA-256 of every file of the format, so that a copy of the folder can be checked against the original. `npm run spec:manifest` writes it and `npm run spec:check` checks it.
+- The adapter interface, in `src/picker/adapter.ts`: the types through which a picker talks to the seating service of a host application (`SeatingAdapter`, the map, availability, taken seats and hold documents, the hold requests, `AdapterResult`). A hold request allows exactly one of its keys, and a value with two does not type-check.
+- The table of codes, in `src/picker/codes.ts`: `PICKER_CODES`, `SERVICE_CODES` and `actionFor`, which say what the picker does for each code a refusal carries.
+- `docs/adapter.md`: what the writer of an adapter works from. Every document and call with its fields, the table of codes, and what an adapter must do.
+- The type tests, `src/**/*.test-d.ts`, run with `npm test`.
