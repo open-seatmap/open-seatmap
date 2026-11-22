@@ -12,6 +12,7 @@ const MAX_CODE_POINTS: number = data.maxCodePoints;
 const SPACES: readonly Range[] = data.spaces;
 const IGNORABLE: readonly Range[] = data.ignorable;
 const FORBIDDEN: readonly Range[] = data.forbidden;
+const NONCHARACTERS: readonly Range[] = data.noncharacters;
 
 const within = (codePoint: number, ranges: readonly Range[]): boolean =>
   ranges.some((range) => (range[0] as number) <= codePoint && codePoint <= (range[1] as number));
@@ -47,9 +48,24 @@ export function loneSurrogate(text: string): number {
 }
 
 /**
+ * The first noncharacter of a text, or -1 when it holds none. The 66 code
+ * points that are set aside for good are in no string of a chart: not in a
+ * name or a label, not in a string of an `ext`, not in `$schema`. A lone
+ * surrogate is not one; `loneSurrogate` finds those.
+ */
+export function noncharacter(text: string): number {
+  for (let index = 0; index < text.length; ) {
+    const { codePoint, units, lone } = codePointAt(text, index);
+    if (!lone && within(codePoint, NONCHARACTERS)) return codePoint;
+    index += units;
+  }
+  return -1;
+}
+
+/**
  * Why a name, a label or an entrance is not printable text, or `null` when it
  * is. The whole rule: 1 to 100 code points; no lone surrogate; no forbidden
- * code point; at least one code point that is neither a space nor ignorable;
+ * code point and no noncharacter; at least one code point that is neither a space nor ignorable;
  * and no space at either end, where the end is the first and the last code
  * point that is not ignorable, because an ignorable one prints as nothing and
  * so cannot hide a space.
@@ -65,6 +81,7 @@ export function textProblem(value: string): string | null {
     const { codePoint, units, lone } = codePointAt(value, index);
     if (lone) return `it holds a lone surrogate, ${named(codePoint)}`;
     if (within(codePoint, FORBIDDEN)) return `it holds the forbidden code point ${named(codePoint)}`;
+    if (within(codePoint, NONCHARACTERS)) return `it holds the noncharacter ${named(codePoint)}`;
     index += units;
     count += 1;
     if (within(codePoint, IGNORABLE)) continue;

@@ -41,7 +41,7 @@ const VALID = [
   'duplicate-keys',
 ];
 /** The fixtures that are not ASCII text: they are about the bytes of a file. */
-const OF_BYTES = ['bytes-byte-order-mark', 'bytes-not-utf8', 'bytes-utf8-encoded-surrogate', 'bytes-utf8-overlong', 'bytes-utf-16'];
+const OF_BYTES = ['bytes-byte-order-mark', 'bytes-not-utf8', 'bytes-utf8-encoded-surrogate', 'bytes-utf8-encoded-surrogate-pair', 'bytes-utf8-overlong', 'bytes-utf-16'];
 
 interface Fixture {
   file: string;
@@ -90,7 +90,7 @@ function resolve(doc: unknown, pointer: string): unknown {
 
 describe('the index of the samples', () => {
   it('the counts block says how many there are of each', () => {
-    expect(index.counts).toEqual({ valid: 10, fixtures: 124, ceilings: 23, seatCategories: 2 });
+    expect(index.counts).toEqual({ valid: 10, fixtures: 130, ceilings: 23, seatCategories: 2 });
     expect(index.valid).toHaveLength(index.counts.valid);
     expect(index.fixtures).toHaveLength(index.counts.fixtures);
     expect(index.ceilings).toHaveLength(index.counts.ceilings);
@@ -142,12 +142,25 @@ describe('the index of the samples', () => {
     expect(fixture('bytes-byte-order-mark').equals(spliced(0, 0, [0xef, 0xbb, 0xbf]))).toBe(true);
     // The u of Club as the one byte Latin-1 has for a u with a diaeresis.
     expect(fixture('bytes-not-utf8').equals(spliced(name + 'Sample Cl'.length, 1, [0xfc]))).toBe(true);
-    // U+D800 written as three bytes, at the end of the `$schema` string: a string no rule reads, so that only a strict
-    // decoder refuses the file. In a name, the text rule would refuse it for a reader that let the bytes through.
+    // U+D800 written as three bytes, at the end of the `$schema` string. A strict decoder refuses the bytes; a reader
+    // that let them through as a surrogate would refuse the lone surrogate in `$schema`. So this file alone does not
+    // tell the two apart: the next one does.
     const address = base.indexOf('chart.schema.json"');
     expect(address).toBeGreaterThan(0);
     expect(address).toBeLessThan(name);
     expect(fixture('bytes-utf8-encoded-surrogate').equals(spliced(address + 'chart.schema.json'.length, 0, [0xed, 0xa0, 0x80]))).toBe(true);
+    // U+1F600 written as its two surrogates, three bytes each, at the end of the name. A reader that let the six bytes
+    // through and holds strings as UTF-16 units would hold a well-formed name that every rule accepts, and so would
+    // one that put U+FFFD in their place: for those readers nothing but the strict decode refuses this file. (A reader
+    // that let them through and holds strings as code points would refuse the two lone surrogates in the name.)
+    const pair = [0xed, 0xa0, 0xbd, 0xed, 0xb8, 0x80];
+    expect(fixture('bytes-utf8-encoded-surrogate-pair').equals(spliced(name + 'Sample Club'.length, 0, pair))).toBe(true);
+    const passedThrough = spliced(name + 'Sample Club'.length, 0, [...Buffer.from(String.fromCodePoint(0x1f600), 'utf8')]);
+    expect(parseChartBytes(passedThrough).problems).toEqual([]);
+    expect(parseChartBytes(passedThrough).chart?.name).toBe(`Sample Club${String.fromCodePoint(0x1f600)}`);
+    const replaced = spliced(name + 'Sample Club'.length, 0, [...Buffer.from('\uFFFD\uFFFD', 'utf8')]);
+    expect(parseChartBytes(replaced).problems).toEqual([]);
+    expect(parseChartBytes(fixture('bytes-utf8-encoded-surrogate-pair')).problems).toEqual([{ rule: 'schema', path: '', message: 'the bytes are not well-formed UTF-8' }]);
     // The C of Club written in two bytes where one is the only form.
     expect(fixture('bytes-utf8-overlong').equals(spliced(name + 'Sample '.length, 1, [0xc1, 0x83]))).toBe(true);
     // The whole file in UTF-16, little end first, behind its mark.
@@ -422,7 +435,7 @@ describe('the seat category entries', () => {
 
 describe('the schema and the two data files', () => {
   const schema = json('chart.schema.json');
-  const text = json('text.json') as { maxCodePoints: number; spaces: [number, number][]; ignorable: [number, number][]; forbidden: [number, number][] };
+  const text = json('text.json') as { maxCodePoints: number; spaces: [number, number][]; ignorable: [number, number][]; forbidden: [number, number][]; noncharacters: [number, number][] };
 
   it('the schema says which format it is', () => {
     expect(schema.$schema).toBe('https://json-schema.org/draft/2020-12/schema');
@@ -446,6 +459,7 @@ describe('the schema and the two data files', () => {
     expect(listed('Spaces')).toEqual(text.spaces);
     expect(listed('Ignorable')).toEqual(text.ignorable);
     expect(listed('Forbidden')).toEqual(text.forbidden);
+    expect(listed('Noncharacters')).toEqual(text.noncharacters);
     expect(description).toContain(`1 to ${text.maxCodePoints} code points`);
     expect(schema.$defs.text.minLength).toBe(1);
     expect(schema.$defs.text.maxLength).toBe(text.maxCodePoints);
@@ -458,7 +472,8 @@ describe('the schema and the two data files', () => {
         .filter(([low]) => low <= 0xffff)
         .map(([low, high]) => (low === high ? escape(low) : `${escape(low)}-${escape(Math.min(high, 0xffff))}`))
         .join('');
-    const [spaces, ignorable, forbidden] = [basic(text.spaces), basic(text.ignorable), basic(text.forbidden)];
+    // A noncharacter is refused wherever a forbidden code point is, so the pattern holds the two lists as one.
+    const [spaces, ignorable, forbidden] = [basic(text.spaces), basic(text.ignorable), basic(text.forbidden) + basic(text.noncharacters)];
     const visible = `[^${forbidden}${spaces}${ignorable}]`;
     expect(schema.$defs.text.pattern).toBe(`^[${ignorable}]*${visible}(?:[^${forbidden}]*${visible})?[${ignorable}]*$`);
   });
@@ -467,7 +482,7 @@ describe('the schema and the two data files', () => {
     const plain = new RegExp(schema.$defs.text.pattern);
     const unicode = new RegExp(schema.$defs.text.pattern, 'u');
     const edge = (list: [number, number][]) => list.flatMap(([low, high]) => [low, high]).filter((codePoint) => codePoint <= 0xffff);
-    const marks = [...edge(text.spaces), ...edge(text.ignorable), ...edge(text.forbidden)].map((codePoint) => String.fromCodePoint(codePoint));
+    const marks = [...edge(text.spaces), ...edge(text.ignorable), ...edge(text.forbidden), ...edge(text.noncharacters)].map((codePoint) => String.fromCodePoint(codePoint));
     const texts = ['', 'A', 'AB', 'A B', String.fromCodePoint(0x1f600), `A${String.fromCodePoint(0x1f600)}`];
     for (const mark of marks) texts.push(mark, `${mark}A`, `A${mark}`, `A${mark}B`, `${mark}A${mark}`, `${mark} A`, `A ${mark}`);
     for (const value of texts) expect(plain.test(value), JSON.stringify(value)).toBe(unicode.test(value));
@@ -476,8 +491,8 @@ describe('the schema and the two data files', () => {
   it('the schema and textProblem give one answer for every text of the basic plane', () => {
     const pattern = new RegExp(schema.$defs.text.pattern, 'u');
     const refused = new RegExp(schema.$defs.text.not.pattern, 'u');
-    // A letter, a line feed, and code points of each of the three lists.
-    const alphabet = [0x41, 0x0a, 0x20, 0xa0, 0x180e, 0x200d, 0xfe0f, 0x180b, 0x00ad, 0x3164].map((codePoint) => String.fromCodePoint(codePoint));
+    // A letter, a line feed, and code points of each of the four lists.
+    const alphabet = [0x41, 0x0a, 0x20, 0xa0, 0x180e, 0x200d, 0xfe0f, 0x180b, 0x00ad, 0x3164, 0xfdd0, 0xffff].map((codePoint) => String.fromCodePoint(codePoint));
     let texts = [''];
     let count = 0;
     for (let length = 1; length <= 3; length += 1) {
@@ -487,7 +502,7 @@ describe('the schema and the two data files', () => {
         count += 1;
       }
     }
-    expect(count).toBe(10 + 100 + 1000);
+    expect(count).toBe(12 + 144 + 1728);
   });
 
   it('a pattern that ends with $ does not rest on what $ means: a line end is refused beside it, or the length is fixed', () => {

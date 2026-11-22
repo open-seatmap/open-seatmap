@@ -5,7 +5,7 @@
 import { resolveCeilings, type Ceilings } from './ceilings';
 import { FORMAT_VERSION, type Chart, type Ext, type Point, type Seat } from './model';
 import validateSchema, { type SchemaError } from './schema.generated.js';
-import { labelKey, loneSurrogate, textProblem } from './text';
+import { labelKey, loneSurrogate, noncharacter, textProblem } from './text';
 
 export type RuleId =
   | 'schema'
@@ -194,6 +194,9 @@ function crossChecks(chart: Chart, ceilings: Readonly<Ceilings>): Problem[] {
       if (typeof item === 'string' && loneSurrogate(item) !== -1) {
         add('ext-bounds', `${path}/ext/${key}`, 'it is outside the bounds of ext: a string of it holds a lone surrogate');
       }
+      if (typeof item === 'string' && noncharacter(item) !== -1) {
+        add('ext-bounds', `${path}/ext/${key}`, 'it is outside the bounds of ext: a string of it holds a noncharacter');
+      }
     }
   };
 
@@ -261,6 +264,15 @@ function crossChecks(chart: Chart, ceilings: Readonly<Ceilings>): Problem[] {
     });
   };
 
+  // No rule reads the address of the schema. But it is a string of the chart, and no string of a chart holds half a
+  // surrogate pair, with which the chart could not be written again in UTF-8, or a noncharacter, with which it would
+  // not be I-JSON. It is the one string of a chart that no other rule holds to that.
+  if (chart.$schema !== undefined && loneSurrogate(chart.$schema) !== -1) {
+    add('schema', '/$schema', 'it holds a lone surrogate, which a text in UTF-8 cannot hold');
+  }
+  if (chart.$schema !== undefined && noncharacter(chart.$schema) !== -1) {
+    add('schema', '/$schema', 'it holds a noncharacter, which no string of a chart holds');
+  }
   text(chart.name, '/name');
   ext(chart.ext, '');
   over('/categories', 'the categories of the chart', chart.categories.length, ceilings.categories);

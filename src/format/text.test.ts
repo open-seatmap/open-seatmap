@@ -4,7 +4,7 @@ import { labelKey, textProblem, validateChart } from './index';
 
 type Range = [number, number];
 
-// The three lists of the printable-text rule, written out here on purpose:
+// The four lists of the printable-text rule, written out here on purpose:
 // `spec/v1/text.json` cannot change without this file changing with it.
 const SPACES: Range[] = [
   [0x0020, 0x0020],
@@ -43,6 +43,27 @@ const FORBIDDEN: Range[] = [
   [0x1d173, 0x1d17a],
   [0xe0000, 0xe007f],
 ];
+// The 66 code points Unicode sets aside for good: a block of 32, and the last two of each of the 17 planes.
+const NONCHARACTERS: Range[] = [
+  [0xfdd0, 0xfdef],
+  [0xfffe, 0xffff],
+  [0x1fffe, 0x1ffff],
+  [0x2fffe, 0x2ffff],
+  [0x3fffe, 0x3ffff],
+  [0x4fffe, 0x4ffff],
+  [0x5fffe, 0x5ffff],
+  [0x6fffe, 0x6ffff],
+  [0x7fffe, 0x7ffff],
+  [0x8fffe, 0x8ffff],
+  [0x9fffe, 0x9ffff],
+  [0xafffe, 0xaffff],
+  [0xbfffe, 0xbffff],
+  [0xcfffe, 0xcffff],
+  [0xdfffe, 0xdffff],
+  [0xefffe, 0xeffff],
+  [0xffffe, 0xfffff],
+  [0x10fffe, 0x10ffff],
+];
 
 const read = (path: string): string => readFileSync(new URL(`../../spec/v1/${path}`, import.meta.url), 'utf8');
 const char = (codePoint: number): string => String.fromCodePoint(codePoint);
@@ -63,16 +84,17 @@ describe('the lists of code points', () => {
       spaces: SPACES,
       ignorable: IGNORABLE,
       forbidden: FORBIDDEN,
+      noncharacters: NONCHARACTERS,
     });
   });
 
   it('the lists are sorted, and no code point is in two of them', () => {
-    const all = [...SPACES, ...IGNORABLE, ...FORBIDDEN].sort((a, b) => a[0] - b[0]);
+    const all = [...SPACES, ...IGNORABLE, ...FORBIDDEN, ...NONCHARACTERS].sort((a, b) => a[0] - b[0]);
     for (const [index, [low, high]] of all.entries()) {
       expect(low).toBeLessThanOrEqual(high);
       if (index > 0) expect(low).toBeGreaterThan(all[index - 1]![1]);
     }
-    for (const list of [SPACES, IGNORABLE, FORBIDDEN]) {
+    for (const list of [SPACES, IGNORABLE, FORBIDDEN, NONCHARACTERS]) {
       expect(list).toEqual([...list].sort((a, b) => a[0] - b[0]));
     }
   });
@@ -88,7 +110,7 @@ describe('forbidden code points', () => {
 
   it.each(FORBIDDEN)('the code points beside the range %i to %i are not refused inside a text', (low, high) => {
     for (const codePoint of [low - 1, high + 1]) {
-      if (codePoint < 0 || within(codePoint, FORBIDDEN)) continue;
+      if (codePoint < 0 || within(codePoint, FORBIDDEN) || within(codePoint, NONCHARACTERS)) continue;
       expect(textProblem(`A${char(codePoint)}B`)).toBeNull();
       expect(rulesOfName(`A${char(codePoint)}B`)).toEqual([]);
     }
@@ -96,7 +118,38 @@ describe('forbidden code points', () => {
 
   it('a private-use and an unassigned code point are accepted', () => {
     expect(textProblem('\uE000')).toBeNull();
-    expect(textProblem(char(0x10ffff))).toBeNull();
+    expect(textProblem('\u0378')).toBeNull();
+    // The last private-use code point, which is the last code point that is not a noncharacter.
+    expect(textProblem(char(0x10fffd))).toBeNull();
+    expect(rulesOfName(char(0x10fffd))).toEqual([]);
+  });
+});
+
+describe('noncharacters', () => {
+  it('there are 66 of them: 32 in one block, and the last two code points of each of the 17 planes', () => {
+    expect(NONCHARACTERS.reduce((sum, [low, high]) => sum + high - low + 1, 0)).toBe(66);
+    expect(NONCHARACTERS[0]).toEqual([0xfdd0, 0xfdef]);
+    expect(NONCHARACTERS.slice(1)).toEqual(Array.from({ length: 17 }, (_, plane) => [plane * 0x10000 + 0xfffe, plane * 0x10000 + 0xffff]));
+  });
+
+  it.each(NONCHARACTERS)('every noncharacter range is refused at its first and last code point: %i to %i', (low, high) => {
+    for (const codePoint of [low, high]) {
+      expect(textProblem(`A${char(codePoint)}B`)).toBe(`it holds the noncharacter ${name(codePoint)}`);
+      expect(rulesOfName(`A${char(codePoint)}B`)).toEqual(['text-printable /name']);
+      expect(rulesOfName(char(codePoint))).toEqual(['text-printable /name']);
+    }
+  });
+
+  it.each(NONCHARACTERS)('the code points beside the range %i to %i are not refused inside a text', (low, high) => {
+    for (const codePoint of [low - 1, high + 1]) {
+      if (codePoint > 0x10ffff || within(codePoint, FORBIDDEN)) continue;
+      expect(textProblem(`A${char(codePoint)}B`), name(codePoint)).toBeNull();
+      expect(rulesOfName(`A${char(codePoint)}B`), name(codePoint)).toEqual([]);
+    }
+  });
+
+  it('a noncharacter does not change a label key: it is refused, not ignored', () => {
+    expect(labelKey(`A${char(0xfdd0)}`)).toBe(`A${char(0xfdd0)}`);
   });
 });
 

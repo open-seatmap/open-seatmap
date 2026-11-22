@@ -131,6 +131,28 @@ describe('a document that is not a chart', () => {
     expect(validateChart({ ...club(), schemaVersion: { a: 1 } })).toHaveLength(1);
   });
 
+  it('a $schema that holds a lone surrogate or a noncharacter is a schema problem, and every other string is accepted there', () => {
+    // No rule reads the address, but a chart that holds half a pair cannot be written again in UTF-8, and one that
+    // holds a noncharacter is not I-JSON, which a writer of the split's documents may insist on.
+    const refused = ['x\ud800', '\udc00', 'a\udc00\ud800b', 'x\ufffe', '\ufdd0', `a${String.fromCodePoint(0x10ffff)}b`, String.fromCodePoint(0x8fffe)];
+    for (const address of refused) {
+      expect(places(validateChart({ ...club(), $schema: address })), JSON.stringify(address)).toEqual(['schema /$schema']);
+    }
+    const accepted = ['', 'x', 'not an address', '\ud83c\udfad', ' \u0000\u2028 ', '\ufffd\ue000\ufdcf\ufdf0', String.fromCodePoint(0x10fffd)];
+    for (const address of accepted) {
+      expect(validateChart({ ...club(), $schema: address }), JSON.stringify(address)).toEqual([]);
+    }
+    const written = clubText.replace('chart.schema.json"', 'chart.schema.json\\ud800"');
+    expect(written).not.toBe(clubText);
+    expect(places(parseChart(written).problems)).toEqual(['schema /$schema']);
+    // Both at once are two problems of the one rule.
+    expect(places(validateChart({ ...club(), $schema: '\ud800\uffff' }))).toEqual(['schema /$schema', 'schema /$schema']);
+    const without: Record<string, unknown> = club();
+    delete without.$schema;
+    expect(Object.keys(without)).not.toContain('$schema');
+    expect(validateChart(without)).toEqual([]);
+  });
+
   it('a name or an id that is not a string is a schema problem, not a problem of its text or of its pattern', () => {
     const KEYS: [(chart: any) => any, string, string][] = [
       [(chart) => chart, 'name', '/name'],
@@ -371,6 +393,8 @@ describe('ext', () => {
     ['an array', () => ({ source: ['x'] })],
     ['a string of 257 code points', () => ({ source: astral.repeat(257) })],
     ['a lone surrogate', () => ({ source: 'a\uD800' })],
+    ['a noncharacter', () => ({ source: 'a\uFDD0' })],
+    ['a noncharacter at the end of a plane', () => ({ source: String.fromCodePoint(0x1fffe) })],
     ['1e999', () => ({ source: Infinity })],
     ['a number that is not one', () => ({ source: NaN })],
     ['a key of 33 characters', () => ({ ['k'.repeat(33)]: 1 })],

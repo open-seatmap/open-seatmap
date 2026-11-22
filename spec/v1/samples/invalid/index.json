@@ -1,8 +1,8 @@
 {
-  "about": "Charts a reader must accept, and files it must refuse. A reader is handed the bytes of a file, as it would be handed a chart. `valid` lists the samples a reader must accept: among them club-12-fa holds a Persian name with U+200C and a joined emoji with U+200D; club-12-emoji a name with U+267F followed by U+FE0F; balcony-2-levels two levels; mixed-floor rows, tables and standing on one level, a row and seats with a category of their own, a labelled stage, and ext on the chart, on a seat and on an area; edges each thing at its bound, and what the rules allow though it looks odd (code points that no list names, two levels and two categories with one name); number-forms the numbers of club-12 written in other ways; duplicate-keys two keys written twice. Every file under `fixtures` is the valid sample its `base` names with the one change its `breaks` describes, and `rule` names the rule of `rules` that the change breaks. A reader must refuse every one of them; a reader that reports rule ids reports that rule for it and no other. The files whose name starts with bytes- are not UTF-8 text, or start with a byte order mark, and the ones whose name starts with json- are not JSON: no chart is read from them. Whether the schema alone refuses one of the others depends on the validator (a regex engine, a parser and a number type differ between languages), so a validator is correct when it refuses every file here, by the schema or by its own checks. Every entry of `ceilings` is a valid sample with one ceiling lowered to one below what the sample holds: given that ceiling, a reader must refuse the sample as too large and for no other reason, and given the ceiling one higher it must accept it. The chartBytes entry is about the bytes of the file, before they are parsed. What is held here is whether a file is accepted and, for a reader that reports them, the set of rule ids. The number of problems, their order, their paths and their messages are not part of it. Every entry of `seatCategories` is a valid sample with the category of each of its seats, by id, as every reader resolves it: the seat's own category, else its row's, else the defaultCategory of its section or table. `counts` says how many there are of each. Every file is ASCII, with other characters written as JSON escapes, but for the five whose name starts with bytes-.",
+  "about": "Charts a reader must accept, and files it must refuse. A reader is handed the bytes of a file, as it would be handed a chart. `valid` lists the samples a reader must accept: among them club-12-fa holds a Persian name with U+200C and a joined emoji with U+200D; club-12-emoji a name with U+267F followed by U+FE0F; balcony-2-levels two levels; mixed-floor rows, tables and standing on one level, a row and seats with a category of their own, a labelled stage, and ext on the chart, on a seat and on an area; edges each thing at its bound, and what the rules allow though it looks odd (code points that no list names, two levels and two categories with one name); number-forms the numbers of club-12 written in other ways; duplicate-keys two keys written twice. Every file under `fixtures` is the valid sample its `base` names with the one change its `breaks` describes, and `rule` names the rule of `rules` that the change breaks. A reader must refuse every one of them; a reader that reports rule ids reports that rule for it and no other. The files whose name starts with bytes- are not UTF-8 text, or start with a byte order mark, and the ones whose name starts with json- are not JSON: no chart is read from them. Whether the schema alone refuses one of the others depends on the validator (a regex engine, a parser and a number type differ between languages), so a validator is correct when it refuses every file here, by the schema or by its own checks. Every entry of `ceilings` is a valid sample with one ceiling lowered to one below what the sample holds: given that ceiling, a reader must refuse the sample as too large and for no other reason, and given the ceiling one higher it must accept it. The chartBytes entry is about the bytes of the file, before they are parsed. What is held here is whether a file is accepted and, for a reader that reports them, the set of rule ids. The number of problems, their order, their paths and their messages are not part of it. Every entry of `seatCategories` is a valid sample with the category of each of its seats, by id, as every reader resolves it: the seat's own category, else its row's, else the defaultCategory of its section or table. `counts` says how many there are of each. Every file is ASCII, with other characters written as JSON escapes, but for the six whose name starts with bytes-.",
   "counts": {
     "valid": 10,
-    "fixtures": 124,
+    "fixtures": 130,
     "ceilings": 23,
     "seatCategories": 2
   },
@@ -19,7 +19,7 @@
     "../duplicate-keys.chart.json"
   ],
   "rules": {
-    "schema": "The file is UTF-8 without a byte order mark, it is JSON, and the chart matches chart.schema.json, which refuses a property it does not know. A number is read as a double: a rank of 1.0 is the whole number 1, true is not a number, and a rank that is not finite is no whole number. A name or an id that is not a string is refused by this rule.",
+    "schema": "The file is UTF-8 without a byte order mark, it is JSON, and the chart matches chart.schema.json, which refuses a property it does not know. A number is read as a double: a rank of 1.0 is the whole number 1, true is not a number, and a rank that is not finite is no whole number. A name or an id that is not a string is refused by this rule. So is a $schema that holds a lone surrogate or a noncharacter: no rule reads that string, but no string of a chart holds either.",
     "id-safe": "Every id matches ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ as a whole string: an id with a trailing line end is refused. The category a section, an area, a table, a row or a seat names is an id too.",
     "id-unique": "Level, section, row, seat, area and table ids share one namespace and are unique across the chart.",
     "category-id-unique": "Category ids are unique among categories. They are a namespace of their own: one may equal the id of a section. (The names of categories, and of levels, need not be unique.)",
@@ -28,10 +28,10 @@
     "seat-label-unique": "Seat labels are unique within their row, and within their table. Two labels are the same when their label keys are equal: the label with every ignorable code point removed, every space read as U+0020, and every run of U+0020 read as one.",
     "row-label-unique": "Row labels are unique within their section, compared the same way.",
     "place-name-unique": "Section, area and table names are unique across the chart, whatever their kind and level, compared the same way.",
-    "text-printable": "Every name, label and entrance, the label of a shape included, is printable text, by explicit code points: 1 to 100 code points, no space at either end (the first and the last code point that is not ignorable are not spaces), at least one code point that is neither a space nor ignorable, no forbidden code point and no lone surrogate. The lists are text.json, and they hold code points outside the basic plane.",
+    "text-printable": "Every name, label and entrance, the label of a shape included, is printable text, by explicit code points: 1 to 100 code points, no space at either end (the first and the last code point that is not ignorable are not spaces), at least one code point that is neither a space nor ignorable, no forbidden code point, no noncharacter and no lone surrogate. The lists are text.json, and they hold code points outside the basic plane.",
     "companion-needs-wheelchair": "A companion seat has a wheelchair seat in its row or at its table, and that seat is another seat than itself.",
     "capacity-range": "The capacity of a standing area is a whole number from 1 up. (How large it may be is a ceiling; one that is not finite is no whole number.)",
-    "ext-bounds": "An ext is a flat object of at most 16 keys; each key matches ^[a-z][a-z0-9_]{0,31}$ as a whole string, so that one with a trailing line end is refused; each value is a string of at most 256 code points with no lone surrogate, a number that is finite as a double, true or false.",
+    "ext-bounds": "An ext is a flat object of at most 16 keys; each key matches ^[a-z][a-z0-9_]{0,31}$ as a whole string, so that one with a trailing line end is refused; each value is a string of at most 256 code points with no lone surrogate and no noncharacter, a number that is finite as a double, true or false.",
     "ceiling": "A chart holds no more of anything than ceilings.json says, or than the lower number its reader was given. A few fixtures are above a ceiling of the format itself; the entries of `ceilings` lower one for a valid sample."
   },
   "fixtures": [
@@ -267,7 +267,13 @@
       "file": "bytes-utf8-encoded-surrogate.chart.json",
       "base": "../club-12.chart.json",
       "rule": "schema",
-      "breaks": "the $schema string ends with the bytes ED A0 80, which is the surrogate U+D800 written as if it were a code point: not well-formed UTF-8. No rule reads that string, so only a reader that decodes strictly refuses the file"
+      "breaks": "the $schema string ends with the bytes ED A0 80, which is the surrogate U+D800 written as if it were a code point: not well-formed UTF-8. A reader that decodes strictly refuses the file for its bytes. A reader that let the bytes through as a surrogate would refuse it too, for a $schema that holds a lone surrogate; a reader that put U+FFFD in their place would find a valid chart"
+    },
+    {
+      "file": "bytes-utf8-encoded-surrogate-pair.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "schema",
+      "breaks": "the name of the chart ends with the bytes ED A0 BD ED B8 80, which are the two surrogates of U+1F600 written as if each were a code point: not well-formed UTF-8. A reader that let those bytes through and holds strings as UTF-16 units would hold the name with U+1F600 at its end, which every rule accepts, and so would a reader that put U+FFFD in their place: such a reader refuses the file only by decoding strictly. A reader that let the bytes through and holds strings as code points would hold two lone surrogates in the name, and refuse them as text that is not printable"
     },
     {
       "file": "bytes-utf8-overlong.chart.json",
@@ -310,6 +316,18 @@
       "base": "../club-12.chart.json",
       "rule": "schema",
       "breaks": "schemaVersion is 2, a version this specification does not define"
+    },
+    {
+      "file": "schema-address-lone-surrogate.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "schema",
+      "breaks": "the $schema string ends with the lone surrogate U+D800, written as a JSON escape. The file is UTF-8 and JSON, but that string is not well-formed: the chart could not be written again in UTF-8"
+    },
+    {
+      "file": "schema-address-noncharacter.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "schema",
+      "breaks": "the $schema string ends with the noncharacter U+FFFE, the last but one code point of the basic plane"
     },
     {
       "file": "id-of-65-characters.chart.json",
@@ -454,6 +472,18 @@
       "base": "../club-12.chart.json",
       "rule": "text-printable",
       "breaks": "seat S1-A-3's label ends with the lone surrogate U+D800"
+    },
+    {
+      "file": "label-noncharacter.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "seat S1-A-3's label ends with the noncharacter U+FDEF, the last of the block U+FDD0 to U+FDEF"
+    },
+    {
+      "file": "section-name-noncharacter-beyond-the-basic-plane.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "section S2's name holds the noncharacter U+1FFFE, the last but one code point of the first plane beyond the basic one, written as its two escapes. The pattern of the schema cannot name a code point beyond the basic plane, so a validator refuses this one in code"
     },
     {
       "file": "label-only-astral-variation-selector.chart.json",
@@ -724,6 +754,12 @@
       "base": "../club-12.chart.json",
       "rule": "ext-bounds",
       "breaks": "the stage's ext holds a string with the lone surrogate U+DC00"
+    },
+    {
+      "file": "ext-noncharacter-on-the-chart.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "the chart's ext holds a string with the noncharacter U+10FFFF, the last code point of the last plane, written as its two escapes"
     },
     {
       "file": "ext-list-value.chart.json",

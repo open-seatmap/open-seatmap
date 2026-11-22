@@ -8,7 +8,7 @@ A chart is the seating plan of a venue, as one JSON document: price categories, 
 |---|---|
 | `SPEC.md` | this text |
 | `chart.schema.json` | the shape of a chart, as a JSON Schema (draft 2020-12) |
-| `text.json` | the code point lists of the printable-text rule |
+| `text.json` | the code point lists of the printable-text rule, with the noncharacters, which no string of a chart holds |
 | `ceilings.json` | the ceilings: the most of each thing a chart may hold |
 | `samples/*.chart.json` | charts a reader must accept |
 | `samples/invalid/*.chart.json` | files a reader must refuse |
@@ -20,7 +20,7 @@ A chart is valid when it is read as "Reading a chart" says, matches the schema, 
 
 | Object | Fields | Notes |
 |---|---|---|
-| chart | `schemaVersion`, `name`, `units`, `categories`, `levels`; optional `$schema`, `ext` | `schemaVersion` is `1`. `units` is `"cm"` or `"m"`, the unit of every coordinate. `$schema` is for editors and is not read |
+| chart | `schemaVersion`, `name`, `units`, `categories`, `levels`; optional `$schema`, `ext` | `schemaVersion` is `1`. `units` is `"cm"` or `"m"`, the unit of every coordinate. `$schema` is for editors and is not read; it is any string that is well-formed (below) |
 | category | `id`, `name`, `color`; optional `ext` | `color` is `#RRGGBB` |
 | level | `id`, `name`; optional `sections`, `areas`, `tables`, `shapes`, `ext` | holds at least one section, area or table |
 | section | `id`, `name`, `defaultCategory`, `rows`; optional `entrance`, `ext` | |
@@ -31,6 +31,10 @@ A chart is valid when it is read as "Reading a chart" says, matches the schema, 
 | shape | `kind`, `points`; optional `label`, `ext` | `kind` is `stage`, `wall` or `decor` |
 
 A name, a label and an entrance are printable text (below). An id matches `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$` as a whole string.
+
+**The strings of a chart.** No string of a valid chart holds a lone surrogate, which is half of a pair with the other half missing. And none holds a noncharacter, which is one of the 66 code points that are set aside for good and stand for no character: U+FDD0 to U+FDEF, and the last two code points of each of the 17 planes, from U+FFFE and U+FFFF to U+10FFFE and U+10FFFF. They are the list `noncharacters` of `text.json`. A name, a label and an entrance are held to both by the text rule; an id and a category by their pattern; the keys of an `ext` by their pattern and its strings by its bounds; and `units`, a `color`, a `kind` and a flag by the schema, which says what each may be, as it says for every other key by knowing each property by its name. That leaves `$schema`, which no rule reads. It may be any string but one that holds a lone surrogate or a noncharacter: such a chart is refused, under the rule `schema`.
+
+There are two reasons. A text in UTF-8 cannot hold a lone surrogate, so a file can only carry one as a JSON escape, and a chart read from that file could not be written again. And a chart is then I-JSON (RFC 7493) once it is read: no string and no key of it holds a surrogate or a noncharacter, no object holds a key twice, and its numbers are doubles. Software that takes nothing but I-JSON takes every valid chart. This is said of the chart as it is read, not of every file. A file may write a key twice, which I-JSON does not allow, and "Reading a chart" says which value is read. And a file may write a number with more digits than a double holds, which I-JSON advises against: `2.00000000000000000001` is in a valid sample. As it is read, that number is a double ("Numbers").
 
 **Ids and names.** An id tells a thing apart and a name is what people read. The ids of levels and of categories are unique, each in its namespace (rules `id-unique` and `category-id-unique`). Their names need not be: two levels with one name are valid, and so are two categories with one name. Only the names of sections, areas and tables are held unique (rule `place-name-unique`), because a ticket prints them.
 
@@ -66,7 +70,7 @@ Each rule has an id. The reference validator reports every problem with the id o
 
 | Rule id | The rule |
 |---|---|
-| `schema` | The file is read as "Reading a chart" says, and the chart matches `chart.schema.json`. The schema refuses a property it does not know. |
+| `schema` | The file is read as "Reading a chart" says, and the chart matches `chart.schema.json`. The schema refuses a property it does not know. A `$schema` that holds a lone surrogate or a noncharacter is refused under this rule too; the schema cannot state that, so it is checked in code. |
 | `id-safe` | Every id matches its pattern as a whole string: an id with a line end in it, at its end or elsewhere, is refused. The value of a `defaultCategory` and of a `category` is an id and is held to the same pattern. |
 | `id-unique` | Level, section, row, seat, area and table ids share one namespace and are unique across the chart, whatever their kind. |
 | `category-id-unique` | Category ids are a namespace of their own. They are unique among categories, and may equal an id of another kind. |
@@ -99,7 +103,7 @@ Labels are copied onto tickets. Two seats that print the same section, row and s
 
 The rule is stated by explicit code points, so that every implementation gives the same answer for every string. No Unicode category and no Unicode version is consulted.
 
-The three lists are `text.json`: `spaces`, `ignorable` and `forbidden`, each a list of ranges `[first, last]` of code points, as integers, both ends included, and `maxCodePoints`. A validator reads its lists from that file and holds none of its own. The description of `$defs/text` in the schema repeats them for a reader.
+The four lists are `text.json`: `spaces`, `ignorable`, `forbidden` and `noncharacters`, each a list of ranges `[first, last]` of code points, as integers, both ends included, and `maxCodePoints`. A validator reads its lists from that file and holds none of its own. The description of `$defs/text` in the schema repeats them for a reader.
 
 A text is printable when all of these hold:
 
@@ -108,14 +112,15 @@ A text is printable when all of these hold:
 3. It holds no forbidden code point. These are the controls, the characters that reorder or hide text, and the characters that are blank where a reader expects ink.
 4. It has at least one code point that is neither a space nor ignorable.
 5. It does not begin or end with a space, where the beginning is the first code point that is not ignorable and the end is the last one. An ignorable code point prints as nothing by itself, so a space behind one at the edge is at the edge.
+6. It holds no noncharacter. No string of a chart does ("The strings of a chart"); in a name, a label or an entrance it is this rule that refuses one.
 
 The ignorable code points are the two joiners and the variation selectors. They are allowed anywhere, because Persian spelling, joined emoji, emoji presentation, some names and Mongolian script need them. A code point of the list is ignorable wherever it lies: U+E0100 to U+E01EF, beyond the basic plane, as much as U+FE0F.
 
 A space is allowed inside a text. U+180E, the Mongolian vowel separator, is on the list of spaces: it is part of ordinary Mongolian spelling inside a word, and at the edge of a text it would be a blank like any other.
 
-Nothing else is refused. A private-use code point, an unassigned one, and a format character that is on none of the lists (U+0600, for one) are accepted, and the `edges` sample holds one of each: a validator that asked a Unicode table for the category of a code point would refuse what this rule allows.
+Nothing else is refused. A private-use code point, an unassigned one but for the noncharacters, and a format character that is on none of the lists (U+0600, for one) are accepted, and the `edges` sample holds one of each: a validator that asked a Unicode table for the category of a code point would refuse what this rule allows.
 
-The pattern of `$defs/text` states rules 3, 4 and 5 for the basic plane, with `\uXXXX` escapes only, and gives the same answer with or without a Unicode flag. What it cannot say is checked in code: the listed code points outside the basic plane, and lone surrogates.
+The pattern of `$defs/text` states rules 3, 4, 5 and 6 for the basic plane, with `\uXXXX` escapes only, and gives the same answer with or without a Unicode flag. What it cannot say is checked in code: the listed code points outside the basic plane, among them the noncharacters from U+1FFFE on, and lone surrogates.
 
 ### Label keys
 
@@ -139,10 +144,10 @@ Its bounds are all that a validator checks of it:
 
 - It is an object of at most 16 keys.
 - Each key matches `^[a-z][a-z0-9_]{0,31}$` as a whole string: a key with a trailing line feed or carriage return is refused.
-- Each value is a string of at most 256 code points with no lone surrogate, or a number that is finite as a double, or `true` or `false`. The string is otherwise free: it is not printable text, and it may be empty.
+- Each value is a string of at most 256 code points with no lone surrogate and no noncharacter, or a number that is finite as a double, or `true` or `false`. The string is otherwise free: it is not printable text, and it may be empty.
 - It is flat: a value is never `null`, a list or an object.
 
-The schema states the count, the keys, the three kinds of value and the length. The lone surrogate and the finite number are checked in code.
+The schema states the count, the keys, the three kinds of value and the length. The lone surrogate, the noncharacter and the finite number are checked in code.
 
 The format gives `ext` no meaning. No rule reads it: not the uniqueness of ids, labels or names, not the label key, not the category of a seat, not a ceiling. No service may change what it does because of a key that this specification has not registered.
 
@@ -190,7 +195,7 @@ A chart is text in UTF-8, and it is JSON as RFC 8259 defines it. A reader gives 
 - **JSON only.** `NaN`, `Infinity`, comments, trailing commas and single quotes are not JSON, and a text that holds one is refused, though the parser of some languages reads them.
 - **Size.** A reader counts the bytes before it parses, and refuses more than `chartBytes` without parsing them. That refusal is a `ceiling`.
 - **One problem.** Bytes that are not UTF-8, a mark, and a text that is not JSON are each refused as one `schema` problem.
-- **Duplicate keys.** A key that an object holds twice is read as its last value.
+- **Duplicate keys.** A key that an object holds twice is read as its last value. A file may hold one, and a valid sample does, so a reader does not read chart files with a parser that refuses a repeated key.
 - **Hostile documents.** A reader does not fail on a hostile document. Deep nesting, a key named `__proto__`, a number such as `1e999` and a list of a hundred thousand items each get a refusal, and none makes the reader throw, hang, or change anything outside the document it was handed.
 
 ## Versions and readers

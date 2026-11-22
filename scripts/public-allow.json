@@ -30,5 +30,9 @@
   {
     "binary": "spec/v1/samples/invalid/bytes-utf-16\\.chart\\.json",
     "reason": "a fixture of the format that a reader must refuse: a chart in UTF-16, which holds a NUL byte for every letter, so the file is not UTF-8 text"
+  },
+  {
+    "binary": "spec/v1/samples/invalid/bytes-utf8-encoded-surrogate-pair\\.chart\\.json",
+    "reason": "a fixture of the format that a reader must refuse: a chart with a pair of surrogates written as six bytes, which is not well-formed UTF-8, so the file is not text"
   }
 ]

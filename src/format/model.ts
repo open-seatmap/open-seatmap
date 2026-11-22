@@ -101,7 +101,7 @@ export interface Level {
 }
 
 export interface Chart {
-  /** The address of the schema, for editors. It is not read. */
+  /** The address of the schema, for editors. It is not read. Any string that holds no lone surrogate and no noncharacter. */
   $schema?: string;
   schemaVersion: 1;
   name: string;
