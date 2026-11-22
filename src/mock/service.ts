@@ -107,10 +107,11 @@ export interface MockOptions {
   buyerLimit?: number;
   /**
    * Whether best available may choose a seat flagged `wheelchair` or
-   * `companion` like any other seat. Default `false`: it never does, which is
-   * the rule of `docs/adapter.md`. `true` stands for a service that does
-   * otherwise, so that a picker's handling of a flagged seat in a hold it did
-   * not choose seat by seat can be tested.
+   * `companion` like any other seat. Default `false`: the mock leaves such
+   * seats out, as `docs/adapter.md` says a service should. `true` makes it
+   * choose them like any seat, as a service that chooses otherwise may, so
+   * that a picker's handling of a flagged seat in a hold it did not choose
+   * seat by seat can be tested.
    */
   bestAvailableTakesFlagged?: boolean;
   /**
@@ -215,6 +216,12 @@ const HOLD_CEILING = 20;
 
 /** The SHA-256 of a text's UTF-8 bytes, in hexadecimal. */
 const hashOf = (text: string): string => sha256(new TextEncoder().encode(text));
+
+/**
+ * Hexadecimal digits written as letters, `0` as `a` to `f` as `p`: four bits a letter, and no digit, so that an id
+ * written down in a test holds no run of digits.
+ */
+const lettersOf = (hex: string): string => hex.replace(/[0-9a-f]/g, (digit) => String.fromCharCode(97 + parseInt(digit, 16)));
 
 /** A refusal, whatever the call. */
 type Refusal = Exclude<AdapterResult<never>, { ok: true }>;
@@ -385,7 +392,9 @@ interface Session {
  *   free for the new one, and ends it (`released`); a hold that is locked and
  *   in time refuses it with `HOLD_IN_PAYMENT`, with that hold's `holdId`,
  *   `expiresAt` and `now`. A refused create changes nothing. A hold's id is
- *   `h_` and 24 hexadecimal digits from `options.seed`: opaque, in no order.
+ *   24 lower-case letters from `a` to `p` worked out from `options.seed`,
+ *   four bits a letter, 96 bits in all: opaque, in no order, and with no
+ *   digit.
  * - **Refusals of a take**, in this order: a request that is not one of the
  *   shapes, or names a seat, an area or a category the chart does not have,
  *   or asks for a quantity that is not a whole number from 1, or for a seat
@@ -398,8 +407,9 @@ interface Session {
  *   the request, in its order, and only that one, though others may be taken
  *   too. More places than are free: `SEAT_NOT_AVAILABLE` with `area`, the id
  *   of the area. A best available that finds no seats (`bestAvailable` of
- *   this module, which never chooses a seat flagged `wheelchair` or
- *   `companion` unless `options.bestAvailableTakesFlagged`):
+ *   this module, which by default leaves out a seat flagged `wheelchair` or
+ *   `companion`, as a service should, and with
+ *   `options.bestAvailableTakesFlagged` chooses them like any seat):
  *   `SEAT_NOT_AVAILABLE` with no `seats`.
  * - **`changeHold`**, in this order: a body that is not one of the shapes,
  *   `BAD_REQUEST`; no such hold, `HOLD_NOT_FOUND`; another buyer's hold,
@@ -459,6 +469,14 @@ interface Session {
  * - With `honourIdempotencyKey`: the body is not compared, a refusal is kept
  *   under its key, and a write without a key is carried out.
  * - A best available that finds nothing names neither `seats` nor `area`.
+ * - A hold's seats are answered in the order of the chart, its places in the
+ *   order of the chart's areas.
+ * - `BAD_REQUEST` is strict: a body with a key that is none of its shape's,
+ *   a seat named twice, a remove of what the hold has not, a category the
+ *   map does not sell, and a quantity that is not a whole number from 1 are
+ *   each refused.
+ * - A change of a booked hold is `HOLD_ENDED`, as of a released or lapsed
+ *   one.
  * - Documents only move forward: there is one cache, so a read never meets a
  *   document older than one read before it. Caches in front of a service
  *   need not agree.
@@ -734,7 +752,7 @@ export function createMockService(options: MockOptions): MockService {
     if (!result.ok) return result;
     if (current !== undefined) end(current, 'released', s);
     // Opaque and in no order, like a service's, and the same from run to run for one seed.
-    const hold: HoldRecord = { id: `h_${hashOf(`${seed}\nhold\n${holds.size + 1}`).slice(0, 24)}`, subject, version: 0, createdAt: s, expiresAt: s + holdSeconds, status: 'active', ...result.content };
+    const hold: HoldRecord = { id: lettersOf(hashOf(`${seed}\nhold\n${holds.size + 1}`).slice(0, 24)), subject, version: 0, createdAt: s, expiresAt: s + holdSeconds, status: 'active', ...result.content };
     holds.set(hold.id, hold);
     return { ok: true, value: holdAnswer(hold, s) };
   };

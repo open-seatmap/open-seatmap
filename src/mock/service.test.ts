@@ -268,12 +268,23 @@ describe('hold ids', () => {
       return made;
     };
     const first = await ids();
-    for (const id of first) expect(id).toMatch(/^h_[0-9a-f]{24}$/);
+    for (const id of first) expect(id).toMatch(/^[a-p]{24}$/);
     expect(new Set(first).size).toBe(10);
     expect([...first].sort()).not.toStrictEqual(first);
     expect(await ids()).toStrictEqual(first);
     const other = await ids('another seed');
     expect(other.filter((id) => first.includes(id))).toStrictEqual([]);
+  });
+
+  it('a hold id holds no digit, so that a test that writes one down meets no rule against long runs of digits', async () => {
+    const { one } = rig();
+    const made = new Set<string>();
+    for (let n = 0; n < 1000; n += 1) {
+      const id = ok(await one.createHold({ seats: [n % 2 === 0 ? 'S1-B-1' : 'S1-B-2'] }, fresh())).holdId;
+      expect(id, id).not.toMatch(/[0-9]/);
+      made.add(id);
+    }
+    expect(made.size).toBe(1000);
   });
 });
 

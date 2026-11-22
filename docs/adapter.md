@@ -79,7 +79,7 @@ The fields a refusal may carry, all `provisional`:
 | `holdId` | string | `HOLD_IN_PAYMENT` | the buyer's other hold, the one that is in payment |
 | `expiresAt` | number | `HOLD_IN_PAYMENT` | when that hold ends, in epoch seconds |
 | `now` | number | `HOLD_IN_PAYMENT` | the service's clock when it answered, in epoch seconds |
-| `max` | number | `HOLD_LIMIT_REACHED` | how many seats one buyer may hold |
+| `max` | number | `HOLD_LIMIT_REACHED` | how many seats one buyer may hold. It may be lower than the map's `rules.maxSeatsPerOrder`, and a picker goes by the `max` it was given |
 | `version` | number | `HOLD_CHANGED` | a version of the hold, as the service answers it. The picker reads the hold all the same |
 | `retryAfterSec` | number | `HOLD_RATE_LIMITED` | how many seconds to send nothing |
 
@@ -245,7 +245,7 @@ The four hold routes carry the token of the adapter's session as `Authorization:
 
 A body has one of the keys `seats`, `places` and `bestAvailable`, and never two. The TypeScript type refuses a value with two of them. An adapter in another language has only this sentence, and sends the one key it was given.
 
-Best available never chooses a seat flagged `wheelchair` or `companion`: those seats are for the buyers who need them, who choose them on the map, and a request for the best seats may come from anyone. A hold may still hold such a seat, asked for by its id.
+Which seats a service chooses for a best-available request is the service's. A service should leave out a seat flagged `wheelchair` or `companion`: those seats are for the buyers who need them, who choose them on the map, and a request for the best seats may come from anyone. A picker does not count on it: a hold may hold a flagged seat, whether it was asked for by its id or chosen by a service that chooses otherwise, and a picker shows the flags of every seat of a hold, however the seat came to be in it.
 
 A service may keep one live hold for a buyer and an event. A new hold can then end an earlier hold of the same buyer, and the next change to that earlier hold is refused with `HOLD_ENDED`.
 

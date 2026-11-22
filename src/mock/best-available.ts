@@ -1,9 +1,10 @@
 // The mock's own way of choosing the best free seats of a category: a
 // demonstration, so that a picker's "best available" can be shown and
 // tested. How it ranks runs and sections is not a rule of the format or of
-// the adapter, and a seating service ranks in a way of its own. That it never
-// chooses a seat flagged `wheelchair` or `companion` is the rule of
-// `docs/adapter.md`, "Making a hold".
+// the adapter, and a seating service ranks in a way of its own. By default it
+// leaves out a seat flagged `wheelchair` or `companion`, as `docs/adapter.md`,
+// "Making a hold", says a service should; an option makes it choose them
+// like any seat, as a service that chooses otherwise may.
 
 import { seatCategory, type Chart, type Row, type Seat, type Section, type Table } from '../format/index';
 
@@ -43,13 +44,14 @@ interface Choice {
  *
  * The category of a seat is the format's `seatCategory`: its own, else its
  * row's, else the default of its section or table. A seat that is in `taken`
- * is not free. A seat flagged `wheelchair` or `companion` is never chosen:
- * such seats are for the buyers who need them, who choose them on the map,
- * and a request for the best seats may come from anyone. With
- * `options.takesFlagged` they are chosen like any seat, so that a picker's
- * handling of a flagged seat in a hold it did not choose seat by seat can be
- * tested against a service that does so. A seat with a restricted view may
- * always be chosen; a chart prices it by its category.
+ * is not free. By default a seat flagged `wheelchair` or `companion` is left
+ * out, as a service should leave it out: such seats are for the buyers who
+ * need them, who choose them on the map, and a request for the best seats
+ * may come from anyone. With `options.takesFlagged` they are chosen like any
+ * seat, as by a service that chooses otherwise, so that a picker's handling
+ * of a flagged seat in a hold it did not choose seat by seat can be tested.
+ * A seat with a restricted view may always be chosen; a chart prices it by
+ * its category.
  *
  * The chart is taken as valid, and neither it nor `taken` is changed.
  *
