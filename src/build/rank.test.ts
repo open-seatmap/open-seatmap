@@ -101,6 +101,16 @@ describe('rankByDistance', () => {
     expect(() => rankByDistance(CHART, [0] as unknown as [number, number], 500)).toThrow(/focus/);
   });
 
+  it('refuses a chart without a list of levels, and a seat whose x or y is not a number', () => {
+    expect(() => rankByDistance(null as unknown as Chart, [0, 0], 500)).toThrow(TypeError);
+    expect(() => rankByDistance(null as unknown as Chart, [0, 0], 500)).toThrow(/a list of levels/);
+    expect(() => rankByDistance({ ...CHART, levels: undefined } as unknown as Chart, [0, 0], 500)).toThrow(/a list of levels/);
+    const text = copy(CHART);
+    (seatsOf(text)[1] as unknown as { x: unknown }).x = '299';
+    expect(() => rankByDistance(text, [0, 0], 500)).toThrow(RangeError);
+    expect(() => rankByDistance(text, [0, 0], 500)).toThrow(/"b"/);
+  });
+
   it('refuses a rank above the ceiling of the format', () => {
     const far = copy(CHART);
     const first = seatsOf(far)[0] as Seat;

@@ -26,16 +26,21 @@ function copy<T>(value: T): T {
  * they were. The chart it is given is not changed, and the answer shares no
  * object with it.
  *
+ * @throws {TypeError} when `chart` is not an object with a list of levels.
  * @throws {RangeError} when `bandWidth` is not a finite number above 0, when
- * `focus` is not two finite numbers, and when a seat would have a rank above
- * the ceiling of the format, or none (a seat whose x or y is not a number).
+ * `focus` is not two finite numbers, when a seat's x or y is not a number,
+ * and when a seat would have a rank above the ceiling of the format, or none
+ * (an x or a y that is not finite).
  */
 export function rankByDistance(chart: Chart, focus: [number, number], bandWidth: number): Chart {
+  if (chart === null || typeof chart !== 'object' || !Array.isArray(chart.levels)) throw new TypeError('the chart is an object with a list of levels');
   checkPositive(bandWidth, 'the width of a band');
   checkPoint(focus, 'the focus');
   const [fx, fy] = focus;
   const ranked = copy(chart);
   const rank = (seat: Seat): void => {
+    // Not taken as a number when it is not one: a string of digits would subtract as one.
+    if (typeof seat.x !== 'number' || typeof seat.y !== 'number') throw new RangeError(`the seat ${shown(seat.id)} has an x or a y that is not a number`);
     const dx = seat.x - fx;
     const dy = seat.y - fy;
     const value = 1 + Math.floor(Math.sqrt(dx * dx + dy * dy) / bandWidth);

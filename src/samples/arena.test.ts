@@ -99,6 +99,8 @@ describe('the sample arena', () => {
     // The ranks spread: a seat nearer the stage has a better rank than one far from it.
     const ranks = new Set(seats.map((seat) => seat.rank));
     expect(ranks.size).toBeGreaterThan(30);
+    // No seat is within 63 m of the stage, so no seat has a rank below 64; the documentation of generateArena says so.
+    expect([Math.min(...ranks), Math.max(...ranks)]).toEqual([64, 128]);
   });
 
   it('curves every row round the stage: the middle of a row stands off the line from its first seat to its last, away from the stage', () => {

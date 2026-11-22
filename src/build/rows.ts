@@ -3,8 +3,11 @@
 
 import { CEILINGS } from '../format/ceilings';
 import type { Point, Row, Seat } from '../format/model';
-import { checkFinite, checkId, checkPoint, checkPositive, checkWhole, shown, whole } from './checks';
+import { checkFinite, checkMadeId, checkPoint, checkPositive, checkSpec, checkWhole, decimalsOf, onePointEach, rounded, shown } from './checks';
 import { labels, type Numbering } from './numbering';
+
+/** The largest curvature taken: beyond it a row pitch is lost beside the radius in a double, and such a row is straight. */
+const MOST_CURVATURE = 1000 * CEILINGS.coordinateAbs;
 
 /** What `generateRows` makes the rows of one section from. */
 export interface RowsSpec {
@@ -30,6 +33,12 @@ export interface RowsSpec {
   seatLabels: Numbering;
   /** The rank of every seat. `rankByDistance` gives seats ranks of their own. */
   rank: number;
+  /**
+   * How many decimal places every coordinate is rounded to: a whole number
+   * from 0 to 3, and 0 when absent. 0 suits a chart in centimetres, and 2 one
+   * in metres, which then has its seats to the centimetre.
+   */
+  decimals?: number;
 }
 
 /** What a turn by `angle` degrees multiplies by. A quarter turn is exact. */
@@ -89,6 +98,9 @@ function checkShape(spec: Shape & Pick<RowsSpec, 'angle'>): void {
   if (typeof spec.curvature !== 'number' || !Number.isFinite(spec.curvature) || spec.curvature < 0) {
     throw new RangeError(`the curvature is 0, for straight rows, or the radius of the first row's arc, a finite number above 0: ${shown(spec.curvature)}`);
   }
+  if (spec.curvature > MOST_CURVATURE) {
+    throw new RangeError(`a curvature of ${spec.curvature} is so large that a row pitch is lost beside it, and the rows come out wrong; rows that bend that little are straight: use 0`);
+  }
 }
 
 /**
@@ -110,25 +122,39 @@ function checkShape(spec: Shape & Pick<RowsSpec, 'angle'>): void {
  * is half the angle the first row spans. A curvature smaller than half a
  * row's width bends the row past a half circle, into a horseshoe; that is
  * allowed while the seats of the first row go round its circle at most once,
- * no two of them closer than `seatPitch`. A smaller curvature is refused.
+ * no two of them closer than `seatPitch`. A smaller curvature is refused, and
+ * so is one above 10,000,000,000, beside which a row pitch is lost: rows that
+ * bend that little are straight, and 0 makes them.
  *
  * Row ids are `${idPrefix}-R${n}` and seat ids `${rowId}-${n}`, where n counts
  * from 1 in the order of the rows and of the seats; labels come from
  * `rowLabels` and `seatLabels`. Every seat has `rank` and no flag, each seat
  * a list of flags of its own, and no row or seat has a category: the
- * section's `defaultCategory` prices them. Every coordinate is rounded to the
- * nearest whole unit, a half up, and is never a negative zero. Rounding moves
- * a seat by at most half a unit on each axis.
+ * section's `defaultCategory` prices them.
  *
+ * Every coordinate is rounded to `decimals` places, whole units when it is
+ * absent, as Math.round(value * 10^decimals) / 10^decimals: the nearest
+ * multiple of 10^-decimals, a half up, never a negative zero, and written
+ * with at most `decimals` places. Rounding moves a seat by at most half of
+ * 10^-decimals on each axis, so two neighbours may be up to sqrt(2) *
+ * 10^-decimals nearer or farther than `seatPitch`: 1.42 units at 0 decimals.
+ * No two seats are left on one point: rows whose seats would share a point
+ * once rounded are refused, so a pitch that is small beside the precision (a
+ * chart in metres at 0 decimals) asks for more decimals.
+ *
+ * @throws {TypeError} when the spec is not an object.
  * @throws {RangeError} when the rows would not be valid in a section of the
- * format: no row or no seat, more of either than its ceilings, a pitch or a
+ * format, or would put two seats on one point: no row or no seat, more of
+ * either than its ceilings (refused before anything is made), a pitch or a
  * curvature that is not a number this takes, a rank outside 1 to its
- * ceiling, an id that is not an id of the format, a label rule that cannot
- * label every row or seat, or a coordinate farther from zero than the format
- * allows.
+ * ceiling, decimals that are not 0 to 3, an id that is not an id of the
+ * format, a label rule that cannot label every row or seat, a coordinate
+ * farther from zero than the format allows, or two seats on one point.
  */
 export function generateRows(spec: RowsSpec): Row[] {
+  checkSpec(spec, 'the spec of the rows');
   const { idPrefix, origin, rows, seatsPerRow, rank } = spec;
+  // The counts first, against the ceilings, so that nothing is made for a count no section holds.
   checkWhole(rows, 1, CEILINGS.rowsPerSection, 'the number of rows');
   checkShape(spec);
   if (rows * seatsPerRow > CEILINGS.seatsPerSection) {
@@ -136,14 +162,16 @@ export function generateRows(spec: RowsSpec): Row[] {
   }
   checkPoint(origin, 'the origin');
   checkWhole(rank, 1, CEILINGS.rank, 'the rank');
+  const decimals = decimalsOf(spec.decimals);
   if (typeof idPrefix !== 'string') throw new RangeError(`the prefix of the ids is a string: ${shown(idPrefix)}`);
   // The longest id is of the last seat of the last row; it is an id when the prefix makes one.
-  checkId(`${idPrefix}-R${rows}-${seatsPerRow}`, `the prefix ${shown(idPrefix)} makes the id`);
+  checkMadeId(`${idPrefix}-R${rows}-${seatsPerRow}`, `the prefix ${shown(idPrefix)}`);
   const rowLabels = labels(spec.rowLabels, rows);
   const seatLabels = labels(spec.seatLabels, seatsPerRow);
 
   const { place } = layout(spec);
   const { cos, sin } = turnOf(spec.angle);
+  const claim = onePointEach(decimals);
   const made: Row[] = [];
   for (let row = 0; row < rows; row += 1) {
     const rowId = `${idPrefix}-R${row + 1}`;
@@ -151,14 +179,16 @@ export function generateRows(spec: RowsSpec): Row[] {
     for (let seat = 0; seat < seatsPerRow; seat += 1) {
       const id = `${rowId}-${seat + 1}`;
       const [x, y] = place(row, seat);
-      seats.push({
+      const placed: Seat = {
         id,
         label: seatLabels[seat] as string,
-        x: whole(origin[0] + x * cos - y * sin, `the seat ${id}`),
-        y: whole(origin[1] + x * sin + y * cos, `the seat ${id}`),
+        x: rounded(origin[0] + x * cos - y * sin, decimals, `the seat ${id}`),
+        y: rounded(origin[1] + x * sin + y * cos, decimals, `the seat ${id}`),
         rank,
         flags: [],
-      });
+      };
+      claim(placed);
+      seats.push(placed);
     }
     made.push({ id: rowId, label: rowLabels[row] as string, seats });
   }
@@ -169,12 +199,14 @@ export function generateRows(spec: RowsSpec): Row[] {
  * The `origin` that puts the middle of the first row of these rows at
  * `middle`: on the seat in the middle when the row has an odd number of
  * seats, between the two in the middle otherwise, and on the arc when the row
- * is curved. The point is before rounding: the seat there may be half a unit
- * off on each axis.
+ * is curved. The point is before rounding: the seat there may be off by half
+ * of 10^-decimals on each axis.
  *
+ * @throws {TypeError} when the spec is not an object.
  * @throws {RangeError} for a shape `generateRows` refuses.
  */
 export function originFor(spec: Omit<RowsSpec, 'origin'>, middle: Point): Point {
+  checkSpec(spec, 'the spec of the rows');
   checkShape(spec);
   checkPoint(middle, 'the middle');
   const [x, y] = layout(spec).middle;

@@ -4,10 +4,13 @@
 // refused with a RangeError that says which value and why.
 
 import { CEILINGS } from '../format/ceilings';
+import type { Seat } from '../format/model';
 import { textProblem } from '../format/text';
 
 /** An id of the format, as a whole string: `$defs/id` of `spec/v1/chart.schema.json`, which a test holds this to. */
 export const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+
+const ID_RULE = 'a letter or a digit, then letters, digits, "_", "." and "-", 64 characters at most';
 
 /** A value as a message shows it: short, and never read deeper than itself. */
 export function shown(value: unknown): string {
@@ -16,11 +19,19 @@ export function shown(value: unknown): string {
   return Array.isArray(value) ? 'a list' : 'an object';
 }
 
+/** Refuses a spec that is not an object, with a TypeError. */
+export function checkSpec(value: unknown, what: string): void {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new TypeError(`${what} is an object`);
+}
+
 /** Refuses a value that is not an id of the format. */
 export function checkId(value: unknown, what: string): void {
-  if (typeof value !== 'string' || !ID_PATTERN.test(value)) {
-    throw new RangeError(`${what} ${shown(value)} is not an id of the format: a letter or a digit, then letters, digits, "_", "." and "-", 64 characters at most`);
-  }
+  if (typeof value !== 'string' || !ID_PATTERN.test(value)) throw new RangeError(`${what} ${shown(value)} is not an id of the format: ${ID_RULE}`);
+}
+
+/** Refuses an id a builder made from what it was given (`madeBy`, such as a prefix), when it is not an id of the format. */
+export function checkMadeId(id: string, madeBy: string): void {
+  if (!ID_PATTERN.test(id)) throw new RangeError(`${madeBy} makes the id ${shown(id)}, which is not an id of the format: ${ID_RULE}`);
 }
 
 /** Refuses a value that is not printable text, which every name and label of a chart is. */
@@ -54,16 +65,61 @@ export function checkPoint(value: unknown, what: string): void {
   }
 }
 
+/** 10 to the power of each number of decimal places a builder takes, written out so that each is exact. */
+const SCALES = [1, 10, 100, 1000];
+
 /**
- * A coordinate as a builder writes it: rounded to the nearest whole unit, a
- * half up (`Math.round`), and 0 where rounding gives a negative zero.
+ * The decimal places of a spec's coordinates: 0 when the spec says nothing,
+ * otherwise a whole number from 0 to 3.
+ *
+ * @throws {RangeError} for any other value.
+ */
+export function decimalsOf(value: unknown): number {
+  if (value === undefined) return 0;
+  checkWhole(value, 0, SCALES.length - 1, 'decimals, the places a coordinate is rounded to,');
+  return value as number;
+}
+
+/**
+ * A coordinate as a builder writes it: Math.round(value * 10^decimals) /
+ * 10^decimals, worked in doubles. That is the nearest multiple of
+ * 10^-decimals, a half rounded up toward +infinity as `Math.round` rounds it
+ * (so -0.5 goes to 0 and 2.5 to 3 at 0 decimals), and 0 where it would be a
+ * negative zero. The answer is the double nearest that decimal, so it is
+ * written with at most `decimals` places. (`toFixed` would round a negative
+ * half away from zero, and at 0 decimals would change what the builders
+ * write.)
  *
  * @throws {RangeError} when it is farther from zero than the format allows.
  */
-export function whole(value: number, what: string): number {
-  const rounded = Math.round(value);
-  if (!(Math.abs(rounded) <= CEILINGS.coordinateAbs)) {
-    throw new RangeError(`${what} would be at ${String(rounded)}, farther from zero than the ${CEILINGS.coordinateAbs} the format allows`);
+export function rounded(value: number, decimals: number, what: string): number {
+  const scale = SCALES[decimals] as number;
+  const result = Math.round(value * scale) / scale;
+  if (!(Math.abs(result) <= CEILINGS.coordinateAbs)) {
+    throw new RangeError(`${what} would be at ${String(result)}, farther from zero than the ${CEILINGS.coordinateAbs} the format allows`);
   }
-  return rounded === 0 ? 0 : rounded;
+  return result === 0 ? 0 : result;
+}
+
+/**
+ * A check that no two seats a builder makes stand on one point. It is given
+ * each seat once its coordinates are rounded.
+ *
+ * @throws {RangeError} at the first seat that stands where an earlier one
+ * does, naming both and the precision.
+ */
+export function onePointEach(decimals: number): (seat: Seat) => void {
+  const taken = new Map<string, string>();
+  return (seat) => {
+    // A number is written in one way only, and -0 never reaches here, so equal points give equal keys.
+    const key = `${seat.x} ${seat.y}`;
+    const other = taken.get(key);
+    if (other !== undefined) {
+      const places = `${decimals} decimal place${decimals === 1 ? '' : 's'}`;
+      throw new RangeError(
+        `the seats ${JSON.stringify(other)} and ${JSON.stringify(seat.id)} would both be at (${seat.x}, ${seat.y}) with coordinates rounded to ${places}: give the seats more room, or the coordinates more decimals`,
+      );
+    }
+    taken.set(key, seat.id);
+  };
 }

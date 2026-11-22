@@ -1,10 +1,11 @@
 // A sample venue of 30,000 seats, the ceiling of the format: an arena with a
 // stage in the middle of its floor and two tiers of curved sections around
-// an oval. It is made from the builders alone, with no clock and no
-// randomness, so it is the same chart every time, and a test pins the
-// SHA-256 of its text. `npm run gen:arena` writes it to a file, for trying a
-// picker or an editor at the largest size a reader of the format is asked
-// to take.
+// an oval. It is made from the builders and one helper of theirs,
+// `originFor`, which places rows by the middle of their first row. It reads
+// no clock and no randomness, so it is the same chart every time, and a test
+// pins the SHA-256 of its text. `npm run gen:arena` writes it to a file, for
+// trying a picker or an editor at the largest size a reader of the format is
+// asked to take.
 //
 // Coordinates are in centimetres, x to the right and y down, all of them
 // from 0 up.
@@ -127,7 +128,9 @@ const box = (halfWidth: number, halfHeight: number): Point[] => [
  * stage in the middle of the floor. In the last row of each lower section
  * seats 1 and 2 are wheelchair seats and seats 3 and 4 companion seats. Each
  * seat is ranked by its distance from the centre of the stage, one rank to
- * every 100 cm.
+ * every 100 cm. The stage is in the middle of the floor and no seat is within
+ * 63 m of it, so the ranks run from 64 to 128: a rank is a comparison, 1 is
+ * the best there can be, and no chart need have a seat of rank 1.
  */
 export function generateArena(): Chart {
   const floor: Area = { id: 'floor', name: 'Floor', capacity: 2000, defaultCategory: 'FLOOR', shape: box(4000, 2600) };

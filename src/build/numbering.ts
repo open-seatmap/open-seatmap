@@ -1,6 +1,7 @@
 // Numbering rules: how the rows of a section, and the seats of a row or of a
 // table, are labelled. A rule and a count give the labels in order.
 
+import { CEILINGS } from '../format/ceilings';
 import { checkText, shown } from './checks';
 
 /**
@@ -22,6 +23,9 @@ export type Numbering = { kind: 'number'; start: number; step: 1 | -1 | 2 | -2 }
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
+/** The longest list of labels a chart holds, by its ceilings: the rows of a section, the seats of a row, the seats of a table. */
+const MOST_LABELS = Math.max(CEILINGS.rowsPerSection, CEILINGS.seatsPerRow, CEILINGS.seatsPerTable);
+
 function numbers(start: unknown, step: unknown, count: number): string[] {
   if (typeof start !== 'number' || !Number.isSafeInteger(start) || start < 1) {
     throw new RangeError(`a number rule starts at a whole number from 1 up: ${shown(start)}`);
@@ -32,7 +36,8 @@ function numbers(start: unknown, step: unknown, count: number): string[] {
     const value = start + step * index;
     if (value < 1) throw new RangeError(`the number rule from ${start} by ${step} falls below 1 at label ${index + 1} of ${count}`);
     if (!Number.isSafeInteger(value)) throw new RangeError(`the number rule from ${start} by ${step} passes the largest whole number a double holds exactly`);
-    // `String` of a whole number is its digits: no separator, no exponent below 10 to the 21.
+    // `String` of a whole number is its digits: no separator, no exponent below 10 to the 21. A safe whole number has
+    // at most 16 digits, so a number label is always printable text, and no check of it could fail.
     made.push(String(value));
   }
   return made;
@@ -53,6 +58,8 @@ function letters(start: unknown, skip: unknown, count: number): string[] {
   if (typeof start !== 'string' || !/^(?:[A-Z]+|[a-z]+)$/.test(start)) {
     throw new RangeError(`a letter rule starts at letters A to Z, all capitals or all small: ${shown(start)}`);
   }
+  // The start is a label, the first one: it is printable text whatever the count.
+  checkText(start, 'the start of the letter rule');
   if (!Array.isArray(skip)) throw new RangeError('the letters a rule skips are a list');
   const skipped = new Set<string>();
   for (const entry of skip) {
@@ -75,27 +82,35 @@ function letters(start: unknown, skip: unknown, count: number): string[] {
     if (index > 0) next(digits, alphabet.length);
     let label = '';
     for (const digit of digits) label += alphabet.charAt(digit);
+    // Checked as it is made, so that a rule whose labels grow too long stops at the first that does.
+    checkText(label, `the label ${index + 1} of ${count}`);
     made.push(label);
   }
   return made;
 }
 
 /**
- * The first `count` labels of a rule, in order. A count of 0 gives none; the
- * rule is checked whatever the count.
+ * The first `count` labels of a rule, in order. `count` is a whole number
+ * from 0 to the longest list of labels a chart holds by the format's
+ * ceilings, the most of `rowsPerSection`, `seatsPerRow` and `seatsPerTable`
+ * (500 in version 1). A count of 0 gives none; the rule, its start included,
+ * is checked whatever the count. Each letter label is checked as it is
+ * made; a number label is digits only, and always printable text.
  *
  * @throws {RangeError} when the rule or the count is not one this function
  * takes, when a number would fall below 1, and when a label would not be
- * printable text (a letter label of more than 100 letters).
+ * printable text (a letter label of more than 100 letters), at the first
+ * such label.
  * @throws {TypeError} for a rule of a kind it does not know.
  */
 export function labels(rule: Numbering, count: number): string[] {
   if (rule === null || typeof rule !== 'object') throw new TypeError('a numbering rule is an object with a kind');
-  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) throw new RangeError(`the count of labels is a whole number from 0 up: ${shown(count)}`);
-  let made: string[];
-  if (rule.kind === 'number') made = numbers(rule.start, rule.step, count);
-  else if (rule.kind === 'letter') made = letters(rule.start, rule.skip ?? [], count);
-  else throw new TypeError(`a numbering rule is of the kind number or letter: ${shown((rule as { kind?: unknown }).kind)}`);
-  for (const label of made) checkText(label, 'the label');
-  return made;
+  if (typeof count !== 'number' || !Number.isInteger(count) || count < 0 || count > MOST_LABELS) {
+    throw new RangeError(
+      `the count of labels is a whole number from 0 to ${MOST_LABELS}, the longest list of labels a chart holds (the rows of a section, the seats of a row or of a table): ${shown(count)}`,
+    );
+  }
+  if (rule.kind === 'number') return numbers(rule.start, rule.step, count);
+  if (rule.kind === 'letter') return letters(rule.start, rule.skip ?? [], count);
+  throw new TypeError(`a numbering rule is of the kind number or letter: ${shown((rule as { kind?: unknown }).kind)}`);
 }

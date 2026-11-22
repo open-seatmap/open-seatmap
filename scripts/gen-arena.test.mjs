@@ -44,6 +44,8 @@ describe('gen-arena', () => {
       const result = run('--out', out, '--pin', pinFile);
       expect(result.status).toBe(1);
       expect(result.err).toMatch(/not the pinned one/);
+      // The likelier cause of a difference is another processor, so the message names it.
+      expect(result.err).toContain(`${process.platform} ${process.arch}`);
       expect(existsSync(out)).toBe(false);
     }
   });
@@ -54,6 +56,10 @@ describe('gen-arena', () => {
     expect(result.status).toBe(1);
     expect(result.err).toMatch(/usage/);
     expect(existsSync(out)).toBe(false);
-    expect(run('--out').status).toBe(1);
+    for (const option of ['--out', '--pin']) {
+      const lacking = run(option);
+      expect(lacking.status).toBe(1);
+      expect(lacking.err).toContain(`${option} needs a file`);
+    }
   });
 });

@@ -1,9 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { textProblem } from '../format/index';
+import { CEILINGS, textProblem } from '../format/index';
 import { labels, type Numbering } from './index';
 
 const letters = (start: string, count: number, skip?: string[]): string[] =>
   labels(skip === undefined ? { kind: 'letter', start } : { kind: 'letter', start, skip }, count);
+
+/** The longest list of labels a chart holds: the rows of a section, the seats of a row, the seats of a table. */
+const MOST = Math.max(CEILINGS.rowsPerSection, CEILINGS.seatsPerRow, CEILINGS.seatsPerTable);
+
+/** More letter labels than one call gives: each call starts at the label the one before ended with. */
+function manyLetters(count: number, skip?: string[]): string[] {
+  const made = letters('A', Math.min(count, MOST), skip);
+  while (made.length < count) {
+    made.push(...letters(made[made.length - 1] as string, Math.min(count - made.length + 1, MOST), skip).slice(1));
+  }
+  return made;
+}
 
 describe('labels by letter', () => {
   it('skips the letters the rule names', () => {
@@ -17,7 +29,7 @@ describe('labels by letter', () => {
   });
 
   it('gives the 26 letters, then the pairs in order', () => {
-    const all = letters('A', 26 + 26 * 26 + 1);
+    const all = manyLetters(26 + 26 * 26 + 1);
     expect(all.slice(0, 26).join('')).toBe('ABCDEFGHIJKLMNOPQRSTUVWXYZ');
     expect(all.slice(26, 29)).toEqual(['AA', 'AB', 'AC']);
     expect(all[26 + 26 * 26 - 1]).toBe('ZZ');
@@ -34,7 +46,7 @@ describe('labels by letter', () => {
   });
 
   it('never gives a skipped letter, never gives a label twice, and gives them shortest first', () => {
-    const made = letters('A', 1000, ['I', 'O', 'Q']);
+    const made = manyLetters(1000, ['I', 'O', 'Q']);
     expect(made.filter((label) => /[IOQ]/.test(label))).toEqual([]);
     expect(new Set(made).size).toBe(made.length);
     for (let index = 1; index < made.length; index += 1) {
@@ -80,6 +92,18 @@ describe('labels by letter', () => {
     expect(letters('A'.repeat(100), 1)).toEqual(['A'.repeat(100)]);
     expect(textProblem('A'.repeat(100))).toBeNull();
     expect(() => letters('Z'.repeat(100), 2)).toThrow(RangeError);
+  });
+
+  it('stops at the first label that is not printable text, and says which it is', () => {
+    // With one letter left the labels are A, AA, AAA and on: the 101st has 101 letters.
+    const others = 'BCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+    expect(letters('A', 100, others)[99]).toBe('A'.repeat(100));
+    expect(() => letters('A', MOST, others)).toThrow(new RegExp(`label 101 of ${MOST}`));
+  });
+
+  it('refuses a start longer than printable text allows, whatever the count', () => {
+    expect(() => letters('A'.repeat(101), 0)).toThrow(RangeError);
+    expect(() => letters('A'.repeat(101), 0)).toThrow(/start/);
   });
 });
 
@@ -132,6 +156,18 @@ describe('the count', () => {
   it('refuses a count that is not a whole number from 0 up', () => {
     for (const count of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(() => labels({ kind: 'number', start: 1, step: 1 }, count), String(count)).toThrow(RangeError);
+    }
+  });
+
+  it('gives as many labels as the longest list a chart holds, and refuses a count above it before making any', () => {
+    expect(MOST).toBe(500);
+    expect(labels({ kind: 'number', start: 1, step: 1 }, MOST)).toHaveLength(MOST);
+    expect(labels({ kind: 'letter', start: 'A' }, MOST)).toHaveLength(MOST);
+    const above = new RegExp(`from 0 to ${MOST}`);
+    // The smallest count above the bound first: without the bound, the larger ones would fill the memory.
+    for (const count of [MOST + 1, 10_000_000, Number.MAX_SAFE_INTEGER]) {
+      expect(() => labels({ kind: 'number', start: 1, step: 1 }, count), String(count)).toThrow(above);
+      expect(() => labels({ kind: 'letter', start: 'A', skip: 'BCDEFGHIJKLMNOPQRSTUVWXYZ'.split('') }, count), String(count)).toThrow(above);
     }
   });
 

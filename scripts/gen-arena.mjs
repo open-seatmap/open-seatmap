@@ -10,7 +10,8 @@
 // another pin, for a test). The script checks the bytes against the pin
 // before it writes, and writes nothing when they differ: the sample is made
 // with the trigonometry of the JavaScript engine, and the pin was made under
-// the Node of .node-version. It prints nothing when it succeeds.
+// the Node of .node-version; a refusal names this Node, its platform and its
+// processor. It prints nothing when it succeeds.
 
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -27,7 +28,8 @@ function parseArguments(argv) {
   const options = { out: DEFAULT_OUT, pin: DEFAULT_PIN };
   for (let i = 0; i < argv.length; i += 1) {
     const value = argv[i + 1];
-    if ((argv[i] === '--out' || argv[i] === '--pin') && value !== undefined && value !== '') {
+    if (argv[i] === '--out' || argv[i] === '--pin') {
+      if (value === undefined || value === '') throw new Failure(`${argv[i]} needs a file\n${USAGE}`);
       options[argv[i].slice(2)] = resolve(value);
       i += 1;
     } else {
@@ -49,7 +51,7 @@ async function main() {
   if (bytes.length !== pin.bytes || sha256 !== pin.sha256) {
     const pinnedUnder = readFileSync(new URL('../.node-version', import.meta.url), 'utf8').trim();
     throw new Failure(
-      `the sample made here is not the pinned one: ${bytes.length} bytes with the SHA-256 ${sha256}, where the pin has ${String(pin.bytes)} and ${String(pin.sha256)}. The pin is made under Node ${pinnedUnder}, and this is Node ${process.versions.node}. Nothing was written.`,
+      `the sample made here is not the pinned one: ${bytes.length} bytes with the SHA-256 ${sha256}, where the pin has ${String(pin.bytes)} and ${String(pin.sha256)}. The pin is made under Node ${pinnedUnder}; this is Node ${process.versions.node} on ${process.platform} ${process.arch}. Nothing was written.`,
     );
   }
   mkdirSync(dirname(out), { recursive: true });

@@ -14,3 +14,5 @@ What changes in each release. Versions follow [Semantic Versioning](https://semv
 - The table of codes, in `src/picker/codes.ts`: `PICKER_CODES`, `SERVICE_CODES` and `actionFor`, which say what the picker does for each code a refusal carries.
 - `docs/adapter.md`: what the writer of an adapter works from. Every document and call with its fields, the table of codes, and what an adapter must do.
 - The type tests, `src/**/*.test-d.ts`, run with `npm test`.
+- `open-seatmap/build`: `labels`, `generateRows`, `generateTable` and `rankByDistance`, which make the parts of a chart from a few numbers and refuse what the format would refuse. Coordinates are whole units by default, or rounded to the `decimals` a spec names (2 for a chart in metres), and no two seats are put on one point.
+- A sample arena of 30,000 seats, `npm run gen:arena`, with the SHA-256 of its text pinned.

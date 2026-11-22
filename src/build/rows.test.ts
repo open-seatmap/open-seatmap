@@ -283,6 +283,7 @@ describe('ids', () => {
     expect(generateRows(spec({ idPrefix: 'x'.repeat(59) }))[1]?.seats[2]?.id).toHaveLength(64);
     // A number would make ids that look right, but an id is a string.
     expect(() => generateRows(spec({ idPrefix: 5 as unknown as string }))).toThrow(RangeError);
+    expect(() => generateRows(spec({ idPrefix: '' }))).toThrow('the prefix "" makes the id "-R2-3", which is not an id of the format');
   });
 });
 
@@ -297,6 +298,28 @@ describe('what is refused', () => {
       expect(() => generateRows(spec({ rows: count })), `rows ${count}`).toThrow(RangeError);
       expect(() => generateRows(spec({ seatsPerRow: count })), `seats ${count}`).toThrow(RangeError);
     }
+  });
+
+  it('a count far above its ceiling, at once and by its own name, before anything is made', () => {
+    for (const count of [CEILINGS.rowsPerSection + 1, 1_000_000_000, 2 ** 53, Number.MAX_SAFE_INTEGER]) {
+      expect(() => generateRows(spec({ rows: count })), `rows ${count}`).toThrow(/the number of rows/);
+      expect(() => generateRows(spec({ seatsPerRow: count })), `seats ${count}`).toThrow(/the number of seats in a row/);
+      expect(() => originFor(spec({ seatsPerRow: count }), [0, 0]), `seats ${count}`).toThrow(/the number of seats in a row/);
+    }
+  });
+
+  it('a spec that is not an object', () => {
+    expect(() => generateRows(null as unknown as RowsSpec)).toThrow(TypeError);
+    expect(() => generateRows(null as unknown as RowsSpec)).toThrow(/the spec of the rows is an object/);
+    expect(() => originFor(undefined as unknown as RowsSpec, [0, 0])).toThrow(/the spec of the rows is an object/);
+  });
+
+  it('a curvature so large that a row pitch would be lost in it: such a row is straight', () => {
+    const largest = 1000 * CEILINGS.coordinateAbs;
+    expect(validateChart(chartOf(generateRows(spec({ curvature: largest }))))).toEqual([]);
+    expect(() => generateRows(spec({ curvature: largest * 2 }))).toThrow(RangeError);
+    expect(() => generateRows(spec({ curvature: largest * 2 }))).toThrow(/use 0/);
+    expect(() => generateRows(spec({ curvature: 1e19 }))).toThrow(/use 0/);
   });
 
   it('more rows, or more seats, than a section of the format holds', () => {
@@ -335,6 +358,79 @@ describe('what is refused', () => {
   it('a label rule that cannot label every row', () => {
     expect(() => generateRows(spec({ rowLabels: { kind: 'number', start: 1, step: -1 } }))).toThrow(RangeError);
     expect(() => generateRows(spec({ seatLabels: { kind: 'number', start: 2, step: -1 } }))).toThrow(RangeError);
+  });
+});
+
+describe('decimals', () => {
+  /** A section in metres: seats 0.5 apart and rows 0.85 apart. */
+  const METRES = spec({ rows: 3, seatsPerRow: 10, seatPitch: 0.5, rowPitch: 0.85 });
+  const distinct = (rows: Row[]): number => new Set(at(rows).map((point) => point.join(' '))).size;
+
+  it('at 0, the default, refuse seats that would share a point, naming the first two and the precision', () => {
+    expect(() => generateRows(METRES)).toThrow(RangeError);
+    expect(() => generateRows(METRES)).toThrow('the seats "P-R1-2" and "P-R1-3" would both be at (1, 0) with coordinates rounded to 0 decimal places');
+    expect(() => generateRows({ ...METRES, decimals: 0 })).toThrow(/0 decimal places/);
+    expect(() => generateRows({ ...METRES, decimals: 1, seatPitch: 0.05 })).toThrow(/1 decimal place/);
+  });
+
+  it('at 2, put 30 seats on 30 points, neighbours 0.5 apart less what rounding moves them', () => {
+    const made = generateRows({ ...METRES, decimals: 2 });
+    expect(distinct(made)).toBe(30);
+    expect(made[0]?.seats.map((seat) => seat.x)).toEqual([0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5]);
+    expect(made.map((row) => row.seats[0]?.y)).toEqual([0, 0.85, 1.7]);
+    for (const row of made) {
+      row.seats.forEach((seat, index) => {
+        const next = row.seats[index + 1];
+        if (next !== undefined) expect(Math.abs(distance([seat.x, seat.y], [next.x, next.y]) - 0.5)).toBeLessThanOrEqual(2 * MOVED * 0.01);
+      });
+    }
+  });
+
+  it('round a turned, curved section in metres to the centimetre: a valid chart, one seat to a point, the ids as in centimetres', () => {
+    const metres = spec({ rows: 4, seatsPerRow: 12, seatPitch: 0.55, rowPitch: 0.9, curvature: 9, angle: 33, origin: [3.21, 4.56], decimals: 2 });
+    const made = generateRows(metres);
+    expect(validateChart({ ...chartOf(made), units: 'm' })).toEqual([]);
+    expect(distinct(made)).toBe(48);
+    const centimetres = generateRows({ ...metres, seatPitch: 55, rowPitch: 90, curvature: 900, origin: [321, 456], decimals: 0 });
+    expect(made.flatMap((row) => [row.id, ...row.seats.map((seat) => seat.id)])).toEqual(centimetres.flatMap((row) => [row.id, ...row.seats.map((seat) => seat.id)]));
+    const { radius, pitch } = misfits(metres);
+    expect(Math.max(...radius)).toBeLessThanOrEqual(MOVED * 0.01);
+    expect(Math.max(...pitch)).toBeLessThanOrEqual(2 * MOVED * 0.01);
+  });
+
+  it('write every coordinate with at most that many decimal places', () => {
+    for (const decimals of [0, 1, 2, 3]) {
+      // The same section at each precision, scaled so that its seats keep their room.
+      const scale = 10 ** -decimals;
+      const made = generateRows(spec({ rows: 6, seatsPerRow: 17, seatPitch: 70.71 * scale, rowPitch: 91.33 * scale, curvature: 770 * scale, angle: 17, origin: [123.456, -78.91011], decimals }));
+      const form = decimals === 0 ? /^-?\d+$/ : new RegExp(`^-?\\d+(?:\\.\\d{1,${decimals}})?$`);
+      for (const value of at(made).flat()) {
+        expect(String(value), `${decimals}: ${value}`).toMatch(form);
+        expect(Object.is(value, -0)).toBe(false);
+      }
+    }
+  });
+
+  it('give the same rows every time, and for angles a whole turn apart', () => {
+    const metres = spec({ rows: 4, seatsPerRow: 12, seatPitch: 0.55, rowPitch: 0.9, curvature: 9, angle: 33, decimals: 3 });
+    expect(generateRows(metres)).toStrictEqual(generateRows(metres));
+    expect(generateRows({ ...metres, angle: 393 })).toStrictEqual(generateRows(metres));
+  });
+
+  it('round a half up at every precision, as at 0', () => {
+    expect(at(generateRows(spec({ rows: 1, seatsPerRow: 2, seatPitch: 0.25, origin: [0.125, -0.375], decimals: 2 })))).toEqual([[0.13, -0.37], [0.38, -0.37]]);
+  });
+
+  it('leave rows in centimetres as they were when absent or 0', () => {
+    const rows = spec({ rows: 15, seatsPerRow: 20, curvature: 3000, angle: 37, origin: [5000, 5000] });
+    expect(generateRows({ ...rows, decimals: 0 })).toStrictEqual(generateRows(rows));
+  });
+
+  it('refuse decimals that are not a whole number from 0 to 3', () => {
+    for (const decimals of [-1, 4, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '2' as unknown as number, null as unknown as number]) {
+      expect(() => generateRows(spec({ decimals })), String(decimals)).toThrow(RangeError);
+      expect(() => generateRows(spec({ decimals })), String(decimals)).toThrow(/decimals/);
+    }
   });
 });
 
