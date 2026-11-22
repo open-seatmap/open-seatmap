@@ -1,0 +1,551 @@
+{
+  "$schema": "https://hjun-escape.github.io/open-seatmap/spec/v1/chart.schema.json",
+  "schemaVersion": 1,
+  "name": "Sample Hall with Balcony",
+  "units": "cm",
+  "categories": [
+    {
+      "id": "A",
+      "name": "Stalls",
+      "color": "#1F6FEB"
+    },
+    {
+      "id": "B",
+      "name": "Balcony",
+      "color": "#D29922"
+    }
+  ],
+  "levels": [
+    {
+      "id": "stalls",
+      "name": "Stalls",
+      "sections": [
+        {
+          "id": "SL",
+          "name": "Stalls Left",
+          "entrance": "Door 1",
+          "defaultCategory": "A",
+          "rows": [
+            {
+              "id": "SL-A",
+              "label": "A",
+              "seats": [
+                {
+                  "id": "SL-A-1",
+                  "label": "1",
+                  "x": 100,
+                  "y": 100,
+                  "rank": 1,
+                  "flags": [
+                    "wheelchair"
+                  ]
+                },
+                {
+                  "id": "SL-A-2",
+                  "label": "2",
+                  "x": 150,
+                  "y": 100,
+                  "rank": 1,
+                  "flags": [
+                    "companion"
+                  ]
+                },
+                {
+                  "id": "SL-A-3",
+                  "label": "3",
+                  "x": 200,
+                  "y": 100,
+                  "rank": 1,
+                  "flags": []
+                },
+                {
+                  "id": "SL-A-4",
+                  "label": "4",
+                  "x": 250,
+                  "y": 100,
+                  "rank": 1,
+                  "flags": []
+                },
+                {
+                  "id": "SL-A-5",
+                  "label": "5",
+                  "x": 300,
+                  "y": 100,
+                  "rank": 1,
+                  "flags": []
+                },
+                {
+                  "id": "SL-A-6",
+                  "label": "6",
+                  "x": 350,
+                  "y": 100,
+                  "rank": 1,
+                  "flags": []
+                }
+              ]
+            },
+            {
+              "id": "SL-B",
+              "label": "B",
+              "seats": [
+                {
+                  "id": "SL-B-1",
+                  "label": "1",
+                  "x": 100,
+                  "y": 160,
+                  "rank": 2,
+                  "flags": []
+                },
+                {
+                  "id": "SL-B-2",
+                  "label": "2",
+                  "x": 150,
+                  "y": 160,
+                  "rank": 2,
+                  "flags": []
+                },
+                {
+                  "id": "SL-B-3",
+                  "label": "3",
+                  "x": 200,
+                  "y": 160,
+                  "rank": 2,
+                  "flags": []
+                },
+                {
+                  "id": "SL-B-4",
+                  "label": "4",
+                  "x": 250,
+                  "y": 160,
+                  "rank": 2,
+                  "flags": []
+                },
+                {
+                  "id": "SL-B-5",
+                  "label": "5",
+                  "x": 300,
+                  "y": 160,
+                  "rank": 2,
+                  "flags": []
+                },
+                {
+                  "id": "SL-B-6",
+                  "label": "6",
+                  "x": 350,
+                  "y": 160,
+                  "rank": 2,
+                  "flags": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "SR",
+          "name": "Stalls Right",
+          "entrance": "Door 2",
+          "defaultCategory": "A",
+          "rows": [
+            {
+              "id": "SR-A",
+              "label": "A",
+              "seats": [
+                {
+                  "id": "SR-A-1",
+                  "label": "1",
+                  "x": 500,
+                  "y": 100,
+                  "rank": 1,
+                  "flags": []
+                },
+                {
+                  "id": "SR-A-2",
+                  "label": "2",
+                  "x": 550,
+                  "y": 100,
+                  "rank": 1,
+                  "flags": []
+                },
+                {
+                  "id": "SR-A-3",
+                  "label": "3",
+                  "x": 600,
+                  "y": 100,
+                  "rank": 1,
+                  "flags": []
+                },
+                {
+                  "id": "SR-A-4",
+                  "label": "4",
+                  "x": 650,
+                  "y": 100,
+                  "rank": 1,
+                  "flags": []
+                },
+                {
+                  "id": "SR-A-5",
+                  "label": "5",
+                  "x": 700,
+                  "y": 100,
+                  "rank": 1,
+                  "flags": []
+                },
+                {
+                  "id": "SR-A-6",
+                  "label": "6",
+                  "x": 750,
+                  "y": 100,
+                  "rank": 1,
+                  "flags": []
+                }
+              ]
+            },
+            {
+              "id": "SR-B",
+              "label": "B",
+              "seats": [
+                {
+                  "id": "SR-B-1",
+                  "label": "1",
+                  "x": 500,
+                  "y": 160,
+                  "rank": 2,
+                  "flags": []
+                },
+                {
+                  "id": "SR-B-2",
+                  "label": "2",
+                  "x": 550,
+                  "y": 160,
+                  "rank": 2,
+                  "flags": []
+                },
+                {
+                  "id": "SR-B-3",
+                  "label": "3",
+                  "x": 600,
+                  "y": 160,
+                  "rank": 2,
+                  "flags": []
+                },
+                {
+                  "id": "SR-B-4",
+                  "label": "4",
+                  "x": 650,
+                  "y": 160,
+                  "rank": 2,
+                  "flags": []
+                },
+                {
+                  "id": "SR-B-5",
+                  "label": "5",
+                  "x": 700,
+                  "y": 160,
+                  "rank": 2,
+                  "flags": []
+                },
+                {
+                  "id": "SR-B-6",
+                  "label": "6",
+                  "x": 750,
+                  "y": 160,
+                  "rank": 2,
+                  "flags": []
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "shapes": [
+        {
+          "kind": "stage",
+          "points": [
+            [
+              100,
+              -200
+            ],
+            [
+              750,
+              -200
+            ],
+            [
+              750,
+              -50
+            ],
+            [
+              100,
+              -50
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "balcony",
+      "name": "Balcony",
+      "sections": [
+        {
+          "id": "BL",
+          "name": "Stalls Left",
+          "entrance": "Stairs 1",
+          "defaultCategory": "B",
+          "rows": [
+            {
+              "id": "BL-A",
+              "label": "A",
+              "seats": [
+                {
+                  "id": "BL-A-1",
+                  "label": "1",
+                  "x": 100,
+                  "y": 100,
+                  "rank": 3,
+                  "flags": []
+                },
+                {
+                  "id": "BL-A-2",
+                  "label": "2",
+                  "x": 150,
+                  "y": 100,
+                  "rank": 3,
+                  "flags": []
+                },
+                {
+                  "id": "BL-A-3",
+                  "label": "3",
+                  "x": 200,
+                  "y": 100,
+                  "rank": 3,
+                  "flags": []
+                },
+                {
+                  "id": "BL-A-4",
+                  "label": "4",
+                  "x": 250,
+                  "y": 100,
+                  "rank": 3,
+                  "flags": []
+                },
+                {
+                  "id": "BL-A-5",
+                  "label": "5",
+                  "x": 300,
+                  "y": 100,
+                  "rank": 3,
+                  "flags": []
+                },
+                {
+                  "id": "BL-A-6",
+                  "label": "6",
+                  "x": 350,
+                  "y": 100,
+                  "rank": 3,
+                  "flags": []
+                }
+              ]
+            },
+            {
+              "id": "BL-B",
+              "label": "B",
+              "seats": [
+                {
+                  "id": "BL-B-1",
+                  "label": "1",
+                  "x": 100,
+                  "y": 160,
+                  "rank": 4,
+                  "flags": []
+                },
+                {
+                  "id": "BL-B-2",
+                  "label": "2",
+                  "x": 150,
+                  "y": 160,
+                  "rank": 4,
+                  "flags": []
+                },
+                {
+                  "id": "BL-B-3",
+                  "label": "3",
+                  "x": 200,
+                  "y": 160,
+                  "rank": 4,
+                  "flags": []
+                },
+                {
+                  "id": "BL-B-4",
+                  "label": "4",
+                  "x": 250,
+                  "y": 160,
+                  "rank": 4,
+                  "flags": []
+                },
+                {
+                  "id": "BL-B-5",
+                  "label": "5",
+                  "x": 300,
+                  "y": 160,
+                  "rank": 4,
+                  "flags": []
+                },
+                {
+                  "id": "BL-B-6",
+                  "label": "6",
+                  "x": 350,
+                  "y": 160,
+                  "rank": 4,
+                  "flags": [
+                    "restricted_view"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "BR",
+          "name": "Balcony Right",
+          "entrance": "Stairs 2",
+          "defaultCategory": "B",
+          "rows": [
+            {
+              "id": "BR-A",
+              "label": "A",
+              "seats": [
+                {
+                  "id": "BR-A-1",
+                  "label": "1",
+                  "x": 500,
+                  "y": 100,
+                  "rank": 3,
+                  "flags": []
+                },
+                {
+                  "id": "BR-A-2",
+                  "label": "2",
+                  "x": 550,
+                  "y": 100,
+                  "rank": 3,
+                  "flags": []
+                },
+                {
+                  "id": "BR-A-3",
+                  "label": "3",
+                  "x": 600,
+                  "y": 100,
+                  "rank": 3,
+                  "flags": []
+                },
+                {
+                  "id": "BR-A-4",
+                  "label": "4",
+                  "x": 650,
+                  "y": 100,
+                  "rank": 3,
+                  "flags": []
+                },
+                {
+                  "id": "BR-A-5",
+                  "label": "5",
+                  "x": 700,
+                  "y": 100,
+                  "rank": 3,
+                  "flags": []
+                },
+                {
+                  "id": "BR-A-6",
+                  "label": "6",
+                  "x": 750,
+                  "y": 100,
+                  "rank": 3,
+                  "flags": []
+                }
+              ]
+            },
+            {
+              "id": "BR-B",
+              "label": "B",
+              "seats": [
+                {
+                  "id": "BR-B-1",
+                  "label": "1",
+                  "x": 500,
+                  "y": 160,
+                  "rank": 4,
+                  "flags": [
+                    "restricted_view"
+                  ]
+                },
+                {
+                  "id": "BR-B-2",
+                  "label": "2",
+                  "x": 550,
+                  "y": 160,
+                  "rank": 4,
+                  "flags": []
+                },
+                {
+                  "id": "BR-B-3",
+                  "label": "3",
+                  "x": 600,
+                  "y": 160,
+                  "rank": 4,
+                  "flags": []
+                },
+                {
+                  "id": "BR-B-4",
+                  "label": "4",
+                  "x": 650,
+                  "y": 160,
+                  "rank": 4,
+                  "flags": []
+                },
+                {
+                  "id": "BR-B-5",
+                  "label": "5",
+                  "x": 700,
+                  "y": 160,
+                  "rank": 4,
+                  "flags": []
+                },
+                {
+                  "id": "BR-B-6",
+                  "label": "6",
+                  "x": 750,
+                  "y": 160,
+                  "rank": 4,
+                  "flags": []
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "shapes": [
+        {
+          "kind": "wall",
+          "label": "Rail",
+          "points": [
+            [
+              100,
+              40
+            ],
+            [
+              750,
+              40
+            ],
+            [
+              750,
+              50
+            ],
+            [
+              100,
+              50
+            ]
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,220 @@
+# The seat map format, version 1
+
+Specification version 1.0.0.
+
+A chart is the seating plan of a venue, as one JSON document: price categories, and levels that hold sections of rows of seats, tables with seats, standing areas, and shapes that are only drawn. This folder is the whole format. Everything in it can be copied as it is and used without the rest of the repository.
+
+| File | What it is |
+|---|---|
+| `SPEC.md` | this text |
+| `chart.schema.json` | the shape of a chart, as a JSON Schema (draft 2020-12) |
+| `text.json` | the code point lists of the printable-text rule |
+| `ceilings.json` | the ceilings: the most of each thing a chart may hold |
+| `samples/*.chart.json` | charts a reader must accept |
+| `samples/invalid/*.chart.json` | files a reader must refuse |
+| `samples/invalid/index.json` | which rule each of those breaks, the ceiling entries, and the seat category entries |
+
+A chart is valid when it is read as "Reading a chart" says, matches the schema, and keeps every rule below. The schema cannot state all of them, so a validator is a schema check followed by checks in code.
+
+## A chart
+
+| Object | Fields | Notes |
+|---|---|---|
+| chart | `schemaVersion`, `name`, `units`, `categories`, `levels`; optional `$schema`, `ext` | `schemaVersion` is `1`. `units` is `"cm"` or `"m"`, the unit of every coordinate. `$schema` is for editors and is not read |
+| category | `id`, `name`, `color`; optional `ext` | `color` is `#RRGGBB` |
+| level | `id`, `name`; optional `sections`, `areas`, `tables`, `shapes`, `ext` | holds at least one section, area or table |
+| section | `id`, `name`, `defaultCategory`, `rows`; optional `entrance`, `ext` | |
+| row | `id`, `label`, `seats`; optional `category`, `ext` | |
+| seat | `id`, `label`, `x`, `y`, `rank`, `flags`; optional `category`, `ext` | `flags` holds any of `wheelchair`, `companion`, `restricted_view`, each once |
+| area | `id`, `name`, `capacity`, `defaultCategory`, `shape`; optional `entrance`, `ext` | a standing area: `capacity` places that are counted and have no seat; `shape` is its outline |
+| table | `id`, `name`, `defaultCategory`, `seats`; optional `entrance`, `ext` | |
+| shape | `kind`, `points`; optional `label`, `ext` | `kind` is `stage`, `wall` or `decor` |
+
+A name, a label and an entrance are printable text (below). An id matches `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$` as a whole string.
+
+**Ids and names.** An id tells a thing apart and a name is what people read. The ids of levels and of categories are unique, each in its namespace (rules `id-unique` and `category-id-unique`). Their names need not be: two levels with one name are valid, and so are two categories with one name. Only the names of sections, areas and tables are held unique (rule `place-name-unique`), because a ticket prints them.
+
+**The category of a seat.** A section, an area and a table each name a category with `defaultCategory`. A row and a seat may name one with `category`, so that the front rows of a section, or one seat with a poor view, can be priced apart without splitting the section. Every reader resolves the category of a seat the same way:
+
+1. the seat's own `category`, when it has one;
+2. else the `category` of its row, when the seat is in a row and the row has one;
+3. else the `defaultCategory` of its section or of its table.
+
+A seat at a table has no row, so step 2 does not apply to it. A standing area has one category, its `defaultCategory`.
+
+**Entrance.** A section, an area and a table may each say their `entrance`: the door a ticket sends its holder to.
+
+**Rank.** `rank` is a whole number from 1 up. A lower rank is a better seat: 1 is the best. Ranks compare across the whole chart, whatever the level, the section or the table, and seats may share one.
+
+**The label of a shape.** A shape may carry a `label` that says what it is: "Stage", "Bar", "Exit". It is printable text like a name. No rule reads it and it need not be unique; a picker may draw it and read it to a screen reader.
+
+## Numbers
+
+A number of a chart is read as an IEEE 754 double, which is what the JSON parser of most languages gives. That settles the following, the same in every reader:
+
+- A number that is not finite as a double is refused, whether it is written `1e999` or as a whole number of 400 digits, which another language could hold exactly. Outside `ext` the bounds of the schema refuse such a number too. In an `ext` nothing else does, and there it is the rule `ext-bounds`.
+- A whole number is a double without a fraction, however it is written: `2`, `2.0`, `2e0` and `20e-1` are the same rank. `1.5` is not a whole number. `schemaVersion`, `rank` and `capacity` are whole numbers.
+- A number is the double it reads as. `2.00000000000000000001` reads as 2, so it is the whole number 2; a coordinate written with more digits than a double holds is the nearest double, and that double is what a bound is compared with.
+- `-0` is zero.
+- `true` and `false` are not numbers. A `schemaVersion` of `true` is refused, though in some languages `true` equals 1.
+
+A reader that writes a chart again may write a number in another form of the same double. A writer does not rely on more than a double holds: a whole number above 9,007,199,254,740,991 in an `ext` may come back changed.
+
+## The rules
+
+Each rule has an id. The reference validator reports every problem with the id of its rule, a JSON Pointer to the place, and a message. Another validator does not have to report ids; when it does, it uses these.
+
+| Rule id | The rule |
+|---|---|
+| `schema` | The file is read as "Reading a chart" says, and the chart matches `chart.schema.json`. The schema refuses a property it does not know. |
+| `id-safe` | Every id matches its pattern as a whole string: an id with a line end in it, at its end or elsewhere, is refused. The value of a `defaultCategory` and of a `category` is an id and is held to the same pattern. |
+| `id-unique` | Level, section, row, seat, area and table ids share one namespace and are unique across the chart, whatever their kind. |
+| `category-id-unique` | Category ids are a namespace of their own. They are unique among categories, and may equal an id of another kind. |
+| `category-known` | Every `defaultCategory`, and every `category` of a row or of a seat, equals the id of a category of the chart. |
+| `coordinate-finite` | Every `x`, every `y` and every coordinate of an outline is a finite number, as "Numbers" defines it. |
+| `seat-label-unique` | Seat labels are unique within their row, and within their table. Two labels are the same when their label keys (below) are equal. |
+| `row-label-unique` | Row labels are unique within their section, compared the same way. |
+| `place-name-unique` | Section, area and table names are unique across the chart as one set, whatever their kind and their level, compared the same way. A ticket prints the name of the section, area or table, then the row label, then the seat label, and never the level. |
+| `text-printable` | Every name, label and entrance, the label of a shape included, is printable text (below). |
+| `companion-needs-wheelchair` | A companion seat has a wheelchair seat in its row or at its table, and that seat is another seat than itself. A seat may be both; it then still needs another wheelchair seat. A table counts as the row. |
+| `capacity-range` | The capacity of a standing area is a whole number from 1 up. How large it may be is the ceiling `placesPerArea`. |
+| `ext-bounds` | An `ext` is within its bounds (below). |
+| `ceiling` | The chart holds no more of anything than the ceilings (below) allow. |
+
+**Whole strings.** A pattern of the schema matches a whole string. In some regex dialects `$` also matches before a final line end, and in some at the end of every line, so the schema does not rest on `$` alone. Beside every pattern that ends with `$` it either refuses a string that holds a line end, by a `not` (ids, the keys of an `ext`, printable text), or fixes the length (`color`). The line ends are the five code points a dialect may take for one: U+000A, U+000D, U+0085, U+2028 and U+2029. The pattern of an id, of a key and of a text refuses each of them already; the `not` only takes the dialect out of the answer. It names the type `string`, so that a value that is not a string is refused for its type and is a `schema` problem. A validator that does not use the schema matches against the whole string.
+
+The schema states some of the rules in part, and the same rule keeps its id whichever layer finds the fault:
+
+- A refusal by the schema of a name, a label or an entrance for its pattern, its line end or its length is `text-printable`; of an id, a `defaultCategory` or a `category` for its pattern or its line end, `id-safe`; of anything inside an `ext`, `ext-bounds`; by the `if` and `then` of a list of seats, `companion-needs-wheelchair`. A name or an id that is not a string at all is `schema`.
+- A coordinate that is a number and not finite is `coordinate-finite`, whichever keyword refuses it.
+- A refusal by a `maxItems`, a `maximum` or a `minimum` that states a ceiling is `ceiling`. Any other refusal of a `capacity` is `capacity-range`.
+- A number that is not finite is never a `ceiling`, though it is above every `maximum`: it is not a large number, it is no number of a chart. Where a ceiling exists it is `coordinate-finite` for a coordinate, `schema` for a rank (it is no whole number), `capacity-range` for a capacity, and in an `ext` it is `ext-bounds`.
+- Every other refusal by the schema is `schema`, and so is a file that is not UTF-8 or not JSON.
+
+A validator may stop at the first refusal of the schema. The rules the schema cannot state are checked on a chart the schema accepts, and the reference validator then reports every problem it finds.
+
+Labels are copied onto tickets. Two seats that print the same section, row and seat cannot be told apart at the door, and a label that holds a line break or a right-to-left override can print as another label. The label rules and the text rule are what stops both.
+
+## Printable text
+
+The rule is stated by explicit code points, so that every implementation gives the same answer for every string. No Unicode category and no Unicode version is consulted.
+
+The three lists are `text.json`: `spaces`, `ignorable` and `forbidden`, each a list of ranges `[first, last]` of code points, as integers, both ends included, and `maxCodePoints`. A validator reads its lists from that file and holds none of its own. The description of `$defs/text` in the schema repeats them for a reader.
+
+A text is printable when all of these hold:
+
+1. It has 1 to `maxCodePoints` (100) code points. The count is in code points, not in code units, and it counts every code point, an ignorable one too.
+2. It is well-formed: it holds no lone surrogate.
+3. It holds no forbidden code point. These are the controls, the characters that reorder or hide text, and the characters that are blank where a reader expects ink.
+4. It has at least one code point that is neither a space nor ignorable.
+5. It does not begin or end with a space, where the beginning is the first code point that is not ignorable and the end is the last one. An ignorable code point prints as nothing by itself, so a space behind one at the edge is at the edge.
+
+The ignorable code points are the two joiners and the variation selectors. They are allowed anywhere, because Persian spelling, joined emoji, emoji presentation, some names and Mongolian script need them. A code point of the list is ignorable wherever it lies: U+E0100 to U+E01EF, beyond the basic plane, as much as U+FE0F.
+
+A space is allowed inside a text. U+180E, the Mongolian vowel separator, is on the list of spaces: it is part of ordinary Mongolian spelling inside a word, and at the edge of a text it would be a blank like any other.
+
+Nothing else is refused. A private-use code point, an unassigned one, and a format character that is on none of the lists (U+0600, for one) are accepted, and the `edges` sample holds one of each: a validator that asked a Unicode table for the category of a code point would refuse what this rule allows.
+
+The pattern of `$defs/text` states rules 3, 4 and 5 for the basic plane, with `\uXXXX` escapes only, and gives the same answer with or without a Unicode flag. What it cannot say is checked in code: the listed code points outside the basic plane, and lone surrogates.
+
+### Label keys
+
+Two labels, or two names, are the same when their label keys are equal. The label key of a text is made in this order:
+
+1. Remove every ignorable code point.
+2. Replace every space code point by U+0020.
+3. Replace every run of U+0020 by one U+0020.
+
+Nothing else changes: no case folding and no normalization. So `2` and `2` followed by U+FE0F are one label, `A 1` with a space and `A 1` with a no-break space are one label, and `a` and `A` are two.
+
+### What the text rule does not cover
+
+Look-alikes that need Unicode data are not caught: a composed character against its decomposed form, and letters of two scripts that look the same. The rule consults no Unicode table on purpose, and a rule that did would give different answers under different Unicode versions. A service that needs more compares on top of this rule, not in place of it.
+
+## Extension fields: `ext`
+
+Every object of a chart may carry an optional `ext`: the chart, a category, a level, a section, a row, a seat, an area, a table, a shape. It is the one place for fields that are not the format's own, and a writer that keeps fields of its own puts them there, under a prefix of its own.
+
+Its bounds are all that a validator checks of it:
+
+- It is an object of at most 16 keys.
+- Each key matches `^[a-z][a-z0-9_]{0,31}$` as a whole string: a key with a trailing line feed or carriage return is refused.
+- Each value is a string of at most 256 code points with no lone surrogate, or a number that is finite as a double, or `true` or `false`. The string is otherwise free: it is not printable text, and it may be empty.
+- It is flat: a value is never `null`, a list or an object.
+
+The schema states the count, the keys, the three kinds of value and the length. The lone surrogate and the finite number are checked in code.
+
+The format gives `ext` no meaning. No rule reads it: not the uniqueness of ids, labels or names, not the label key, not the category of a seat, not a ceiling. No service may change what it does because of a key that this specification has not registered.
+
+Registered keys:
+
+| Key | On | Meaning | Since |
+|---|---|---|---|
+| (none in 1.0) | | | |
+
+## Ceilings
+
+Every size has a ceiling, and a validator enforces it. The numbers are `ceilings.json`, and a validator reads them from that file. Each bounds a named thing:
+
+| Ceiling | Value | What it bounds |
+|---|---|---|
+| `categories` | 64 | the categories of a chart: the legend of a map |
+| `levels` | 32 | the levels of a chart: the level switch of a map |
+| `sectionsAndTables` | 1,000 | the sections and tables of a chart, counted together: a service that says how many seats are free has one entry for each |
+| `areas` | 100 | the standing areas of a chart: one such entry each |
+| `rowsPerSection` | 500 | the rows of one section: the list of a section's rows |
+| `seatsPerRow` | 500 | the seats of one row: a row read out as a list |
+| `seatsPerTable` | 100 | the seats at one table, which is drawn as one group |
+| `seatsPerSection` | 5,000 | the seats of one section over all its rows: what is read at a time for one section, and the list of its taken seats |
+| `seats` | 30,000 | the seats of a chart, in rows and at tables: the largest chart a reader of this version is asked to take. It is raised only together with a measurement, kept in this repository, at the new number |
+| `placesPerArea` | 100,000 | the capacity of one standing area |
+| `places` | 100,000 | the capacities of all the standing areas of a chart, added up |
+| `shapesPerLevel` | 500 | the shapes of one level: what is drawn that is not a seat |
+| `pointsPerShape` | 1,000 | the corners of one shape, and of the outline of one standing area |
+| `coordinateAbs` | 10,000,000 | how far from zero a coordinate may be, in either direction, so that the arithmetic of a renderer stays finite |
+| `rank` | 1,000,000 | the largest rank of a seat |
+| `chartBytes` | 16,777,216 | the bytes of a chart, counted before they are parsed |
+
+The schema states the ones it can, with `maxItems`, `maximum` and `minimum`: `categories`, `levels`, `rowsPerSection`, `seatsPerRow` (on every list of seats, so on a table's too), `shapesPerLevel`, `pointsPerShape`, `coordinateAbs`, `rank` and `placesPerArea`. The others are totals, or belong to one kind of list, and are checked in code. `chartBytes` is checked on the bytes.
+
+These are the ceilings of the format. A reader may be given lower ones, and a service that holds its own charts to less says so in its own contract. A reader is never given higher ones: the reference validator refuses an override above the format's number, so that a chart one reader accepts is a chart every reader of the format may be handed.
+
+**Too large.** A chart that is refused, and for which every problem found is a `ceiling`, is too large for this reader and is not thereby invalid. A reader promises this answer only for a chart that is otherwise valid. A chart that is above a ceiling and also breaks another rule may be reported as too large, as invalid, or as both: a validator may stop at the first refusal of the schema, and a chart above a ceiling that the schema states is then not examined further.
+
+## Reading a chart
+
+A chart is text in UTF-8, and it is JSON as RFC 8259 defines it. A reader gives one answer for a file, however the file reaches it.
+
+- **Bytes.** A reader that is handed bytes refuses bytes that are not well-formed UTF-8, and puts nothing in their place: a byte that is no UTF-8 at all, a letter written in more bytes than its one form, a surrogate written as three bytes, a file in UTF-16. A reader that is handed text which something else decoded cannot tell how it was decoded, so a file is handed to a reader as bytes.
+- **The byte order mark.** Every reader refuses a text that starts with U+FEFF (the bytes EF BB BF). It does not drop the mark: some decoders drop it and some keep it, and a file must have one answer.
+- **JSON only.** `NaN`, `Infinity`, comments, trailing commas and single quotes are not JSON, and a text that holds one is refused, though the parser of some languages reads them.
+- **Size.** A reader counts the bytes before it parses, and refuses more than `chartBytes` without parsing them. That refusal is a `ceiling`.
+- **One problem.** Bytes that are not UTF-8, a mark, and a text that is not JSON are each refused as one `schema` problem.
+- **Duplicate keys.** A key that an object holds twice is read as its last value.
+- **Hostile documents.** A reader does not fail on a hostile document. Deep nesting, a key named `__proto__`, a number such as `1e999` and a list of a hundred thousand items each get a refusal, and none makes the reader throw, hang, or change anything outside the document it was handed.
+
+## Versions and readers
+
+The schema refuses a property it does not know, on purpose: when a validator says yes, every rule was checked. That decides what a later version may do.
+
+1. A chart carries `schemaVersion`, the major version, and nothing else about versions. A reader handed a `schemaVersion` it does not implement refuses with one `schema` problem that names the number.
+2. Inside major version 1, a later minor version may only raise a ceiling, register a meaning for an `ext` key, and add samples, fixtures, vectors and clarifications. It never adds, removes or renames a property outside `ext`, never changes the bounds of `ext`, never forbids a code point that was allowed, and never changes the label key. Any of those is `schemaVersion` 2, under `spec/v2/`.
+3. So a reader of 1.x validates a chart written under a later 1.y by its own rules, and the only thing that can refuse it is one of the reader's own ceilings. "Too large", as defined under Ceilings, tells "larger than this reader takes" from "invalid". A reader does not fail on an `ext` key it does not know: it ignores the key, and keeps it when it writes the chart again.
+4. A patch version changes no answer of the reference validator.
+
+## Validator conformance
+
+Conformance has levels, and this is the first: the validator's. An implementation conforms as a validator when it enforces every rule of this document: it reads a file as "Reading a chart" says, reads numbers as "Numbers" says, accepts every chart that keeps every rule, and refuses every chart that breaks one. It takes its code point lists from `text.json` and its ceilings from `ceilings.json`, and it follows the reader rule of "Versions and readers".
+
+The samples hold it to that. A conforming validator
+
+- accepts every file that `samples/invalid/index.json` lists under `valid`;
+- refuses every file it lists under `fixtures`;
+- for every entry it lists under `ceilings`, refuses the sample when given the entry's lowered ceiling, as too large and for no other reason, and accepts it when given that ceiling one higher (the `chartBytes` entry is about the bytes of the file);
+- for every entry it lists under `seatCategories`, resolves the category of each seat of the sample to the one the entry gives for its id.
+
+The samples are cases of the rules and not the whole of them: a rule of this document binds a validator whether or not a file here breaks it.
+
+What conformance is about is whether a file is accepted, the category of a seat, and, for a validator that reports rule ids, the set of ids it reports: for a fixture, the one rule its entry names; for a ceiling entry, `ceiling` alone. The number of problems, their order, their paths and their messages are not part of it.
+
+`index.json` says of every fixture which valid sample it is, what was changed in it, and which rule the change breaks. Whether the schema alone refuses a fixture depends on the validator: a regex engine, a JSON parser and a number type differ between languages. A validator is correct when it refuses every fixture, by its schema layer or by its own checks.

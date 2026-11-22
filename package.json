@@ -46,12 +46,14 @@
     "lint": "eslint .",
     "test": "vitest run",
     "build": "tsup",
+    "build:schema": "node scripts/build-schema.mjs",
     "check:public": "node scripts/check-public.mjs --tree",
     "prepublishOnly": "node -e \"console.error('not published to the registry yet'); process.exit(1)\""
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@types/node": "24.19.2",
+    "ajv": "8.20.0",
     "eslint": "10.14.0",
     "globals": "17.14.0",
     "tsup": "9.0.0",

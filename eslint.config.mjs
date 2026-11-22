@@ -19,6 +19,10 @@ const hosts = ['window', 'globalThis', 'self'];
 
 export default defineConfig(
   ignoreFiles.map((file) => includeIgnoreFile(file)),
+  // Written by `scripts/build-schema.mjs`. That script refuses to write code
+  // that imports, requires or makes code from text, and a test holds the file
+  // to it.
+  { ignores: ['src/format/schema.generated.js'] },
   js.configs.recommended,
   tseslint.configs.recommended,
   {

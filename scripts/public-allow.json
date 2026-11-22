@@ -14,5 +14,21 @@
   {
     "pattern": "Signed-off-by: dependabot\\[bot\\] <support@github\\.com>",
     "reason": "the line that bot signs its commits with"
+  },
+  {
+    "binary": "spec/v1/samples/invalid/bytes-not-utf8\\.chart\\.json",
+    "reason": "a fixture of the format that a reader must refuse: a chart with one byte that is not UTF-8 (a Latin-1 letter), so the file is not text"
+  },
+  {
+    "binary": "spec/v1/samples/invalid/bytes-utf8-encoded-surrogate\\.chart\\.json",
+    "reason": "a fixture of the format that a reader must refuse: a chart with a surrogate written as three bytes, which is not well-formed UTF-8, so the file is not text"
+  },
+  {
+    "binary": "spec/v1/samples/invalid/bytes-utf8-overlong\\.chart\\.json",
+    "reason": "a fixture of the format that a reader must refuse: a chart with a letter written in two bytes where one is its only form, which is not well-formed UTF-8, so the file is not text"
+  },
+  {
+    "binary": "spec/v1/samples/invalid/bytes-utf-16\\.chart\\.json",
+    "reason": "a fixture of the format that a reader must refuse: a chart in UTF-16, which holds a NUL byte for every letter, so the file is not UTF-8 text"
   }
 ]

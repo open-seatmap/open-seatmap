@@ -1,0 +1,1002 @@
+{
+  "about": "Charts a reader must accept, and files it must refuse. A reader is handed the bytes of a file, as it would be handed a chart. `valid` lists the samples a reader must accept: among them club-12-fa holds a Persian name with U+200C and a joined emoji with U+200D; club-12-emoji a name with U+267F followed by U+FE0F; balcony-2-levels two levels; mixed-floor rows, tables and standing on one level, a row and seats with a category of their own, a labelled stage, and ext on the chart, on a seat and on an area; edges each thing at its bound, and what the rules allow though it looks odd (code points that no list names, two levels and two categories with one name); number-forms the numbers of club-12 written in other ways; duplicate-keys two keys written twice. Every file under `fixtures` is the valid sample its `base` names with the one change its `breaks` describes, and `rule` names the rule of `rules` that the change breaks. A reader must refuse every one of them; a reader that reports rule ids reports that rule for it and no other. The files whose name starts with bytes- are not UTF-8 text, or start with a byte order mark, and the ones whose name starts with json- are not JSON: no chart is read from them. Whether the schema alone refuses one of the others depends on the validator (a regex engine, a parser and a number type differ between languages), so a validator is correct when it refuses every file here, by the schema or by its own checks. Every entry of `ceilings` is a valid sample with one ceiling lowered to one below what the sample holds: given that ceiling, a reader must refuse the sample as too large and for no other reason, and given the ceiling one higher it must accept it. The chartBytes entry is about the bytes of the file, before they are parsed. What is held here is whether a file is accepted and, for a reader that reports them, the set of rule ids. The number of problems, their order, their paths and their messages are not part of it. Every entry of `seatCategories` is a valid sample with the category of each of its seats, by id, as every reader resolves it: the seat's own category, else its row's, else the defaultCategory of its section or table. `counts` says how many there are of each. Every file is ASCII, with other characters written as JSON escapes, but for the five whose name starts with bytes-.",
+  "counts": {
+    "valid": 10,
+    "fixtures": 124,
+    "ceilings": 23,
+    "seatCategories": 2
+  },
+  "valid": [
+    "../hall-50.chart.json",
+    "../club-12.chart.json",
+    "../club-12-fa.chart.json",
+    "../theatre-50.chart.json",
+    "../club-12-emoji.chart.json",
+    "../balcony-2-levels.chart.json",
+    "../mixed-floor.chart.json",
+    "../edges.chart.json",
+    "../number-forms.chart.json",
+    "../duplicate-keys.chart.json"
+  ],
+  "rules": {
+    "schema": "The file is UTF-8 without a byte order mark, it is JSON, and the chart matches chart.schema.json, which refuses a property it does not know. A number is read as a double: a rank of 1.0 is the whole number 1, true is not a number, and a rank that is not finite is no whole number. A name or an id that is not a string is refused by this rule.",
+    "id-safe": "Every id matches ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ as a whole string: an id with a trailing line end is refused. The category a section, an area, a table, a row or a seat names is an id too.",
+    "id-unique": "Level, section, row, seat, area and table ids share one namespace and are unique across the chart.",
+    "category-id-unique": "Category ids are unique among categories. They are a namespace of their own: one may equal the id of a section. (The names of categories, and of levels, need not be unique.)",
+    "category-known": "Every defaultCategory, and every category of a row or of a seat, equals a category id.",
+    "coordinate-finite": "Every x, y and shape coordinate is a finite number.",
+    "seat-label-unique": "Seat labels are unique within their row, and within their table. Two labels are the same when their label keys are equal: the label with every ignorable code point removed, every space read as U+0020, and every run of U+0020 read as one.",
+    "row-label-unique": "Row labels are unique within their section, compared the same way.",
+    "place-name-unique": "Section, area and table names are unique across the chart, whatever their kind and level, compared the same way.",
+    "text-printable": "Every name, label and entrance, the label of a shape included, is printable text, by explicit code points: 1 to 100 code points, no space at either end (the first and the last code point that is not ignorable are not spaces), at least one code point that is neither a space nor ignorable, no forbidden code point and no lone surrogate. The lists are text.json, and they hold code points outside the basic plane.",
+    "companion-needs-wheelchair": "A companion seat has a wheelchair seat in its row or at its table, and that seat is another seat than itself.",
+    "capacity-range": "The capacity of a standing area is a whole number from 1 up. (How large it may be is a ceiling; one that is not finite is no whole number.)",
+    "ext-bounds": "An ext is a flat object of at most 16 keys; each key matches ^[a-z][a-z0-9_]{0,31}$ as a whole string, so that one with a trailing line end is refused; each value is a string of at most 256 code points with no lone surrogate, a number that is finite as a double, true or false.",
+    "ceiling": "A chart holds no more of anything than ceilings.json says, or than the lower number its reader was given. A few fixtures are above a ceiling of the format itself; the entries of `ceilings` lower one for a valid sample."
+  },
+  "fixtures": [
+    {
+      "file": "id-trailing-newline.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "id-safe",
+      "breaks": "seat S1-A-3 has the id \"S1-A-3\\n\""
+    },
+    {
+      "file": "id-row-equals-section.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "id-unique",
+      "breaks": "row S1-B has the id of section S2"
+    },
+    {
+      "file": "id-seat-twice.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "id-unique",
+      "breaks": "a seat of section S2 has the id of a seat of section S1"
+    },
+    {
+      "file": "category-id-twice.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "category-id-unique",
+      "breaks": "both categories have the id A (area GA1 now names A too)"
+    },
+    {
+      "file": "default-category-unknown.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "category-known",
+      "breaks": "table T1 names category Z"
+    },
+    {
+      "file": "coordinate-not-finite.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "coordinate-finite",
+      "breaks": "seat S1-A-3 has x = 1e999, which every JSON parser reads as infinity"
+    },
+    {
+      "file": "seat-label-twice-in-row.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "seat-label-unique",
+      "breaks": "seats S1-A-2 and S1-A-3 of row S1-A are both labelled 2"
+    },
+    {
+      "file": "seat-label-twice-at-table.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "seat-label-unique",
+      "breaks": "seats T1-1 and T1-2 of table T1 are both labelled 1"
+    },
+    {
+      "file": "row-label-twice-in-section.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "row-label-unique",
+      "breaks": "rows S1-A and S1-B of section S1 are both labelled A"
+    },
+    {
+      "file": "section-name-twice.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "place-name-unique",
+      "breaks": "sections S1 and S2 are both named Stalls"
+    },
+    {
+      "file": "area-name-of-a-section.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "place-name-unique",
+      "breaks": "area GA1 has section S2's name, Circle"
+    },
+    {
+      "file": "table-name-of-an-area.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "place-name-unique",
+      "breaks": "table T1 has area GA1's name, Floor"
+    },
+    {
+      "file": "seat-label-differs-by-a-joiner.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "seat-label-unique",
+      "breaks": "seat S1-A-3's label is 2 followed by U+200D, which is seat S1-A-2's label once the joiner is removed"
+    },
+    {
+      "file": "row-label-differs-by-a-non-joiner.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "row-label-unique",
+      "breaks": "row S1-B's label is U+200C followed by A, which is row S1-A's label once the non-joiner is removed"
+    },
+    {
+      "file": "section-name-differs-by-a-non-joiner.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "place-name-unique",
+      "breaks": "section S2's name is Sta, U+200C, lls, which is section S1's name once the non-joiner is removed"
+    },
+    {
+      "file": "label-only-joiners.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "seat S1-A-3's label is U+200C alone: allowed code points, and nothing that would print"
+    },
+    {
+      "file": "label-left-to-right-mark.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "row S1-B's label holds U+200E"
+    },
+    {
+      "file": "label-of-spaces.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "seat S1-A-3's label is three spaces"
+    },
+    {
+      "file": "label-leading-space.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "row S1-B's label starts with a space"
+    },
+    {
+      "file": "label-trailing-no-break-space.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "seat S1-A-3's label ends with U+00A0"
+    },
+    {
+      "file": "label-space-behind-joiner.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "seat S1-A-2's label is U+200D, a space and 1: the joiner prints as nothing, so the label starts with a space and prints like seat S1-A-1's label, 1"
+    },
+    {
+      "file": "label-newline-and-nul.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "seat S1-A-3's label holds U+000A and U+0000"
+    },
+    {
+      "file": "label-right-to-left-override.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "seat S1-A-3's label holds U+202E"
+    },
+    {
+      "file": "label-zero-width-space.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "row S1-B's label holds U+200B"
+    },
+    {
+      "file": "name-line-separator.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "section S2's name holds U+2028"
+    },
+    {
+      "file": "entrance-tab.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "section S1's entrance holds U+0009"
+    },
+    {
+      "file": "name-language-tag.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "table T1's name holds U+E0001, a tag: outside the basic plane, so the schema's pattern does not list it"
+    },
+    {
+      "file": "chart-name-control.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "the chart's name holds U+0085"
+    },
+    {
+      "file": "level-name-soft-hyphen.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "level ground's name holds U+00AD"
+    },
+    {
+      "file": "seat-with-unknown-property.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "schema",
+      "breaks": "seat S1-A-3 has a status, which is a property the schema does not know"
+    },
+    {
+      "file": "schema-version-true.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "schema",
+      "breaks": "schemaVersion is true, which is not the number 1 (in some languages the two compare equal)"
+    },
+    {
+      "file": "rank-not-whole.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "schema",
+      "breaks": "seat S1-A-1 has the rank 1.5"
+    },
+    {
+      "file": "rank-zero.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "schema",
+      "breaks": "seat S1-A-1 has the rank 0"
+    },
+    {
+      "file": "rank-not-finite.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "schema",
+      "breaks": "seat S1-A-1 has the rank 1e999, which is not finite as a double: it is no whole number, and not a rank above the ceiling"
+    },
+    {
+      "file": "name-not-a-string.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "schema",
+      "breaks": "the chart's name is the number 5"
+    },
+    {
+      "file": "id-not-a-string.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "schema",
+      "breaks": "level ground's id is the number 5"
+    },
+    {
+      "file": "bytes-byte-order-mark.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "schema",
+      "breaks": "the file starts with the bytes EF BB BF, a byte order mark; the rest of it is club-12, byte for byte"
+    },
+    {
+      "file": "bytes-not-utf8.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "schema",
+      "breaks": "the u of Club in the name of the chart is the one byte FC, which is u with a diaeresis in Latin-1 and is not UTF-8"
+    },
+    {
+      "file": "bytes-utf8-encoded-surrogate.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "schema",
+      "breaks": "the $schema string ends with the bytes ED A0 80, which is the surrogate U+D800 written as if it were a code point: not well-formed UTF-8. No rule reads that string, so only a reader that decodes strictly refuses the file"
+    },
+    {
+      "file": "bytes-utf8-overlong.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "schema",
+      "breaks": "the C of Club in the name of the chart is written as the two bytes C1 83, where the one byte 43 is its only form: not well-formed UTF-8"
+    },
+    {
+      "file": "bytes-utf-16.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "schema",
+      "breaks": "the file is club-12 in UTF-16, little end first, behind the mark FF FE: a chart is UTF-8"
+    },
+    {
+      "file": "json-nan.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "schema",
+      "breaks": "seat S1-A-3 has x = NaN, which JSON does not have"
+    },
+    {
+      "file": "json-infinity.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "schema",
+      "breaks": "seat S1-A-3 has x = -Infinity, which JSON does not have"
+    },
+    {
+      "file": "json-comment.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "schema",
+      "breaks": "the line of schemaVersion ends with a comment, which JSON does not have"
+    },
+    {
+      "file": "json-trailing-comma.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "schema",
+      "breaks": "the list of levels is followed by a comma and nothing, which JSON does not allow"
+    },
+    {
+      "file": "schema-version-two.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "schema",
+      "breaks": "schemaVersion is 2, a version this specification does not define"
+    },
+    {
+      "file": "id-of-65-characters.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "id-safe",
+      "breaks": "level ground has an id of 65 characters"
+    },
+    {
+      "file": "category-id-trailing-newline.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "id-safe",
+      "breaks": "category B has the id \"B\\n\" (area GA1 names it so too)"
+    },
+    {
+      "file": "id-area-equals-level.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "id-unique",
+      "breaks": "area GA1 has the id of the level, ground"
+    },
+    {
+      "file": "id-table-seat-equals-table.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "id-unique",
+      "breaks": "seat T1-1 has the id of its table, T1"
+    },
+    {
+      "file": "section-default-category-unknown.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "category-known",
+      "breaks": "section S2 names category Z"
+    },
+    {
+      "file": "area-default-category-unknown.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "category-known",
+      "breaks": "area GA1 names category Z"
+    },
+    {
+      "file": "row-category-unknown.chart.json",
+      "base": "../mixed-floor.chart.json",
+      "rule": "category-known",
+      "breaks": "row S1-1 names category Z"
+    },
+    {
+      "file": "seat-category-unknown.chart.json",
+      "base": "../mixed-floor.chart.json",
+      "rule": "category-known",
+      "breaks": "seat S1-2-8 names category Z"
+    },
+    {
+      "file": "table-seat-category-unknown.chart.json",
+      "base": "../mixed-floor.chart.json",
+      "rule": "category-known",
+      "breaks": "seat T1-1, at a table, names category Z"
+    },
+    {
+      "file": "label-hangul-filler.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "seat S1-A-3's label holds U+3164"
+    },
+    {
+      "file": "label-braille-blank.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "seat S1-A-3's label holds U+2800"
+    },
+    {
+      "file": "label-combining-grapheme-joiner.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "row S1-B's label holds U+034F"
+    },
+    {
+      "file": "label-object-replacement.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "seat S1-A-3's label holds U+FFFC"
+    },
+    {
+      "file": "label-only-variation-selectors.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "seat S1-A-3's label is U+FE0E and U+FE0F: allowed code points, and nothing that would print"
+    },
+    {
+      "file": "label-space-behind-a-variation-selector.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "seat S1-A-2's label is U+FE0F, a space and 1: the variation selector prints as nothing, so the label starts with a space and prints like seat S1-A-1's label, 1"
+    },
+    {
+      "file": "label-trailing-mongolian-vowel-separator.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "row S1-B's label ends with U+180E, which is a space: allowed inside a text and not at its end"
+    },
+    {
+      "file": "label-trailing-newline.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "seat S1-A-3's label is \"3\\n\": a regex engine whose $ matches before a final line feed lets it through the pattern alone"
+    },
+    {
+      "file": "table-entrance-tab.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "table T1 has an entrance, and it holds U+0009"
+    },
+    {
+      "file": "label-empty.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "seat S1-A-3's label is empty"
+    },
+    {
+      "file": "chart-name-of-101-code-points.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "the chart's name is U+1F3AD 101 times: 101 code points, one more than a text may have"
+    },
+    {
+      "file": "chart-name-of-101-code-points-one-ignorable.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "the chart's name is 100 letters and U+FE0F: 101 code points, for an ignorable code point counts like any other"
+    },
+    {
+      "file": "label-space-before-an-astral-variation-selector.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "seat S1-B-2's label is 2, a space and U+E0100: the variation selector is ignorable, so the label ends with a space"
+    },
+    {
+      "file": "label-musical-format-control.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "seat S1-A-3's label holds U+1D173: outside the basic plane, so the schema's pattern does not list it"
+    },
+    {
+      "file": "label-lone-surrogate.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "seat S1-A-3's label ends with the lone surrogate U+D800"
+    },
+    {
+      "file": "label-only-astral-variation-selector.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "seat S1-A-3's label is U+E0100 alone: a variation selector from outside the basic plane, which is ignorable like the others, so nothing would print"
+    },
+    {
+      "file": "chart-name-language-tag.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "the chart's name ends with U+E007F, the last of the tags"
+    },
+    {
+      "file": "category-name-language-tag.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "category B's name holds U+E0001, a tag"
+    },
+    {
+      "file": "level-name-musical-format-control.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "level ground's name holds U+1D17A, the last of the musical format controls"
+    },
+    {
+      "file": "section-name-lone-surrogate.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "section S2's name starts with the lone surrogate U+DC00"
+    },
+    {
+      "file": "section-entrance-language-tag.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "section S2's entrance holds U+E0001, a tag"
+    },
+    {
+      "file": "row-label-lone-surrogate.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "row S2-A's label is A between two surrogates in the wrong order, U+DC00 and U+D800"
+    },
+    {
+      "file": "area-name-musical-format-control.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "area GA1's name holds U+1D173"
+    },
+    {
+      "file": "area-entrance-lone-surrogate.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "area GA1 has an entrance, and it holds the lone surrogate U+D800"
+    },
+    {
+      "file": "table-entrance-only-astral-variation-selectors.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "table T1 has an entrance, and it is U+E0100 and U+E01EF: ignorable code points and nothing that would print"
+    },
+    {
+      "file": "table-seat-label-space-behind-an-astral-variation-selector.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "text-printable",
+      "breaks": "seat T1-2's label is U+E0100, a space and 2: the variation selector is ignorable, so the label starts with a space"
+    },
+    {
+      "file": "shape-label-lone-surrogate.chart.json",
+      "base": "../mixed-floor.chart.json",
+      "rule": "text-printable",
+      "breaks": "the stage's label ends with the lone surrogate U+D800"
+    },
+    {
+      "file": "seat-label-differs-by-a-variation-selector.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "seat-label-unique",
+      "breaks": "seat S1-A-3's label is 2 followed by U+FE0F, which is seat S1-A-2's label once the variation selector is removed"
+    },
+    {
+      "file": "seat-label-differs-by-an-astral-variation-selector.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "seat-label-unique",
+      "breaks": "seat T1-2's label is 1 followed by U+E0100, which is seat T1-1's label once the variation selector, one from outside the basic plane, is removed"
+    },
+    {
+      "file": "seat-label-differs-by-a-space-kind.chart.json",
+      "base": "../mixed-floor.chart.json",
+      "rule": "seat-label-unique",
+      "breaks": "seat T1-2's label is Seat, U+00A0, 1, which is seat T1-1's label, Seat 1, once the no-break space is read as a space"
+    },
+    {
+      "file": "row-label-differs-by-a-double-space.chart.json",
+      "base": "../mixed-floor.chart.json",
+      "rule": "row-label-unique",
+      "breaks": "row S1-2's label is Row, two spaces, 1, which is row S1-1's label, Row 1, once the two spaces are read as one"
+    },
+    {
+      "file": "seat-label-twice-but-for-ext.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "seat-label-unique",
+      "breaks": "seat S1-A-3 has the label of seat S1-A-2, 2, and an ext that says 3: no rule reads ext, so the two seats have one label"
+    },
+    {
+      "file": "section-name-of-another-level.chart.json",
+      "base": "../balcony-2-levels.chart.json",
+      "rule": "place-name-unique",
+      "breaks": "section BL, on the balcony, has the name of section SL, in the stalls: Stalls Left. Names are unique across levels"
+    },
+    {
+      "file": "companion-without-wheelchair.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "companion-needs-wheelchair",
+      "breaks": "seat S1-A-1 is no longer a wheelchair seat, so the companion seat S1-A-2 has none in its row"
+    },
+    {
+      "file": "companion-is-its-own-wheelchair.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "companion-needs-wheelchair",
+      "breaks": "seat S1-B-1 is a companion seat and a wheelchair seat, and row S1-B has no other wheelchair seat"
+    },
+    {
+      "file": "companion-with-wheelchair-in-another-row.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "companion-needs-wheelchair",
+      "breaks": "seat S1-B-1 is a companion seat, and the one wheelchair seat of its section, S1-A-1, is in another row"
+    },
+    {
+      "file": "companion-without-wheelchair-at-table.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "companion-needs-wheelchair",
+      "breaks": "seat T1-1 is a companion seat, and table T1 has no wheelchair seat"
+    },
+    {
+      "file": "companion-is-its-own-wheelchair-at-table.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "companion-needs-wheelchair",
+      "breaks": "seat T1-1 is a companion seat and a wheelchair seat, and table T1 has no other wheelchair seat"
+    },
+    {
+      "file": "area-capacity-zero.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "capacity-range",
+      "breaks": "area GA1 has the capacity 0"
+    },
+    {
+      "file": "capacity-not-whole.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "capacity-range",
+      "breaks": "area GA1 has the capacity 2.5"
+    },
+    {
+      "file": "capacity-not-finite.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "capacity-range",
+      "breaks": "area GA1 has the capacity 1e999, which is not finite as a double: it is no whole number, and not a capacity above the ceiling"
+    },
+    {
+      "file": "ext-key-uppercase.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "the chart's ext has the key Source, which starts with an upper-case letter"
+    },
+    {
+      "file": "ext-key-trailing-newline.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "category A's ext has the key \"note\\n\": a key is matched as a whole string"
+    },
+    {
+      "file": "ext-key-trailing-carriage-return.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "area GA1's ext has the key \"note\\r\": a key is matched as a whole string, whatever a regex engine takes for the end of a line"
+    },
+    {
+      "file": "ext-number-not-finite.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "level ground's ext holds 1e999, which is not finite as a double"
+    },
+    {
+      "file": "ext-seventeen-keys.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "section S1's ext has 17 keys"
+    },
+    {
+      "file": "ext-integer-not-finite.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "row S1-A's ext holds a whole number of 400 digits, which is not finite as a double, however exactly another language could hold it"
+    },
+    {
+      "file": "ext-nested-object.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "seat S1-A-3's ext holds an object"
+    },
+    {
+      "file": "ext-string-too-long.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "area GA1's ext holds a string of 257 code points"
+    },
+    {
+      "file": "ext-null-value.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "table T1's ext holds null"
+    },
+    {
+      "file": "ext-lone-surrogate-on-the-chart.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "the chart's ext holds a string with the lone surrogate U+D800"
+    },
+    {
+      "file": "ext-lone-surrogate-on-a-category.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "category B's ext holds a string with the lone surrogate U+DC00"
+    },
+    {
+      "file": "ext-lone-surrogate-on-a-level.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "level ground's ext holds a string with the lone surrogate U+D800"
+    },
+    {
+      "file": "ext-lone-surrogate-on-a-section.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "section S2's ext holds a string with the lone surrogate U+DC00"
+    },
+    {
+      "file": "ext-lone-surrogate-on-a-row.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "row S1-B's ext holds a string with the lone surrogate U+D800"
+    },
+    {
+      "file": "ext-lone-surrogate-on-a-seat.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "seat S1-B-2's ext holds a string with the lone surrogate U+DC00"
+    },
+    {
+      "file": "ext-lone-surrogate-on-an-area.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "area GA1's ext holds a string with the lone surrogate U+D800"
+    },
+    {
+      "file": "ext-lone-surrogate-on-a-table.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "table T1's ext holds a string with the lone surrogate U+DC00"
+    },
+    {
+      "file": "ext-lone-surrogate-on-a-table-seat.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "seat T1-2's, at a table, ext holds a string with the lone surrogate U+D800"
+    },
+    {
+      "file": "ext-lone-surrogate-on-a-shape.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "the stage's ext holds a string with the lone surrogate U+DC00"
+    },
+    {
+      "file": "ext-list-value.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "seat T1-2's ext holds a list"
+    },
+    {
+      "file": "ext-key-of-33-characters.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "the chart's ext has a key of 33 characters"
+    },
+    {
+      "file": "ext-key-starts-with-a-digit.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "the chart's ext has the key 1st, which starts with a digit"
+    },
+    {
+      "file": "ext-is-a-list.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ext-bounds",
+      "breaks": "level ground's ext is a list"
+    },
+    {
+      "file": "coordinate-above-the-ceiling.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ceiling",
+      "breaks": "seat S1-A-3 has x = -10000001, one farther from zero than a coordinate may be"
+    },
+    {
+      "file": "rank-above-the-ceiling.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ceiling",
+      "breaks": "seat S1-A-3 has the rank 1000001"
+    },
+    {
+      "file": "capacity-above-the-ceiling.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ceiling",
+      "breaks": "area GA1 has the capacity 100001"
+    },
+    {
+      "file": "categories-above-the-ceiling.chart.json",
+      "base": "../club-12.chart.json",
+      "rule": "ceiling",
+      "breaks": "the chart has 65 categories: the two of club-12 and 63 more"
+    },
+    {
+      "file": "places-above-the-ceiling.chart.json",
+      "base": "../edges.chart.json",
+      "rule": "ceiling",
+      "breaks": "the second standing area has the capacity 2, so the two have 100001 places together, and neither has more than one area may"
+    }
+  ],
+  "ceilings": [
+    {
+      "sample": "../club-12.chart.json",
+      "ceilings": {
+        "categories": 1
+      },
+      "breaks": "the chart has 2 categories"
+    },
+    {
+      "sample": "../balcony-2-levels.chart.json",
+      "ceilings": {
+        "levels": 1
+      },
+      "breaks": "the chart has 2 levels"
+    },
+    {
+      "sample": "../mixed-floor.chart.json",
+      "ceilings": {
+        "sectionsAndTables": 3
+      },
+      "breaks": "the chart has one section and three tables, 4 together"
+    },
+    {
+      "sample": "../club-12.chart.json",
+      "ceilings": {
+        "areas": 0
+      },
+      "breaks": "the chart has 1 standing area"
+    },
+    {
+      "sample": "../theatre-50.chart.json",
+      "ceilings": {
+        "rowsPerSection": 2
+      },
+      "breaks": "section S1 has 3 rows, and the chart has five: the ceiling is of one section"
+    },
+    {
+      "sample": "../hall-50.chart.json",
+      "ceilings": {
+        "seatsPerRow": 9
+      },
+      "breaks": "every row has 10 seats"
+    },
+    {
+      "sample": "../mixed-floor.chart.json",
+      "ceilings": {
+        "seatsPerTable": 5
+      },
+      "breaks": "every table has 6 seats, and the three have eighteen: the ceiling is of one table"
+    },
+    {
+      "sample": "../theatre-50.chart.json",
+      "ceilings": {
+        "seatsPerSection": 29
+      },
+      "breaks": "section S1 has 30 seats, in three rows of ten"
+    },
+    {
+      "sample": "../hall-50.chart.json",
+      "ceilings": {
+        "seats": 39
+      },
+      "breaks": "the chart has 40 seats, all in rows"
+    },
+    {
+      "sample": "../mixed-floor.chart.json",
+      "ceilings": {
+        "seats": 33
+      },
+      "breaks": "the chart has 34 seats: sixteen in rows and eighteen at tables"
+    },
+    {
+      "sample": "../mixed-floor.chart.json",
+      "ceilings": {
+        "placesPerArea": 149
+      },
+      "breaks": "area GA1 has the capacity 150"
+    },
+    {
+      "sample": "../edges.chart.json",
+      "ceilings": {
+        "placesPerArea": 99998
+      },
+      "breaks": "the larger of the two areas has the capacity 99999, and the two have one more together: the ceiling is of one area"
+    },
+    {
+      "sample": "../hall-50.chart.json",
+      "ceilings": {
+        "places": 9
+      },
+      "breaks": "the one standing area of the chart has 10 places"
+    },
+    {
+      "sample": "../edges.chart.json",
+      "ceilings": {
+        "places": 99999
+      },
+      "breaks": "the two standing areas of the chart have 100000 places together, and neither has as many"
+    },
+    {
+      "sample": "../balcony-2-levels.chart.json",
+      "ceilings": {
+        "shapesPerLevel": 0
+      },
+      "breaks": "each of the two levels has 1 shape: the ceiling is of one level"
+    },
+    {
+      "sample": "../theatre-50.chart.json",
+      "ceilings": {
+        "pointsPerShape": 3
+      },
+      "breaks": "the stage has 4 corners, and the chart has no standing area"
+    },
+    {
+      "sample": "../mixed-floor.chart.json",
+      "ceilings": {
+        "pointsPerShape": 5
+      },
+      "breaks": "the outline of area GA1 has 6 corners, and the stage has four"
+    },
+    {
+      "sample": "../hall-50.chart.json",
+      "ceilings": {
+        "coordinateAbs": 1299
+      },
+      "breaks": "the last seat of two rows has x = 1300"
+    },
+    {
+      "sample": "../theatre-50.chart.json",
+      "ceilings": {
+        "coordinateAbs": 649
+      },
+      "breaks": "two corners of the stage have x = 650, and no seat is as far out"
+    },
+    {
+      "sample": "../mixed-floor.chart.json",
+      "ceilings": {
+        "coordinateAbs": 17
+      },
+      "breaks": "corners of the outline of area GA1 are at 18, and no seat and no shape is as far out"
+    },
+    {
+      "sample": "../edges.chart.json",
+      "ceilings": {
+        "coordinateAbs": 9999999
+      },
+      "breaks": "two seats have a coordinate of minus 10000000, and no coordinate above zero is as large: the ceiling is of the distance from zero"
+    },
+    {
+      "sample": "../theatre-50.chart.json",
+      "ceilings": {
+        "rank": 4
+      },
+      "breaks": "the seats of row S2-E have the rank 5"
+    },
+    {
+      "sample": "../club-12-emoji.chart.json",
+      "ceilings": {
+        "chartBytes": 4316
+      },
+      "breaks": "the file is 4317 bytes long"
+    }
+  ],
+  "seatCategories": [
+    {
+      "sample": "../mixed-floor.chart.json",
+      "seats": {
+        "S1-1-1": "P",
+        "S1-1-2": "P",
+        "S1-1-3": "P",
+        "S1-1-4": "P",
+        "S1-1-5": "P",
+        "S1-1-6": "P",
+        "S1-1-7": "P",
+        "S1-1-8": "A",
+        "S1-2-1": "A",
+        "S1-2-2": "A",
+        "S1-2-3": "A",
+        "S1-2-4": "A",
+        "S1-2-5": "A",
+        "S1-2-6": "A",
+        "S1-2-7": "A",
+        "S1-2-8": "R",
+        "T1-1": "P",
+        "T1-2": "B",
+        "T1-3": "B",
+        "T1-4": "B",
+        "T1-5": "B",
+        "T1-6": "B",
+        "T2-1": "B",
+        "T2-2": "B",
+        "T2-3": "B",
+        "T2-4": "B",
+        "T2-5": "B",
+        "T2-6": "B",
+        "T3-1": "B",
+        "T3-2": "B",
+        "T3-3": "B",
+        "T3-4": "B",
+        "T3-5": "B",
+        "T3-6": "B"
+      }
+    },
+    {
+      "sample": "../club-12.chart.json",
+      "seats": {
+        "S1-A-1": "A",
+        "S1-A-2": "A",
+        "S1-A-3": "A",
+        "S1-B-1": "A",
+        "S1-B-2": "A",
+        "S1-B-3": "A",
+        "S2-A-1": "A",
+        "S2-A-2": "A",
+        "T1-1": "A",
+        "T1-2": "A"
+      }
+    }
+  ]
+}

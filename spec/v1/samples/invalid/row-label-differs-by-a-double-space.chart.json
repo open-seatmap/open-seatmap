@@ -1,0 +1,435 @@
+{
+  "$schema": "https://hjun-escape.github.io/open-seatmap/spec/v1/chart.schema.json",
+  "schemaVersion": 1,
+  "name": "Sample Mixed Floor",
+  "units": "m",
+  "categories": [
+    {
+      "id": "A",
+      "name": "Rows",
+      "color": "#1F6FEB"
+    },
+    {
+      "id": "B",
+      "name": "Tables",
+      "color": "#8250DF"
+    },
+    {
+      "id": "C",
+      "name": "Standing",
+      "color": "#D29922"
+    },
+    {
+      "id": "P",
+      "name": "Front row",
+      "color": "#CF222E"
+    },
+    {
+      "id": "R",
+      "name": "Restricted view",
+      "color": "#6E7781"
+    }
+  ],
+  "levels": [
+    {
+      "id": "floor",
+      "name": "Floor",
+      "sections": [
+        {
+          "id": "S1",
+          "name": "Front rows",
+          "entrance": "Door 1",
+          "defaultCategory": "A",
+          "rows": [
+            {
+              "id": "S1-1",
+              "label": "Row 1",
+              "category": "P",
+              "seats": [
+                {
+                  "id": "S1-1-1",
+                  "label": "1",
+                  "x": 2,
+                  "y": 4,
+                  "rank": 1,
+                  "flags": [
+                    "wheelchair"
+                  ]
+                },
+                {
+                  "id": "S1-1-2",
+                  "label": "2",
+                  "x": 3,
+                  "y": 4,
+                  "rank": 1,
+                  "flags": [
+                    "companion"
+                  ]
+                },
+                {
+                  "id": "S1-1-3",
+                  "label": "3",
+                  "x": 4,
+                  "y": 4,
+                  "rank": 1,
+                  "flags": []
+                },
+                {
+                  "id": "S1-1-4",
+                  "label": "4",
+                  "x": 5,
+                  "y": 4,
+                  "rank": 1,
+                  "flags": []
+                },
+                {
+                  "id": "S1-1-5",
+                  "label": "5",
+                  "x": 6,
+                  "y": 4,
+                  "rank": 1,
+                  "flags": []
+                },
+                {
+                  "id": "S1-1-6",
+                  "label": "6",
+                  "x": 7,
+                  "y": 4,
+                  "rank": 1,
+                  "flags": []
+                },
+                {
+                  "id": "S1-1-7",
+                  "label": "7",
+                  "x": 8,
+                  "y": 4,
+                  "rank": 1,
+                  "flags": []
+                },
+                {
+                  "id": "S1-1-8",
+                  "label": "8",
+                  "category": "A",
+                  "x": 9,
+                  "y": 4,
+                  "rank": 1,
+                  "flags": []
+                }
+              ]
+            },
+            {
+              "id": "S1-2",
+              "label": "Row  1",
+              "seats": [
+                {
+                  "id": "S1-2-1",
+                  "label": "1",
+                  "x": 2,
+                  "y": 5,
+                  "rank": 2,
+                  "flags": []
+                },
+                {
+                  "id": "S1-2-2",
+                  "label": "2",
+                  "x": 3,
+                  "y": 5,
+                  "rank": 2,
+                  "flags": []
+                },
+                {
+                  "id": "S1-2-3",
+                  "label": "3",
+                  "x": 4,
+                  "y": 5,
+                  "rank": 2,
+                  "flags": []
+                },
+                {
+                  "id": "S1-2-4",
+                  "label": "4",
+                  "x": 5,
+                  "y": 5,
+                  "rank": 2,
+                  "flags": []
+                },
+                {
+                  "id": "S1-2-5",
+                  "label": "5",
+                  "x": 6,
+                  "y": 5,
+                  "rank": 2,
+                  "flags": []
+                },
+                {
+                  "id": "S1-2-6",
+                  "label": "6",
+                  "x": 7,
+                  "y": 5,
+                  "rank": 2,
+                  "flags": []
+                },
+                {
+                  "id": "S1-2-7",
+                  "label": "7",
+                  "x": 8,
+                  "y": 5,
+                  "rank": 2,
+                  "flags": []
+                },
+                {
+                  "id": "S1-2-8",
+                  "label": "8",
+                  "category": "R",
+                  "x": 9,
+                  "y": 5,
+                  "rank": 2,
+                  "flags": [
+                    "restricted_view"
+                  ],
+                  "ext": {
+                    "sightline": 0.8
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "areas": [
+        {
+          "id": "GA1",
+          "name": "Standing floor",
+          "entrance": "Door 3",
+          "capacity": 150,
+          "defaultCategory": "C",
+          "shape": [
+            [
+              0,
+              12
+            ],
+            [
+              18,
+              12
+            ],
+            [
+              18,
+              18
+            ],
+            [
+              10,
+              18
+            ],
+            [
+              10,
+              16
+            ],
+            [
+              0,
+              16
+            ]
+          ],
+          "ext": {
+            "covered": true
+          }
+        }
+      ],
+      "tables": [
+        {
+          "id": "T1",
+          "name": "Table 1",
+          "entrance": "Door 2",
+          "defaultCategory": "B",
+          "seats": [
+            {
+              "id": "T1-1",
+              "label": "Seat 1",
+              "category": "P",
+              "x": 14,
+              "y": 4,
+              "rank": 3,
+              "flags": []
+            },
+            {
+              "id": "T1-2",
+              "label": "Seat 2",
+              "x": 13.5,
+              "y": 4.9,
+              "rank": 3,
+              "flags": []
+            },
+            {
+              "id": "T1-3",
+              "label": "Seat 3",
+              "x": 12.5,
+              "y": 4.9,
+              "rank": 3,
+              "flags": []
+            },
+            {
+              "id": "T1-4",
+              "label": "Seat 4",
+              "x": 12,
+              "y": 4,
+              "rank": 3,
+              "flags": []
+            },
+            {
+              "id": "T1-5",
+              "label": "Seat 5",
+              "x": 12.5,
+              "y": 3.1,
+              "rank": 3,
+              "flags": []
+            },
+            {
+              "id": "T1-6",
+              "label": "Seat 6",
+              "x": 13.5,
+              "y": 3.1,
+              "rank": 3,
+              "flags": []
+            }
+          ]
+        },
+        {
+          "id": "T2",
+          "name": "Table 2",
+          "defaultCategory": "B",
+          "seats": [
+            {
+              "id": "T2-1",
+              "label": "Seat 1",
+              "x": 17,
+              "y": 6,
+              "rank": 3,
+              "flags": []
+            },
+            {
+              "id": "T2-2",
+              "label": "Seat 2",
+              "x": 16.5,
+              "y": 6.9,
+              "rank": 3,
+              "flags": []
+            },
+            {
+              "id": "T2-3",
+              "label": "Seat 3",
+              "x": 15.5,
+              "y": 6.9,
+              "rank": 3,
+              "flags": []
+            },
+            {
+              "id": "T2-4",
+              "label": "Seat 4",
+              "x": 15,
+              "y": 6,
+              "rank": 3,
+              "flags": []
+            },
+            {
+              "id": "T2-5",
+              "label": "Seat 5",
+              "x": 15.5,
+              "y": 5.1,
+              "rank": 3,
+              "flags": []
+            },
+            {
+              "id": "T2-6",
+              "label": "Seat 6",
+              "x": 16.5,
+              "y": 5.1,
+              "rank": 3,
+              "flags": []
+            }
+          ]
+        },
+        {
+          "id": "T3",
+          "name": "Table 3",
+          "defaultCategory": "B",
+          "seats": [
+            {
+              "id": "T3-1",
+              "label": "Seat 1",
+              "x": 14,
+              "y": 8,
+              "rank": 3,
+              "flags": []
+            },
+            {
+              "id": "T3-2",
+              "label": "Seat 2",
+              "x": 13.5,
+              "y": 8.9,
+              "rank": 3,
+              "flags": []
+            },
+            {
+              "id": "T3-3",
+              "label": "Seat 3",
+              "x": 12.5,
+              "y": 8.9,
+              "rank": 3,
+              "flags": []
+            },
+            {
+              "id": "T3-4",
+              "label": "Seat 4",
+              "x": 12,
+              "y": 8,
+              "rank": 3,
+              "flags": []
+            },
+            {
+              "id": "T3-5",
+              "label": "Seat 5",
+              "x": 12.5,
+              "y": 7.1,
+              "rank": 3,
+              "flags": []
+            },
+            {
+              "id": "T3-6",
+              "label": "Seat 6",
+              "x": 13.5,
+              "y": 7.1,
+              "rank": 3,
+              "flags": []
+            }
+          ]
+        }
+      ],
+      "shapes": [
+        {
+          "kind": "stage",
+          "label": "Stage",
+          "points": [
+            [
+              2,
+              0
+            ],
+            [
+              9,
+              0
+            ],
+            [
+              9,
+              2
+            ],
+            [
+              2,
+              2
+            ]
+          ]
+        }
+      ]
+    }
+  ],
+  "ext": {
+    "source": "hand-drawn"
+  }
+}

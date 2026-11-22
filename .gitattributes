@@ -1,0 +1,8 @@
+# The bytes of these files are pinned: by hashes, by tests, and by whoever
+# copies the format. They keep their line ends on every system.
+spec/** text eol=lf
+src/format/schema.generated.js text eol=lf
+
+# These fixtures are about bytes: they are not UTF-8 text, or start with a
+# byte order mark, on purpose. Nothing may rewrite them.
+spec/v1/samples/invalid/bytes-*.chart.json -text

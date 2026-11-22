@@ -1,0 +1,463 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hjun-escape.github.io/open-seatmap/spec/v1/chart.schema.json",
+  "title": "Venue seating chart, format version 1",
+  "description": "A chart is the seating plan of a venue: its price categories and its levels, and on each level sections of rows of seats, tables with seats, standing areas, and shapes that are only drawn. The category of a seat is its own category when it has one, else the category of its row when the row has one, else the defaultCategory of its section or of its table. This schema is one part of the format. SPEC.md beside it is the specification, and it lists, each with its rule id, the rules that a schema cannot state or states only in part: one namespace of ids, unique category ids, known categories, finite numbers, unique labels and names, printable text, the wheelchair seat of a companion seat, the bounds of ext, and the ceilings that are totals. A validator enforces each of them once this schema passes. A number is read as an IEEE 754 double, and a whole number is a double without a fraction, however it is written. Every pattern here that ends with $ matches a whole string: beside it a string with a line end in it is refused (U+000A, U+000D, U+0085, U+2028 or U+2029), or the length is fixed, so that a regex engine whose $ also matches before a line end gives the same answer. samples/ holds charts a validator must accept, and samples/invalid/ charts it must refuse, with index.json there naming the rule each one breaks. text.json holds the code point lists of $defs/text. ceilings.json holds the ceilings, and every maxItems, maximum and minimum in this schema that bounds a size is a number of that file. This schema refuses a property it does not know, on purpose: a validator that says yes has checked every rule. What a writer wants to keep beside the fields of the format goes into ext. A top-level \"$schema\" key is accepted and not read.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "name",
+    "units",
+    "categories",
+    "levels"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional: the address of this schema, for editors. Any string is accepted and it is not read."
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "name": {
+      "$ref": "#/$defs/text"
+    },
+    "units": {
+      "enum": [
+        "cm",
+        "m"
+      ]
+    },
+    "categories": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/category"
+      }
+    },
+    "levels": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/level"
+      }
+    },
+    "ext": {
+      "$ref": "#/$defs/ext"
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+      "not": {
+        "type": "string",
+        "pattern": "[\\n\\r\\u0085\\u2028\\u2029]"
+      }
+    },
+    "text": {
+      "title": "Printable text",
+      "description": "Printable text: every name, label and entrance of a chart. Labels are copied onto tickets, so the rule is strict, and it is stated by explicit code points so that every implementation gives the same answer for every string. No Unicode category and no Unicode version is consulted. The three lists are the file text.json, which is what a validator reads; they are repeated here for a reader. The whole rule: (a) 1 to 100 code points. (b) Spaces: U+0020, U+00A0, U+1680, U+180E, U+2000 to U+200A, U+202F, U+205F, U+3000. A space is allowed inside a text. A text does not begin or end with one. (c) Ignorable: U+180B to U+180D, U+180F, U+200C to U+200D, U+FE00 to U+FE0F, U+E0100 to U+E01EF. These are the two joiners and the variation selectors. They print as nothing by themselves, and Persian spelling, joined emoji, emoji presentation, some names and Mongolian script need them, so an ignorable code point is allowed anywhere, and it is ignorable wherever it lies, in the basic plane or beyond it. It is not the visible code point a text needs: a text has at least one code point that is neither a space nor ignorable. And it does not hide a space at an edge: the first code point that is not ignorable and the last code point that is not ignorable are not spaces. (d) Forbidden: U+0000 to U+001F, U+007F to U+009F, U+00AD, U+034F, U+061C, U+115F to U+1160, U+17B4 to U+17B5, U+200B, U+200E to U+200F, U+2028 to U+202E, U+2060 to U+206F, U+2800, U+3164, U+FEFF, U+FFA0, U+FFF9 to U+FFFC, U+1D173 to U+1D17A, U+E0000 to U+E007F. A text holds no forbidden code point. (e) A text is well-formed: it holds no lone surrogate. Nothing else is refused: private-use and unassigned code points are accepted. The pattern below states (b), (c) and (d) for the basic plane, with \\uXXXX escapes only, and gives the same answer with or without a Unicode flag. A validator must check in code what the pattern cannot say: the code points outside the basic plane, which are U+1D173 to U+1D17A, U+E0000 to U+E007F of the forbidden list and U+E0100 to U+E01EF of the ignorable list, and lone surrogates. The pattern matches a whole string: a text that ends with a line end is refused, by the forbidden list and, for a regex engine whose $ also matches before a final line end, by the keyword beside the pattern. Two labels or two names are the same when their label keys are equal. The label key of a text, which SPEC.md defines, is the text with every ignorable code point removed, every space read as U+0020, and every run of U+0020 read as one.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^[\\u180B-\\u180D\\u180F\\u200C-\\u200D\\uFE00-\\uFE0F]*[^\\u0000-\\u001F\\u007F-\\u009F\\u00AD\\u034F\\u061C\\u115F-\\u1160\\u17B4-\\u17B5\\u200B\\u200E-\\u200F\\u2028-\\u202E\\u2060-\\u206F\\u2800\\u3164\\uFEFF\\uFFA0\\uFFF9-\\uFFFC\\u0020\\u00A0\\u1680\\u180E\\u2000-\\u200A\\u202F\\u205F\\u3000\\u180B-\\u180D\\u180F\\u200C-\\u200D\\uFE00-\\uFE0F](?:[^\\u0000-\\u001F\\u007F-\\u009F\\u00AD\\u034F\\u061C\\u115F-\\u1160\\u17B4-\\u17B5\\u200B\\u200E-\\u200F\\u2028-\\u202E\\u2060-\\u206F\\u2800\\u3164\\uFEFF\\uFFA0\\uFFF9-\\uFFFC]*[^\\u0000-\\u001F\\u007F-\\u009F\\u00AD\\u034F\\u061C\\u115F-\\u1160\\u17B4-\\u17B5\\u200B\\u200E-\\u200F\\u2028-\\u202E\\u2060-\\u206F\\u2800\\u3164\\uFEFF\\uFFA0\\uFFF9-\\uFFFC\\u0020\\u00A0\\u1680\\u180E\\u2000-\\u200A\\u202F\\u205F\\u3000\\u180B-\\u180D\\u180F\\u200C-\\u200D\\uFE00-\\uFE0F])?[\\u180B-\\u180D\\u180F\\u200C-\\u200D\\uFE00-\\uFE0F]*$",
+      "not": {
+        "type": "string",
+        "pattern": "[\\n\\r\\u0085\\u2028\\u2029]"
+      }
+    },
+    "ext": {
+      "title": "Extension fields",
+      "description": "The one place for fields that are not the format's own. Every object of a chart may carry it: the chart, a category, a level, a section, a row, a seat, an area, a table, a shape. It is flat: at most 16 keys, each a lower-case name of at most 32 characters, matched as a whole string, so that a key with a line end in it is refused; each value a string of at most 256 code points, a number, true or false; never null, a list or an object. A validator must check in code what this schema cannot say: a string holds no lone surrogate, and a number is finite as a double, whether it is written 1e999 or as a whole number of 400 digits. The format gives ext no meaning and no rule reads it. A reader keeps the keys it does not know when it writes the chart again.",
+      "type": "object",
+      "maxProperties": 16,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]{0,31}$",
+        "not": {
+          "type": "string",
+          "pattern": "[\\n\\r\\u0085\\u2028\\u2029]"
+        }
+      },
+      "additionalProperties": {
+        "type": [
+          "string",
+          "number",
+          "boolean"
+        ],
+        "maxLength": 256
+      }
+    },
+    "coordinate": {
+      "description": "A place on one axis, in the units of the chart. It is a finite number: one that is not finite as a double is refused.",
+      "type": "number",
+      "minimum": -10000000,
+      "maximum": 10000000
+    },
+    "outline": {
+      "description": "A closed outline: its corners in order, each an x and a y.",
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 1000,
+      "items": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2,
+        "items": {
+          "$ref": "#/$defs/coordinate"
+        }
+      }
+    },
+    "category": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "color"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "$ref": "#/$defs/text"
+        },
+        "color": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "minLength": 7,
+          "maxLength": 7
+        },
+        "ext": {
+          "$ref": "#/$defs/ext"
+        }
+      }
+    },
+    "seat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label",
+        "x",
+        "y",
+        "rank",
+        "flags"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "label": {
+          "$ref": "#/$defs/text"
+        },
+        "category": {
+          "$ref": "#/$defs/id"
+        },
+        "x": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "y": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "rank": {
+          "description": "A lower rank is a better seat: 1 is the best. Ranks compare across the whole chart, and seats may share one.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000
+        },
+        "flags": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "wheelchair",
+              "companion",
+              "restricted_view"
+            ]
+          }
+        },
+        "ext": {
+          "$ref": "#/$defs/ext"
+        }
+      }
+    },
+    "level": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "$ref": "#/$defs/text"
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/section"
+          }
+        },
+        "areas": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/area"
+          }
+        },
+        "tables": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/table"
+          }
+        },
+        "shapes": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/shape"
+          }
+        },
+        "ext": {
+          "$ref": "#/$defs/ext"
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "sections"
+          ],
+          "properties": {
+            "sections": {
+              "type": "array",
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "required": [
+            "areas"
+          ],
+          "properties": {
+            "areas": {
+              "type": "array",
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "required": [
+            "tables"
+          ],
+          "properties": {
+            "tables": {
+              "type": "array",
+              "minItems": 1
+            }
+          }
+        }
+      ]
+    },
+    "section": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "defaultCategory",
+        "rows"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "$ref": "#/$defs/text"
+        },
+        "entrance": {
+          "$ref": "#/$defs/text"
+        },
+        "defaultCategory": {
+          "$ref": "#/$defs/id"
+        },
+        "rows": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/row"
+          }
+        },
+        "ext": {
+          "$ref": "#/$defs/ext"
+        }
+      }
+    },
+    "row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label",
+        "seats"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "label": {
+          "$ref": "#/$defs/text"
+        },
+        "category": {
+          "$ref": "#/$defs/id"
+        },
+        "seats": {
+          "$ref": "#/$defs/seatList"
+        },
+        "ext": {
+          "$ref": "#/$defs/ext"
+        }
+      }
+    },
+    "area": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "capacity",
+        "defaultCategory",
+        "shape"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "$ref": "#/$defs/text"
+        },
+        "entrance": {
+          "$ref": "#/$defs/text"
+        },
+        "capacity": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        },
+        "defaultCategory": {
+          "$ref": "#/$defs/id"
+        },
+        "shape": {
+          "$ref": "#/$defs/outline"
+        },
+        "ext": {
+          "$ref": "#/$defs/ext"
+        }
+      }
+    },
+    "table": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "defaultCategory",
+        "seats"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "$ref": "#/$defs/text"
+        },
+        "entrance": {
+          "$ref": "#/$defs/text"
+        },
+        "defaultCategory": {
+          "$ref": "#/$defs/id"
+        },
+        "seats": {
+          "$ref": "#/$defs/seatList"
+        },
+        "ext": {
+          "$ref": "#/$defs/ext"
+        }
+      }
+    },
+    "shape": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "points"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "stage",
+            "wall",
+            "decor"
+          ]
+        },
+        "label": {
+          "$ref": "#/$defs/text"
+        },
+        "points": {
+          "$ref": "#/$defs/outline"
+        },
+        "ext": {
+          "$ref": "#/$defs/ext"
+        }
+      }
+    },
+    "seatList": {
+      "description": "The seats of one row or of one table. A companion seat needs a wheelchair seat in the same row or at the same table, and that seat is another seat than itself. This schema can only say that the list holds a wheelchair seat; that it is another seat is checked in code.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 500,
+      "items": {
+        "$ref": "#/$defs/seat"
+      },
+      "if": {
+        "contains": {
+          "type": "object",
+          "properties": {
+            "flags": {
+              "type": "array",
+              "contains": {
+                "const": "companion"
+              }
+            }
+          },
+          "required": [
+            "flags"
+          ]
+        }
+      },
+      "then": {
+        "contains": {
+          "type": "object",
+          "properties": {
+            "flags": {
+              "type": "array",
+              "contains": {
+                "const": "wheelchair"
+              }
+            }
+          },
+          "required": [
+            "flags"
+          ]
+        }
+      }
+    }
+  }
+}
