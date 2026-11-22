@@ -974,9 +974,9 @@
     {
       "sample": "../club-12-emoji.chart.json",
       "ceilings": {
-        "chartBytes": 4316
+        "chartBytes": 4317
       },
-      "breaks": "the file is 4317 bytes long"
+      "breaks": "the file is 4318 bytes long"
     }
   ],
   "seatCategories": [

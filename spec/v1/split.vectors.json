@@ -617,7 +617,7 @@
             ]
           }
         ],
-        "chartSchema": "https://hjun-escape.github.io/open-seatmap/spec/v1/chart.schema.json"
+        "chartSchema": "https://open-seatmap.github.io/open-seatmap/spec/v1/chart.schema.json"
       },
       "sections": [
         {
@@ -731,8 +731,8 @@
       ],
       "bytes": {
         "index": {
-          "length": 1145,
-          "sha256": "ae99de1aa5233f58d5b86aaddaa4c8c765db5de903503e11efa84e17fe42defb"
+          "length": 1146,
+          "sha256": "ab2fa408b330ea046fbe219f966a0e10c7bfbd6a38199e3f4ee9058185909934"
         },
         "sections": [
           {
@@ -868,7 +868,7 @@
             ]
           }
         ],
-        "chartSchema": "https://hjun-escape.github.io/open-seatmap/spec/v1/chart.schema.json"
+        "chartSchema": "https://open-seatmap.github.io/open-seatmap/spec/v1/chart.schema.json"
       },
       "sections": [
         {
@@ -982,8 +982,8 @@
       ],
       "bytes": {
         "index": {
-          "length": 1179,
-          "sha256": "97e3ef2478683994688520bf15a442e05c8f17761da125a290320b8243bf2428"
+          "length": 1180,
+          "sha256": "ace80e427f52dd86c544c20a419810ab45437b9ec791f642ce36775201faece5"
         },
         "sections": [
           {
@@ -1092,7 +1092,7 @@
             ]
           }
         ],
-        "chartSchema": "https://hjun-escape.github.io/open-seatmap/spec/v1/chart.schema.json"
+        "chartSchema": "https://open-seatmap.github.io/open-seatmap/spec/v1/chart.schema.json"
       },
       "sections": [
         {
@@ -1554,8 +1554,8 @@
       ],
       "bytes": {
         "index": {
-          "length": 1072,
-          "sha256": "7d000399fadecc7d0a5bc71efe8093cc1d874c48f23eb41d077ed754a72de2d7"
+          "length": 1073,
+          "sha256": "334b5b6d6b3ff041631fb5212d92b6ec6cd2abb7bff6bafe30bf597dbc2a553d"
         },
         "sections": [
           {
@@ -1691,7 +1691,7 @@
             ]
           }
         ],
-        "chartSchema": "https://hjun-escape.github.io/open-seatmap/spec/v1/chart.schema.json"
+        "chartSchema": "https://open-seatmap.github.io/open-seatmap/spec/v1/chart.schema.json"
       },
       "sections": [
         {
@@ -1805,8 +1805,8 @@
       ],
       "bytes": {
         "index": {
-          "length": 1166,
-          "sha256": "8de5d50f776974ff17723e1c992a1cf1a0e29f356bc280dd3c69eba9ad98fa82"
+          "length": 1167,
+          "sha256": "c75c97f92662f672f4c15fd7bec49bbf1aa75f2ad8f66885522782e4ba1555ae"
         },
         "sections": [
           {
@@ -1977,7 +1977,7 @@
             ]
           }
         ],
-        "chartSchema": "https://hjun-escape.github.io/open-seatmap/spec/v1/chart.schema.json"
+        "chartSchema": "https://open-seatmap.github.io/open-seatmap/spec/v1/chart.schema.json"
       },
       "sections": [
         {
@@ -2467,8 +2467,8 @@
       ],
       "bytes": {
         "index": {
-          "length": 1755,
-          "sha256": "6eb70de3236fe4d41880f5a5056920218a98c5177bf0c64af11c5c43319c50da"
+          "length": 1756,
+          "sha256": "adf89743984e0aa293a5df3b867207a4fe8da5f78e99cda2d74b184c37fa3095"
         },
         "sections": [
           {
@@ -2761,7 +2761,7 @@
             ]
           }
         ],
-        "chartSchema": "https://hjun-escape.github.io/open-seatmap/spec/v1/chart.schema.json",
+        "chartSchema": "https://open-seatmap.github.io/open-seatmap/spec/v1/chart.schema.json",
         "ext": {
           "source": "hand-drawn"
         }
@@ -2929,8 +2929,8 @@
       ],
       "bytes": {
         "index": {
-          "length": 2477,
-          "sha256": "d655d52fdab6950c0fc3a4ae058672221bead66dbbe6f0e52cfd3a1fe89c1da4"
+          "length": 2478,
+          "sha256": "473a56c79ad7866c3fba878d923a5186aec0688c97e47c227a75b41b272d751e"
         },
         "sections": [
           {
@@ -3089,7 +3089,7 @@
             ]
           }
         ],
-        "chartSchema": "https://hjun-escape.github.io/open-seatmap/spec/v1/chart.schema.json",
+        "chartSchema": "https://open-seatmap.github.io/open-seatmap/spec/v1/chart.schema.json",
         "ext": {
           "a_key_of_thirty_two_characters_x": "\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad",
           "a": "",
@@ -3187,8 +3187,8 @@
       ],
       "bytes": {
         "index": {
-          "length": 3047,
-          "sha256": "5b5984b4375bdaca7121c94dfe14c3c0905435abf53c6e7824e3a4c0f9c1f81c"
+          "length": 3048,
+          "sha256": "9b81687ce3cfb39c44fd5f6182f57135434dec2f15fd35f1ead09651bf0c796c"
         },
         "sections": [
           {
@@ -3320,7 +3320,7 @@
             ]
           }
         ],
-        "chartSchema": "https://hjun-escape.github.io/open-seatmap/spec/v1/chart.schema.json"
+        "chartSchema": "https://open-seatmap.github.io/open-seatmap/spec/v1/chart.schema.json"
       },
       "sections": [
         {
@@ -3434,8 +3434,8 @@
       ],
       "bytes": {
         "index": {
-          "length": 1160,
-          "sha256": "ae8a8b71cd7525ca72b1679e9574b7e3295fdf7e5290e039874e43d2ad804f9b"
+          "length": 1161,
+          "sha256": "896eb67c557ef514f753bce6cb192cd9022d3af94288381d2fe9d57e0cea7464"
         },
         "sections": [
           {
@@ -3571,7 +3571,7 @@
             ]
           }
         ],
-        "chartSchema": "https://hjun-escape.github.io/open-seatmap/spec/v1/chart.schema.json"
+        "chartSchema": "https://open-seatmap.github.io/open-seatmap/spec/v1/chart.schema.json"
       },
       "sections": [
         {
@@ -3685,8 +3685,8 @@
       ],
       "bytes": {
         "index": {
-          "length": 1162,
-          "sha256": "7052d7be5b99ab8bd4512871624d81246f17f551fd6d31d0012ccab601e77f45"
+          "length": 1163,
+          "sha256": "6d27a53012a58ba31efd65eda5ffeb5da63d591b067d1b7fc14ed62fda0fc4dd"
         },
         "sections": [
           {

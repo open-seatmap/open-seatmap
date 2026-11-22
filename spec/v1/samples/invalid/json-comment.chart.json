@@ -1,5 +1,5 @@
 {
-  "$schema": "https://hjun-escape.github.io/open-seatmap/spec/v1/chart.schema.json",
+  "$schema": "https://open-seatmap.github.io/open-seatmap/spec/v1/chart.schema.json",
   "schemaVersion": 1, // the version of the format
   "name": "Sample Club",
   "units": "m",

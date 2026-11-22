@@ -27,7 +27,7 @@ const strict = (bytes: Uint8Array): string | null => {
   }
 };
 
-const SCHEMA_ID = 'https://hjun-escape.github.io/open-seatmap/spec/v1/chart.schema.json';
+const SCHEMA_ID = 'https://open-seatmap.github.io/open-seatmap/spec/v1/chart.schema.json';
 const VALID = [
   'hall-50',
   'club-12',
