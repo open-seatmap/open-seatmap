@@ -85,8 +85,8 @@ export interface CoreState {
   holdSends: number;
   /** Seats of a new hold that nobody answered: they may be the buyer's own, until the time each is kept with. */
   unsure: Map<string, number>;
-  /** Those who wait in `settle()`. */
-  settlers: { resolve: (hold: Hold | null) => void; reject: (error: SettleError) => void }[];
+  /** Those who wait in `settle()`, each with whether a read of the hold was owed when they began to. */
+  settlers: { resolve: (hold: Hold | null) => void; reject: (error: SettleError) => void; readOwed: boolean }[];
   /** Somebody waits in `settle()`, and no answer of the service has said what the hold is since they began to. */
   confirm: boolean;
   resumed: boolean;
@@ -179,12 +179,16 @@ export interface CoreParts {
   applyHold: (hold: Hold, quiet: boolean, sentAt: number, steadyAt: number | undefined, wished?: boolean) => boolean;
 
   // owed-read.ts
-  owe: (holdId: string | null, how?: { quiet?: boolean; soft?: boolean; atZero?: boolean; wished?: boolean; gated?: boolean; check?: boolean; until?: number; since?: number; parked?: 'act' }) => void;
+  owe: (
+    holdId: string | null,
+    how?: { quiet?: boolean; soft?: boolean; atZero?: boolean; wished?: boolean; gated?: boolean; check?: boolean; confirm?: 'young' | 'old'; until?: number; since?: number; parked?: 'act' },
+  ) => void;
   unpark: () => void;
   clearOwed: () => void;
   outlived: () => void;
   givesWay: () => boolean;
   settleUp: () => void;
+  refuseSettlers: (code: string) => void;
   lateLook: (result: unknown, flying: Flight, sent: number, mine: number) => void;
   unanswered: (flying: Flight) => void;
   settle: () => Promise<Hold | null>;

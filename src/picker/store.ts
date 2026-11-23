@@ -19,7 +19,7 @@
 
 import { actsPart } from './acts';
 import { answersPart } from './answers';
-import { SettleError, type PickerOptions, type PickerStore } from './api';
+import type { PickerOptions, PickerStore } from './api';
 import { createCore, type Core, type CoreParts } from './core';
 import { record } from './documents';
 import { flightPart } from './flight';
@@ -50,7 +50,7 @@ export function createPickerStore(options: PickerOptions): PickerStore {
   Object.assign(core, parts);
   const {
     adapter, cancel, deviceNow, forced, heldInfo, listeners, marks, mode, noDocument, noSection, otherWaiters, places, queue, refs, releaseWaiters,
-    sectionReads, seers, settlers, timers, track, troubles, unlocatable, watches,
+    sectionReads, seers, timers, track, troubles, unlocatable, watches,
   } = core;
 
   function start(): void {
@@ -142,7 +142,7 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     core.resolveAll(releaseWaiters, false);
     core.resolveAll(otherWaiters);
     core.tellWaiters();
-    for (const waiter of settlers.splice(0)) waiter.reject(new SettleError(STOPPED));
+    core.refuseSettlers(STOPPED);
   }
 
   function setVisible(next: boolean): void {

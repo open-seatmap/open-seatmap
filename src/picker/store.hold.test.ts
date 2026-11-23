@@ -1063,7 +1063,8 @@ describe('settle(): what a host goes to payment with', () => {
 
   it('when the hold cannot be confirmed it rejects, so that no host mistakes it for no hold; the message says why', async () => {
     let blind = true;
-    const r = await holding(['S1-B-3'], { wrap: failing('readHold', 'SEATING_BUSY', () => blind) });
+    // A fault of the service is an answer, and no "no answer": what `settle()` does where none comes is further down.
+    const r = await holding(['S1-B-3'], { wrap: failing('readHold', 'INTERNAL_ERROR', () => blind) });
     const settled = r.store.settle().then(
       () => 'resolved',
       (error: unknown) => error,
@@ -1072,8 +1073,8 @@ describe('settle(): what a host goes to payment with', () => {
     const failed = await settled;
     expect(failed).toBeInstanceOf(SettleError);
     expect(failed).toBeInstanceOf(Error);
-    expect((failed as SettleError).code).toBe('SEATING_BUSY');
-    expect(r.state().message).toEqual({ key: 'code.SEATING_BUSY' });
+    expect((failed as SettleError).code).toBe('INTERNAL_ERROR');
+    expect(r.state().message).toEqual({ key: 'code.INTERNAL_ERROR' });
     expect(ids(r.state().hold)).toEqual(['S1-B-3']);
     blind = false;
     expect(ids(await r.store.settle())).toEqual(['S1-B-3']);
@@ -1134,6 +1135,205 @@ describe('settle(): what a host goes to payment with', () => {
     r.service.book(r.state().hold?.holdId ?? '');
     expect(await r.store.releaseHold()).toBe(false);
     expect(r.state().hold).toBeNull();
+  });
+});
+
+describe('settle() while the read of the hold gets no answer', () => {
+  /** The outcome of `settle()`, with the clock moved until it has one: the hold, `null`, or the error it was rejected with. */
+  const outcome = async (r: Rig, ms = 1600): Promise<Hold | null | SettleError> => {
+    const settled = r.store.settle().catch((error: unknown) => error as SettleError);
+    await r.advance(ms);
+    return settled;
+  };
+  /** An adapter whose reads of the hold never answer while `on()` is true. */
+  const hanging = (on: () => boolean) => (inner: SeatingAdapter): SeatingAdapter =>
+    override(inner, { readHold: (holdId) => (on() ? new Promise<AdapterResult<Hold>>(() => undefined) : inner.readHold(holdId)) });
+  /** A store whose slow read of the hold comes at 8 s, with an interval of 7 s: between the two, an answer can be too old and no read owed. */
+  const SEVEN = { holdPollSeconds: 7 };
+
+  it('straight after a change that was answered, with the read route down: it hands over the hold as the change answered it, and the buyer is shown no error for it', async () => {
+    let down = false;
+    const reads: unknown[][] = [];
+    const r = await holding(['S1-B-3'], { wrap: wrapped(failing('readHold', 'NETWORK', () => down), noting('readHold', reads)) });
+    down = true;
+    r.store.toggleSeat('S1-B-4');
+    await r.settle();
+    const answered = r.state().hold;
+    expect(ids(answered)).toEqual(['S1-B-3', 'S1-B-4']);
+    expect(await outcome(r)).toBe(answered);
+    // It did ask: the read was made, and sent three times as any call is that gets no answer.
+    expect(reads).toHaveLength(3);
+    expect(r.state().message).toBeNull();
+    expect(r.state().busy).toBe(false);
+    expect(r.errors).toEqual([]);
+    expect(r.holds).toHaveLength(2);
+    // And again, as often as the host asks.
+    expect(await outcome(r)).toBe(answered);
+  });
+
+  it.each([
+    ['NETWORK', failing('readHold', 'NETWORK'), 1600],
+    ['SEATING_BUSY', failing('readHold', 'SEATING_BUSY'), 1600],
+    ['an answer that cannot be read, by the adapter\'s word', failing('readHold', 'UNREADABLE'), 0],
+    ['an answer that cannot be read, by the store\'s reading', tampering('readHold', (value) => ({ ...value, version: 'one' })), 0],
+    ['nothing by the read\'s deadline', hanging(() => true), 31_600],
+  ] as const)('each kind of no answer: %s', async (_name, wrap, ms) => {
+    const r = await holding(['S1-B-3'], { wrap });
+    const answered = r.state().hold;
+    expect(await outcome(r, ms)).toBe(answered);
+    expect(r.state().message).toBeNull();
+    expect(r.state().busy).toBe(false);
+    expect(r.errors).toEqual([]);
+  });
+
+  it.each(['INTERNAL_ERROR', 'HOLD_RATE_LIMITED', 'BAD_REQUEST', 'SOMETHING_NEW'])('a read that is refused %s is no "no answer": it is rejected as before, however young the last answer', async (code) => {
+    const r = await holding(['S1-B-3'], { wrap: failing('readHold', code) });
+    const answered = r.state().hold;
+    const failed = await outcome(r);
+    expect(failed).toBeInstanceOf(SettleError);
+    expect((failed as SettleError).code).toBe(code);
+    expect((failed as SettleError).hold).toBe(answered);
+    expect((failed as SettleError).readOwed).toBe(false);
+    expect(r.state().busy).toBe(true);
+    expect(r.state().message).not.toBeNull();
+  });
+
+  it('a read that is refused HOLD_ENDED says that the hold has ended: null, whatever the age of the last answer', async () => {
+    for (const wait of [0, 100 * SECOND]) {
+      const r = await holding(['S1-B-3'], { wrap: failing('readHold', 'HOLD_ENDED') });
+      await r.advance(wait);
+      expect(await outcome(r)).toBeNull();
+      expect(r.state().hold).toBeNull();
+      expect(r.state().message).toEqual({ key: 'code.HOLD_ENDED' });
+      expect(last(r.holds)).toBeNull();
+      vi.useRealTimers();
+    }
+  });
+
+  it('the last answer exactly the interval old is young enough; one millisecond older is not, and the error says what the store knows', async () => {
+    const r = await holding(['S1-B-3'], { picker: SEVEN, wrap: failing('readHold', 'NETWORK') });
+    const answered = r.state().hold;
+    await r.advance(7000);
+    expect(await outcome(r)).toBe(answered);
+    expect(r.state().busy).toBe(false);
+
+    vi.useRealTimers();
+    const old = await holding(['S1-B-3'], { picker: SEVEN, wrap: failing('readHold', 'NETWORK') });
+    const shown = old.state().hold;
+    await old.advance(7001);
+    const failed = await outcome(old);
+    expect(failed).toBeInstanceOf(SettleError);
+    const error = failed as SettleError;
+    expect(error.code).toBe('NETWORK');
+    expect(error.hold).toBe(shown);
+    // The three sends took 1,600 ms more: the age is of the moment the error is made.
+    expect(error.ageMs).toBe(8601);
+    expect(error.readOwed).toBe(false);
+    expect(old.state().busy).toBe(true);
+    expect(old.state().message).toEqual({ key: 'code.NETWORK' });
+  });
+
+  it('how young the last answer is, is asked at each call: a second call after the interval is rejected though the first was in time', async () => {
+    let code = 'INTERNAL_ERROR';
+    const r = await holding(['S1-B-3'], { picker: SEVEN, wrap: (inner) => override(inner, { readHold: () => Promise.resolve({ ok: false, code }) }) });
+    await r.advance(1000);
+    expect(await outcome(r, 0)).toBeInstanceOf(SettleError);
+    await r.advance(6500);
+    code = 'NETWORK';
+    const failed = await outcome(r, 0);
+    expect(failed).toBeInstanceOf(SettleError);
+    expect((failed as SettleError).ageMs).toBe(7500);
+    expect((failed as SettleError).readOwed).toBe(false);
+  });
+
+  it('a call that is rejected for a fault, and one after it that gets no answer while the last answer is young: the second is handed the hold, and what was said goes', async () => {
+    let code = 'INTERNAL_ERROR';
+    const r = await holding(['S1-B-3'], { wrap: (inner) => override(inner, { readHold: () => Promise.resolve({ ok: false, code }) }) });
+    expect(await outcome(r, 0)).toBeInstanceOf(SettleError);
+    expect(r.state().message).toEqual({ key: 'code.INTERNAL_ERROR' });
+    expect(r.state().busy).toBe(true);
+    code = 'NETWORK';
+    expect(await outcome(r, 0)).toBe(r.state().hold);
+    expect(r.state().message).toBeNull();
+    expect(r.state().busy).toBe(false);
+  });
+
+  it('a read that was owed before the call, after a change whose answer was lost: rejected with readOwed, however young the last answer', async () => {
+    let lose = false;
+    const r = await holding(['S1-B-3'], { wrap: wrapped(failing('changeHold', 'NETWORK', () => lose, true), failing('readHold', 'NETWORK', () => lose)) });
+    const shown = r.state().hold;
+    lose = true;
+    r.store.toggleSeat('S1-B-4');
+    await r.advance(3400);
+    expect(r.state().busy).toBe(true);
+    const failed = await outcome(r, 0);
+    expect(failed).toBeInstanceOf(SettleError);
+    const error = failed as SettleError;
+    expect(error.code).toBe('NETWORK');
+    expect(error.readOwed).toBe(true);
+    // What the store was last answered, which is not what the service has: that is why it is not handed over.
+    expect(error.hold).toBe(shown);
+    expect(ids(error.hold)).toEqual(['S1-B-3']);
+    expect(error.ageMs).toBe(3400);
+  });
+
+  it('a hold that the last answer showed as ended is never handed over', async () => {
+    let down = false;
+    const r = await holding(['S1-B-3'], { wrap: failing('readHold', 'NETWORK', () => down) });
+    const held = r.state().hold;
+    ok(await r.direct(r.window.releaseHold(held?.holdId ?? '', fresh())));
+    r.store.setVisible(false);
+    r.store.setVisible(true);
+    await r.settle();
+    expect(r.state().hold).toBeNull();
+    down = true;
+    r.forget();
+    expect(await outcome(r)).toBeNull();
+    expect(r.holdCalls()).toEqual([]);
+  });
+
+  it('two calls at once are answered alike; and a tap made while it waits is in the hold it hands over', async () => {
+    const r = await holding(['S1-B-3'], { wrap: failing('readHold', 'SEATING_BUSY') });
+    const first = r.store.settle();
+    const second = r.store.settle();
+    await r.advance(1600);
+    expect(await first).toBe(r.state().hold);
+    expect(await second).toBe(r.state().hold);
+    const waiting = r.store.settle();
+    r.store.toggleSeat('S1-B-4');
+    await r.advance(1600);
+    expect(ids(await waiting)).toEqual(['S1-B-3', 'S1-B-4']);
+  });
+
+  it('when something else comes to rest on the read while it is under way, it is no longer only a confirmation: it is rejected', async () => {
+    const r = await holding(['S1-B-3'], { wrap: failing('readHold', 'NETWORK') });
+    const settled = r.store.settle().catch((error: unknown) => error as SettleError);
+    await r.advance(100);
+    // The hold goes into payment somewhere else, and the buyer taps: the change is refused, and the store owes a
+    // read of the hold for what the lock did to it.
+    r.service.lock(r.state().hold?.holdId ?? '');
+    r.store.toggleSeat('S1-B-4');
+    await r.advance(3400);
+    const failed = await settled;
+    expect(failed).toBeInstanceOf(SettleError);
+    expect((failed as SettleError).code).toBe('NETWORK');
+    expect((failed as SettleError).hold?.state).toBe('locked');
+    expect(r.state().busy).toBe(true);
+  });
+
+  it('stop() while it waits: the error carries what the store knows', async () => {
+    const r = await holding(['S1-B-3'], { wrap: hanging(() => true) });
+    const shown = r.state().hold;
+    await r.advance(500);
+    const settled = r.store.settle().catch((error: unknown) => error as SettleError);
+    r.store.stop();
+    const error = (await settled) as SettleError;
+    expect(error.code).toBe('STOPPED');
+    expect(error.hold).toBe(shown);
+    expect(error.ageMs).toBe(500);
+    expect(error.readOwed).toBe(false);
+    const none = new SettleError('NETWORK');
+    expect([none.hold, none.ageMs, none.readOwed]).toEqual([null, null, false]);
   });
 });
 

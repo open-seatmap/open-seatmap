@@ -84,6 +84,13 @@ export interface Owed {
   parked: false | 'poll' | 'act';
   /** A check of a hold that is shown, made as a matter of routine: nothing rests on it. */
   check: boolean;
+  /**
+   * Owed by `settle()` to confirm the hold it hands over, and by nothing
+   * else. `young`: when it was asked for, the service's last answer about the
+   * hold was no older than the interval of the slow read, so that the hold is
+   * handed over as it is should this read get no answer. `old`: it was older.
+   */
+  confirm?: 'young' | 'old';
   /** How many tries of it failed. After the first, a try is one send. */
   fails: number;
   /** While it is parked for the polls: the polls since, and how long it waits before the next try, in milliseconds. */

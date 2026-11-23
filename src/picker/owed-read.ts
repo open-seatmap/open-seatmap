@@ -14,13 +14,14 @@
 
 import type { Hold } from './adapter';
 import { MAX_WAIT_SECONDS, SettleError, type PickerMessage } from './api';
+import { passedMs } from './countdown';
 import type { Core } from './core';
-import { NETWORK, holdsSeats, readHoldDocument, type Refusal } from './documents';
+import { NETWORK, UNREADABLE, holdsSeats, readHoldDocument, type Refusal } from './documents';
 import { isName, valueOf, verdictOf, type Flight } from './shared';
 
 /** Makes the functions of this module on the core they share, and hands back those that another module calls: `store.ts` adds them to the core. Nothing runs here. */
-export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOwed' | 'outlived' | 'givesWay' | 'settleUp' | 'lateLook' | 'unanswered' | 'settle' | 'atPoll' | 'park'> {
-  const { adapter, deviceNow, holdEveryMs, mode, options, pollMs, queue, report, settlers, troubles, unsure } = core;
+export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOwed' | 'outlived' | 'givesWay' | 'settleUp' | 'refuseSettlers' | 'lateLook' | 'unanswered' | 'settle' | 'atPoll' | 'park'> {
+  const { adapter, deviceNow, holdEveryMs, mode, options, pollMs, queue, report, settlers, steadyNow, troubles, unsure } = core;
 
   /** A read that is parked is tried again as soon as nothing is in flight. Whoever un-parks one does it through here. */
   function unpark(): void {
@@ -46,14 +47,18 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOw
    */
   function owe(
     holdId: string | null,
-    how: { quiet?: boolean; soft?: boolean; atZero?: boolean; wished?: boolean; gated?: boolean; check?: boolean; until?: number; since?: number; parked?: 'act' } = {},
+    how: { quiet?: boolean; soft?: boolean; atZero?: boolean; wished?: boolean; gated?: boolean; check?: boolean; confirm?: 'young' | 'old'; until?: number; since?: number; parked?: 'act' } = {},
   ): void {
     if (holdId === null && adapter.readCurrentHold === undefined) return;
     if (core.sync !== undefined) {
       if (how.parked === undefined) unpark();
       if (how.atZero === true) core.sync.atZero = true;
-      // A read that something rests on is no check, whatever it was first owed as.
-      if (how.check !== true) core.sync.check = false;
+      // A read that something rests on is no check, whatever it was first owed as; and it is no longer the read
+      // that `settle()` made only to confirm.
+      if (how.check !== true) {
+        core.sync.check = false;
+        core.sync.confirm = undefined;
+      }
       return;
     }
     core.sync = {
@@ -70,6 +75,7 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOw
       waitMs: 0,
       reported: false,
     };
+    if (how.confirm !== undefined) core.sync.confirm = how.confirm;
     if (how.until !== undefined) core.sync.until = how.until;
     if (how.since !== undefined) core.sync.since = how.since;
   }
@@ -105,13 +111,37 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOw
     owe(null, { until });
   }
 
+  /** How long ago the service last answered about the hold the store has, in milliseconds, by this device's count; `null` with no hold. */
+  const answerAge = (): number | null => (core.holdBase !== undefined ? passedMs(core.holdBase, deviceNow(), steadyNow()) : null);
+
+  /**
+   * Whether the service's last answer about the hold is young enough for the
+   * hold to be handed over, should the read that confirms it get no answer:
+   * no older than the interval at which a hold that is shown is read anyway.
+   */
+  const young = (): 'young' | 'old' => {
+    const age = answerAge();
+    return age !== null && age <= holdEveryMs ? 'young' : 'old';
+  };
+
+  /** Whether a code says that no answer came, and nothing about the hold: the adapter's word for none, a service that is busy, an answer nobody can read. */
+  const noAnswer = (code: string): boolean => code === NETWORK || code === 'SEATING_BUSY' || code === UNREADABLE;
+
+  /** Refuses those who wait in `settle()`, with what the store knows: the hold as last answered, how old that answer is, and whether a read was owed before they asked. */
+  function refuseSettlers(code: string): void {
+    const hold = core.state.hold;
+    const ageMs = answerAge();
+    for (const waiter of settlers.splice(0)) waiter.reject(new SettleError(code, { hold, ageMs, readOwed: waiter.readOwed }));
+  }
+
   /**
    * Answers those who wait in `settle()`, once nothing is in flight, nothing
    * waits and no read is owed: with the hold as the service last answered
    * it. A hold that no answer of the service has confirmed since they began
    * to wait is read first. A read that is owed and cannot be had is a hold
    * that cannot be confirmed: they are refused, with the code that stood in
-   * the way.
+   * the way. One case is not refused, and `park` has it: the read that was
+   * made only to confirm gets no answer, and the last answer is young.
    */
   function settleUp(): void {
     if (settlers.length === 0 || core.flight !== undefined || core.waitTimer !== undefined || core.releaseAsked || core.otherAsked) return;
@@ -119,16 +149,15 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOw
     if (core.sync === undefined && core.confirm && core.state.hold !== null) {
       // Asked for once. From here the read is owed, and what becomes of it is what they are answered with.
       core.confirm = false;
-      owe(core.state.hold.holdId);
+      owe(core.state.hold.holdId, { confirm: young() });
       core.pump();
       return;
     }
-    const waiting = settlers.splice(0);
-    const code = core.sync === undefined ? undefined : (core.sync.code ?? NETWORK);
-    for (const waiter of waiting) {
-      if (code === undefined) waiter.resolve(core.state.hold);
-      else waiter.reject(new SettleError(code));
+    if (core.sync !== undefined) {
+      refuseSettlers(core.sync.code ?? NETWORK);
+      return;
     }
+    for (const waiter of settlers.splice(0)) waiter.resolve(core.state.hold);
   }
 
   /**
@@ -161,12 +190,15 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOw
   function settle(): Promise<Hold | null> {
     if (mode === 'view') return Promise.resolve(null);
     return new Promise((resolve, reject) => {
-      settlers.push({ resolve, reject });
       // A store that was never started has not read the hold it was to resume: it is read for this.
       if (!core.started && !core.resumed && core.state.hold === null && core.sync === undefined && isName(options.resumeHoldId)) {
         core.resumed = true;
         owe(options.resumeHoldId, { quiet: true, since: deviceNow() });
       }
+      // A read that an earlier `settle()` made to confirm is no read that was owed before this one. How young the
+      // last answer is, is asked anew for each call.
+      settlers.push({ resolve, reject, readOwed: core.sync !== undefined && core.sync.confirm === undefined });
+      if (core.sync?.confirm !== undefined) core.sync.confirm = young();
       // The hold is handed on as the service has it now, not as it was when it was last heard of.
       core.confirm = core.state.hold !== null;
       // A read that could not be had is tried once more for this.
@@ -219,6 +251,17 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOw
       core.expire();
       return 'done';
     }
+    if (core.sync?.confirm === 'young' && noAnswer(code)) {
+      // The read that `settle()` made to confirm, and nothing else rested on it; no answer came; and the service's
+      // last answer about the hold was young when it was asked for. The hold stands as it was last answered, and
+      // nothing is said: `settle()` hands it over. What guards a payment is the seller's payment step, which
+      // checks the hold itself; a read that is down is not let stop every payment. Whoever asked meanwhile is
+      // answered by this read too: it is not made a second time for them.
+      clearOwed();
+      troubles.delete('hold');
+      core.confirm = false;
+      return 'done';
+    }
     if (op.soft || (op.holdId === null && verdictOf(code) !== 'later')) {
       // Let go: the picker goes on as one whose adapter cannot say what the live hold is, and what waits is sent.
       clearOwed();
@@ -252,5 +295,5 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOw
     return 'done';
   }
 
-  return { owe, unpark, clearOwed, outlived, givesWay, settleUp, lateLook, unanswered, settle, atPoll, park };
+  return { owe, unpark, clearOwed, outlived, givesWay, settleUp, refuseSettlers, lateLook, unanswered, settle, atPoll, park };
 }

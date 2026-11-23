@@ -29,15 +29,36 @@ export const CURRENT_HOLD_DEADLINE_MS = 3000;
 /**
  * What `settle()` is rejected with when the hold cannot be confirmed. `code`
  * is the code of the answer that stood in the way: `NETWORK` where no answer
- * came; `STOPPED` where `stop()` was called while it waited.
+ * came; `STOPPED` where `stop()` was called while it waited. The other
+ * fields are what the store knows of the hold, for a host that chooses to go
+ * on to a payment step that checks the hold itself.
  */
 export class SettleError extends Error {
   readonly code: string;
+  /**
+   * The hold as the service last answered it, or `null` where the store has
+   * none. It is what could not be confirmed, handed over so that a host can
+   * choose for itself: its payment step checks a hold with the service
+   * whatever the picker says.
+   */
+  readonly hold: Hold | null;
+  /** How long ago the service gave that answer, in milliseconds, by this device's count; `null` where there is no hold. */
+  readonly ageMs: number | null;
+  /**
+   * Whether a read of the hold was owed before `settle()` was called: after
+   * a call whose outcome nobody knows, say. The service may then hold what
+   * `hold` does not show. `false`: only the read that `settle()` made for
+   * itself stood in the way.
+   */
+  readonly readOwed: boolean;
 
-  constructor(code: string) {
+  constructor(code: string, known: { hold?: Hold | null; ageMs?: number | null; readOwed?: boolean } = {}) {
     super(`the hold could not be confirmed by the service (${code})`);
     this.name = 'SettleError';
     this.code = code;
+    this.hold = known.hold ?? null;
+    this.ageMs = known.ageMs ?? null;
+    this.readOwed = known.readOwed === true;
   }
 }
 
@@ -189,6 +210,12 @@ export interface PickerStore {
    * `SettleError` when the service could not be brought to say what the hold
    * is, so that "cannot tell" is never taken for "no hold"; `message` says
    * why, and `settle()` can be called again. It works after `stop()` too.
+   *
+   * One hold is handed over that the read made for this did not confirm:
+   * where that read got no answer, no read was owed before the call, and the
+   * service's last answer about the hold is no older than `holdPollSeconds`.
+   * A read that is down is not let stop every payment; a payment step checks
+   * the hold itself.
    *
    * A host looks at the `state` of the hold it is handed. `active`: it goes
    * to payment with it. `locked`: a payment for it is under way already, in
