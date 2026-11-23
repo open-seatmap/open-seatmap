@@ -1,6 +1,6 @@
 # The picker's store
 
-The store is the state a seat picker is drawn from, and the one part of the picker that talks to a seating service. It talks through the adapter its host supplies (`docs/adapter.md`), draws nothing, and needs no framework and no document: `createPickerStore(options)` runs wherever JavaScript does. This text says what the store does. The types are in `src/picker/store.ts`.
+The store is the state a seat picker is drawn from, and the one part of the picker that talks to a seating service. It talks through the adapter its host supplies (`docs/adapter.md`), draws nothing, and needs no framework and no document: `createPickerStore(options)` runs wherever JavaScript does. This text says what the store does. The types are in `src/picker/api.ts`.
 
 ```ts
 const store = createPickerStore({ adapter, onError });

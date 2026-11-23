@@ -1,0 +1,241 @@
+// The read of the hold that is owed. Owing one (`owe`); parking one that
+// could not be had, and how long it then waits (`park`); its turn at a poll,
+// with the slow read of a hold that is shown (`atPoll`); its end, when no
+// hold it could find can still be live (`outlived`); when a read in flight
+// gives way to what the buyer asks (`givesWay`); the late answer of a look
+// for the live hold (`lateLook`); a new hold nobody answered (`unanswered`);
+// and `settle()`, which is answered when nothing is owed any more.
+//
+// It does not send the read (`flight.ts` plans and sends it) and does not
+// read its answer (`answers.ts`). A parked read is tried again by `owe`,
+// `atPoll` and `settle` here; and, each with a line of its own, by a tap and
+// by `releaseHold()` (`acts.ts`) and by `start()` and `setVisible()`
+// (`store.ts`).
+
+import type { Hold } from './adapter';
+import { MAX_WAIT_SECONDS, SettleError, type PickerMessage } from './api';
+import type { Core } from './core';
+import { NETWORK, holdsSeats, readHoldDocument, type Refusal } from './documents';
+import { isName, valueOf, verdictOf, type Flight } from './shared';
+
+/** Makes the functions of this module on the core they share, and hands back those that another module calls: `store.ts` adds them to the core. Nothing runs here. */
+export function owedReadPart(core: Core): Pick<Core, 'owe' | 'outlived' | 'givesWay' | 'settleUp' | 'lateLook' | 'unanswered' | 'settle' | 'atPoll' | 'park'> {
+  const { adapter, deviceNow, holdEveryMs, mode, options, pollMs, queue, report, settlers, troubles, unsure } = core;
+
+  /**
+   * Owes a read of the hold: by its id, or, with `null`, of the buyer's live
+   * hold, whichever it is. One read is owed at a time. Until it is answered
+   * no new hold is made, and the store is not done; a change of a hold that
+   * is shown does not wait for it. A read that is owed already is asked for
+   * at once, and answers for this one too.
+   */
+  function owe(
+    holdId: string | null,
+    how: { quiet?: boolean; soft?: boolean; atZero?: boolean; wished?: boolean; gated?: boolean; check?: boolean; until?: number; since?: number; parked?: 'act' } = {},
+  ): void {
+    if (holdId === null && adapter.readCurrentHold === undefined) return;
+    if (core.sync !== undefined) {
+      if (how.parked === undefined) core.sync.parked = false;
+      if (how.atZero === true) core.sync.atZero = true;
+      // A read that something rests on is no check, whatever it was first owed as.
+      if (how.check !== true) core.sync.check = false;
+      return;
+    }
+    core.sync = {
+      holdId,
+      quiet: how.quiet === true,
+      soft: how.soft === true,
+      atZero: how.atZero === true,
+      wished: how.wished === true,
+      gated: how.gated === true,
+      parked: how.parked ?? false,
+      check: how.check === true,
+      fails: 0,
+      ticks: 0,
+      waitMs: 0,
+      reported: false,
+    };
+    if (how.until !== undefined) core.sync.until = how.until;
+    if (how.since !== undefined) core.sync.since = how.since;
+  }
+
+  /**
+   * A read that is owed of a hold that can no longer be live is owed no
+   * more: a new hold nobody answered, a hold's time after its last send; a
+   * hold to resume, a hold's time after the store first had its id. For the
+   * second the id is forgotten and the host is told that there is no hold;
+   * what was said of the read stays until the buyer acts.
+   */
+  function outlived(): void {
+    if (core.sync === undefined || core.flight?.owed !== undefined) return;
+    const life = core.state.map === null ? undefined : core.state.map.rules.holdSeconds * 1000;
+    const until = core.sync.until ?? (core.sync.since !== undefined && life !== undefined ? core.sync.since + life : undefined);
+    if (until === undefined || deviceNow() < until) return;
+    const resume = core.sync.since !== undefined;
+    const said = troubles.get('hold');
+    core.sync = undefined;
+    troubles.delete('hold');
+    if (!resume) return;
+    if (said !== undefined && core.notice === null) core.notice = said;
+    core.dropHold(true);
+  }
+
+  /** A new hold may have been made that nobody answered: what the store keeps of it, and the read it owes where it can read. */
+  function unanswered(flying: Flight): void {
+    const op = flying.op;
+    if (op.kind !== 'create') return;
+    // A hold made by one of these sends has ended, at the latest, a hold's time after the last of them.
+    const until = flying.sentAt + (core.state.map?.rules.holdSeconds ?? 0) * 1000;
+    for (const seat of op.ask.seats ?? []) unsure.set(seat, until);
+    owe(null, { until });
+  }
+
+  /**
+   * Answers those who wait in `settle()`, once nothing is in flight, nothing
+   * waits and no read is owed: with the hold as the service last answered
+   * it. A hold that no answer of the service has confirmed since they began
+   * to wait is read first. A read that is owed and cannot be had is a hold
+   * that cannot be confirmed: they are refused, with the code that stood in
+   * the way.
+   */
+  function settleUp(): void {
+    if (settlers.length === 0 || core.flight !== undefined || core.waitTimer !== undefined || core.releaseAsked || core.otherAsked) return;
+    if (core.sync !== undefined && core.sync.parked === false) return;
+    if (core.sync === undefined && core.confirm && core.state.hold !== null) {
+      // Asked for once. From here the read is owed, and what becomes of it is what they are answered with.
+      core.confirm = false;
+      owe(core.state.hold.holdId);
+      core.pump();
+      return;
+    }
+    const waiting = settlers.splice(0);
+    const code = core.sync === undefined ? undefined : (core.sync.code ?? NETWORK);
+    for (const waiter of waiting) {
+      if (code === undefined) waiter.resolve(core.state.hold);
+      else waiter.reject(new SettleError(code));
+    }
+  }
+
+  /**
+   * Whether a read that is owed and in flight gives way: to a change of the
+   * hold the store shows, and to giving up a hold whose id the store has.
+   */
+  const givesWay = (): boolean => {
+    if (core.waitTimer !== undefined) return false;
+    if (core.releaseAsked) return (core.state.hold?.holdId ?? core.sync?.holdId ?? null) !== null;
+    return core.state.hold !== null && core.state.hold.state !== 'locked' && !queue.idle();
+  };
+
+  /**
+   * The answer of a look for the buyer's live hold, whenever it comes. One
+   * that comes while the look is in flight is the flight's own business.
+   * One that comes after the look was given up is taken where nothing was
+   * asked of the hold meanwhile: no hold call was sent after the look. Then
+   * there is no hold, none on its way, and no read owed, and the look's
+   * answer is the newest word there is.
+   */
+  function lateLook(result: unknown, flying: Flight, sent: number, mine: number): void {
+    if (mine !== core.run || core.flight === flying || core.holdSends !== sent) return;
+    const got = valueOf(result);
+    const hold = got === undefined || got.value === null ? undefined : readHoldDocument(got.value);
+    if (hold === undefined || !holdsSeats(hold.state)) return;
+    core.takeHold(hold, flying.sentAt, flying.steadyAt);
+    core.pump();
+  }
+
+  function settle(): Promise<Hold | null> {
+    if (mode === 'view') return Promise.resolve(null);
+    return new Promise((resolve, reject) => {
+      settlers.push({ resolve, reject });
+      // A store that was never started has not read the hold it was to resume: it is read for this.
+      if (!core.started && !core.resumed && core.state.hold === null && core.sync === undefined && isName(options.resumeHoldId)) {
+        core.resumed = true;
+        owe(options.resumeHoldId, { quiet: true, since: deviceNow() });
+      }
+      // The hold is handed on as the service has it now, not as it was when it was last heard of.
+      core.confirm = core.state.hold !== null;
+      // A read that could not be had is tried once more for this.
+      if (core.sync !== undefined) core.sync.parked = false;
+      core.pump();
+    });
+  }
+
+  /**
+   * The hold's turn at a poll. A read of the hold that could not be had is
+   * asked for again, when it has waited its time: longer after each try that
+   * failed. And while a hold is shown it is read on a slow turn of its own,
+   * counted in polls from the service's last answer about it: a hold that
+   * ended or changed somewhere else is then not shown as it was for the rest
+   * of its time.
+   */
+  function atPoll(): void {
+    if (core.sync?.parked === 'poll') {
+      core.sync.ticks += 1;
+      if (core.sync.ticks * pollMs() >= core.sync.waitMs) core.sync.parked = false;
+      core.pump();
+    } else if (core.sync !== undefined) {
+      core.pump();
+    } else if (core.state.hold !== null) {
+      core.ticksSinceHold += 1;
+      if (core.ticksSinceHold * pollMs() >= holdEveryMs) {
+        owe(core.state.hold.holdId, { check: true });
+        core.pump();
+      }
+    }
+  }
+
+  /**
+   * A read of the hold could not be had. It stays owed: nobody said the
+   * hold is gone, so nobody acts as if it were. `poll`: it is asked for
+   * again at a poll, with one send, after the polling interval, then after
+   * twice that, and so on up to the slow read's own turn, and no sooner
+   * than the refusal asks; `act`: when the buyer or the host next does
+   * something. Three reads are let go instead: one that was only worth a
+   * try, one of the buyer's live hold that got an answer nobody can use,
+   * and one that was made because the count was at zero, where the hold is
+   * dropped as the count says. The host is told once, through `onError`,
+   * of a read that failed with a code that will not pass by itself.
+   */
+  function park(flying: Flight, refusal: Refusal, how: 'poll' | 'act', text: PickerMessage): 'done' {
+    const op = flying.op;
+    const code = refusal.code;
+    if (op.kind !== 'read') return 'done';
+    if (op.atZero || core.sync?.atZero === true) {
+      core.expire();
+      return 'done';
+    }
+    if (op.soft || (op.holdId === null && verdictOf(code) !== 'later')) {
+      // Let go: the picker goes on as one whose adapter cannot say what the live hold is, and what waits is sent.
+      core.sync = undefined;
+      troubles.delete('hold');
+      return 'done';
+    }
+    // A change that needed this read is not made. And where the store shows no hold, nothing is sent in the place of
+    // the one that cannot be read. The buyer is told. What waits to be sent of a hold that is shown stays, and is sent.
+    if (flying.after !== undefined) {
+      core.notice = text;
+    } else if (core.state.hold === null && !queue.idle()) {
+      core.notice = text;
+      queue.clear(core.held);
+    }
+    if (core.sync === undefined) {
+      core.sync = { holdId: op.holdId, quiet: op.quiet, soft: false, atZero: false, wished: op.wished, gated: false, parked: how, check: false, fails: 0, ticks: 0, waitMs: 0, reported: false };
+    }
+    core.sync.parked = how;
+    core.sync.code = code;
+    core.sync.text = text;
+    core.sync.fails += 1;
+    core.sync.ticks = 0;
+    const most = Math.max(holdEveryMs, pollMs());
+    core.sync.waitMs = Math.max(Math.min(pollMs() * 2 ** (core.sync.fails - 1), most), Math.min(refusal.retryAfterSec ?? 0, MAX_WAIT_SECONDS) * 1000);
+    troubles.set('hold', text);
+    const verdict = verdictOf(code);
+    if (!core.sync.reported && (verdict === 'unknown' || verdict === 'unavailable')) {
+      core.sync.reported = true;
+      report(code);
+    }
+    return 'done';
+  }
+
+  return { owe, outlived, givesWay, settleUp, lateLook, unanswered, settle, atPoll, park };
+}

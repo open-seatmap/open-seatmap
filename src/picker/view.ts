@@ -1,0 +1,174 @@
+// What the store shows. `publish` works out, from what the store knows,
+// everything of `PickerState` that is worked out from something else (what
+// can be chosen, what is on its way, the seconds left, the one message) and
+// tells the subscribers when it changed. `tell` tells the host of a hold.
+// `say`, `unavailable` and `halt` are for what is about no one hold call.
+// This module reads no document and sends nothing.
+
+import { seatCategory, type ChartIndex, type Row, type SeatFlag } from '../format/index';
+import type { Hold, MapDocument } from './adapter';
+import type { CategoryText, PickerMessage, PickerState } from './api';
+import type { Core } from './core';
+import { remainingAt } from './countdown';
+import { overlayCategory, record } from './documents';
+import { NO_SEATS, STATE_KEYS, codeMessage, isName, own, sameJson, sameList, type SeatRef } from './shared';
+import { strandedSeats } from './stranded';
+
+/** Makes the functions of this module on the core they share, and hands back those that another module calls: `store.ts` adds them to the core. Nothing runs here. */
+export function viewPart(core: Core): Pick<Core, 'publish' | 'halt' | 'unavailable' | 'say' | 'tell' | 'soldAs'> {
+  const { cancel, deviceNow, heldInfo, listeners, mode, optionMax, options, queue, refs, report, steadyNow, troubles } = core;
+
+  const rowIds = new WeakMap<Row, string[]>();
+  /** What the host was last told through `onHoldChange`; `undefined` before it was told anything. */
+  let told: Hold | null | undefined;
+  let categoriesOf: { map: MapDocument | null; index: ChartIndex | null; value: Record<string, CategoryText> } | undefined;
+
+  /** Whether two holds are the same in everything a host can show: all of a hold but the service's clock at its answer. */
+  const sameShown = (a: Hold, b: Hold): boolean =>
+    a.holdId === b.holdId && a.state === b.state && a.version === b.version && a.expiresAt === b.expiresAt && sameJson(a.seats, b.seats) && sameJson(a.places ?? [], b.places ?? []);
+
+  function tell(hold: Hold | null): void {
+    if (told === hold) return;
+    // A read that only moved the service's clock is nothing to tell a host.
+    if (told !== undefined && told !== null && hold !== null && sameShown(told, hold)) return;
+    told = hold;
+    try {
+      options.onHoldChange?.(hold);
+    } catch {
+      // A host's callback is not let stop the store.
+    }
+  }
+
+  /** What a seat is sold as, as far as the picker can tell: by the map's overlay when it has one, else by the chart. */
+  const soldAs = (ref: SeatRef): string => overlayCategory(core.state.map, ref.sectionId, ref.seat.id) ?? seatCategory(ref.seat, ref.row, ref.place);
+
+  function categories(map: MapDocument | null, index: ChartIndex | null): Record<string, CategoryText> {
+    if (categoriesOf !== undefined && categoriesOf.map === map && categoriesOf.index === index) return categoriesOf.value;
+    const value = record<CategoryText>();
+    const text: Record<string, unknown> = typeof options.categoryText === 'object' && options.categoryText !== null ? options.categoryText : {};
+    const themed: unknown = options.theme?.categoryColors;
+    const colors: Record<string, unknown> = typeof themed === 'object' && themed !== null ? (themed as Record<string, unknown>) : {};
+    for (const id of map === null ? [] : Object.keys(map.categories)) {
+      const host: unknown = own(text, id) ? text[id] : undefined;
+      const given: { name?: unknown; price?: unknown } = typeof host === 'object' && host !== null ? host : {};
+      const charted = index?.categories.find((category) => category.id === id);
+      const entry: CategoryText = {};
+      // The host first. For a colour, and for a name the host gives none for, the chart's category of the same id.
+      const name = isName(given.name) ? given.name : charted?.name;
+      const color = own(colors, id) && isName(colors[id]) ? (colors[id] as string) : charted?.color;
+      if (name !== undefined) entry.name = name;
+      if (isName(given.price)) entry.price = given.price;
+      if (color !== undefined) entry.color = color;
+      value[id] = entry;
+    }
+    const before = core.state.categories;
+    categoriesOf = { map, index, value: sameJson(before, value) && Object.keys(before).length === Object.keys(value).length ? before : value };
+    return categoriesOf.value;
+  }
+
+  /** The free seats the selection would leave on their own, over every row that has a seat the buyer wants. */
+  function stranded(taken: Record<string, ReadonlySet<string>>): string[] {
+    const wanted = new Set<string>();
+    for (const seat of core.held) if (queue.wants(seat, core.held)) wanted.add(seat);
+    for (const seat of queue.wanted(core.held)) wanted.add(seat);
+    const rows = new Map<Row, string>();
+    for (const seat of wanted) {
+      const ref = refs.get(seat);
+      // A table has no row: its seats have no neighbour to leave alone.
+      if (ref?.row !== undefined) rows.set(ref.row, ref.sectionId);
+    }
+    const found: string[] = [];
+    for (const [row, sectionId] of rows) {
+      let ids = rowIds.get(row);
+      if (ids === undefined) {
+        ids = row.seats.map((seat) => seat.id);
+        rowIds.set(row, ids);
+      }
+      found.push(...strandedSeats(ids, (own(taken, sectionId) ? taken[sectionId] : undefined) ?? NO_SEATS, wanted));
+    }
+    return found;
+  }
+
+  /** The state with everything worked out again that is worked out from something else, and the subscribers told if it changed. */
+  function publish(patch: Partial<PickerState> = {}): void {
+    const next: PickerState = { ...core.state, ...patch };
+    const map = next.map;
+    next.selectable = mode === 'select' && next.status === 'ready' && map !== null && map.state === 'on_sale' && core.notOnSaleAt === undefined;
+    next.maxSeats = map === null ? (optionMax ?? 0) : Math.min(optionMax ?? Infinity, Math.floor(map.rules.maxSeatsPerOrder), core.learnedMax ?? Infinity);
+    next.categories = categories(map, next.index);
+
+    const pending = queue.pending(core.held);
+    if (core.flight?.op.kind === 'release-all') pending.remove = [...core.held];
+    next.pending = sameList(pending.add, core.state.pending.add) && sameList(pending.remove, core.state.pending.remove) ? core.state.pending : pending;
+    // Not done while a call is in flight or waits, and not while a read of the hold is owed, though it cannot be had.
+    next.busy = core.flight !== undefined || core.waitTimer !== undefined || core.releaseAsked || core.otherAsked || !queue.idle() || core.sync !== undefined;
+
+    const now = deviceNow();
+    const steady = steadyNow();
+    next.remainingSeconds = next.hold !== null && core.holdBase !== undefined ? remainingAt(core.holdBase, now, steady) : core.ranOut ? 0 : null;
+    if (next.otherHold !== null && core.otherBase !== undefined) {
+      const left = remainingAt(core.otherBase, now, steady);
+      if (left !== next.otherHold.remainingSeconds) next.otherHold = { ...next.otherHold, remainingSeconds: left };
+    }
+
+    const flags = record<readonly SeatFlag[]>();
+    for (const seat of next.hold?.seats ?? []) {
+      const known = refs.get(seat.seatId)?.seat.flags ?? heldInfo.get(seat.seatId)?.flags;
+      if (known !== undefined) flags[seat.seatId] = known;
+    }
+    next.holdFlags = sameJson(flags, core.state.holdFlags) ? core.state.holdFlags : flags;
+
+    const alone = next.status === 'ready' ? stranded(next.taken) : [];
+    next.stranded = sameList(alone, core.state.stranded) ? core.state.stranded : alone;
+
+    // One text at a time: the answer to what the buyer did; a document or a hold that cannot be read; why there is
+    // no map; why seats cannot be chosen; the hint.
+    let message: PickerMessage | null = core.notice ?? troubles.values().next().value ?? null;
+    if (message === null && next.status === 'unavailable') message = core.why;
+    if (message === null && next.status === 'ready' && mode === 'select' && map !== null && map.state !== 'on_sale') {
+      message = { key: own(STATE_KEYS, map.state) ? (STATE_KEYS[map.state] ?? 'status.viewOnly') : 'status.viewOnly' };
+    }
+    if (message === null && next.stranded.length > 0) message = { key: 'hint.stranded' };
+    next.message = sameJson(message, core.state.message) ? core.state.message : message;
+
+    const keys = Object.keys(next) as (keyof PickerState)[];
+    if (keys.every((key) => next[key] === core.state[key])) return;
+    core.state = next;
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch {
+        // A subscriber of the host is not let stop the store.
+      }
+    }
+  }
+
+  function say(source: string, message: PickerMessage): void {
+    troubles.set(source, message);
+    publish();
+  }
+
+  /** There is no map to show: nothing more is read, and what waited to be sent is dropped. */
+  function unavailable(message: PickerMessage): void {
+    core.halted = true;
+    core.why = message;
+    cancel(core.pollTimer);
+    core.pollTimer = undefined;
+    // What is said of the hold stays: it is the buyer's still.
+    const ofHold = troubles.get('hold');
+    troubles.clear();
+    if (ofHold !== undefined) troubles.set('hold', ofHold);
+    queue.clear(core.held);
+    publish({ status: 'unavailable' });
+    // A read of the hold that waited for the chart waits no longer: there will be none.
+    core.pump();
+  }
+
+  /** The service refuses this page: the map is unavailable, nothing more is asked, and the host is told. */
+  function halt(code: string): void {
+    unavailable(codeMessage(code));
+    report(code);
+  }
+
+  return { publish, halt, unavailable, say, tell, soldAs };
+}
