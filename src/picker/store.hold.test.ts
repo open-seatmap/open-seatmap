@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MockService } from '../mock/index';
 import type { AdapterResult, AvailabilityDocument, Hold, SeatingAdapter, SectionTakenDocument } from './adapter';
 import { BALCONY, T0S, deferred, failing, fresh, ids, noting, ok, override, refusing, rig, tampering, wrapped, type Rig } from './rig.test';
-import { CURRENT_HOLD_DEADLINE_MS, HOLD_POLL_SECONDS, HOLD_POLL_SECONDS_MIN, SettleError } from './store';
+import { CURRENT_HOLD_DEADLINE_MS, HAND_OVER_MAX_AGE_SECONDS, HOLD_POLL_SECONDS, HOLD_POLL_SECONDS_MIN, SettleError } from './store';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -1101,6 +1101,9 @@ describe('settle(): what a host goes to payment with', () => {
     const failed = await settled;
     expect(failed).toBeInstanceOf(SettleError);
     expect((failed as SettleError).code).toBe('STOPPED');
+    // A change was on its way, and nobody will read what became of it: something rests on the read that is owed now.
+    expect((failed as SettleError).readOwed).toBe(true);
+    expect(ids((failed as SettleError).hold)).toEqual(['S1-B-3']);
   });
 
   it('in view mode it resolves null and sends nothing', async () => {
@@ -1160,9 +1163,9 @@ describe('settle() while the read of the hold gets no answer', () => {
     await r.settle();
     const answered = r.state().hold;
     expect(ids(answered)).toEqual(['S1-B-3', 'S1-B-4']);
-    expect(await outcome(r)).toBe(answered);
-    // It did ask: the read was made, and sent three times as any call is that gets no answer.
-    expect(reads).toHaveLength(3);
+    expect(await outcome(r, 0)).toBe(answered);
+    // It did ask: the read was made, once. Nothing rests on a read that only confirms, so it is not sent again.
+    expect(reads).toHaveLength(1);
     expect(r.state().message).toBeNull();
     expect(r.state().busy).toBe(false);
     expect(r.errors).toEqual([]);
@@ -1176,7 +1179,7 @@ describe('settle() while the read of the hold gets no answer', () => {
     ['SEATING_BUSY', failing('readHold', 'SEATING_BUSY'), 1600],
     ['an answer that cannot be read, by the adapter\'s word', failing('readHold', 'UNREADABLE'), 0],
     ['an answer that cannot be read, by the store\'s reading', tampering('readHold', (value) => ({ ...value, version: 'one' })), 0],
-    ['nothing by the read\'s deadline', hanging(() => true), 31_600],
+    ['nothing by the read\'s deadline', hanging(() => true), 10_000],
   ] as const)('each kind of no answer: %s', async (_name, wrap, ms) => {
     const r = await holding(['S1-B-3'], { wrap });
     const answered = r.state().hold;
@@ -1214,7 +1217,7 @@ describe('settle() while the read of the hold gets no answer', () => {
     const r = await holding(['S1-B-3'], { picker: SEVEN, wrap: failing('readHold', 'NETWORK') });
     const answered = r.state().hold;
     await r.advance(7000);
-    expect(await outcome(r)).toBe(answered);
+    expect(await outcome(r, 0)).toBe(answered);
     expect(r.state().busy).toBe(false);
 
     vi.useRealTimers();
@@ -1226,8 +1229,8 @@ describe('settle() while the read of the hold gets no answer', () => {
     const error = failed as SettleError;
     expect(error.code).toBe('NETWORK');
     expect(error.hold).toBe(shown);
-    // The three sends took 1,600 ms more: the age is of the moment the error is made.
-    expect(error.ageMs).toBe(8601);
+    // The age is of the moment the error is made, which is the moment of the call here: the read is one send.
+    expect(error.ageMs).toBe(7001);
     expect(error.readOwed).toBe(false);
     expect(old.state().busy).toBe(true);
     expect(old.state().message).toEqual({ key: 'code.NETWORK' });
@@ -1277,6 +1280,125 @@ describe('settle() while the read of the hold gets no answer', () => {
     expect(error.ageMs).toBe(3400);
   });
 
+  it('a change whose answer is lost after settle() was called: rejected with readOwed, whether the tap came before the call or after it', async () => {
+    // The tap first, and settle() while the addition is on its way.
+    let lose = false;
+    const before = await holding(['S1-B-3'], { wrap: wrapped(failing('changeHold', 'NETWORK', () => lose, true), failing('readHold', 'NETWORK', () => lose)) });
+    lose = true;
+    before.store.toggleSeat('S1-B-4');
+    const first = (await outcome(before, 3400)) as SettleError;
+    expect(first).toBeInstanceOf(SettleError);
+    expect(first.readOwed).toBe(true);
+    expect(ids(first.hold)).toEqual(['S1-B-3']);
+    // The service holds two seats: that is what the flag is for.
+    expect([...ok(await before.direct(before.other.readSectionTaken('S1'))).taken].sort()).toEqual(['S1-B-3', 'S1-B-4']);
+
+    // settle() first, its read under way; then the tap.
+    vi.useRealTimers();
+    let hang = false;
+    let drop = false;
+    const after = await holding(['S1-B-3'], { wrap: wrapped(hanging(() => hang), failing('changeHold', 'NETWORK', () => drop, true), failing('readHold', 'NETWORK', () => drop)) });
+    hang = true;
+    const settled = after.store.settle().catch((error: unknown) => error as SettleError);
+    await after.advance(100);
+    hang = false;
+    drop = true;
+    after.store.toggleSeat('S1-B-4');
+    await after.advance(3400);
+    const second = (await settled) as SettleError;
+    expect(second).toBeInstanceOf(SettleError);
+    expect(second.readOwed).toBe(true);
+    expect(ids(second.hold)).toEqual(['S1-B-3']);
+  });
+
+  it('a routine check that got no answer is no read that anything rests on: back in the tab with a young answer, the hold is handed over', async () => {
+    const r = await holding(['S1-B-3'], { picker: SEVEN, wrap: failing('readHold', 'NETWORK') });
+    const answered = r.state().hold;
+    await r.advance(1000);
+    r.store.setVisible(false);
+    r.store.setVisible(true);
+    await r.settle();
+    // The check on becoming visible failed: it is owed, and the buyer reads why.
+    expect(r.state().busy).toBe(true);
+    expect(r.state().message).toEqual({ key: 'code.NETWORK' });
+    expect(await outcome(r, 0)).toBe(answered);
+    expect(r.state().busy).toBe(false);
+    expect(r.state().message).toBeNull();
+
+    // The same with the last answer too old: rejected, and nothing rests on the read that stood in the way.
+    vi.useRealTimers();
+    const old = await holding(['S1-B-3'], { picker: SEVEN, wrap: failing('readHold', 'NETWORK') });
+    await old.advance(7500);
+    old.store.setVisible(false);
+    old.store.setVisible(true);
+    await old.settle();
+    const failed = (await outcome(old, 0)) as SettleError;
+    expect(failed).toBeInstanceOf(SettleError);
+    expect(failed.readOwed).toBe(false);
+    expect(failed.ageMs).toBe(7500);
+  });
+
+  it('a check that is under way when settle() is called confirms for it: no second read is made', async () => {
+    let hang = true;
+    const reads: unknown[][] = [];
+    const r = await holding(['S1-B-3'], { wrap: wrapped(hanging(() => hang), noting('readHold', reads)) });
+    const answered = r.state().hold;
+    r.store.setVisible(false);
+    r.store.setVisible(true);
+    await r.settle();
+    expect(reads).toHaveLength(1);
+    expect(await outcome(r, 10_000)).toBe(answered);
+    expect(reads).toHaveLength(1);
+    hang = false;
+  });
+
+  it('a check that comes to be owed while settle() waits behind a change confirms for it too', async () => {
+    let down = false;
+    const r = await holding(['S1-B-3'], { picker: SEVEN, wrap: wrapped(failing('readHold', 'NETWORK', () => down), failing('changeHold', 'SEAT_NOT_AVAILABLE', () => down)) });
+    const answered = r.state().hold;
+    r.service.failNext('changeHold', { ok: false, code: 'HOLD_RATE_LIMITED', retryAfterSec: 3 });
+    r.store.toggleSeat('S1-B-4');
+    await r.advance(1000);
+    down = true;
+    const settled = r.store.settle().catch((error: unknown) => error as SettleError);
+    // Back in the tab while the change waits: a check of the hold is owed. Then the change is refused for its seat,
+    // which says nothing of the hold, and the check gets no answer.
+    r.store.setVisible(false);
+    r.store.setVisible(true);
+    await r.advance(2000);
+    expect(await settled).toBe(answered);
+    expect(r.state().busy).toBe(false);
+  });
+
+  it('a later call never changes what an earlier one is answered: asked while the answer was young, it is handed the hold though another call came when it was old', async () => {
+    const r = await holding(['S1-B-3'], { picker: SEVEN, wrap: hanging(() => true) });
+    const answered = r.state().hold;
+    await r.advance(5000);
+    const first = r.store.settle().catch((error: unknown) => error as SettleError);
+    await r.advance(2500);
+    const second = r.store.settle().catch((error: unknown) => error as SettleError);
+    await r.advance(7500);
+    expect(await first).toBe(answered);
+    expect(await second).toBe(answered);
+  });
+
+  it('whatever holdPollSeconds is, an answer more than a minute old is too old: exactly a minute is handed over, a millisecond more is not', async () => {
+    expect(HAND_OVER_MAX_AGE_SECONDS).toBe(60);
+    // The rig's holdPollSeconds is of 100,000 s: the interval is no bound here.
+    const r = await holding(['S1-B-3'], { wrap: failing('readHold', 'NETWORK') });
+    const answered = r.state().hold;
+    await r.advance(60 * SECOND);
+    expect(await outcome(r, 0)).toBe(answered);
+
+    vi.useRealTimers();
+    const old = await holding(['S1-B-3'], { wrap: failing('readHold', 'NETWORK') });
+    await old.advance(60 * SECOND + 1);
+    const failed = (await outcome(old, 0)) as SettleError;
+    expect(failed).toBeInstanceOf(SettleError);
+    expect(failed.ageMs).toBe(60_001);
+    expect(failed.readOwed).toBe(false);
+  });
+
   it('a hold that the last answer showed as ended is never handed over', async () => {
     let down = false;
     const r = await holding(['S1-B-3'], { wrap: failing('readHold', 'NETWORK', () => down) });
@@ -1306,18 +1428,19 @@ describe('settle() while the read of the hold gets no answer', () => {
   });
 
   it('when something else comes to rest on the read while it is under way, it is no longer only a confirmation: it is rejected', async () => {
-    const r = await holding(['S1-B-3'], { wrap: failing('readHold', 'NETWORK') });
+    const r = await holding(['S1-B-3'], { wrap: hanging(() => true) });
     const settled = r.store.settle().catch((error: unknown) => error as SettleError);
     await r.advance(100);
     // The hold goes into payment somewhere else, and the buyer taps: the change is refused, and the store owes a
-    // read of the hold for what the lock did to it.
+    // read of the hold for what the lock did to it. That read has the three sends of a read that something rests on.
     r.service.lock(r.state().hold?.holdId ?? '');
     r.store.toggleSeat('S1-B-4');
-    await r.advance(3400);
+    await r.advance(31_600);
     const failed = await settled;
     expect(failed).toBeInstanceOf(SettleError);
     expect((failed as SettleError).code).toBe('NETWORK');
     expect((failed as SettleError).hold?.state).toBe('locked');
+    expect((failed as SettleError).readOwed).toBe(true);
     expect(r.state().busy).toBe(true);
   });
 

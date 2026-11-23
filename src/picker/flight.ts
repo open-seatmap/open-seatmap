@@ -55,7 +55,7 @@ export function flightPart(core: Core): Pick<Core, 'pump' | 'resolveAll' | 'tell
       }
       if (core.sync.parked !== false) return null;
       if (core.sync.gated && core.state.status === 'loading' && settlers.length === 0) return null;
-      return { kind: 'read', holdId: core.sync.holdId, quiet: core.sync.quiet, soft: core.sync.soft, atZero: core.sync.atZero, wished: core.sync.wished, single: core.sync.check || core.sync.soft || core.sync.fails > 0 };
+      return { kind: 'read', holdId: core.sync.holdId, quiet: core.sync.quiet, soft: core.sync.soft, atZero: core.sync.atZero, wished: core.sync.wished, single: core.sync.check || core.sync.soft || core.sync.confirm !== undefined || core.sync.fails > 0 };
     }
     if (core.state.hold?.state === 'locked') return null;
     return queue.next(core.state.hold === null ? null : { seats: core.held, places: core.heldPlaces });

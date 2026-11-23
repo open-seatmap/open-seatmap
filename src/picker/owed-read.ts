@@ -13,11 +13,11 @@
 // that no read is owed any more calls `clearOwed`.
 
 import type { Hold } from './adapter';
-import { MAX_WAIT_SECONDS, SettleError, type PickerMessage } from './api';
+import { HAND_OVER_MAX_AGE_SECONDS, MAX_WAIT_SECONDS, SettleError, type PickerMessage } from './api';
 import { passedMs } from './countdown';
 import type { Core } from './core';
 import { NETWORK, UNREADABLE, holdsSeats, readHoldDocument, type Refusal } from './documents';
-import { isName, valueOf, verdictOf, type Flight } from './shared';
+import { isName, valueOf, verdictOf, type Flight, type Owed } from './shared';
 
 /** Makes the functions of this module on the core they share, and hands back those that another module calls: `store.ts` adds them to the core. Nothing runs here. */
 export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOwed' | 'readAnswered' | 'outlived' | 'givesWay' | 'settleUp' | 'refuseSettlers' | 'lateLook' | 'unanswered' | 'settle' | 'atPoll' | 'park'> {
@@ -90,7 +90,9 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOw
       ticks: 0,
       waitMs: 0,
     };
+    // A check that comes to be owed while somebody waits in `settle()` confirms for them.
     if (how.confirm !== undefined) core.sync.confirm = how.confirm;
+    else if (how.check === true && settlers.length > 0) core.sync.confirm = young();
     if (how.until !== undefined) core.sync.until = how.until;
     if (how.since !== undefined) core.sync.since = how.since;
   }
@@ -132,21 +134,37 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOw
   /**
    * Whether the service's last answer about the hold is young enough for the
    * hold to be handed over, should the read that confirms it get no answer:
-   * no older than the interval at which a hold that is shown is read anyway.
+   * no older than the interval at which a hold that is shown is read anyway,
+   * and no older than a number of the store's own, whatever that interval.
    */
   const young = (): 'young' | 'old' => {
     const age = answerAge();
-    return age !== null && age <= holdEveryMs ? 'young' : 'old';
+    return age !== null && age <= Math.min(holdEveryMs, HAND_OVER_MAX_AGE_SECONDS * 1000) ? 'young' : 'old';
   };
+
+  /**
+   * Whether something rests on a read that is owed: it was owed for a change
+   * whose answer was lost or was given up, for a hold to resume that was
+   * never read, for a count at zero. Nothing rests on a check, made as a
+   * matter of routine or for `settle()`: the hold as last answered is the
+   * service's last word, and the check would only say so again.
+   */
+  const restsOn = (read: Owed): boolean => !read.check && read.confirm === undefined;
 
   /** Whether a code says that no answer came, and nothing about the hold: the adapter's word for none, a service that is busy, an answer nobody can read. */
   const noAnswer = (code: string): boolean => code === NETWORK || code === 'SEATING_BUSY' || code === UNREADABLE;
 
-  /** Refuses those who wait in `settle()`, with what the store knows: the hold as last answered, how old that answer is, and whether a read was owed before they asked. */
+  /**
+   * Refuses those who wait in `settle()`, with what the store knows now: the
+   * hold as last answered, how old that answer is, and whether a read is
+   * owed that something rests on. Now, and not when they asked: a change
+   * whose answer was lost while they waited is what they must be told of.
+   */
   function refuseSettlers(code: string): void {
     const hold = core.state.hold;
     const ageMs = answerAge();
-    for (const waiter of settlers.splice(0)) waiter.reject(new SettleError(code, { hold, ageMs, readOwed: waiter.readOwed }));
+    const readOwed = core.sync !== undefined && restsOn(core.sync);
+    for (const waiter of settlers.splice(0)) waiter.reject(new SettleError(code, { hold, ageMs, readOwed }));
   }
 
   /**
@@ -210,10 +228,12 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOw
         core.resumed = true;
         owe(options.resumeHoldId, { quiet: true, since: deviceNow() });
       }
-      // A read that an earlier `settle()` made to confirm is no read that was owed before this one. How young the
-      // last answer is, is asked anew for each call.
-      settlers.push({ resolve, reject, readOwed: core.sync !== undefined && core.sync.confirm === undefined });
-      if (core.sync?.confirm !== undefined) core.sync.confirm = young();
+      settlers.push({ resolve, reject });
+      // A check that is owed, or under way, confirms the hold for this call: how young the last answer is, is asked
+      // now. Not where a read is under way that confirms for an earlier call: what that call was promised stands,
+      // and this one is answered with it.
+      const owed = core.sync;
+      if (owed !== undefined && !restsOn(owed) && !(owed.confirm !== undefined && owed.parked === false)) owed.confirm = young();
       // The hold is handed on as the service has it now, not as it was when it was last heard of.
       core.confirm = core.state.hold !== null;
       // A read that could not be had is tried once more for this.

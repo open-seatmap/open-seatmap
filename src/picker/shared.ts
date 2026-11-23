@@ -85,10 +85,11 @@ export interface Owed {
   /** A check of a hold that is shown, made as a matter of routine: nothing rests on it. */
   check: boolean;
   /**
-   * Owed by `settle()` to confirm the hold it hands over, and by nothing
-   * else. `young`: when it was asked for, the service's last answer about the
-   * hold was no older than the interval of the slow read, so that the hold is
-   * handed over as it is should this read get no answer. `old`: it was older.
+   * It confirms the hold for `settle()`, and nothing else rests on it: the
+   * read `settle()` made for itself, or a check that was owed or under way
+   * when `settle()` was called. `young`: when it was taken for that, the
+   * service's last answer about the hold was young enough for the hold to be
+   * handed over as it is, should this read get no answer. `old`: it was not.
    */
   confirm?: 'young' | 'old';
   /** How many tries of it failed. After the first, a try is one send. */

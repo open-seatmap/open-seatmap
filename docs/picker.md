@@ -34,11 +34,11 @@ try {
 
 **Where that read gets no answer.** `settle()` is a courtesy to the buyer and not what keeps a payment safe: a seller's payment step checks the hold with the service itself. So a read that is down is not let stop every payment. `settle()` resolves with the hold as the service last answered it when all three of these are so:
 
-- the read it made got no answer: the adapter's `NETWORK`, which is also what a read is that passes its deadline; `SEATING_BUSY`; or an answer that cannot be read;
-- no read of the hold was owed before `settle()` was called;
-- the service's last answer about the hold, to a change or to a read, was no older than `holdPollSeconds` when `settle()` asked. Exactly that old is young enough; a millisecond more is not. The read's own three sends do not make the answer old.
+- the read that confirms for it got no answer: the adapter's `NETWORK`, which is also what a read is that passes its deadline; `SEATING_BUSY`; or an answer that cannot be read. That read is sent once, and not again when no answer comes: nothing rests on it, and a read that hangs keeps the buyer for `readDeadlineMs`, not for three times that;
+- no read of the hold is owed that something rests on: for a change whose answer was lost or is not in, for a hold to resume that was never read. A routine check that failed (the check on coming back to the page, the slow read) is no such read: it is taken for the confirmation, and tried once more;
+- the service's last answer about the hold, to a change or to a read, was young when the read was taken for the confirmation: no older than `holdPollSeconds`, and no older than 60 seconds (`HAND_OVER_MAX_AGE_SECONDS`) whatever `holdPollSeconds` is. Exactly that old is young enough; a millisecond more is not.
 
-Nothing is said to the buyer then, and `onError` is not called. A read that is refused with anything else says something, and is taken at its word: `HOLD_ENDED`, `HOLD_NOT_FOUND` and `HOLD_NOT_YOURS` mean there is no hold, and `settle()` resolves `null`; every other code is a rejection, as below.
+Nothing is said to the buyer then, and `onError` is not called. A later call of `settle()` never changes what an earlier one is answered: a call made while a confirming read is under way is answered with that read, as the first is. A read that is refused with anything else says something, and is taken at its word: `HOLD_ENDED`, `HOLD_NOT_FOUND` and `HOLD_NOT_YOURS` mean there is no hold, and `settle()` resolves `null`; every other code is a rejection, as below.
 
 **A host looks at the `state` of the hold it is handed.**
 
@@ -58,9 +58,9 @@ The error carries what the store knows, so that a host can choose for itself:
 | `code` | the code of the answer that stood in the way |
 | `hold` | the hold as the service last answered it, or `null` where the store has none |
 | `ageMs` | how long ago the service gave that answer, in milliseconds, by this device's count; `null` where there is no hold |
-| `readOwed` | whether a read of the hold was owed before `settle()` was called: after a call whose outcome nobody knows, after a check of the hold that failed, for a hold to resume that was never read. `false`: only the read `settle()` made for itself stood in the way |
+| `readOwed` | whether, when the error was made, a read of the hold was owed that something rests on: a change whose answer was lost, also one that was lost or given up while `settle()` waited, or a hold to resume that was never read. `false`: only a check stood in the way, the read `settle()` made for itself or a routine one, and `hold` is the service's last word |
 
-A host may go on to its payment step with `error.hold` all the same, because that step checks the hold with the service and refuses one that has ended or changed. The store still refuses by default: it cannot know that a host's step checks, and where `readOwed` is true the service may hold a seat for the buyer that `hold` does not show.
+A host may go on to its payment step with `error.hold` all the same, because that step checks the hold with the service and refuses one that has ended or changed. The store still refuses by default: it cannot know that a host's step checks. Where `readOwed` is true the service may hold a seat for the buyer that `hold` does not show, and a host that goes on with `hold` then takes payment for less than the buyer holds; where it is false, `hold` is what the service last said, and only its age and the code are in the way.
 
 One case of "nobody can tell" is answered `null`: after a new hold whose sends got no answer, where the adapter has no `readCurrentHold`. The service may then hold a seat for the buyer under an id the picker never got. There is nothing a host could pay for, and nothing the picker could read; "A new hold that got no answer" says what the buyer sees.
 
@@ -68,7 +68,7 @@ One case of "nobody can tell" is answered `null`: after a new hold whose sends g
 
 `stop()` releases nothing, and gives up the call that is in flight through its signal. Whether the service carried that call out, nobody reads: the store then owes a read of the hold, `busy` stays true, and the next `settle()` or `start()` makes that read.
 
-A page that goes on counting the hold down after the picker is stopped takes `getState().remainingSeconds` when `settle()` has resolved, before it calls `stop()`, and counts down from that. It does not work the time out from the hold's own `expiresAt` and `now`: the hold `settle()` gives may be an answer that is up to `holdPollSeconds` old, and its `now` is the service's clock at that answer. `remainingSeconds` does not go on after `stop()`.
+A page that goes on counting the hold down after the picker is stopped takes `getState().remainingSeconds` when `settle()` has resolved, before it calls `stop()`, and counts down from that. It does not work the time out from the hold's own `expiresAt` and `now`: the hold `settle()` gives may be an answer that was up to a minute old when `settle()` asked, and older still by the time a read that hung was given up; its `now` is the service's clock at that answer. `remainingSeconds` does not go on after `stop()`.
 
 ## Loading
 
@@ -150,7 +150,7 @@ The read before a release is part of the release, and the release waits for it.
 A read of the hold is owed after a call whose outcome nobody knows, after `HOLD_CHANGED`, and at the moments above. While it is owed:
 
 - **no new hold is made**: one made meanwhile would take the place of a hold the buyer may have. So where the store shows no hold (an id to resume that could not be read yet, a new hold nobody answered), a tap waits for the read, and is not sent when the read fails. A change of a hold that is shown does not wait, and neither does a release;
-- **`busy` is true**, also while the read cannot be had: until the service has answered about the hold, by a read or by a change. **`settle()` is rejected** while such a read cannot be had. An answer of a change ends that too, but it does not stand for the read that `settle()` makes for itself at each call: where nothing is owed, `settle()` asks again, and "Going on to payment" says what it does when that read fails;
+- **`busy` is true**, also while the read cannot be had: until the service has answered about the hold, by a read or by a change. **`settle()` is rejected** while a read that something rests on cannot be had. An answer of a change ends that too, but it does not stand for the read that confirms the hold for `settle()` at each call: where nothing rests on a read, `settle()` asks again, and "Going on to payment" says what it does when that read fails;
 - **a read that fails stays owed.** Only an answer that says the hold is gone or is not the buyer's (`HOLD_NOT_FOUND`, `HOLD_NOT_YOURS`, `HOLD_ENDED`, a state other than `active` and `locked`) ends it. No answer, a fault, a code the table does not have, an answer that cannot be read: none of them says so, and none is taken to. The buyer is told.
 
 **How often it is asked for again.** A read that failed is tried again with one send, at a poll, and less often each time: after `pollSeconds`, then after twice that, and so on, up to `holdPollSeconds`, where it stays. Where the refusal carries `retryAfterSec` (`HOLD_RATE_LIMITED`, and `SEATING_BUSY` where a service gives one), it is not tried sooner than that. So, at a `pollSeconds` of 2, a service that is busy is asked 7 times in the two minutes after the first failure, and once every `holdPollSeconds` from then on. The buyer's own act (a tap, `settle()`, giving the hold up) tries at once, with one exception: a tap does not, while the wait a refusal asked for with `retryAfterSec` is not over. A change of a hold that is shown is sent all the same, without the read; a tap that would make a hold is answered with what was said of the read, and is not kept waiting. After `SESSION_INVALID` twice, and after `ORIGIN_REFUSED`, it is tried again only when the buyer or the host next acts. The reads the store makes as a matter of routine (the slow read, the read on becoming visible) are one send from the start; a read that something rests on has the three sends of any call the first time.
@@ -217,7 +217,7 @@ The table of codes is in `docs/adapter.md`. The store does what a row says on th
 - **`HOLD_ENDED` on an addition.** The hold this window showed has ended, often because another window of the buyer made one. Where the adapter has `readCurrentHold`, the store looks for the buyer's live hold first: once, with the deadline of a look that is worth a try. A live hold that it finds is shown, and the addition goes into it at the version that was read, so the other window's hold is not ended; one that is in payment is shown and not changed. Where there is no live hold, the look cannot be had, or the adapter cannot look, the addition is sent once as a new hold. An addition that is refused `HOLD_ENDED` a second time is not sent again.
 - **`HOLD_ENDED` on a new hold.** There is no addition to send again and the refusal names no other hold. The store sends nothing by itself: two windows of one buyer would otherwise end each other's holds in turn.
 - **`HOLD_CHANGED`.** The `version` beside the code is not what the store goes by: it reads the hold. A second `HOLD_CHANGED` in a row sets the message; the hold is read once more, so that the seats shown are the seats held, and the change is not made again.
-- **`HOLD_RATE_LIMITED`.** Nothing is undone: the change waits `retryAfterSec`, with whatever is tapped meanwhile, and is sent then. Without `retryAfterSec` the wait is `pollSeconds`. A wait is at least one second, at most an hour, and never longer than the hold has left. After three waits in a row the change is undone.
+- **`HOLD_RATE_LIMITED`.** Nothing is undone: the change waits `retryAfterSec`, with whatever is tapped meanwhile, and is sent then. Without `retryAfterSec`, or with one that is not a number from 0 up, the wait is `pollSeconds`, never none. A wait is at least one second, at most an hour, and never longer than the hold has left. After three waits in a row the change is undone.
 - **`SESSION_INVALID`.** One refresh, and the same call once more with the same key. The renewed session has the three sends of any call.
 - **`SEATING_BUSY` and `NETWORK`.** Three sends in all, 400 ms and then 1,200 ms apart, with one key. After `NETWORK` on a change or a release nobody knows whether the service carried it out, so a read of the hold is owed. A `retryAfterSec` beside `SEATING_BUSY` does not move the three sends of a write; it holds back the next try of a read that is owed.
 - **An answer that cannot be read** (`UNREADABLE`, or anything that is neither an answer nor a refusal) is `unknown`. On a change or a release a read of the hold is owed, because the call may have been carried out; on a new hold, "A new hold that got no answer" holds.
@@ -234,7 +234,7 @@ On a document:
 
 ## What the store reads is checked
 
-The types of `src/picker/adapter.ts` say what an adapter hands over, and the store does not take their word for it. A document or a refusal with a field of the wrong type is an answer that cannot be read: a map without a `state`, a `taken` that is not a list, a hold whose `seats` are not a list or whose `version` is a text, a `retryAfterSec` that is no number. None of them is taken as zero, as empty or as on sale.
+The types of `src/picker/adapter.ts` say what an adapter hands over, and the store does not take their word for it. A document or a refusal with a field of the wrong type is an answer that cannot be read: a map without a `state`, a `taken` that is not a list, a hold whose `seats` are not a list or whose `version` is a text, a `max` that is no number. None of them is taken as zero, as empty or as on sale. One field is read otherwise, and says so below: a `retryAfterSec` that cannot be read is as if it were not there.
 
 A hold must hold together too:
 
@@ -242,7 +242,7 @@ A hold must hold together too:
 - a hold that holds its seats (`active`, `locked`) ends at its `now` or after it, and no more than a day after it. One whose `expiresAt` is before its `now`, or in milliseconds, or beside a `now` of 0, cannot be read: no countdown is made from it. One whose `expiresAt` equals its `now` has no time left ("The countdown"). A hold that has ended may end before its `now`;
 - a hold that holds its seats has a seat or a place: a hold is never left empty, and one that is answered so cannot be read.
 
-Of a refusal the store reads the fields that come with its code and no others: `seats` and `area` with `SEAT_NOT_AVAILABLE`; `holdId`, `expiresAt` and `now` with `HOLD_IN_PAYMENT`; `max` with `HOLD_LIMIT_REACHED`; `retryAfterSec` with `HOLD_RATE_LIMITED`, and with `SEATING_BUSY` where a service sends one, which the table of codes does not ask of it. Beside `SEATING_BUSY` a `retryAfterSec` that is not a number from 0 up is as if it were not there: reading a field nobody asked for does not cost the buyer the call. Beside `HOLD_RATE_LIMITED`, whose row has the field, one of a wrong type makes the refusal an answer that cannot be read, like any other. The `version` beside `HOLD_CHANGED` is not read at all.
+Of a refusal the store reads the fields that come with its code and no others: `seats` and `area` with `SEAT_NOT_AVAILABLE`; `holdId`, `expiresAt` and `now` with `HOLD_IN_PAYMENT`; `max` with `HOLD_LIMIT_REACHED`; `retryAfterSec` with `HOLD_RATE_LIMITED`, and with `SEATING_BUSY` where a service sends one, which the table of codes does not ask of it. A `retryAfterSec` that is not a number from 0 up is as if it were not there, beside either code: a wait that cannot be read does not cost the buyer the call. After `HOLD_RATE_LIMITED` the store then waits `pollSeconds`, as it does where the refusal names no wait; it never takes such a value for zero. The `version` beside `HOLD_CHANGED` is not read at all.
 
 Two fields are not held to a type. `pollSeconds` that is no interval is 2. The reserved `overlay` is read where it has its shape and ignored where it has not: the picker never requires it.
 
@@ -292,6 +292,7 @@ With `oneCategoryPerHold`, a seat's category is the map's `overlay` when it name
 | `HOLD_POLL_SECONDS` | 30 | how often the hold is read while one is shown; the option `holdPollSeconds` |
 | `HOLD_POLL_SECONDS_MIN` | 5 | the least `holdPollSeconds` can be: a smaller number is taken as this one, and nothing is said of it |
 | `CURRENT_HOLD_DEADLINE_MS` | 3000 | how long a look for the buyer's live hold may take where a tap waits behind it; the option `currentHoldDeadlineMs` |
+| `HAND_OVER_MAX_AGE_SECONDS` | 60 | the oldest the service's last answer may be for `settle()` to hand the hold over when its read gets no answer, where `holdPollSeconds` is not less |
 | `RESEND_DELAYS_MS` | 400, 1200 | the waits between the three sends of a call that was not answered |
 | `READ_DEADLINE_MS` | 10000 | how long a read may take; the option `readDeadlineMs` |
 | `WRITE_DEADLINE_MS` | 15000 | how long a write may take; the option `writeDeadlineMs` |

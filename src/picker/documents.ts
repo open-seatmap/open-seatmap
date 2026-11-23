@@ -105,15 +105,11 @@ export function readRefusal(result: unknown): Refusal {
         }
         break;
       case 'HOLD_RATE_LIMITED':
-        if (retryAfterSec !== undefined) {
-          if (!isNumber(retryAfterSec) || retryAfterSec < 0) return undefined;
-          refusal.retryAfterSec = retryAfterSec;
-        }
-        break;
       case 'SEATING_BUSY':
-        // The table of codes gives this code no field. A service that says how long to wait all the same is heard,
-        // where what it says is a number from 0 up; anything else is as if it had said nothing, and the refusal is
-        // what it is without it. Reading a field nobody asked for must not cost the buyer the call.
+        // How long to wait: a number from 0 up. Anything else is as if the refusal had named no wait, and the refusal
+        // is what it is without it: a wait that cannot be read must not cost the buyer the call. With none, the store
+        // waits its own time after HOLD_RATE_LIMITED, never none. The table of codes gives SEATING_BUSY no field; a
+        // service that names a wait there all the same is heard.
         if (isNumber(retryAfterSec) && retryAfterSec >= 0) refusal.retryAfterSec = retryAfterSec;
         break;
       default:

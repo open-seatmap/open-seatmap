@@ -25,6 +25,12 @@ export const HOLD_POLL_SECONDS = 30;
 export const HOLD_POLL_SECONDS_MIN = 5;
 /** How long the look for the buyer's live hold may take while a tap waits behind it, in milliseconds, unless the host says otherwise. */
 export const CURRENT_HOLD_DEADLINE_MS = 3000;
+/**
+ * The oldest the service's last answer about a hold may be, in seconds, for
+ * `settle()` to hand that hold over when the read that confirms it gets no
+ * answer; or `holdPollSeconds`, where that is less.
+ */
+export const HAND_OVER_MAX_AGE_SECONDS = 60;
 
 /**
  * What `settle()` is rejected with when the hold cannot be confirmed. `code`
@@ -45,10 +51,12 @@ export class SettleError extends Error {
   /** How long ago the service gave that answer, in milliseconds, by this device's count; `null` where there is no hold. */
   readonly ageMs: number | null;
   /**
-   * Whether a read of the hold was owed before `settle()` was called: after
-   * a call whose outcome nobody knows, say. The service may then hold what
-   * `hold` does not show. `false`: only the read that `settle()` made for
-   * itself stood in the way.
+   * Whether, when this error was made, a read of the hold was owed that
+   * something rests on: a change whose answer was lost or was not in, a
+   * hold to resume that was never read. The service may then hold what
+   * `hold` does not show. `false`: what stood in the way was only a check,
+   * the read `settle()` made for itself or a routine one, and `hold` is the
+   * service's last word.
    */
   readonly readOwed: boolean;
 
@@ -212,10 +220,10 @@ export interface PickerStore {
    * why, and `settle()` can be called again. It works after `stop()` too.
    *
    * One hold is handed over that the read made for this did not confirm:
-   * where that read got no answer, no read was owed before the call, and the
-   * service's last answer about the hold is no older than `holdPollSeconds`.
-   * A read that is down is not let stop every payment; a payment step checks
-   * the hold itself.
+   * where that read got no answer, nothing rested on it, and the service's
+   * last answer about the hold is no older than `holdPollSeconds`, or than
+   * `HAND_OVER_MAX_AGE_SECONDS` where that is less. A read that is down is
+   * not let stop every payment; a payment step checks the hold itself.
    *
    * A host looks at the `state` of the hold it is handed. `active`: it goes
    * to payment with it. `locked`: a payment for it is under way already, in

@@ -1600,16 +1600,20 @@ describe('the store checks the type of every field of a refusal it uses', () => 
   });
 
   it.each([['a text', '7'], ['no number', Number.NaN], ['below zero', -1], ['without end', Number.POSITIVE_INFINITY], ['null', null]])(
-    'HOLD_RATE_LIMITED with retryAfterSec as %s cannot be read: the change is undone and nothing is sent again',
+    'HOLD_RATE_LIMITED with retryAfterSec as %s is as if it named no wait: the store waits pollSeconds, never zero, and sends the change then',
     async (_name, retryAfterSec) => {
       const r = await rig({ wrap: refusing('createHold', { ok: false, code: 'HOLD_RATE_LIMITED', retryAfterSec }) });
       r.forget();
       r.store.toggleSeat('S1-B-3');
-      await r.advance(60 * SECOND);
-      expect(r.state().message).toEqual({ key: 'code.unknown' });
-      expect(r.state().pending).toEqual(NONE);
-      expect(r.state().busy).toBe(false);
+      await r.advance(1999);
+      expect(r.state().message).toEqual({ key: 'code.HOLD_RATE_LIMITED', vars: { seconds: 2 } });
+      expect(r.state().pending).toEqual({ add: ['S1-B-3'], remove: [] });
+      expect(r.state().busy).toBe(true);
       expect(r.holdCalls()).toEqual([]);
+      await r.advance(1);
+      expect(methods(r.holdCalls())).toEqual(['createHold']);
+      expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+      expect(r.state().message).toBeNull();
     },
   );
 
