@@ -32,7 +32,7 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'requestBestAvai
     }
     // A read of the hold that could not be had is tried again for the tap: before it, where the store shows no hold
     // and the tap would make one; after it, where the tap is a change of the hold that is shown.
-    if (core.sync !== undefined) core.sync.parked = false;
+    core.unpark();
     return true;
   }
 
@@ -133,7 +133,7 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'requestBestAvai
     }
     core.releaseAsked = true;
     // Where the buyer's live hold is still being looked for, it is looked for at once.
-    if (core.sync !== undefined && core.sync.holdId === null) core.sync.parked = false;
+    if (core.sync !== undefined && core.sync.holdId === null) core.unpark();
     const done = new Promise<boolean>((resolve) => {
       releaseWaiters.push(resolve);
     });

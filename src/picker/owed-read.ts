@@ -7,10 +7,10 @@
 // and `settle()`, which is answered when nothing is owed any more.
 //
 // It does not send the read (`flight.ts` plans and sends it) and does not
-// read its answer (`answers.ts`). A parked read is tried again by `owe`,
-// `atPoll` and `settle` here; and, each with a line of its own, by a tap and
-// by `releaseHold()` (`acts.ts`) and by `start()` and `setVisible()`
-// (`store.ts`).
+// read its answer (`answers.ts`). Whoever tries a parked read again calls
+// `unpark`: `owe`, `atPoll` and `settle` here, a tap and `releaseHold()`
+// (`acts.ts`), `start()` and `setVisible()` (`store.ts`). And whoever finds
+// that no read is owed any more calls `clearOwed`.
 
 import type { Hold } from './adapter';
 import { MAX_WAIT_SECONDS, SettleError, type PickerMessage } from './api';
@@ -19,8 +19,23 @@ import { NETWORK, holdsSeats, readHoldDocument, type Refusal } from './documents
 import { isName, valueOf, verdictOf, type Flight } from './shared';
 
 /** Makes the functions of this module on the core they share, and hands back those that another module calls: `store.ts` adds them to the core. Nothing runs here. */
-export function owedReadPart(core: Core): Pick<Core, 'owe' | 'outlived' | 'givesWay' | 'settleUp' | 'lateLook' | 'unanswered' | 'settle' | 'atPoll' | 'park'> {
+export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOwed' | 'outlived' | 'givesWay' | 'settleUp' | 'lateLook' | 'unanswered' | 'settle' | 'atPoll' | 'park'> {
   const { adapter, deviceNow, holdEveryMs, mode, options, pollMs, queue, report, settlers, troubles, unsure } = core;
+
+  /** A read that is parked is tried again as soon as nothing is in flight. Whoever un-parks one does it through here. */
+  function unpark(): void {
+    if (core.sync !== undefined) core.sync.parked = false;
+  }
+
+  /**
+   * No read is owed any more: it was answered or let go, or there is no hold
+   * left that it could be of. Whoever says so does it through here. A read
+   * comes to be owed in `owe`, and in `park` for one that was part of a
+   * change.
+   */
+  function clearOwed(): void {
+    core.sync = undefined;
+  }
 
   /**
    * Owes a read of the hold: by its id, or, with `null`, of the buyer's live
@@ -35,7 +50,7 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'outlived' | 'gives
   ): void {
     if (holdId === null && adapter.readCurrentHold === undefined) return;
     if (core.sync !== undefined) {
-      if (how.parked === undefined) core.sync.parked = false;
+      if (how.parked === undefined) unpark();
       if (how.atZero === true) core.sync.atZero = true;
       // A read that something rests on is no check, whatever it was first owed as.
       if (how.check !== true) core.sync.check = false;
@@ -73,7 +88,7 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'outlived' | 'gives
     if (until === undefined || deviceNow() < until) return;
     const resume = core.sync.since !== undefined;
     const said = troubles.get('hold');
-    core.sync = undefined;
+    clearOwed();
     troubles.delete('hold');
     if (!resume) return;
     if (said !== undefined && core.notice === null) core.notice = said;
@@ -155,7 +170,7 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'outlived' | 'gives
       // The hold is handed on as the service has it now, not as it was when it was last heard of.
       core.confirm = core.state.hold !== null;
       // A read that could not be had is tried once more for this.
-      if (core.sync !== undefined) core.sync.parked = false;
+      unpark();
       core.pump();
     });
   }
@@ -171,7 +186,7 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'outlived' | 'gives
   function atPoll(): void {
     if (core.sync?.parked === 'poll') {
       core.sync.ticks += 1;
-      if (core.sync.ticks * pollMs() >= core.sync.waitMs) core.sync.parked = false;
+      if (core.sync.ticks * pollMs() >= core.sync.waitMs) unpark();
       core.pump();
     } else if (core.sync !== undefined) {
       core.pump();
@@ -206,7 +221,7 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'outlived' | 'gives
     }
     if (op.soft || (op.holdId === null && verdictOf(code) !== 'later')) {
       // Let go: the picker goes on as one whose adapter cannot say what the live hold is, and what waits is sent.
-      core.sync = undefined;
+      clearOwed();
       troubles.delete('hold');
       return 'done';
     }
@@ -237,5 +252,5 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'outlived' | 'gives
     return 'done';
   }
 
-  return { owe, outlived, givesWay, settleUp, lateLook, unanswered, settle, atPoll, park };
+  return { owe, unpark, clearOwed, outlived, givesWay, settleUp, lateLook, unanswered, settle, atPoll, park };
 }

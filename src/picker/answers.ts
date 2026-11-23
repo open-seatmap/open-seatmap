@@ -94,7 +94,7 @@ export function answersPart(core: Core): Pick<Core, 'answered'> {
       // The buyer's live hold, or null where there is none. A hold that has ended is none.
       const hold = value === null ? null : readHoldDocument(value);
       if (hold === undefined) return refused(flying, { code: UNREADABLE });
-      core.sync = undefined;
+      core.clearOwed();
       troubles.delete('hold');
       if (hold === null || !holdsSeats(hold.state)) unsure.clear();
       else core.takeHold(hold, flying.sentAt, flying.steadyAt);
@@ -108,7 +108,7 @@ export function answersPart(core: Core): Pick<Core, 'answered'> {
     if (asked !== null && hold.holdId !== asked) return refused(flying, { code: UNREADABLE });
     if (op.kind === 'read') {
       const atZero = op.atZero || core.sync?.atZero === true;
-      core.sync = undefined;
+      core.clearOwed();
       troubles.delete('hold');
       if (atZero && holdsSeats(hold.state) && remainingAt(clockBase(hold.expiresAt, hold.now, flying.sentAt, flying.steadyAt), deviceNow(), steadyNow()) === 0) {
         // Asked because the count was at zero, and answered with a hold that has no time left, counted from when
@@ -271,7 +271,7 @@ export function answersPart(core: Core): Pick<Core, 'answered'> {
         }
         if (op.kind === 'read' && op.holdId === null) {
           // The buyer has no live hold.
-          core.sync = undefined;
+          core.clearOwed();
           troubles.delete('hold');
           unsure.clear();
           return 'done';

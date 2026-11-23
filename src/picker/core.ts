@@ -180,6 +180,8 @@ export interface CoreParts {
 
   // owed-read.ts
   owe: (holdId: string | null, how?: { quiet?: boolean; soft?: boolean; atZero?: boolean; wished?: boolean; gated?: boolean; check?: boolean; until?: number; since?: number; parked?: 'act' }) => void;
+  unpark: () => void;
+  clearOwed: () => void;
   outlived: () => void;
   givesWay: () => boolean;
   settleUp: () => void;

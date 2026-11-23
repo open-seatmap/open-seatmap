@@ -20,7 +20,7 @@
 import { actsPart } from './acts';
 import { answersPart } from './answers';
 import { SettleError, type PickerOptions, type PickerStore } from './api';
-import { createCore, type Core } from './core';
+import { createCore, type Core, type CoreParts } from './core';
 import { record } from './documents';
 import { flightPart } from './flight';
 import { holdPart } from './hold';
@@ -44,7 +44,10 @@ export function createPickerStore(options: PickerOptions): PickerStore {
   // The modules call each other through the core, so each is handed the core before the others have added to it.
   // That is safe because none of them calls anything while it is being wired: nothing runs until the host does.
   const core = createCore(options) as Core;
-  Object.assign(core, viewPart(core), loaderPart(core), holdPart(core), owedReadPart(core), flightPart(core), answersPart(core), actsPart(core));
+  // What the seven hand back, held together against the list of what the core is to have: a function that no module
+  // hands back does not compile.
+  const parts: CoreParts = { ...viewPart(core), ...loaderPart(core), ...holdPart(core), ...owedReadPart(core), ...flightPart(core), ...answersPart(core), ...actsPart(core) };
+  Object.assign(core, parts);
   const {
     adapter, cancel, deviceNow, forced, heldInfo, listeners, marks, mode, noDocument, noSection, otherWaiters, places, queue, refs, releaseWaiters,
     sectionReads, seers, settlers, timers, track, troubles, unlocatable, watches,
@@ -88,7 +91,7 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     if (mode === 'select') {
       if (core.sync !== undefined) {
         // A read that was owed when the store was stopped is owed still.
-        core.sync.parked = false;
+        core.unpark();
         core.sync.gated = true;
         if (core.sync.text !== undefined) troubles.set('hold', core.sync.text);
       } else if (core.state.hold !== null) {
@@ -156,7 +159,7 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     core.clock();
     // The hold may have ended or changed while nobody looked: it is read at once.
     if (core.state.hold !== null) core.owe(core.state.hold.holdId, { check: true });
-    else if (core.sync !== undefined && core.sync.parked === 'poll') core.sync.parked = false;
+    else if (core.sync !== undefined && core.sync.parked === 'poll') core.unpark();
     if (core.state.status === 'ready' && !core.halted) {
       // One read of each at once, and the interval begins again from now. The map too: the sale may have closed.
       core.readAvailabilityNow();

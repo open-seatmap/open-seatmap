@@ -69,7 +69,7 @@ export function holdPart(core: Core): Pick<Core, 'locate' | 'dropHold' | 'takeHo
     zeroAsked = false;
     core.confirm = false;
     // Whatever was owed of it is answered: there is none.
-    core.sync = undefined;
+    core.clearOwed();
     troubles.delete('hold');
     const had = core.state.hold !== null;
     core.publish({ hold: null });
@@ -123,7 +123,7 @@ export function holdPart(core: Core): Pick<Core, 'locate' | 'dropHold' | 'takeHo
     core.confirm = false;
     core.ticksSinceHold = 0;
     // The service has said what the hold is: no read of it is owed, and no seat is in doubt.
-    core.sync = undefined;
+    core.clearOwed();
     troubles.delete('hold');
     unsure.clear();
     core.held = new Set(hold.seats.map((seat) => seat.seatId));
