@@ -1878,12 +1878,257 @@ describe('a read of the hold that cannot be had is asked for again less and less
     }
   });
 
-  it('a wait that cannot be read is an answer that cannot be read', async () => {
-    const r = await rig({ wrap: refusing('createHold', { ok: false, code: 'SEATING_BUSY', retryAfterSec: 'soon' }) });
-    r.store.toggleSeat('S1-B-3');
+  it.each([['a text', '5'], ['a number below zero', -1], ['no number', Number.NaN], ['a number without end', Number.POSITIVE_INFINITY], ['null', null], ['an object', {}]])(
+    'beside SEATING_BUSY a wait that is %s is as if it were not there: the call is sent again as any call that met a busy service',
+    async (_name, wait) => {
+      const r = await rig({ wrap: refusing('createHold', { ok: false, code: 'SEATING_BUSY', retryAfterSec: wait }) });
+      r.store.toggleSeat('S1-B-3');
+      await r.advance(399);
+      expect(r.calls('createHold')).toEqual([]);
+      await r.advance(1);
+      expect(r.calls('createHold')).toHaveLength(1);
+      expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+      expect(r.state().message).toBeNull();
+    },
+  );
+
+  it.each([['a text', 'soon'], ['no number', Number.NaN], ['a number without end', Number.POSITIVE_INFINITY]])('and a read that is owed is asked for again as if the refusal had said nothing of a wait: %s', async (_name, wait) => {
+    const reads: unknown[][] = [];
+    const r = await holding(['S1-B-3'], { picker: SLOW_READ, wrap: wrapped(refusing('readHold', { ok: false, code: 'SEATING_BUSY', retryAfterSec: wait }, 1000), noting('readHold', reads)) });
+    await r.advance(30 * SECOND);
+    expect(reads).toHaveLength(1);
+    expect(r.state().message).toEqual({ key: 'code.SEATING_BUSY' });
+    await r.advance(2 * SECOND);
+    expect(reads).toHaveLength(2);
+  });
+
+  it('a tap does not ask for a parked read again before the wait its refusal asked for is over: six refused taps make no read', async () => {
+    const reads: unknown[][] = [];
+    const changes: unknown[][] = [];
+    const r = await holding(['S1-B-3'], {
+      picker: SLOW_READ,
+      wrap: wrapped(refusing('readHold', { ok: false, code: 'SEATING_BUSY', retryAfterSec: 45 }, 1000), failing('changeHold', 'SEAT_NOT_AVAILABLE'), noting('readHold', reads), noting('changeHold', changes)),
+    });
+    await r.advance(30 * SECOND);
+    expect(reads).toHaveLength(1);
+    for (let tap = 0; tap < 6; tap += 1) {
+      r.store.toggleSeat(`S1-C-${tap + 1}`);
+      await r.advance(5 * SECOND);
+    }
+    expect(changes).toHaveLength(6);
+    expect(reads).toHaveLength(1);
+    // When the wait is over the read is asked for again, by the poll.
+    await r.advance(16 * SECOND);
+    expect(reads).toHaveLength(2);
+  });
+
+  it('once that wait is over, a tap asks for the read again without waiting for the turn the back-off gave it', async () => {
+    const reads: unknown[][] = [];
+    const r = await holding(['S1-B-3'], {
+      picker: SLOW_READ,
+      mock: LONG,
+      wrap: wrapped(refusing('readHold', { ok: false, code: 'HOLD_RATE_LIMITED', retryAfterSec: 7 }, 1000), failing('changeHold', 'SEAT_NOT_AVAILABLE'), noting('readHold', reads)),
+    });
+    // The reads go at 30 s, 38 s, 46 s, 54 s and 70 s; the next turn is 30 s after that.
+    await r.advance(70 * SECOND);
+    expect(reads).toHaveLength(5);
+    await r.advance(4 * SECOND);
+    r.store.toggleSeat('S1-C-1');
+    await r.settle();
+    expect(reads).toHaveLength(5);
+    await r.advance(4 * SECOND);
+    r.store.toggleSeat('S1-C-2');
+    await r.settle();
+    expect(reads).toHaveLength(6);
+  });
+
+  it('where the store shows no hold and the read may not be asked for again, a tap is answered with what was said of the read, and is not kept waiting', async () => {
+    const reads: unknown[][] = [];
+    const r = await rig({ ...seated(['S1-B-3']), wrap: wrapped(refusing('readHold', { ok: false, code: 'HOLD_RATE_LIMITED', retryAfterSec: 60 }, 1000), noting('readHold', reads)) });
+    await r.advance(10 * SECOND);
+    expect(reads).toHaveLength(1);
+    r.forget();
+    r.store.toggleSeat('S1-C-1');
+    await r.settle();
+    expect(reads).toHaveLength(1);
+    expect(r.holdCalls()).toEqual([]);
+    expect(r.state().pending).toEqual(NONE);
+    expect(r.state().message).toEqual({ key: 'code.HOLD_RATE_LIMITED', vars: { seconds: 60 } });
+    // It is the tap that waits. What the host asks is asked at once.
+    void r.store.settle().catch(() => undefined);
+    await r.settle();
+    expect(reads).toHaveLength(2);
+  });
+});
+
+describe('the host is told of a read route that is down once for the outage', () => {
+  it('however many reads fail in that time, also when answered taps come between them; and again when it has come back and gone down again', async () => {
+    let down = true;
+    const r = await holding(['S1-B-3'], { picker: SLOW_READ, mock: { rules: { holdSeconds: 1800, maxSeatsPerOrder: 8 } }, wrap: failing('readHold', 'UNREADABLE', () => down) });
+    await r.advance(30 * SECOND);
+    expect(r.errors).toEqual(['UNREADABLE']);
+    for (const seat of ['S1-B-4', 'S1-B-5', 'S1-B-6']) {
+      // An answered tap settles what was owed; half a minute later the slow read fails anew.
+      r.store.toggleSeat(seat);
+      await r.settle();
+      expect(r.state().busy).toBe(false);
+      await r.advance(30 * SECOND);
+      expect(r.state().busy).toBe(true);
+    }
+    expect(r.errors).toEqual(['UNREADABLE']);
+    down = false;
+    await r.advance(60 * SECOND);
+    expect(r.state().busy).toBe(false);
+    down = true;
+    await r.advance(30 * SECOND);
+    expect(r.errors).toEqual(['UNREADABLE', 'UNREADABLE']);
+  });
+
+  it.each(['HOLD_NOT_FOUND', 'HOLD_ENDED'])('a read that is answered %s is an answer too: a failure after it is told anew', async (gone) => {
+    let code = 'UNREADABLE';
+    const r = await holding(['S1-B-3'], { picker: SLOW_READ, wrap: (inner) => override(inner, { readHold: () => Promise.resolve({ ok: false, code }) }) });
+    await r.advance(30 * SECOND);
+    expect(r.errors).toEqual(['UNREADABLE']);
+    code = gone;
+    await r.advance(2 * SECOND);
+    expect(r.state().hold).toBeNull();
+    code = 'UNREADABLE';
+    r.store.toggleSeat('S1-C-1');
+    await r.advance(30 * SECOND);
+    expect(ids(r.state().hold)).toEqual(['S1-C-1']);
+    expect(r.errors).toEqual(['UNREADABLE', 'UNREADABLE']);
+  });
+
+  it('another code in the same outage is told too, once', async () => {
+    let code = 'UNREADABLE';
+    const r = await holding(['S1-B-3'], { picker: SLOW_READ, wrap: (inner) => override(inner, { readHold: () => Promise.resolve({ ok: false, code }) }) });
+    await r.advance(30 * SECOND);
+    code = 'BAD_REQUEST';
+    await r.advance(30 * SECOND);
+    code = 'UNREADABLE';
+    await r.advance(60 * SECOND);
+    expect(r.errors).toEqual(['UNREADABLE', 'BAD_REQUEST']);
+  });
+});
+
+describe('two windows of one buyer, and a hold that ended in one of them', () => {
+  /** This window holds S1-B-3; then another window of the buyer makes a hold of S1-C-1, which ends this window's. */
+  const elsewhere = async (options: Parameters<typeof rig>[0] = {}): Promise<{ r: Rig; theirs: Hold }> => {
+    const r = await holding(['S1-B-3'], { current: true, ...options });
+    const theirs = ok(await r.direct(r.window.createHold({ seats: ['S1-C-1'] }, fresh())));
+    r.forget();
+    return { r, theirs };
+  };
+
+  it('after HOLD_ENDED on an addition the live hold is looked for before a new one is made: the tap goes into the hold of the other window, which is not ended', async () => {
+    const { r, theirs } = await elsewhere();
+    r.store.toggleSeat('S1-B-4');
+    expect(r.state().pending).toEqual({ add: ['S1-B-4'], remove: [] });
+    await r.settle();
+    expect(methods(r.holdCalls())).toEqual(['changeHold', 'readCurrentHold', 'changeHold']);
+    expect(r.state().hold?.holdId).toBe(theirs.holdId);
+    expect(ids(r.state().hold)).toEqual(['S1-B-4', 'S1-C-1']);
+    expect(r.state().busy).toBe(false);
+    expect(r.state().pending).toEqual(NONE);
+    // The seat this window held is gone, and the buyer is told so.
+    expect(r.state().message).toEqual({ key: 'code.HOLD_ENDED' });
+    expect(ok(await r.direct(r.window.readHold(theirs.holdId))).state).toBe('active');
+  });
+
+  it('where the look finds no live hold, or cannot be had, the tap makes a new hold as it does without the look', async () => {
+    const none = await elsewhere();
+    ok(await none.r.direct(none.r.window.releaseHold(none.theirs.holdId, fresh())));
+    none.r.forget();
+    none.r.store.toggleSeat('S1-B-4');
+    await none.r.settle();
+    expect(methods(none.r.holdCalls())).toEqual(['changeHold', 'readCurrentHold', 'createHold']);
+    expect(ids(none.r.state().hold)).toEqual(['S1-B-4']);
+
+    vi.useRealTimers();
+    let blind = false;
+    const looks: unknown[][] = [];
+    const failed = await elsewhere({ wrap: wrapped(failing('readCurrentHold', 'NETWORK', () => blind), noting('readCurrentHold', looks)) });
+    blind = true;
+    looks.length = 0;
+    failed.r.store.toggleSeat('S1-B-4');
+    await failed.r.settle();
+    // One look, worth a try and no more; then the new hold.
+    expect(looks).toHaveLength(1);
+    expect(methods(failed.r.holdCalls())).toEqual(['changeHold', 'createHold']);
+    expect(ids(failed.r.state().hold)).toEqual(['S1-B-4']);
+  });
+
+  it('the look is made once for a tap: an addition that is refused HOLD_ENDED again is not sent a third time, and no new hold is made', async () => {
+    // Refused four times and then carried out: a store that went on looking and adding would be seen to.
+    let left = 0;
+    const changes: unknown[][] = [];
+    const { r } = await elsewhere({ wrap: wrapped(failing('changeHold', 'HOLD_ENDED', () => (left -= 1) >= 0), noting('changeHold', changes)) });
+    left = 4;
+    r.store.toggleSeat('S1-B-4');
     await r.advance(5 * SECOND);
+    expect(changes).toHaveLength(2);
+    expect(r.calls('readCurrentHold')).toHaveLength(1);
     expect(r.calls('createHold')).toEqual([]);
-    expect(r.state().message).toEqual({ key: 'code.unknown' });
+    expect(r.state().hold).toBeNull();
+    expect(r.state().busy).toBe(false);
+    expect(r.state().pending).toEqual(NONE);
+    expect(r.state().message).toEqual({ key: 'code.HOLD_ENDED' });
+  });
+
+  it('a look that is refused in a way that ends every call makes no new hold after it', async () => {
+    let refused = false;
+    const { r } = await elsewhere({ wrap: failing('readCurrentHold', 'ORIGIN_REFUSED', () => refused) });
+    refused = true;
+    r.store.toggleSeat('S1-B-4');
+    await r.settle();
+    expect(r.calls('createHold')).toEqual([]);
+    expect(r.state().status).toBe('unavailable');
+    expect(r.state().pending).toEqual(NONE);
+    expect(r.errors).toEqual(['ORIGIN_REFUSED']);
+  });
+
+  it('a live hold that is found in payment is shown as it is, and the tap is not put into it', async () => {
+    const { r, theirs } = await elsewhere();
+    r.service.lock(theirs.holdId);
+    r.store.toggleSeat('S1-B-4');
+    await r.settle();
+    expect(methods(r.holdCalls())).toEqual(['changeHold', 'readCurrentHold']);
+    expect(r.state().hold?.state).toBe('locked');
+    expect(ids(r.state().hold)).toEqual(['S1-C-1']);
+    expect(r.state().pending).toEqual(NONE);
+    expect(r.state().message).toEqual({ key: 'code.HOLD_LOCKED' });
+  });
+
+  it('a seat that the hold of the other window has already is not asked for twice', async () => {
+    const { r, theirs } = await elsewhere();
+    r.store.toggleSeat('S1-C-1');
+    await r.settle();
+    expect(methods(r.holdCalls())).toEqual(['changeHold', 'readCurrentHold']);
+    expect(r.state().hold?.holdId).toBe(theirs.holdId);
+    expect(ids(r.state().hold)).toEqual(['S1-C-1']);
+    expect(r.state().busy).toBe(false);
+  });
+
+  it('releaseHold() that found nothing to give up is something asked of the hold: a late answer of the look at the start does not bring another window\'s hold after it said true', async () => {
+    const hang = deferred<void>();
+    const looking = (inner: SeatingAdapter): SeatingAdapter =>
+      override(inner, {
+        readCurrentHold: async () => {
+          const answer = inner.readCurrentHold?.() ?? Promise.resolve<AdapterResult<Hold | null>>({ ok: true, value: null });
+          await hang.promise;
+          return answer;
+        },
+      });
+    const r = await rig({ current: true, wrap: looking, setup: async (service) => { ok(await service.adapter('buyer-1').createHold({ seats: ['S1-C-1'] }, fresh())); return {}; } });
+    await r.advance(CURRENT_HOLD_DEADLINE_MS);
+    expect(r.state().busy).toBe(false);
+    r.forget();
+    expect(await r.store.releaseHold()).toBe(true);
+    expect(r.holdCalls()).toEqual([]);
+    hang.resolve();
+    await r.settle();
+    expect(r.state().hold).toBeNull();
+    expect(r.holds).toEqual([]);
   });
 });
 

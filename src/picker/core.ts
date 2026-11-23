@@ -81,7 +81,11 @@ export interface CoreState {
   sync: Owed | undefined;
   /** The polls since the service last answered about the hold. */
   ticksSinceHold: number;
-  /** How many hold calls were sent, of any kind: what was sent before another is older than it. */
+  /**
+   * How many times something was asked of the hold: every hold call that was
+   * sent, of any kind, and a release that found nothing to send. What was
+   * sent before another is older than it.
+   */
   holdSends: number;
   /** Seats of a new hold that nobody answered: they may be the buyer's own, until the time each is kept with. */
   unsure: Map<string, number>;
@@ -183,7 +187,8 @@ export interface CoreParts {
     holdId: string | null,
     how?: { quiet?: boolean; soft?: boolean; atZero?: boolean; wished?: boolean; gated?: boolean; check?: boolean; confirm?: 'young' | 'old'; until?: number; since?: number; parked?: 'act' },
   ) => void;
-  unpark: () => void;
+  unpark: (byTap?: boolean) => boolean;
+  readAnswered: () => void;
   clearOwed: () => void;
   outlived: () => void;
   givesWay: () => boolean;

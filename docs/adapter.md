@@ -320,7 +320,7 @@ The picker also reads the hold it shows from time to time, so that a hold which 
 
 No address is set here for it: a service that can answer it says where. An adapter leaves the method out when its service has no such read, or keeps more than one live hold for a buyer and an event, so that "the" live hold is not one thing. The picker then does without, as "Making a hold" says.
 
-The picker calls it when it starts with no hold to resume, so that a second window, or a page loaded again by a host that kept no hold id, takes the hold the buyer has in place of ending it with its first tap; after a new hold whose three sends got no answer; after `HOLD_ENDED` on a new hold; and when the hold it was to resume is gone.
+The picker calls it when it starts with no hold to resume, so that a second window, or a page loaded again by a host that kept no hold id, takes the hold the buyer has in place of ending it with its first tap; after a new hold whose three sends got no answer; after `HOLD_ENDED` on a new hold; after `HOLD_ENDED` on an addition, before it makes a new hold of the seat, so that the addition goes into a hold another window made; and when the hold it was to resume is gone.
 
 ### The header `Idempotency-Key`
 
@@ -349,7 +349,7 @@ The table is `provisional`. A refusal's code is the `detail` of its body. "Carri
 | `HOLD_IN_PAYMENT` | `holdId`, `expiresAt`, `now` | `show-other-hold` | shows that hold's countdown, from `expiresAt` and `now`, and offers to release it |
 | `HOLD_LIMIT_REACHED` | `max` | `revert` | undoes the pending change and says how many seats one buyer may hold |
 | `HOLD_LOCKED` | | `freeze` | keeps the hold as it is and sends no further change |
-| `HOLD_ENDED` | | `restart` | drops the hold and sends the refused addition once as a new hold; a second one in a row only shows the message |
+| `HOLD_ENDED` | | `restart` | drops the hold and sends the refused addition once as a new hold, or, where the adapter has `readCurrentHold` and the buyer has a live hold, into that hold; a second one in a row only shows the message |
 | `HOLD_CHANGED` | `version` | `reread-and-repeat` | reads the hold with `GET` and repeats the change once at the version it read |
 | `HOLD_RATE_LIMITED` | `retryAfterSec` | `wait` | sends nothing for that long, then the queued change |
 | `SESSION_INVALID` | | `refresh-session` | asks its host for a new session once and repeats the call once; a second one goes to `onError` |

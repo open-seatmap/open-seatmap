@@ -20,12 +20,28 @@ import { NETWORK, UNREADABLE, holdsSeats, readHoldDocument, type Refusal } from 
 import { isName, valueOf, verdictOf, type Flight } from './shared';
 
 /** Makes the functions of this module on the core they share, and hands back those that another module calls: `store.ts` adds them to the core. Nothing runs here. */
-export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOwed' | 'outlived' | 'givesWay' | 'settleUp' | 'refuseSettlers' | 'lateLook' | 'unanswered' | 'settle' | 'atPoll' | 'park'> {
+export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOwed' | 'readAnswered' | 'outlived' | 'givesWay' | 'settleUp' | 'refuseSettlers' | 'lateLook' | 'unanswered' | 'settle' | 'atPoll' | 'park'> {
   const { adapter, deviceNow, holdEveryMs, mode, options, pollMs, queue, report, settlers, steadyNow, troubles, unsure } = core;
 
-  /** A read that is parked is tried again as soon as nothing is in flight. Whoever un-parks one does it through here. */
-  function unpark(): void {
-    if (core.sync !== undefined) core.sync.parked = false;
+  /** The codes the host was told of, through `onError`, since a read of the hold was last answered: each is told once for the time the reads fail. */
+  const told = new Set<string>();
+
+  /**
+   * A read that is parked is tried again as soon as nothing is in flight.
+   * Whoever un-parks one does it through here. A tap does not, while the
+   * wait that the read's refusal asked for is not over: the polls since are
+   * counted against it. Answers whether no read stays parked.
+   */
+  function unpark(byTap = false): boolean {
+    if (core.sync === undefined) return true;
+    if (byTap && core.sync.parked === 'poll' && core.sync.holdOffMs !== undefined && core.sync.ticks * pollMs() < core.sync.holdOffMs) return false;
+    core.sync.parked = false;
+    return true;
+  }
+
+  /** A read of the hold by its id was answered, with the hold or with word that it is gone: those reads are no longer failing, and a later failure is told anew. */
+  function readAnswered(): void {
+    told.clear();
   }
 
   /**
@@ -73,7 +89,6 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOw
       fails: 0,
       ticks: 0,
       waitMs: 0,
-      reported: false,
     };
     if (how.confirm !== undefined) core.sync.confirm = how.confirm;
     if (how.until !== undefined) core.sync.until = how.until;
@@ -240,8 +255,8 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOw
    * something. Three reads are let go instead: one that was only worth a
    * try, one of the buyer's live hold that got an answer nobody can use,
    * and one that was made because the count was at zero, where the hold is
-   * dropped as the count says. The host is told once, through `onError`,
-   * of a read that failed with a code that will not pass by itself.
+   * dropped as the count says. The host is told through `onError` of a
+   * code that will not pass by itself, once for as long as the reads fail.
    */
   function park(flying: Flight, refusal: Refusal, how: 'poll' | 'act', text: PickerMessage): 'done' {
     const op = flying.op;
@@ -277,7 +292,7 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOw
       queue.clear(core.held);
     }
     if (core.sync === undefined) {
-      core.sync = { holdId: op.holdId, quiet: op.quiet, soft: false, atZero: false, wished: op.wished, gated: false, parked: how, check: false, fails: 0, ticks: 0, waitMs: 0, reported: false };
+      core.sync = { holdId: op.holdId, quiet: op.quiet, soft: false, atZero: false, wished: op.wished, gated: false, parked: how, check: false, fails: 0, ticks: 0, waitMs: 0 };
     }
     core.sync.parked = how;
     core.sync.code = code;
@@ -286,14 +301,15 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOw
     core.sync.ticks = 0;
     const most = Math.max(holdEveryMs, pollMs());
     core.sync.waitMs = Math.max(Math.min(pollMs() * 2 ** (core.sync.fails - 1), most), Math.min(refusal.retryAfterSec ?? 0, MAX_WAIT_SECONDS) * 1000);
+    core.sync.holdOffMs = refusal.retryAfterSec === undefined ? undefined : Math.min(refusal.retryAfterSec, MAX_WAIT_SECONDS) * 1000;
     troubles.set('hold', text);
     const verdict = verdictOf(code);
-    if (!core.sync.reported && (verdict === 'unknown' || verdict === 'unavailable')) {
-      core.sync.reported = true;
+    if (!told.has(code) && (verdict === 'unknown' || verdict === 'unavailable')) {
+      told.add(code);
       report(code);
     }
     return 'done';
   }
 
-  return { owe, unpark, clearOwed, outlived, givesWay, settleUp, refuseSettlers, lateLook, unanswered, settle, atPoll, park };
+  return { owe, unpark, clearOwed, readAnswered, outlived, givesWay, settleUp, refuseSettlers, lateLook, unanswered, settle, atPoll, park };
 }

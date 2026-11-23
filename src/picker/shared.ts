@@ -96,8 +96,8 @@ export interface Owed {
   /** While it is parked for the polls: the polls since, and how long it waits before the next try, in milliseconds. */
   ticks: number;
   waitMs: number;
-  /** The host was told, through `onError`, that it failed with a code that will not pass. */
-  reported: boolean;
+  /** The wait its refusal asked for, in milliseconds: until the polls since have come to that, a tap does not ask for it again. */
+  holdOffMs?: number;
   /** The code that stood in the way the last time, and what the buyer is told of it. */
   code?: string;
   text?: PickerMessage;
@@ -118,6 +118,8 @@ export interface Flight {
   reread: boolean;
   /** A send of it got no answer: nobody knows whether it was carried out. */
   unsure: boolean;
+  /** The buyer's live hold was looked for after `HOLD_ENDED` on this addition. It is looked for once. */
+  looked?: boolean;
   /** The change to make again once the hold has been read. */
   after?: QueueOp;
   /** How many seats the hold had when the change was first sent. */

@@ -31,8 +31,13 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'requestBestAvai
       return false;
     }
     // A read of the hold that could not be had is tried again for the tap: before it, where the store shows no hold
-    // and the tap would make one; after it, where the tap is a change of the hold that is shown.
-    core.unpark();
+    // and the tap would make one; after it, where the tap is a change of the hold that is shown. Not while the wait
+    // its refusal asked for is not over. A change of a hold that is shown goes all the same. A tap that would make a
+    // hold cannot: it is not kept waiting, and what is said of the read is what the buyer reads.
+    if (!core.unpark(true) && core.state.hold === null) {
+      core.publish();
+      return false;
+    }
     return true;
   }
 
@@ -126,7 +131,10 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'requestBestAvai
     // Everything that waits to be sent is dropped. A write in flight is let land, and what it made is released.
     queue.clearAdditions(NO_PLACES);
     if (core.state.hold === null && core.flight === undefined && core.sync === undefined) {
-      // No hold, none on its way, and none that is still to be read: there is nothing to release.
+      // No hold, none on its way, and none that is still to be read: there is nothing to release. It was asked all
+      // the same, and is counted: a look for the live hold that was given up before, and answers after this, is older
+      // than this answer and does not bring a hold after it.
+      core.holdSends += 1;
       queue.clear(core.held);
       core.pump();
       return Promise.resolve(true);

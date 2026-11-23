@@ -96,9 +96,20 @@ export function answersPart(core: Core): Pick<Core, 'answered'> {
       if (hold === undefined) return refused(flying, { code: UNREADABLE });
       core.clearOwed();
       troubles.delete('hold');
-      if (hold === null || !holdsSeats(hold.state)) unsure.clear();
-      else core.takeHold(hold, flying.sentAt, flying.steadyAt);
-      return 'done';
+      const live = hold !== null && holdsSeats(hold.state) ? hold : null;
+      if (live === null) unsure.clear();
+      else core.takeHold(live, flying.sentAt, flying.steadyAt);
+      const after = flying.after;
+      // It was looked for because an addition was refused with HOLD_ENDED. Where the buyer has a live hold, made in
+      // another window, the addition goes into it, at the version that was read; one that is in payment cannot be
+      // changed, and is shown as it is. Where there is none, `answered` makes the addition a new hold.
+      if (after === undefined || after.kind !== 'add' || live === null) return 'done';
+      if (live.state === 'locked') {
+        queue.clear(core.held);
+        core.notice = codeMessage('HOLD_LOCKED');
+        return 'done';
+      }
+      return repeat(flying, after, live);
     }
 
     const hold = readHoldDocument(value);
@@ -108,6 +119,7 @@ export function answersPart(core: Core): Pick<Core, 'answered'> {
     if (asked !== null && hold.holdId !== asked) return refused(flying, { code: UNREADABLE });
     if (op.kind === 'read') {
       const atZero = op.atZero || core.sync?.atZero === true;
+      core.readAnswered();
       core.clearOwed();
       troubles.delete('hold');
       if (atZero && holdsSeats(hold.state) && remainingAt(clockBase(hold.expiresAt, hold.now, flying.sentAt, flying.steadyAt), deviceNow(), steadyNow()) === 0) {
@@ -176,6 +188,15 @@ export function answersPart(core: Core): Pick<Core, 'answered'> {
     }
     // Another request than the one that was refused: it has a key of its own.
     flying.op = next;
+    flying.key = '';
+    flying.sends = 0;
+    return 'again';
+  }
+
+  /** The addition of a flight becomes a new hold, sent from here: another request, with a key of its own. */
+  function create(flying: Flight, addition: Extract<QueueOp, { kind: 'add' }>): 'again' {
+    flying.after = undefined;
+    flying.op = { kind: 'create', ask: addition.ask };
     flying.key = '';
     flying.sends = 0;
     return 'again';
@@ -279,6 +300,7 @@ export function answersPart(core: Core): Pick<Core, 'answered'> {
         // The service knows no such hold of this buyer. When the buyer was giving it up, or it was only being read to
         // resume it, there is nothing to say.
         const quiet = op.kind === 'read' && op.quiet;
+        if (op.kind === 'read') core.readAnswered();
         gone(flying);
         if (!(releasing || quiet)) core.notice = said;
         core.dropHold(quiet || releasing);
@@ -297,6 +319,7 @@ export function answersPart(core: Core): Pick<Core, 'answered'> {
 
     if (op.kind === 'read' && action === 'restart' && op.holdId !== null) {
       // A read is not refused with HOLD_ENDED. Where one is, it says what it says: the hold has ended.
+      core.readAnswered();
       gone(flying);
       if (!op.quiet) core.notice = said;
       core.dropHold(op.quiet);
@@ -354,13 +377,18 @@ export function answersPart(core: Core): Pick<Core, 'answered'> {
         return 'done';
       }
       case 'restart':
-        if (op.kind === 'add') {
+        if (op.kind === 'add' && flying.looked !== true) {
           // The hold has ended. The refused addition is sent once as a new hold: a new call, with a key of its own.
           // Once: what is in flight from here is a new hold, and a new hold that is refused is not sent again.
           core.notice = said;
           core.dropHold();
-          flying.op = { kind: 'create', ask: op.ask };
-          flying.key = '';
+          // The buyer's live hold is looked for first, once and with the short deadline of a look that is worth a
+          // try: another window of the buyer may have made a hold since, which is why this one ended, and a new hold
+          // here would end that one in its turn. Where the adapter cannot say what the live hold is, the look is
+          // answered at once with none, and the addition makes the new hold.
+          flying.looked = true;
+          flying.after = op;
+          flying.op = { kind: 'read', holdId: null, quiet: false, soft: true, atZero: false, wished: false, single: true };
           flying.sends = 0;
           return 'again';
         }
@@ -418,6 +446,12 @@ export function answersPart(core: Core): Pick<Core, 'answered'> {
     if (got !== undefined) core.rateWaits = 0;
     const outcome = await (got === undefined ? refused(flying, readRefusal(result)) : accepted(flying, got.value));
     if (mine !== core.run || core.flight !== flying) return 'done';
+    // The look for the live hold after HOLD_ENDED on an addition found none, or could not be had: the addition
+    // makes a new hold, as it does where the adapter cannot look at all. Not where the look was refused in a way
+    // that ends every call.
+    const op = flying.op;
+    const looking = op.kind === 'read' && op.holdId === null && flying.after?.kind === 'add' ? flying.after : undefined;
+    if (outcome === 'done' && looking !== undefined && core.state.hold === null && !core.halted) return create(flying, looking);
     // A read that stood in for a change, and failed: the change is undone with it.
     if (outcome === 'done' && flying.after !== undefined) {
       flying.after = undefined;
