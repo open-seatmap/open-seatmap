@@ -18,8 +18,8 @@ afterEach(() => {
 // theatre-50 as the sample has it: S1-A-1 is a wheelchair space and S1-A-2 its companion, in row A of S1.
 // TWO adds a second row of accessible seats: S1-B-4 and S1-B-6 are wheelchair spaces, S1-B-5 a companion seat.
 const TWO = flagged(THEATRE, { 'S1-B-4': ['wheelchair'], 'S1-B-5': ['companion'], 'S1-B-6': ['wheelchair'] });
-// PLATFORM: S1-C-1 and S1-C-2 have both flags, and S1-C-4 is a companion seat whose only wheelchair spaces they are.
-const PLATFORM = flagged(THEATRE, { 'S1-C-1': ['wheelchair', 'companion'], 'S1-C-2': ['wheelchair', 'companion'], 'S1-C-4': ['companion'] });
+// BOTH_FLAGS: S1-C-1 and S1-C-2 have both flags, and S1-C-4 is a companion seat whose only wheelchair spaces they are.
+const BOTH_FLAGS = flagged(THEATRE, { 'S1-C-1': ['wheelchair', 'companion'], 'S1-C-2': ['wheelchair', 'companion'], 'S1-C-4': ['companion'] });
 
 const RELEASED = { holdSeconds: 600, maxSeatsPerOrder: 8, accessibleSeats: 'released' } as const;
 const NONE = { add: [], remove: [] };
@@ -655,7 +655,7 @@ describe('a companion seat is taken with a wheelchair space of its row or table'
   });
 
   it('a seat with both flags is a wheelchair space: it is asked about, never refused as a companion seat, and held alone', async () => {
-    const r = await rig({ chart: PLATFORM });
+    const r = await rig({ chart: BOTH_FLAGS });
     r.forget();
     r.store.toggleSeat('S1-C-1');
     expect(r.state().message).toBeNull();
@@ -673,7 +673,7 @@ describe('a companion seat is taken with a wheelchair space of its row or table'
   });
 
   it('a seat with both flags is a wheelchair space for a companion seat of its row', async () => {
-    const r = await rig({ chart: PLATFORM });
+    const r = await rig({ chart: BOTH_FLAGS });
     r.store.toggleSeat('S1-C-4');
     expect(r.state().message).toEqual({ key: 'companion.needsWheelchair' });
     take(r, 'S1-C-1');
@@ -765,7 +765,7 @@ describe('removing a wheelchair space takes its companion seats with it', () => 
   });
 
   it('a seat with both flags is never taken with another: one of a pair goes alone', async () => {
-    const r = await holding(['S1-C-1', 'S1-C-2', 'S1-B-1'], { chart: PLATFORM });
+    const r = await holding(['S1-C-1', 'S1-C-2', 'S1-B-1'], { chart: BOTH_FLAGS });
     r.store.toggleSeat('S1-C-2');
     await r.settle();
     expect(changes(r)).toEqual([remove('S1-C-2')]);
@@ -774,7 +774,7 @@ describe('removing a wheelchair space takes its companion seats with it', () => 
   });
 
   it('a seat with both flags takes with it the companion seat it leaves alone, and not while the other of the pair is wanted', async () => {
-    const r = await holding(['S1-C-1', 'S1-C-2', 'S1-C-4', 'S1-B-1'], { chart: PLATFORM });
+    const r = await holding(['S1-C-1', 'S1-C-2', 'S1-C-4', 'S1-B-1'], { chart: BOTH_FLAGS });
     r.store.toggleSeat('S1-C-1');
     await r.settle();
     expect(changes(r)).toEqual([remove('S1-C-1')]);
@@ -916,7 +916,7 @@ describe('no request leaves the store that would leave a companion seat without 
 
   it.each([
     ['a wheelchair space', THEATRE, 'S1-A-1', 'S1-A-2'],
-    ['a seat with both flags', PLATFORM, 'S1-C-1', 'S1-C-4'],
+    ['a seat with both flags', BOTH_FLAGS, 'S1-C-1', 'S1-C-4'],
   ])('a companion seat waits behind %s whose new hold is refused as taken: it is not sent, and the first refusal is what the buyer reads', async (_name, chart, space, companion) => {
     const codes: string[] = [];
     const messages: unknown[] = [];

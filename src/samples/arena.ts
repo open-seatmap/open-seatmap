@@ -3,9 +3,9 @@
 // an oval. It is made from what `open-seatmap/build` exports and nothing
 // else, `originFor` placing each section by the middle of its first row. It
 // reads no clock and no randomness, so it is the same chart every time, and
-// a test pins the SHA-256 of its text. `npm run gen:arena` writes it to a
-// file, for trying a picker or an editor at the largest size a reader of the
-// format is asked to take.
+// a test pins the SHA-256 of its text. `npm run gen:arena -- --out <file>`
+// writes it to a file, for trying whatever reads a chart at the largest size
+// a reader of the format is asked to take.
 //
 // Coordinates are in centimetres, x to the right and y down, all of them
 // from 0 up.
@@ -148,7 +148,7 @@ export function generateArena(): Chart {
  * The text of the sample's file, which is what its pinned SHA-256 is of: the
  * chart as `JSON.stringify(chart, null, 2)` writes it, its keys in the order
  * the chart was built in and an indent of two spaces, then one line end
- * (U+000A), in UTF-8. `npm run gen:arena` writes these bytes, and
+ * (U+000A), in UTF-8. `npm run gen:arena -- --out <file>` writes these bytes, and
  * `arena.test.ts` holds their hash to `arena.pin.json`. It is the form of
  * the other samples of the format, not the bytes of a split document.
  */

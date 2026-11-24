@@ -1,31 +1,31 @@
 #!/usr/bin/env node
 // Writes the sample arena, a chart of 30,000 seats, to a file.
 //
-//   node scripts/gen-arena.mjs [--out <file>] [--pin <file>]
+//   node scripts/gen-arena.mjs --out <file> [--pin <file>]
 //
-// The file is site/public/samples/arena-30000.chart.json unless `--out` names
-// another; git tracks neither. The chart is `generateArena()` of
-// src/samples/arena.ts and the bytes are `arenaText` of it, which is the text
-// whose length and SHA-256 src/samples/arena.pin.json pins (`--pin` names
-// another pin, for a test). The script checks the bytes against the pin
-// before it writes, and writes nothing when they differ: the sample is made
-// with the trigonometry of the JavaScript engine, and the pin was made under
-// the Node of .node-version; a refusal names this Node, its platform and its
-// processor. It prints nothing when it succeeds.
+// `--out` names the file, and there is no default: the sample is seven
+// megabytes that git does not track, so it goes where whoever runs this
+// says, and nowhere in the repository by itself. The chart is
+// `generateArena()` of src/samples/arena.ts and the bytes are `arenaText` of
+// it, which is the text whose length and SHA-256 src/samples/arena.pin.json
+// pins (`--pin` names another pin, for a test). The script checks the bytes
+// against the pin before it writes, and writes nothing when they differ: the
+// sample is made with the trigonometry of the JavaScript engine, and the pin
+// was made under the Node of .node-version; a refusal names this Node, its
+// platform and its processor. It prints nothing when it succeeds.
 
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const USAGE = 'usage: node scripts/gen-arena.mjs [--out <file>] [--pin <file>]';
-const DEFAULT_OUT = fileURLToPath(new URL('../site/public/samples/arena-30000.chart.json', import.meta.url));
+const USAGE = 'usage: node scripts/gen-arena.mjs --out <file> [--pin <file>]';
 const DEFAULT_PIN = fileURLToPath(new URL('../src/samples/arena.pin.json', import.meta.url));
 
 class Failure extends Error {}
 
 function parseArguments(argv) {
-  const options = { out: DEFAULT_OUT, pin: DEFAULT_PIN };
+  const options = { out: undefined, pin: DEFAULT_PIN };
   for (let i = 0; i < argv.length; i += 1) {
     const value = argv[i + 1];
     if (argv[i] === '--out' || argv[i] === '--pin') {
@@ -36,6 +36,7 @@ function parseArguments(argv) {
       throw new Failure(`unknown option ${argv[i]}\n${USAGE}`);
     }
   }
+  if (options.out === undefined) throw new Failure(`--out needs a file\n${USAGE}`);
   return options;
 }
 

@@ -50,6 +50,18 @@ describe('gen-arena', () => {
     }
   });
 
+  it('needs to be told where to write: without --out it says how it is used, and writes nothing anywhere', () => {
+    for (const args of [[], ['--pin', fileURLToPath(new URL('../src/samples/arena.pin.json', import.meta.url))]]) {
+      const result = run(...args);
+      expect(result.status).toBe(1);
+      expect(result.out).toBe('');
+      expect(result.err).toContain('--out needs a file');
+      expect(result.err).toMatch(/usage: node scripts\/gen-arena\.mjs --out <file> \[--pin <file>\]/);
+    }
+    // The folder a default once named is not made.
+    expect(existsSync(fileURLToPath(new URL('../site', import.meta.url)))).toBe(false);
+  });
+
   it('refuses an option it does not know, and writes nothing', () => {
     const out = join(folder(), 'arena.chart.json');
     const result = run('--out', out, '--fast');

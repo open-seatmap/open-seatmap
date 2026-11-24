@@ -30,7 +30,7 @@ export interface Refusal {
   holdId?: string;
   expiresAt?: number;
   now?: number;
-  /** Beside `HOLD_LIMIT_REACHED`: how many seats one buyer may hold. */
+  /** Beside `HOLD_LIMIT_REACHED`: how many seats and places together one buyer may hold. */
   max?: number;
   /** Beside `HOLD_RATE_LIMITED`, and beside `SEATING_BUSY` where a service gives one: how many seconds to send nothing. */
   retryAfterSec?: number;

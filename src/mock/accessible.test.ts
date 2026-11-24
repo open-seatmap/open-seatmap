@@ -12,9 +12,9 @@ import { createMockService, type MockOptions, type MockService } from './index';
 // theatre-50 as the sample has it: S1-A-1 is a wheelchair space and S1-A-2 its companion, in row A of S1.
 // TWO adds a second row of accessible seats: S1-B-4 and S1-B-6 are wheelchair spaces, S1-B-5 a companion seat.
 const TWO = flagged(THEATRE, { 'S1-B-4': ['wheelchair'], 'S1-B-5': ['companion'], 'S1-B-6': ['wheelchair'] });
-// PLATFORM has no flagged seat in row A; S1-C-1 and S1-C-2 have both flags, and S1-C-4 is a companion seat whose
+// BOTH_FLAGS has no flagged seat in row A; S1-C-1 and S1-C-2 have both flags, and S1-C-4 is a companion seat whose
 // only wheelchair spaces they are.
-const PLATFORM = flagged(THEATRE, { 'S1-A-1': [], 'S1-A-2': [], 'S1-C-1': ['wheelchair', 'companion'], 'S1-C-2': ['wheelchair', 'companion'], 'S1-C-4': ['companion'] });
+const BOTH_FLAGS = flagged(THEATRE, { 'S1-A-1': [], 'S1-A-2': [], 'S1-C-1': ['wheelchair', 'companion'], 'S1-C-2': ['wheelchair', 'companion'], 'S1-C-4': ['companion'] });
 // mixed-floor with a wheelchair space and its companion at the table T2, of category B.
 const TABLES = flagged(MIXED, { 'T2-3': ['wheelchair'], 'T2-4': ['companion'] });
 
@@ -154,13 +154,13 @@ describe('a request for the best seats and the flagged seats', () => {
 
   it('a seat with both flags is a wheelchair space for a request that asks for one, alone too, under either rule', async () => {
     for (const rules of [RESERVED, RELEASED]) {
-      expect(seatIds(ok(await rig(PLATFORM, { rules }).one.createHold(best('A', 1, { wheelchair: 1 }), fresh())))).toStrictEqual(['S1-C-1']);
-      expect(seatIds(ok(await rig(PLATFORM, { rules }).one.createHold(best('A', 2, { wheelchair: 2 }), fresh())))).toStrictEqual(['S1-C-1', 'S1-C-2']);
+      expect(seatIds(ok(await rig(BOTH_FLAGS, { rules }).one.createHold(best('A', 1, { wheelchair: 1 }), fresh())))).toStrictEqual(['S1-C-1']);
+      expect(seatIds(ok(await rig(BOTH_FLAGS, { rules }).one.createHold(best('A', 2, { wheelchair: 2 }), fresh())))).toStrictEqual(['S1-C-1', 'S1-C-2']);
       // With one space and a second seat: the companion seat, and not the other seat with both flags.
-      expect(seatIds(ok(await rig(PLATFORM, { rules }).one.createHold(best('A', 2, { wheelchair: 1 }), fresh())))).toStrictEqual(['S1-C-1', 'S1-C-4']);
+      expect(seatIds(ok(await rig(BOTH_FLAGS, { rules }).one.createHold(best('A', 2, { wheelchair: 1 }), fresh())))).toStrictEqual(['S1-C-1', 'S1-C-4']);
     }
     // Without accessible it is given to nobody while reserved: the best seat of the row is the first with no flag.
-    const { service, one } = rig(PLATFORM);
+    const { service, one } = rig(BOTH_FLAGS);
     service.takeAsOther([...Array.from({ length: 10 }, (_, i) => `S1-A-${i + 1}`), ...Array.from({ length: 10 }, (_, i) => `S1-B-${i + 1}`)]);
     expect(seatIds(ok(await one.createHold(best('A', 1), fresh())))).toStrictEqual(['S1-C-3']);
   });
@@ -293,7 +293,7 @@ describe('a companion seat is held only with a wheelchair space of its row or ta
   });
 
   it('a seat with both flags is a wheelchair space: it is held alone, with any seat, and one of two may go', async () => {
-    const { one } = rig(PLATFORM);
+    const { one } = rig(BOTH_FLAGS);
     expect(seatIds(ok(await one.createHold(seats('S1-C-1'), fresh())))).toStrictEqual(['S1-C-1']);
     const hold = ok(await one.createHold(seats('S1-C-1', 'S1-C-2', 'S1-C-5'), fresh()));
     expect(seatIds(hold)).toStrictEqual(['S1-C-1', 'S1-C-2', 'S1-C-5']);
@@ -303,7 +303,7 @@ describe('a companion seat is held only with a wheelchair space of its row or ta
   });
 
   it('and it is a wheelchair space for a companion seat of its row: the two are held together, and it is not taken from beside that seat', async () => {
-    const { one, two } = rig(PLATFORM);
+    const { one, two } = rig(BOTH_FLAGS);
     // The companion seat alone is refused; with a seat that has both flags, in the request or in the hold, it is held.
     expect(await one.createHold(seats('S1-C-4'), fresh())).toStrictEqual(alone('S1-C-4'));
     expect(seatIds(ok(await two.createHold(seats('S1-C-9'), fresh())))).toStrictEqual(['S1-C-9']);
@@ -326,8 +326,8 @@ describe('a companion seat is held only with a wheelchair space of its row or ta
     expect(seatIds(hold)).toStrictEqual(['S1-A-2']);
     const grown = ok(await one.changeHold(hold.holdId, add(0, seats('S1-A-1')), fresh()));
     expect(seatIds(ok(await one.changeHold(hold.holdId, remove(grown.version, 'S1-A-1'), fresh())))).toStrictEqual(['S1-A-2']);
-    const platform = rig(PLATFORM, { rules: RELEASED });
-    expect(seatIds(ok(await platform.one.createHold(seats('S1-C-4'), fresh())))).toStrictEqual(['S1-C-4']);
+    const bothFlags = rig(BOTH_FLAGS, { rules: RELEASED });
+    expect(seatIds(ok(await bothFlags.one.createHold(seats('S1-C-4'), fresh())))).toStrictEqual(['S1-C-4']);
   });
 
   it('a hold that breaks the rule already, made while released, can be changed in every way that leaves no further companion seat alone', async () => {
