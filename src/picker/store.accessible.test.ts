@@ -7,7 +7,8 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Hold, SeatingAdapter } from './adapter';
-import { THEATRE, flagged, fresh, ids, noting, ok, rig, tampering, type Rig } from './rig.test';
+import { wheelchairSpacesFor } from './index';
+import { MIXED, THEATRE, flagged, fresh, ids, noting, ok, rig, tampering, type Rig } from './rig.test';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -561,6 +562,85 @@ describe('a companion seat is taken with a wheelchair space of its row or table'
     expect(ids(r.state().hold)).toEqual(['S1-B-1']);
   });
 
+  it('where every wheelchair space of the row is shown as taken, the buyer is not told to choose one', async () => {
+    const r = await rig({ chart: TWO });
+    r.store.openSection('S1');
+    r.service.takeAsOther(['S1-A-1', 'S1-B-4']);
+    await r.advance(MAP_READ);
+    expect(r.state().taken.S1?.has('S1-A-1')).toBe(true);
+    r.forget();
+    // Row A has one space, and it is another buyer's.
+    r.store.toggleSeat('S1-A-2');
+    expect(r.state().message).toEqual({ key: 'companion.noWheelchairFree' });
+    // Row B has two, and one of them is free: the buyer can choose it.
+    r.store.toggleSeat('S1-B-5');
+    expect(r.state().message).toEqual({ key: 'companion.needsWheelchair' });
+    r.service.takeAsOther(['S1-B-6']);
+    await r.advance(MAP_READ);
+    r.store.toggleSeat('S1-B-5');
+    expect(r.state().message).toEqual({ key: 'companion.noWheelchairFree' });
+    await r.settle();
+    expect(r.holdCalls()).toEqual([]);
+  });
+
+  it('a space a refusal marked as gone counts as taken for that; a space the buyer holds and is giving up does not', async () => {
+    const r = await holding(['S1-B-1'], { mock: { latencyMs: 50 } });
+    r.service.takeAsOther(['S1-A-1']);
+    take(r, 'S1-A-1');
+    await r.advance(200);
+    // The refusal named the space: no document was read, and the store knows it is gone.
+    expect(r.state().message).toEqual({ key: 'code.SEAT_NOT_AVAILABLE' });
+    r.store.toggleSeat('S1-A-2');
+    expect(r.state().message).toEqual({ key: 'companion.noWheelchairFree' });
+    vi.useRealTimers();
+
+    // The section's document lists the buyer's own space as taken, as every document does. It is theirs, and on its
+    // way out: it can be chosen again.
+    const own = await holding(['S1-A-1', 'S1-B-1'], { mock: { latencyMs: 50 } });
+    own.store.openSection('S1');
+    await own.advance(200);
+    expect(own.state().taken.S1?.has('S1-A-1')).toBe(true);
+    own.store.toggleSeat('S1-A-1');
+    own.store.toggleSeat('S1-A-2');
+    expect(own.state().message).toEqual({ key: 'companion.needsWheelchair' });
+  });
+
+  it.each([['whole', false], ['split', true]])('at a table, on a chart that came %s: the table counts as the row, for the gate, the helper and the removal', async (_name, split) => {
+    const chart = flagged(MIXED, { 'T2-3': ['wheelchair'], 'T2-4': ['companion'], 'T3-1': ['wheelchair', 'companion'], 'T3-2': ['wheelchair', 'companion'], 'T3-3': ['companion'] });
+    const r = await rig({ chart, mock: { split } });
+    r.store.openSection('S1');
+    await r.advance(100);
+    r.forget();
+    r.store.toggleSeat('T2-4');
+    expect(r.state().message).toEqual({ key: 'companion.needsWheelchair' });
+    expect(wheelchairSpacesFor('T2-4', r.state())).toEqual(['T2-3']);
+    expect(wheelchairSpacesFor('T3-3', r.state())).toEqual(['T3-1', 'T3-2']);
+    // The wheelchair space of a row is none for a seat at a table.
+    take(r, 'S1-1-1');
+    await r.settle();
+    r.store.toggleSeat('T2-4');
+    expect(r.state().message).toEqual({ key: 'companion.needsWheelchair' });
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-1-1']);
+    // With the space of its own table: taken, and it goes with the space when that is given up.
+    r.store.toggleSeat('T2-3');
+    r.store.toggleSeat('T2-4');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-1-1', 'T2-3', 'T2-4']);
+    r.forget();
+    r.store.toggleSeat('T2-3');
+    await r.settle();
+    expect(changes(r)).toEqual([remove('T2-3', 'T2-4')]);
+    expect(ids(r.state().hold)).toEqual(['S1-1-1']);
+    // A seat with both flags at a table is the space of that table's companion seat.
+    r.store.toggleSeat('T3-3');
+    expect(r.state().message).toEqual({ key: 'companion.needsWheelchair' });
+    r.store.toggleSeat('T3-1');
+    r.store.toggleSeat('T3-3');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-1-1', 'T3-1', 'T3-3']);
+  });
+
   it('while released a companion seat is taken alone', async () => {
     const r = await rig({ mock: { rules: RELEASED } });
     r.forget();
@@ -1098,6 +1178,56 @@ describe('whatever the buyer taps, and whatever is refused meanwhile, the servic
     }
     // The runs are worth something: the store's writes did meet the refusals that set these paths off.
     for (const code of ['SEAT_NOT_AVAILABLE', 'HOLD_CHANGED', 'HOLD_ENDED']) expect([...met]).toContain(code);
+  });
+});
+
+describe('the service keeps reserved while the picker still reads released: the refusal is the service\'s own', () => {
+  it('a removal of the wheelchair space is refused: undone, the map read again, and the next tap takes the companion seat with it', async () => {
+    const codes: string[] = [];
+    const r = await rig({ mock: { rules: RELEASED }, wrap: refusals(codes) });
+    for (const seat of ['S1-A-1', 'S1-A-2', 'S1-B-1']) r.store.toggleSeat(seat);
+    await r.settle();
+    r.service.setAccessibleSeats('reserved');
+    r.forget();
+    // The picker reads released: the space goes alone. The service says no, and names the companion seat.
+    r.store.toggleSeat('S1-A-1');
+    await r.settle();
+    expect(changes(r)).toEqual([remove('S1-A-1')]);
+    expect(codes).toEqual(['COMPANION_NEEDS_WHEELCHAIR']);
+    expect(ids(r.state().hold)).toEqual(['S1-A-1', 'S1-A-2', 'S1-B-1']);
+    expect(r.state().pending).toEqual(NONE);
+    expect(r.state().message).toEqual({ key: 'code.COMPANION_NEEDS_WHEELCHAIR' });
+    expect(r.calls('readMap')).toHaveLength(1);
+    expect(r.state().accessibleSeats).toBe('reserved');
+    // The rule is fresh: the same tap now takes the companion seat too, and the service agrees.
+    r.forget();
+    r.store.toggleSeat('S1-A-1');
+    await r.settle();
+    expect(changes(r)).toEqual([remove('S1-A-1', 'S1-A-2')]);
+    expect(codes).toEqual(['COMPANION_NEEDS_WHEELCHAIR']);
+    expect(ids(r.state().hold)).toEqual(['S1-B-1']);
+    expect(r.state().message).toEqual({ key: 'companion.removedWith', vars: { count: 1 } });
+  });
+
+  it('a companion seat alone is refused as a new hold, and what waited behind it is still sent', async () => {
+    const codes: string[] = [];
+    const r = await rig({ mock: { rules: RELEASED, latencyMs: 50 }, wrap: refusals(codes) });
+    r.service.setAccessibleSeats('reserved');
+    r.forget();
+    r.store.toggleSeat('S1-A-2');
+    await r.advance(10);
+    r.store.toggleSeat('S1-B-1');
+    await r.advance(500);
+    expect(created(r)).toEqual([{ seats: ['S1-A-2'] }, { seats: ['S1-B-1'] }]);
+    expect(codes).toEqual(['COMPANION_NEEDS_WHEELCHAIR']);
+    expect(ids(r.state().hold)).toEqual(['S1-B-1']);
+    expect(r.state().accessibleSeats).toBe('reserved');
+    // The seat it named is nobody else's: with the rule fresh, the tap is refused by the store, for the rule.
+    r.forget();
+    r.store.toggleSeat('S1-A-2');
+    expect(r.state().message).toEqual({ key: 'companion.needsWheelchair' });
+    await r.advance(200);
+    expect(r.holdCalls()).toEqual([]);
   });
 });
 

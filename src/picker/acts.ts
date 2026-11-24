@@ -64,6 +64,17 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'acceptConfirmat
   }
 
   /**
+   * Whether a seat is shown as taken: by its section's document, or by a
+   * refusal that named it. A seat of the buyer's own hold is never taken,
+   * whatever a document says, and neither is a seat of a new hold that
+   * nobody answered, which may be the buyer's own.
+   */
+  function shownAsTaken(seatId: string, sectionId: string): boolean {
+    const perhapsMine = (unsure.get(seatId) ?? -Infinity) > deviceNow();
+    return !core.held.has(seatId) && !perhapsMine && (marks.has(seatId) || core.state.taken[sectionId]?.has(seatId) === true);
+  }
+
+  /**
    * A question that is open gives way to whatever the buyer does next about
    * the hold: it was not answered, and nothing of its seat is sent. A picker
    * that shows it beside the map is not left with seats that do nothing.
@@ -111,9 +122,7 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'acceptConfirmat
       // A seat that is shown as taken is not asked for, and the buyer is told. But a seat of a new hold that nobody
       // answered may be the buyer's own, held by a hold the picker cannot see: it is asked for, whatever the
       // documents say, and the service's answer decides.
-      const perhapsMine = (unsure.get(seatId) ?? -Infinity) > deviceNow();
-      const taken = !core.held.has(seatId) && !perhapsMine && (marks.has(seatId) || core.state.taken[ref.sectionId]?.has(seatId) === true);
-      if (taken) {
+      if (shownAsTaken(seatId, ref.sectionId)) {
         core.notice = codeMessage('SEAT_NOT_AVAILABLE');
         core.publish();
         return;
@@ -130,8 +139,12 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'acceptConfirmat
       }
       // A companion seat is taken with a wheelchair space of its row or table that the buyer wants: one they hold, or
       // one on its way. A space that was only asked about is not wanted.
-      if (reserved && isCompanion(ref.seat) && !wheelchairSpacesBeside(ref).some((space) => wanted.seats.has(space))) {
-        core.notice = { key: 'companion.needsWheelchair' };
+      const spaces = reserved && isCompanion(ref.seat) ? wheelchairSpacesBeside(ref) : undefined;
+      if (spaces !== undefined && !spaces.some((space) => wanted.seats.has(space))) {
+        // The buyer is told to choose the space first, but where none of them is free to choose: a row is one
+        // section's, so its spaces are shown as taken where this seat's section says so.
+        const noneFree = spaces.every((space) => shownAsTaken(space, ref.sectionId));
+        core.notice = { key: noneFree ? 'companion.noWheelchairFree' : 'companion.needsWheelchair' };
         core.publish();
         return;
       }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { splitChart, type Chart, type Seat } from '../format/index';
-import { companionsLeftAlone, isCompanion, isWheelchair, sameLine, wheelchairSpacesBeside, wheelchairSpacesFor, type Standing } from './accessible';
+import { companionsLeftAlone, companionsNewlyAlone, hasBothFlags, isCompanion, isWheelchair, sameLine, wheelchairSpacesBeside, wheelchairSpacesFor, type Standing } from './accessible';
 import * as entry from './index';
 import { MIXED, THEATRE, flagged } from './rig.test';
 
@@ -50,6 +50,16 @@ describe('which seats are wheelchair spaces and which are companion seats', () =
     expect(flags('S1-C-5')).toStrictEqual([false, true]);
     expect(flags('S1-C-9')).toStrictEqual([false, false]);
     expect(flags('S1-A-3')).toStrictEqual([false, false]);
+  });
+
+  it('hasBothFlags tells the seat that can serve either way from a space that is a space only and from a companion seat', () => {
+    const both = (id: string): boolean => hasBothFlags(at(IN_FLAGS, id).seat);
+    expect(both('S1-C-1')).toBe(true);
+    expect(both('S1-C-2')).toBe(true);
+    expect(both('S1-A-1')).toBe(false);
+    expect(both('S1-A-2')).toBe(false);
+    expect(both('S1-C-5')).toBe(false);
+    expect(both('S1-C-9')).toBe(false);
   });
 });
 
@@ -139,6 +149,16 @@ describe('the companion seats a set of wanted seats leaves without a wheelchair 
     expect(alone(IN_FLAGS, 'S1-A-2', 'S1-B-5', 'S1-C-5')).toStrictEqual(['S1-A-2', 'S1-B-5', 'S1-C-5']);
   });
 
+  it('companionsNewlyAlone: those a change leaves alone that were not alone before it', () => {
+    const newly = (before: string[], after: string[]): string[] => companionsNewlyAlone(new Set(before), new Set(after), (id) => IN_FLAGS.get(id));
+    expect(newly([], ['S1-A-2'])).toStrictEqual(['S1-A-2']);
+    expect(newly(['S1-A-1', 'S1-A-2'], ['S1-A-2'])).toStrictEqual(['S1-A-2']);
+    expect(newly(['S1-A-2'], ['S1-A-2', 'S1-B-1'])).toStrictEqual([]);
+    expect(newly(['S1-A-2'], ['S1-A-2', 'S1-B-5'])).toStrictEqual(['S1-B-5']);
+    expect(newly(['S1-A-2', 'S1-B-1'], ['S1-A-2'])).toStrictEqual([]);
+    expect(newly(['S1-A-1'], ['S1-A-1', 'S1-A-2'])).toStrictEqual([]);
+  });
+
   it('a seat nobody can say the place of is left out, and is no wheelchair space for another', () => {
     const known = new Map([...IN_FLAGS].filter(([id]) => id !== 'S1-A-1' && id !== 'S1-B-5'));
     // S1-B-5 is a companion seat with no space wanted: where it stands is not known, so nothing is said of it.
@@ -164,7 +184,7 @@ describe('wheelchairSpacesFor: the wheelchair spaces a companion seat accompanie
   it('is what the picker\'s entry hands a host, and of these rules the only one it hands on', () => {
     expect(entry.wheelchairSpacesFor).toBe(wheelchairSpacesFor);
     const names = Object.keys(entry);
-    for (const name of ['companionsLeftAlone', 'isCompanion', 'isWheelchair', 'sameLine', 'wheelchairSpacesBeside']) expect(names).not.toContain(name);
+    for (const name of ['companionsLeftAlone', 'companionsNewlyAlone', 'hasBothFlags', 'isCompanion', 'isWheelchair', 'sameLine', 'wheelchairSpacesBeside']) expect(names).not.toContain(name);
   });
 
   it('for a companion seat at a table: the wheelchair spaces of the table, which the index has whole', () => {

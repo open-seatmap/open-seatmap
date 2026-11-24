@@ -455,11 +455,12 @@ interface Session {
  *   kept: a hold holds a companion seat, one flagged `companion` and not
  *   `wheelchair`, only while it holds a seat of the same row, or at the
  *   same table, that is flagged `wheelchair`. A seat with both flags is a
- *   wheelchair space: it is held alone, and a companion seat goes with it. Seats asked for by id, on a create or an add, and a remove
- *   of seats are refused with `COMPANION_NEEDS_WHEELCHAIR` when the hold as
- *   the request would leave it has a companion seat without such a space
- *   that the hold as it is has not: `seats` names those seats, in the order
- *   of the chart. So a hold that breaks the rule already, made while the
+ *   wheelchair space: it is held alone, and a companion seat goes with it.
+ *   Seats asked for by id, on a create or an add, and a remove of seats are
+ *   refused with `COMPANION_NEEDS_WHEELCHAIR` when the hold as the request
+ *   would leave it has a companion seat without such a space that the hold
+ *   as it is has not: `seats` names those seats, in the order of the
+ *   chart. So a hold that breaks the rule already, made while the
  *   rule was `released`, can be changed in every way that leaves no further
  *   companion seat alone. The rule is of the request and the hold alone, and
  *   is said before anything is looked up that another buyer can change:

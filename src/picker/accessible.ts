@@ -35,6 +35,14 @@ export const isWheelchair = (seat: Seat): boolean => seat.flags.includes('wheelc
 export const isCompanion = (seat: Seat): boolean => seat.flags.includes('companion') && !isWheelchair(seat);
 
 /**
+ * Whether a seat has both flags: a wheelchair space that can also serve as
+ * the companion seat to another space. For every rule here it is a
+ * wheelchair space; whoever chooses seats for a buyer may want to leave it
+ * free for the buyers it can serve either way.
+ */
+export const hasBothFlags = (seat: Seat): boolean => isWheelchair(seat) && seat.flags.includes('companion');
+
+/**
  * The seats of the same row, or at the same table: the row's own list for a
  * seat in a row, and for a seat at a table the table's, in the order of that
  * list. A table counts as the row, as in the format's rule

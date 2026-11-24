@@ -3,7 +3,11 @@
 // can be chosen, what is on its way, the seconds left, the one message) and
 // tells the subscribers when it changed. `tell` tells the host of a hold.
 // `say`, `unavailable` and `halt` are for what is about no one hold call.
-// This module reads no document and sends nothing.
+// This module reads no document and sends nothing. It writes one thing of
+// the core while it works the state out: where the map lets accessible
+// seats go, `publish` drops the question about a wheelchair space
+// (`core.asking`), because that is where the rule of the event is worked
+// out from the map, whichever read brought the map.
 
 import { seatCategory, type ChartIndex, type Row, type SeatFlag } from '../format/index';
 import type { Hold, MapDocument } from './adapter';

@@ -62,12 +62,13 @@ export const STRING_KEYS = [
   'hint.stranded',
   'limit.max',
   'limit.category',
-  // Accessible seats: what is said before a wheelchair space is asked for, the two answers, and the two texts of a
+  // Accessible seats: what is said before a wheelchair space is asked for, the two answers, and the three texts of a
   // companion seat.
   'wheelchair.notice',
   'wheelchair.confirm',
   'wheelchair.cancel',
   'companion.needsWheelchair',
+  'companion.noWheelchairFree',
   'companion.removedWith',
   // Another hold of the same buyer, which is in payment.
   'other.heading',
@@ -107,7 +108,7 @@ export const defaultStrings: PickerStrings = Object.freeze({
   'code.NOT_ON_SALE': 'Seats cannot be chosen right now.',
   'code.HOLD_IN_PAYMENT': 'You have seats that are being paid for. Finish that payment, or give those seats up to choose again.',
   'code.HOLD_LIMIT_REACHED': 'The most seats you can hold: {max}.',
-  'code.COMPANION_NEEDS_WHEELCHAIR': 'A companion seat is taken together with the wheelchair space beside it.',
+  'code.COMPANION_NEEDS_WHEELCHAIR': 'A companion seat can only be chosen together with a wheelchair space in the same row or at the same table.',
   'code.HOLD_LOCKED': 'Your seats are being paid for and cannot be changed now.',
   'code.HOLD_ENDED': 'The seats you had are no longer held. Please choose again.',
   'code.HOLD_CHANGED': 'Your seats were changed somewhere else. Please check them and try again.',
@@ -157,8 +158,9 @@ export const defaultStrings: PickerStrings = Object.freeze({
   'wheelchair.notice': 'This is a space for a wheelchair user. Please choose it only if someone in your group needs it.',
   'wheelchair.confirm': 'Yes, we need this space',
   'wheelchair.cancel': 'No, choose another seat',
-  'companion.needsWheelchair': 'A companion seat is taken together with a wheelchair space beside it. Please choose the wheelchair space first.',
-  'companion.removedWith': 'The companion seating beside that wheelchair space was removed with it.',
+  'companion.needsWheelchair': 'A companion seat can only be chosen together with a wheelchair space in the same row or at the same table. Please choose the wheelchair space first.',
+  'companion.noWheelchairFree': 'A companion seat can only be chosen together with a wheelchair space in the same row or at the same table.',
+  'companion.removedWith': 'Companion seats removed together with that wheelchair space: {count}.',
   'other.heading': 'You have seats in payment',
   'other.release': 'Give those seats up',
   'map.zoomIn': 'Zoom in',

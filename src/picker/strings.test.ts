@@ -40,17 +40,30 @@ describe('the strings of the picker', () => {
     for (const key of wanted) expect(keys).toContain(key);
   });
 
-  it('has the texts of accessible seats: the notice for a wheelchair space, its two answers, and the two of a companion seat', () => {
-    const wanted: StringKey[] = ['wheelchair.notice', 'wheelchair.confirm', 'wheelchair.cancel', 'companion.needsWheelchair', 'companion.removedWith', 'code.COMPANION_NEEDS_WHEELCHAIR'];
+  it('has the texts of accessible seats: the notice for a wheelchair space, its two answers, and the three of a companion seat', () => {
+    const wanted: StringKey[] = [
+      'wheelchair.notice', 'wheelchair.confirm', 'wheelchair.cancel',
+      'companion.needsWheelchair', 'companion.noWheelchairFree', 'companion.removedWith', 'code.COMPANION_NEEDS_WHEELCHAIR',
+    ];
     const keys: readonly string[] = STRING_KEYS;
-    for (const key of wanted) {
-      expect(keys).toContain(key);
-      expect(formatString(undefined, key, { count: 2 })).toBe(defaultStrings[key]);
-    }
+    for (const key of wanted) expect(keys).toContain(key);
     // The two answers are short, for a button; none of the texts leaves a placeholder unfilled.
     expect((defaultStrings['wheelchair.confirm'] as string).length).toBeLessThan(40);
     expect((defaultStrings['wheelchair.cancel'] as string).length).toBeLessThan(40);
     for (const key of wanted) expect(formatString(undefined, key, { count: 1 })).not.toMatch(/[{}]/);
+    // The default says how many companion seats went, in a form that needs no plural.
+    expect(defaultStrings['companion.removedWith']).toContain('{count}');
+    expect(formatString(undefined, 'companion.removedWith', { count: 1 })).toMatch(/\b1\b/);
+    expect(formatString(undefined, 'companion.removedWith', { count: 3 })).toMatch(/\b3\b/);
+    // The rule is said as the rule is: the same row or the same table, and in words that do not also mean "not free".
+    for (const key of ['companion.needsWheelchair', 'companion.noWheelchairFree', 'code.COMPANION_NEEDS_WHEELCHAIR'] as const) {
+      const text = defaultStrings[key] as string;
+      expect(text, key).toContain('in the same row or at the same table');
+      expect(text, key).not.toMatch(/\btaken\b|\bbeside\b/);
+    }
+    expect(defaultStrings['companion.removedWith']).not.toMatch(/\bbeside\b|seating/);
+    // Where no wheelchair space of the row is free, the buyer is not told to choose one: the text is the first without its last sentence.
+    expect(defaultStrings['companion.needsWheelchair']).toBe(`${defaultStrings['companion.noWheelchairFree'] as string} Please choose the wheelchair space first.`);
     // A host's own text is handed how many companion seats went with the space.
     const plural = (vars: Record<string, string | number>): string => (vars.count === 1 ? 'one seat went with it' : `${vars.count} seats went with it`);
     expect(formatString({ 'companion.removedWith': plural }, 'companion.removedWith', { count: 2 })).toBe('2 seats went with it');

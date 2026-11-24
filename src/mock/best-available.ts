@@ -8,7 +8,7 @@
 // are sold like any seat.
 
 import { seatCategory, type Chart, type Row, type Seat, type Section, type Table } from '../format/index';
-import { isCompanion, isWheelchair, type Standing } from '../picker/accessible';
+import { hasBothFlags, isCompanion, isWheelchair, type Standing } from '../picker/accessible';
 
 /** A seat, where it stands in the chart, and whether it may be chosen. */
 interface Candidate {
@@ -181,8 +181,7 @@ function accessibleIn(line: readonly Candidate[], quantity: number, spaces: numb
   type Placed = (typeof free)[number];
   const wheelchair = (one: Placed): boolean => isWheelchair(one.seat.at.seat);
   const companion = (one: Placed): boolean => isCompanion(one.seat.at.seat);
-  /** A seat with both flags: a wheelchair space that can also serve as the companion seat to another. */
-  const both = (one: Placed): boolean => wheelchair(one) && one.seat.at.seat.flags.includes('companion');
+  const both = (one: Placed): boolean => hasBothFlags(one.seat.at.seat);
   const chosenSpaces = free
     .filter(wheelchair)
     .sort((a, b) => Number(both(a)) - Number(both(b)) || a.seat.rank - b.seat.rank || a.place - b.place)
