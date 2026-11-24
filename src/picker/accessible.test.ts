@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { splitChart, type Chart, type Seat } from '../format/index';
 import { companionsLeftAlone, isCompanion, isWheelchair, sameLine, wheelchairSpacesBeside, wheelchairSpacesFor, type Standing } from './accessible';
+import * as entry from './index';
 import { MIXED, THEATRE, flagged } from './rig.test';
 
 // theatre-50 with more flags: row A as the sample has it (S1-A-1 a wheelchair space, S1-A-2 its companion); row B
@@ -141,6 +142,12 @@ describe('wheelchairSpacesFor: the wheelchair spaces a companion seat accompanie
     expect(wheelchairSpacesFor('S1-A-2', whole)).toStrictEqual(['S1-A-1']);
     expect(wheelchairSpacesFor('S1-B-5', whole)).toStrictEqual(['S1-B-4', 'S1-B-6']);
     expect(wheelchairSpacesFor('S1-C-1', whole)).toStrictEqual(['S1-C-2']);
+  });
+
+  it('is what the picker\'s entry hands a host, and of these rules the only one it hands on', () => {
+    expect(entry.wheelchairSpacesFor).toBe(wheelchairSpacesFor);
+    const names = Object.keys(entry);
+    for (const name of ['companionsLeftAlone', 'isCompanion', 'isWheelchair', 'sameLine', 'wheelchairSpacesBeside']) expect(names).not.toContain(name);
   });
 
   it('for a companion seat at a table: the wheelchair spaces of the table, which the index has whole', () => {

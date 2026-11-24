@@ -62,6 +62,13 @@ export const STRING_KEYS = [
   'hint.stranded',
   'limit.max',
   'limit.category',
+  // Accessible seats: what is said before a wheelchair space is asked for, the two answers, and the two texts of a
+  // companion seat.
+  'wheelchair.notice',
+  'wheelchair.confirm',
+  'wheelchair.cancel',
+  'companion.needsWheelchair',
+  'companion.removedWith',
   // Another hold of the same buyer, which is in payment.
   'other.heading',
   'other.release',
@@ -91,8 +98,9 @@ export type PickerStrings = Record<StringKey, string | ((vars: Record<string, st
 /**
  * The English texts. The values a text is given: `{max}` in the two limits;
  * `{seconds}` in `code.HOLD_RATE_LIMITED`; `{name}` in the names of a level,
- * a section, a row and a seat; `{count}` in `section.free`; `{time}` in the
- * two texts of the countdown.
+ * a section, a row and a seat; `{count}` in `section.free`, and in
+ * `companion.removedWith` how many companion seats went with the wheelchair
+ * space; `{time}` in the two texts of the countdown.
  */
 export const defaultStrings: PickerStrings = Object.freeze({
   'code.SEAT_NOT_AVAILABLE': 'Not all of that is free any more. Please choose again.',
@@ -146,6 +154,11 @@ export const defaultStrings: PickerStrings = Object.freeze({
   'hint.stranded': 'This leaves a single seat on its own.',
   'limit.max': 'The most seats you can choose: {max}.',
   'limit.category': 'All the seats of one order are of one category.',
+  'wheelchair.notice': 'This is a space for a wheelchair user. Please choose it only if someone in your group needs it.',
+  'wheelchair.confirm': 'Yes, we need this space',
+  'wheelchair.cancel': 'No, choose another seat',
+  'companion.needsWheelchair': 'A companion seat is taken together with a wheelchair space beside it. Please choose the wheelchair space first.',
+  'companion.removedWith': 'The companion seating beside that wheelchair space was removed with it.',
   'other.heading': 'You have seats in payment',
   'other.release': 'Give those seats up',
   'map.zoomIn': 'Zoom in',

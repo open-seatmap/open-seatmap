@@ -95,6 +95,12 @@ export function viewPart(core: Core): Pick<Core, 'publish' | 'halt' | 'unavailab
     next.selectable = mode === 'select' && next.status === 'ready' && map !== null && map.state === 'on_sale' && core.notOnSaleAt === undefined;
     next.maxSeats = map === null ? (optionMax ?? 0) : Math.min(optionMax ?? Infinity, Math.floor(map.rules.maxSeatsPerOrder), core.learnedMax ?? Infinity);
     next.categories = categories(map, next.index);
+    next.accessibleSeats = map !== null && map.rules.accessibleSeats === 'released' ? 'released' : 'reserved';
+    // A wheelchair space is asked about only while such seats are kept. Where the map lets them go while a question
+    // is open, the question is dropped and nothing is sent: a write begins with something the buyer does, never with
+    // a map that was read.
+    if (next.accessibleSeats === 'released') core.asking = null;
+    next.confirmation = core.asking;
 
     const pending = queue.pending(core.held);
     if (core.flight?.op.kind === 'release-all') pending.remove = [...core.held];

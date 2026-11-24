@@ -194,6 +194,24 @@ export interface PickerState {
   categories: Record<string, CategoryText>;
   /** For each seat of the hold, by seat id: the flags the chart gives it. A seat whose section is not read yet has no entry. */
   holdFlags: Record<string, readonly SeatFlag[]>;
+  /**
+   * The rule of the event for the seats its chart flags `wheelchair` and
+   * `companion`, as the map last read says it. `released` only for a map
+   * that says exactly that: a map that says nothing of it, or a word the
+   * store does not know, is `reserved`, and so is the time before a map is
+   * read. While `reserved` a wheelchair space is asked about before it is
+   * sent, and a companion seat is taken only with a wheelchair space of its
+   * row or table.
+   */
+  accessibleSeats: 'reserved' | 'released';
+  /**
+   * A question the buyer has still to answer, or `null`. `wheelchair`: the
+   * buyer tapped the wheelchair space `seatId`, and nothing was sent. A
+   * picker says what the space is for and offers two answers,
+   * `acceptConfirmation()` and `declineConfirmation()`. Whatever else the
+   * buyer does about the hold takes the question away.
+   */
+  confirmation: { kind: 'wheelchair'; seatId: string } | null;
 }
 
 export interface PickerStore {
@@ -231,10 +249,36 @@ export interface PickerStore {
    * that, and begins no other.
    */
   settle(): Promise<Hold | null>;
-  /** A tap on a seat: chosen becomes not chosen, and the other way round. */
+  /**
+   * A tap on a seat: chosen becomes not chosen, and the other way round.
+   * While `accessibleSeats` is `reserved`: a tap that would add a wheelchair
+   * space sends nothing and opens `confirmation`, until the buyer has said
+   * yes once in this run; a tap that would add a companion seat while no
+   * wheelchair space of its row or table is wanted sends nothing and says
+   * so; and a tap that removes a wheelchair space removes with it the
+   * companion seats it would leave without one.
+   */
   toggleSeat(seatId: string): void;
-  /** Asks the service for the best free seats of one of the seller's categories, in addition to what is held. */
-  requestBestAvailable(category: string, quantity: number): void;
+  /**
+   * Says yes to `confirmation`: the seat is sent as any tap is, where it
+   * can still be. From then until `stop()`, a wheelchair space is added
+   * without the question. It does nothing where no question is open.
+   */
+  acceptConfirmation(): void;
+  /** Says no to `confirmation`: nothing was sent, and nothing is. It does nothing where no question is open. */
+  declineConfirmation(): void;
+  /**
+   * Asks the service for the best free seats of one of the seller's
+   * categories, in addition to what is held. `accessible.wheelchair` says
+   * how many of them are to be wheelchair spaces, a whole number from 1 to
+   * `quantity`: the service then answers that many spaces with the seats
+   * beside them. Asking for them is the buyer's statement, so no
+   * confirmation is asked for, and once the request is answered the buyer
+   * has said yes in the sense of `acceptConfirmation()`. A request without
+   * `accessible` is given no wheelchair space and no companion seat while
+   * `accessibleSeats` is `reserved`.
+   */
+  requestBestAvailable(category: string, quantity: number, accessible?: { wheelchair: number }): void;
   /** Sets how many places of a standing area the buyer wants: the number wanted in all, 0 for none. */
   requestPlaces(area: string, quantity: number): void;
   /**

@@ -133,6 +133,9 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     queue.clear(core.held);
     core.releaseAsked = false;
     core.otherAsked = false;
+    // A question that was open is closed, and what the buyer said of a wheelchair space is said for this run only.
+    core.asking = null;
+    core.wheelchairConfirmed = false;
     if (given !== undefined && given.op.kind !== 'read' && given.op.kind !== 'release-other') {
       if (core.state.hold !== null) core.owe(core.state.hold.holdId, { parked: 'act' });
       else core.unanswered(given);
@@ -182,6 +185,8 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     stop,
     settle: core.settle,
     toggleSeat: core.toggleSeat,
+    acceptConfirmation: core.acceptConfirmation,
+    declineConfirmation: core.declineConfirmation,
     requestBestAvailable: core.requestBestAvailable,
     requestPlaces: core.requestPlaces,
     releaseHold: core.releaseHold,

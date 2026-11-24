@@ -1931,7 +1931,9 @@ describe('what a category is called, and its colour', () => {
 describe('the flags of the seats of a hold', () => {
   it('a seat asked for by its id shows its flags, and a seat without any shows none', async () => {
     const r = await rig({ chart: BALCONY });
+    // SL-A-1 is a wheelchair space: the store asks about it, and the buyer says yes.
     r.store.toggleSeat('SL-A-1');
+    r.store.acceptConfirmation();
     r.store.toggleSeat('SL-A-2');
     r.store.toggleSeat('BL-B-6');
     r.store.toggleSeat('SR-A-3');
@@ -2327,7 +2329,10 @@ describe('30,000 seats', () => {
     expect(Object.keys(r.state().sections)).toHaveLength(100);
     const before = r.state();
     const id = before.sections.S140?.rows[14]?.seats[0]?.id ?? '';
+    // A wheelchair space: asked about, and confirmed.
     r.store.toggleSeat(id);
+    expect(r.state().confirmation).toEqual({ kind: 'wheelchair', seatId: id });
+    r.store.acceptConfirmation();
     await r.settle();
     expect(ids(r.state().hold)).toEqual([id]);
     expect(r.state().holdFlags[id]).toEqual(['wheelchair']);

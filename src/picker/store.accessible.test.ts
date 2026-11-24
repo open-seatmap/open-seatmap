@@ -1,0 +1,900 @@
+// The store and accessible seats: the rule of the event in the state, the
+// confirmation before a wheelchair space is asked for, a companion seat that
+// goes with its wheelchair space, and a request for the best seats that asks
+// for wheelchair spaces. Against the mock, whose rule is `reserved` unless a
+// test says otherwise. What the store does with the refusal of a service is
+// in `store.codes.test.ts`; the rules themselves in `accessible.test.ts`.
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Hold } from './adapter';
+import { THEATRE, flagged, fresh, ids, noting, ok, rig, tampering, type Rig } from './rig.test';
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+// theatre-50 as the sample has it: S1-A-1 is a wheelchair space and S1-A-2 its companion, in row A of S1.
+// TWO adds a second row of accessible seats: S1-B-4 and S1-B-6 are wheelchair spaces, S1-B-5 a companion seat.
+const TWO = flagged(THEATRE, { 'S1-B-4': ['wheelchair'], 'S1-B-5': ['companion'], 'S1-B-6': ['wheelchair'] });
+// PLATFORM: S1-C-1 and S1-C-2 are each a wheelchair space and a companion seat, S1-C-3 is a wheelchair space only.
+const PLATFORM = flagged(THEATRE, { 'S1-C-1': ['wheelchair', 'companion'], 'S1-C-2': ['wheelchair', 'companion'], 'S1-C-3': ['wheelchair'] });
+
+const RELEASED = { holdSeconds: 600, maxSeatsPerOrder: 8, accessibleSeats: 'released' } as const;
+const NONE = { add: [], remove: [] };
+/** The hint about a free seat left on its own: S1-A-1, where S1-A-2 is wanted without it. No call is held back for it. */
+const HINT = { key: 'hint.stranded' };
+const SECOND = 1000;
+/** How long until the store has read the map again by itself: every third poll, two seconds apart. */
+const MAP_READ = 6 * SECOND;
+const asks = (seatId: string): { kind: 'wheelchair'; seatId: string } => ({ kind: 'wheelchair', seatId });
+const created = (r: Rig): unknown[] => r.calls('createHold').map((call) => call.args[0]);
+const changed = (r: Rig): unknown[] => r.calls('changeHold').map((call) => call.args[1]);
+/** What the changes asked for, without the version each named. */
+const changes = (r: Rig): unknown[] => changed(r).map((body) => ({ ...(body as object), version: undefined }));
+const add = (...seats: string[]): unknown => ({ add: { seats }, version: undefined });
+const remove = (...seats: string[]): unknown => ({ remove: { seats }, version: undefined });
+
+/** Taps a wheelchair space and says yes to the question. */
+function take(r: Rig, seatId: string): void {
+  r.store.toggleSeat(seatId);
+  r.store.acceptConfirmation();
+}
+
+/** A rig whose buyer holds these seats, the wheelchair spaces confirmed, with the calls so far forgotten. */
+async function holding(seats: string[], options: Parameters<typeof rig>[0] = {}): Promise<Rig> {
+  const r = await rig(options);
+  for (const seat of seats) {
+    r.store.toggleSeat(seat);
+    r.store.acceptConfirmation();
+  }
+  await r.advance(3 * (options.mock?.latencyMs ?? 0));
+  expect(ids(r.state().hold)).toEqual([...seats].sort());
+  expect(r.state().confirmation).toBeNull();
+  r.forget();
+  return r;
+}
+
+describe('the rule of the event in the state', () => {
+  it('is reserved before a map is read, for a map that does not say, and for one that says reserved', async () => {
+    const idle = await rig({ start: false });
+    expect(idle.state().accessibleSeats).toBe('reserved');
+    expect(idle.state().confirmation).toBeNull();
+    vi.useRealTimers();
+    const absent = await rig();
+    expect(absent.state().map?.rules.accessibleSeats).toBeUndefined();
+    expect(absent.state().accessibleSeats).toBe('reserved');
+    vi.useRealTimers();
+    const said = await rig({ mock: { rules: { holdSeconds: 600, maxSeatsPerOrder: 8, accessibleSeats: 'reserved' } } });
+    expect(said.state().accessibleSeats).toBe('reserved');
+  });
+
+  it('is released for a map that says exactly that', async () => {
+    const r = await rig({ mock: { rules: RELEASED } });
+    expect(r.state().accessibleSeats).toBe('released');
+  });
+
+  it.each([['a word the store does not know', 'open'], ['released in other letters', 'Released'], ['true', true], ['a number', 1], ['null', null], ['a list', ['released']]])(
+    'is reserved for %s',
+    async (_name, value) => {
+      const r = await rig({ wrap: tampering('readMap', (map) => ({ ...map, rules: { ...(map.rules as object), accessibleSeats: value } })) });
+      expect(r.state().status).toBe('ready');
+      expect(r.state().accessibleSeats).toBe('reserved');
+      r.store.toggleSeat('S1-A-1');
+      expect(r.state().confirmation).toEqual(asks('S1-A-1'));
+    },
+  );
+
+  it('follows a map that changes between reads, both ways', async () => {
+    const r = await rig();
+    r.service.setAccessibleSeats('released');
+    expect(r.state().accessibleSeats).toBe('reserved');
+    await r.advance(MAP_READ);
+    expect(r.state().accessibleSeats).toBe('released');
+    r.service.setAccessibleSeats('reserved');
+    await r.advance(MAP_READ);
+    expect(r.state().accessibleSeats).toBe('reserved');
+  });
+});
+
+describe('the confirmation before a wheelchair space is asked for', () => {
+  it('a tap on a wheelchair space sends nothing: the state shows a confirmation that names the seat', async () => {
+    const r = await rig();
+    r.forget();
+    const before = r.notified();
+    r.store.toggleSeat('S1-A-1');
+    await r.settle();
+    expect(r.state().confirmation).toEqual(asks('S1-A-1'));
+    expect(r.notified()).toBe(before + 1);
+    expect(r.holdCalls()).toEqual([]);
+    expect(r.state().pending).toEqual(NONE);
+    expect(r.state().busy).toBe(false);
+    expect(r.state().hold).toBeNull();
+    expect(r.state().message).toBeNull();
+  });
+
+  it('acceptConfirmation sends the seat as any tap is sent', async () => {
+    const r = await rig();
+    r.forget();
+    r.store.toggleSeat('S1-A-1');
+    r.store.acceptConfirmation();
+    expect(r.state().confirmation).toBeNull();
+    expect(r.state().pending).toEqual({ add: ['S1-A-1'], remove: [] });
+    await r.settle();
+    expect(created(r)).toEqual([{ seats: ['S1-A-1'] }]);
+    expect(ids(r.state().hold)).toEqual(['S1-A-1']);
+    expect(r.state().holdFlags).toEqual({ 'S1-A-1': ['wheelchair'] });
+    expect(r.state().message).toBeNull();
+  });
+
+  it('declineConfirmation sends nothing and leaves no seat pending, and the next tap on a wheelchair space asks again', async () => {
+    const r = await rig();
+    r.forget();
+    r.store.toggleSeat('S1-A-1');
+    r.store.declineConfirmation();
+    await r.settle();
+    expect(r.state().confirmation).toBeNull();
+    expect(r.state().pending).toEqual(NONE);
+    expect(r.state().busy).toBe(false);
+    expect(r.holdCalls()).toEqual([]);
+    r.store.toggleSeat('S1-A-1');
+    await r.settle();
+    expect(r.state().confirmation).toEqual(asks('S1-A-1'));
+    expect(r.holdCalls()).toEqual([]);
+  });
+
+  it('once the buyer has said yes, a later wheelchair space is added without the question', async () => {
+    const r = await holding(['S1-A-1'], { chart: TWO });
+    r.store.toggleSeat('S1-B-4');
+    expect(r.state().confirmation).toBeNull();
+    await r.settle();
+    expect(changes(r)).toEqual([add('S1-B-4')]);
+    expect(ids(r.state().hold)).toEqual(['S1-A-1', 'S1-B-4']);
+    // Also one that was given up and is chosen again.
+    r.store.toggleSeat('S1-B-4');
+    await r.settle();
+    r.store.toggleSeat('S1-B-4');
+    await r.settle();
+    expect(r.state().confirmation).toBeNull();
+    expect(ids(r.state().hold)).toEqual(['S1-A-1', 'S1-B-4']);
+  });
+
+  it('a no is no yes: after it the question comes again, and after a yes that could not be carried out it does not', async () => {
+    const r = await rig({ chart: TWO });
+    r.store.toggleSeat('S1-A-1');
+    r.store.declineConfirmation();
+    r.store.toggleSeat('S1-B-4');
+    expect(r.state().confirmation).toEqual(asks('S1-B-4'));
+    // The space is another buyer's by now: the yes is said, the seat is refused, and the buyer has said it all the same.
+    await r.direct(r.other.createHold({ seats: ['S1-B-4'] }, fresh()));
+    r.store.acceptConfirmation();
+    await r.settle();
+    expect(r.state().hold).toBeNull();
+    expect(r.state().message).toEqual({ key: 'code.SEAT_NOT_AVAILABLE' });
+    r.store.toggleSeat('S1-B-6');
+    expect(r.state().confirmation).toBeNull();
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-B-6']);
+  });
+
+  it('after stop() and a new start the question comes again', async () => {
+    const r = await holding(['S1-A-1'], { chart: TWO });
+    r.store.stop();
+    r.store.start();
+    for (let tries = 0; tries < 8; tries += 1) await r.settle();
+    expect(r.state().status).toBe('ready');
+    expect(ids(r.state().hold)).toEqual(['S1-A-1']);
+    r.forget();
+    r.store.toggleSeat('S1-B-4');
+    await r.settle();
+    expect(r.state().confirmation).toEqual(asks('S1-B-4'));
+    expect(r.holdCalls()).toEqual([]);
+  });
+
+  it('stop() closes a confirmation that is open, and neither answer does anything afterwards', async () => {
+    const r = await rig();
+    r.forget();
+    r.store.toggleSeat('S1-A-1');
+    r.store.stop();
+    expect(r.state().confirmation).toBeNull();
+    r.store.acceptConfirmation();
+    r.store.declineConfirmation();
+    await r.settle();
+    expect(r.holdCalls()).toEqual([]);
+    expect(r.state().pending).toEqual(NONE);
+  });
+
+  it('a tap that removes a wheelchair space asks nothing', async () => {
+    const r = await holding(['S1-A-1', 'S1-B-1']);
+    r.store.toggleSeat('S1-A-1');
+    expect(r.state().confirmation).toBeNull();
+    await r.settle();
+    expect(changes(r)).toEqual([remove('S1-A-1')]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-1']);
+    expect(r.state().message).toBeNull();
+  });
+
+  it('a tap on a wheelchair space that is being added takes it back, and asks nothing', async () => {
+    const r = await rig({ mock: { latencyMs: 50 } });
+    r.store.toggleSeat('S1-B-1');
+    r.forget();
+    // The hold is being made: the space waits behind it, confirmed, and a second tap gives it up before it is sent.
+    take(r, 'S1-A-1');
+    expect(r.state().pending.add).toEqual(['S1-B-1', 'S1-A-1']);
+    r.store.toggleSeat('S1-A-1');
+    expect(r.state().confirmation).toBeNull();
+    await r.advance(200);
+    expect(changed(r)).toEqual([]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-1']);
+  });
+
+  it('while released there is no confirmation: the space is sent at the tap', async () => {
+    const r = await rig({ mock: { rules: RELEASED } });
+    r.forget();
+    r.store.toggleSeat('S1-A-1');
+    expect(r.state().confirmation).toBeNull();
+    await r.settle();
+    expect(created(r)).toEqual([{ seats: ['S1-A-1'] }]);
+    expect(ids(r.state().hold)).toEqual(['S1-A-1']);
+  });
+
+  it('the two answers do nothing where no confirmation is open: nothing is sent, and no subscriber is called', async () => {
+    const r = await holding(['S1-B-1']);
+    const before = r.notified();
+    const state = r.state();
+    r.store.acceptConfirmation();
+    r.store.declineConfirmation();
+    await r.settle();
+    expect(r.holdCalls()).toEqual([]);
+    expect(r.state()).toBe(state);
+    expect(r.notified()).toBe(before);
+  });
+
+  it('no confirmation is opened for a tap that would not be sent: a taken space, a full order, a map that is not on sale, a view', async () => {
+    const taken = await rig();
+    taken.store.openSection('S1');
+    await taken.direct(taken.other.createHold({ seats: ['S1-A-1'] }, fresh()));
+    await taken.advance(MAP_READ);
+    taken.forget();
+    taken.store.toggleSeat('S1-A-1');
+    expect(taken.state().confirmation).toBeNull();
+    expect(taken.state().message).toEqual({ key: 'code.SEAT_NOT_AVAILABLE' });
+    vi.useRealTimers();
+
+    const full = await holding(['S1-B-1'], { picker: { maxSeats: 1 } });
+    full.store.toggleSeat('S1-A-1');
+    expect(full.state().confirmation).toBeNull();
+    expect(full.state().message).toEqual({ key: 'limit.max', vars: { max: 1 } });
+    vi.useRealTimers();
+
+    const paused = await rig();
+    paused.service.setState('paused_holds');
+    await paused.advance(MAP_READ);
+    paused.store.toggleSeat('S1-A-1');
+    expect(paused.state().confirmation).toBeNull();
+    vi.useRealTimers();
+
+    const view = await rig({ picker: { mode: 'view' } });
+    view.store.toggleSeat('S1-A-1');
+    expect(view.state().confirmation).toBeNull();
+    for (const r of [taken, full, paused, view]) expect(r.holdCalls()).toEqual([]);
+  });
+
+  it('with one category for a hold, a wheelchair space of another category is refused for that, and not asked about', async () => {
+    const r = await holding(['S2-D-1'], { picker: { oneCategoryPerHold: true } });
+    r.store.toggleSeat('S1-A-1');
+    expect(r.state().confirmation).toBeNull();
+    expect(r.state().message).toEqual({ key: 'limit.category' });
+    expect(r.holdCalls()).toEqual([]);
+  });
+
+  it('a yes is held to what is so when it is said: a space that is shown as taken by then is not asked for', async () => {
+    const r = await rig();
+    r.store.openSection('S1');
+    await r.advance(100);
+    r.store.toggleSeat('S1-A-1');
+    await r.direct(r.other.createHold({ seats: ['S1-A-1'] }, fresh()));
+    await r.advance(MAP_READ);
+    // Reading a document is nothing the buyer did: the question is still open.
+    expect(r.state().confirmation).toEqual(asks('S1-A-1'));
+    expect(r.state().taken.S1?.has('S1-A-1')).toBe(true);
+    r.forget();
+    r.store.acceptConfirmation();
+    await r.settle();
+    expect(r.state().confirmation).toBeNull();
+    expect(r.holdCalls()).toEqual([]);
+    expect(r.state().message).toEqual({ key: 'code.SEAT_NOT_AVAILABLE' });
+  });
+
+  it('a yes to a map that is no longer on sale sends nothing and says why', async () => {
+    const r = await rig();
+    r.store.toggleSeat('S1-A-1');
+    r.service.setState('paused_holds');
+    await r.advance(MAP_READ);
+    r.forget();
+    r.store.acceptConfirmation();
+    await r.settle();
+    expect(r.state().confirmation).toBeNull();
+    expect(r.holdCalls()).toEqual([]);
+    expect(r.state().message).toEqual({ key: 'state.paused_holds' });
+  });
+
+  it('a yes for a space that has become the buyer\'s meanwhile, in another window, changes nothing: it is not taken for a tap that removes', async () => {
+    const r = await holding(['S1-B-1']);
+    const hold = r.state().hold as Hold;
+    r.store.toggleSeat('S1-A-1');
+    ok(await r.direct(r.window.changeHold(hold.holdId, { version: hold.version, add: { seats: ['S1-A-1'] } }, fresh())));
+    r.store.setVisible(false);
+    r.store.setVisible(true);
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-A-1', 'S1-B-1']);
+    r.forget();
+    r.store.acceptConfirmation();
+    await r.settle();
+    expect(r.state().confirmation).toBeNull();
+    expect(r.holdCalls()).toEqual([]);
+    expect(r.state().pending).toEqual(NONE);
+    expect(ids(r.state().hold)).toEqual(['S1-A-1', 'S1-B-1']);
+  });
+});
+
+describe('a second act while a confirmation is open: the question gives way to it', () => {
+  it('a tap on another seat is carried out, and the question is gone with nothing sent of its seat', async () => {
+    const r = await rig();
+    r.forget();
+    r.store.toggleSeat('S1-A-1');
+    r.store.toggleSeat('S1-B-3');
+    expect(r.state().confirmation).toBeNull();
+    await r.settle();
+    expect(created(r)).toEqual([{ seats: ['S1-B-3'] }]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    // It was no yes: the next wheelchair space is asked about.
+    r.store.acceptConfirmation();
+    r.store.toggleSeat('S1-A-1');
+    expect(r.state().confirmation).toEqual(asks('S1-A-1'));
+  });
+
+  it('a tap on the same seat takes the tap back: the question is gone and nothing is sent', async () => {
+    const r = await rig();
+    r.forget();
+    r.store.toggleSeat('S1-A-1');
+    r.store.toggleSeat('S1-A-1');
+    expect(r.state().confirmation).toBeNull();
+    await r.settle();
+    expect(r.holdCalls()).toEqual([]);
+    expect(r.state().pending).toEqual(NONE);
+    // And a third tap asks again.
+    r.store.toggleSeat('S1-A-1');
+    expect(r.state().confirmation).toEqual(asks('S1-A-1'));
+  });
+
+  it('a tap on another wheelchair space asks about that one in its place', async () => {
+    const r = await rig({ chart: TWO });
+    r.forget();
+    r.store.toggleSeat('S1-A-1');
+    r.store.toggleSeat('S1-B-4');
+    expect(r.state().confirmation).toEqual(asks('S1-B-4'));
+    r.store.acceptConfirmation();
+    await r.settle();
+    expect(created(r)).toEqual([{ seats: ['S1-B-4'] }]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-4']);
+  });
+
+  it('a tap that is not sent still takes the question away: on a companion seat with no space, on a seat the chart does not have', async () => {
+    const r = await rig();
+    r.forget();
+    r.store.toggleSeat('S1-A-1');
+    r.store.toggleSeat('S1-A-2');
+    expect(r.state().confirmation).toBeNull();
+    expect(r.state().message).toEqual({ key: 'companion.needsWheelchair' });
+    r.store.toggleSeat('S1-A-1');
+    expect(r.state().confirmation).toEqual(asks('S1-A-1'));
+    r.store.toggleSeat('nowhere');
+    expect(r.state().confirmation).toBeNull();
+    await r.settle();
+    expect(r.holdCalls()).toEqual([]);
+  });
+
+  it('a request for the best seats, a number of places and a release each take it away', async () => {
+    const best = await rig();
+    best.forget();
+    best.store.toggleSeat('S1-A-1');
+    best.store.requestBestAvailable('B', 1);
+    expect(best.state().confirmation).toBeNull();
+    await best.settle();
+    expect(ids(best.state().hold)).toEqual(['S2-D-1']);
+    vi.useRealTimers();
+
+    const places = await rig();
+    places.store.toggleSeat('S1-A-1');
+    places.store.requestPlaces('nowhere', 1);
+    expect(places.state().confirmation).toBeNull();
+    vi.useRealTimers();
+
+    const release = await holding(['S1-B-1']);
+    release.store.toggleSeat('S1-A-1');
+    const released = release.store.releaseHold();
+    expect(release.state().confirmation).toBeNull();
+    await release.settle();
+    expect(await released).toBe(true);
+    expect(release.calls('changeHold')).toEqual([]);
+  });
+
+  it('what is no act of the buyer on the hold leaves it open: a level, a section, a poll, the page hidden and shown', async () => {
+    const r = await rig();
+    r.store.toggleSeat('S1-A-1');
+    r.store.openSection('S1');
+    r.store.setLevel('main');
+    r.store.closeSection('S1');
+    r.store.setVisible(false);
+    r.store.setVisible(true);
+    await r.advance(MAP_READ);
+    expect(r.state().confirmation).toEqual(asks('S1-A-1'));
+    r.forget();
+    r.store.acceptConfirmation();
+    await r.settle();
+    expect(created(r)).toEqual([{ seats: ['S1-A-1'] }]);
+  });
+});
+
+describe('a map that changes its rule while a confirmation is open', () => {
+  it('reserved to released: the question is dropped and nothing is sent; the next tap on the space is sent at once', async () => {
+    const r = await rig();
+    r.store.toggleSeat('S1-A-1');
+    r.service.setAccessibleSeats('released');
+    r.forget();
+    await r.advance(MAP_READ);
+    expect(r.state().accessibleSeats).toBe('released');
+    expect(r.state().confirmation).toBeNull();
+    expect(r.holdCalls()).toEqual([]);
+    expect(r.state().pending).toEqual(NONE);
+    r.store.acceptConfirmation();
+    await r.settle();
+    expect(r.holdCalls()).toEqual([]);
+    r.store.toggleSeat('S1-A-1');
+    await r.settle();
+    expect(created(r)).toEqual([{ seats: ['S1-A-1'] }]);
+  });
+
+  it('released to reserved: taps on wheelchair spaces ask from then on, and a tap made while released was no yes', async () => {
+    const r = await rig({ chart: TWO, mock: { rules: RELEASED } });
+    r.store.toggleSeat('S1-A-1');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-A-1']);
+    r.service.setAccessibleSeats('reserved');
+    await r.advance(MAP_READ);
+    r.forget();
+    r.store.toggleSeat('S1-B-4');
+    expect(r.state().confirmation).toEqual(asks('S1-B-4'));
+    await r.settle();
+    expect(r.holdCalls()).toEqual([]);
+  });
+
+  it('a yes said while reserved holds through released and back: the question does not come again in this run', async () => {
+    const r = await holding(['S1-A-1'], { chart: TWO });
+    r.service.setAccessibleSeats('released');
+    await r.advance(MAP_READ);
+    r.service.setAccessibleSeats('reserved');
+    await r.advance(MAP_READ);
+    expect(r.state().accessibleSeats).toBe('reserved');
+    r.store.toggleSeat('S1-B-4');
+    expect(r.state().confirmation).toBeNull();
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-A-1', 'S1-B-4']);
+  });
+});
+
+describe('a companion seat is taken with a wheelchair space of its row or table', () => {
+  it('a tap on a companion seat while no wheelchair space of its row is wanted sends nothing and says so', async () => {
+    const r = await rig();
+    r.forget();
+    r.store.toggleSeat('S1-A-2');
+    await r.settle();
+    expect(r.holdCalls()).toEqual([]);
+    expect(r.state().pending).toEqual(NONE);
+    expect(r.state().busy).toBe(false);
+    expect(r.state().confirmation).toBeNull();
+    expect(r.state().message).toEqual({ key: 'companion.needsWheelchair' });
+    // With other seats held it is the same: they are no wheelchair space.
+    r.store.toggleSeat('S1-A-3');
+    await r.settle();
+    r.forget();
+    r.store.toggleSeat('S1-A-2');
+    await r.settle();
+    expect(r.holdCalls()).toEqual([]);
+    expect(r.state().message).toEqual({ key: 'companion.needsWheelchair' });
+  });
+
+  it('with the space held, the companion seat is added', async () => {
+    const r = await holding(['S1-A-1']);
+    r.store.toggleSeat('S1-A-2');
+    await r.settle();
+    expect(changes(r)).toEqual([add('S1-A-2')]);
+    expect(ids(r.state().hold)).toEqual(['S1-A-1', 'S1-A-2']);
+    expect(r.state().message).toBeNull();
+  });
+
+  it('with the space only on its way, confirmed and not answered, the companion seat is taken, and the two go without a refusal', async () => {
+    const r = await rig({ mock: { latencyMs: 50 } });
+    r.forget();
+    take(r, 'S1-A-1');
+    r.store.toggleSeat('S1-A-2');
+    expect(r.state().message).toBeNull();
+    expect(r.state().pending).toEqual({ add: ['S1-A-1', 'S1-A-2'], remove: [] });
+    await r.advance(200);
+    expect(created(r)).toEqual([{ seats: ['S1-A-1'] }]);
+    expect(changed(r)).toEqual([{ version: 0, add: { seats: ['S1-A-2'] } }]);
+    expect(ids(r.state().hold)).toEqual(['S1-A-1', 'S1-A-2']);
+    expect(r.state().message).toBeNull();
+  });
+
+  it('with both waiting behind another write, they go in one request', async () => {
+    const r = await rig({ mock: { latencyMs: 50 } });
+    r.store.toggleSeat('S1-B-1');
+    r.forget();
+    take(r, 'S1-A-1');
+    r.store.toggleSeat('S1-A-2');
+    await r.advance(200);
+    expect(changed(r)).toEqual([{ version: 0, add: { seats: ['S1-A-1', 'S1-A-2'] } }]);
+    expect(ids(r.state().hold)).toEqual(['S1-A-1', 'S1-A-2', 'S1-B-1']);
+  });
+
+  it('a space that is asked about and not confirmed is not wanted: the companion seat is not taken on the strength of it', async () => {
+    const r = await rig();
+    r.forget();
+    r.store.toggleSeat('S1-A-1');
+    r.store.toggleSeat('S1-A-2');
+    await r.settle();
+    expect(r.state().message).toEqual({ key: 'companion.needsWheelchair' });
+    expect(r.holdCalls()).toEqual([]);
+  });
+
+  it('a wheelchair space of another row does not count, and one being given up does not either', async () => {
+    const r = await holding(['S1-B-4', 'S1-B-1'], { chart: TWO, mock: { latencyMs: 50 } });
+    r.store.toggleSeat('S1-A-2');
+    expect(r.state().message).toEqual({ key: 'companion.needsWheelchair' });
+    // The space of its own row is held, and is on its way out: it is not wanted any more.
+    r.store.toggleSeat('S1-B-4');
+    r.store.toggleSeat('S1-B-5');
+    expect(r.state().message).toEqual({ key: 'companion.needsWheelchair' });
+    await r.advance(200);
+    expect(changes(r)).toEqual([remove('S1-B-4')]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-1']);
+  });
+
+  it('while released a companion seat is taken alone', async () => {
+    const r = await rig({ mock: { rules: RELEASED } });
+    r.forget();
+    r.store.toggleSeat('S1-A-2');
+    await r.settle();
+    expect(created(r)).toEqual([{ seats: ['S1-A-2'] }]);
+    expect(ids(r.state().hold)).toEqual(['S1-A-2']);
+    // All that is said is the hint about the single seat it leaves at the end of the row.
+    expect(r.state().message).toEqual(HINT);
+  });
+
+  it('a seat that is both needs another wheelchair space wanted before it, and is asked about like a space once it has one', async () => {
+    const r = await rig({ chart: PLATFORM });
+    r.forget();
+    r.store.toggleSeat('S1-C-1');
+    expect(r.state().confirmation).toBeNull();
+    expect(r.state().message).toEqual({ key: 'companion.needsWheelchair' });
+    r.store.toggleSeat('S1-C-3');
+    expect(r.state().confirmation).toEqual(asks('S1-C-3'));
+    r.store.declineConfirmation();
+    await r.settle();
+    expect(r.holdCalls()).toEqual([]);
+    // S1-C-3 is a space only. With it wanted, S1-C-1 has its other space; nobody has said yes, so it is asked about.
+    r.store.toggleSeat('S1-A-1');
+    r.store.declineConfirmation();
+    vi.useRealTimers();
+
+    const second = await rig({ chart: PLATFORM, mock: { rules: RELEASED } });
+    second.store.toggleSeat('S1-C-3');
+    await second.settle();
+    second.service.setAccessibleSeats('reserved');
+    await second.advance(MAP_READ);
+    second.forget();
+    second.store.toggleSeat('S1-C-1');
+    expect(second.state().message).toBeNull();
+    expect(second.state().confirmation).toEqual(asks('S1-C-1'));
+    second.store.acceptConfirmation();
+    await second.settle();
+    expect(changes(second)).toEqual([add('S1-C-1')]);
+    expect(ids(second.state().hold)).toEqual(['S1-C-1', 'S1-C-3']);
+  });
+});
+
+describe('removing a wheelchair space takes its companion seats with it', () => {
+  it('in one remove request, with a message that says so', async () => {
+    const r = await holding(['S1-A-1', 'S1-A-2', 'S1-B-1']);
+    r.store.toggleSeat('S1-A-1');
+    expect(r.state().pending).toEqual({ add: [], remove: ['S1-A-1', 'S1-A-2'] });
+    expect(r.state().message).toEqual({ key: 'companion.removedWith', vars: { count: 1 } });
+    await r.settle();
+    expect(changes(r)).toEqual([remove('S1-A-1', 'S1-A-2')]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-1']);
+    expect(r.state().message).toEqual({ key: 'companion.removedWith', vars: { count: 1 } });
+  });
+
+  it('every companion seat that would be left alone goes, and the message says how many', async () => {
+    const r = await holding(['S1-A-1', 'S1-A-2', 'S1-A-3', 'S1-B-1'], { chart: flagged(THEATRE, { 'S1-A-3': ['companion'] }) });
+    r.store.toggleSeat('S1-A-1');
+    await r.settle();
+    expect(changes(r)).toEqual([remove('S1-A-1', 'S1-A-2', 'S1-A-3')]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-1']);
+    expect(r.state().message).toEqual({ key: 'companion.removedWith', vars: { count: 2 } });
+  });
+
+  it('a tap that removes a companion seat, or a seat with no flag, takes nothing with it', async () => {
+    const r = await holding(['S1-A-1', 'S1-A-2', 'S1-A-3']);
+    r.store.toggleSeat('S1-A-3');
+    r.store.toggleSeat('S1-A-2');
+    await r.settle();
+    expect(changes(r)).toEqual([remove('S1-A-3'), remove('S1-A-2')]);
+    expect(ids(r.state().hold)).toEqual(['S1-A-1']);
+    expect(r.state().message).toBeNull();
+  });
+
+  it('where the two are all the hold has, the hold is released', async () => {
+    const r = await holding(['S1-A-1', 'S1-A-2']);
+    r.store.toggleSeat('S1-A-1');
+    await r.settle();
+    expect(r.calls('releaseHold')).toHaveLength(1);
+    expect(changed(r)).toEqual([]);
+    expect(r.state().hold).toBeNull();
+    expect(r.state().message).toEqual({ key: 'companion.removedWith', vars: { count: 1 } });
+  });
+
+  it('with two wheelchair spaces of the row wanted, the companion seat stays with the other, and goes with the last', async () => {
+    const r = await holding(['S1-B-4', 'S1-B-5', 'S1-B-6', 'S1-C-1'], { chart: TWO });
+    r.store.toggleSeat('S1-B-4');
+    expect(r.state().message).toBeNull();
+    await r.settle();
+    expect(changes(r)).toEqual([remove('S1-B-4')]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-5', 'S1-B-6', 'S1-C-1']);
+    r.forget();
+    r.store.toggleSeat('S1-B-6');
+    await r.settle();
+    expect(changes(r)).toEqual([remove('S1-B-6', 'S1-B-5')]);
+    expect(ids(r.state().hold)).toEqual(['S1-C-1']);
+    expect(r.state().message).toEqual({ key: 'companion.removedWith', vars: { count: 1 } });
+  });
+
+  it('a companion seat that is still being added goes too, once its addition has landed', async () => {
+    const r = await holding(['S1-A-1', 'S1-B-1'], { mock: { latencyMs: 50 } });
+    r.store.toggleSeat('S1-A-2');
+    await r.advance(10);
+    r.store.toggleSeat('S1-A-1');
+    expect(r.state().message).toEqual({ key: 'companion.removedWith', vars: { count: 1 } });
+    await r.advance(300);
+    expect(changes(r)).toEqual([add('S1-A-2'), remove('S1-A-1', 'S1-A-2')]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-1']);
+  });
+
+  it('a companion seat that only waited to be sent is not sent', async () => {
+    const r = await holding(['S1-A-1', 'S1-B-1'], { mock: { latencyMs: 50 } });
+    r.store.toggleSeat('S1-B-2');
+    await r.advance(10);
+    r.store.toggleSeat('S1-A-2');
+    r.store.toggleSeat('S1-A-1');
+    expect(r.state().message).toEqual({ key: 'companion.removedWith', vars: { count: 1 } });
+    await r.advance(300);
+    expect(changes(r)).toEqual([add('S1-B-2'), remove('S1-A-1')]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-1', 'S1-B-2']);
+  });
+
+  it('a seat that is both takes the other with it, which would be left without a wheelchair space', async () => {
+    const r = await rig({ chart: PLATFORM, mock: { rules: RELEASED } });
+    for (const seat of ['S1-C-1', 'S1-C-2', 'S1-B-1']) r.store.toggleSeat(seat);
+    await r.settle();
+    r.service.setAccessibleSeats('reserved');
+    await r.advance(MAP_READ);
+    r.forget();
+    r.store.toggleSeat('S1-C-2');
+    await r.settle();
+    expect(changes(r)).toEqual([remove('S1-C-2', 'S1-C-1')]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-1']);
+  });
+
+  it('while released the wheelchair space goes alone', async () => {
+    const r = await rig({ mock: { rules: RELEASED } });
+    for (const seat of ['S1-A-1', 'S1-A-2', 'S1-B-1']) r.store.toggleSeat(seat);
+    await r.settle();
+    r.forget();
+    r.store.toggleSeat('S1-A-1');
+    await r.settle();
+    expect(changes(r)).toEqual([remove('S1-A-1')]);
+    expect(ids(r.state().hold)).toEqual(['S1-A-2', 'S1-B-1']);
+    expect(r.state().message).toEqual(HINT);
+  });
+});
+
+describe('a hold that breaks the companion rule as it is read', () => {
+  /** A rig whose buyer holds a companion seat with no wheelchair space, made while released, under a rule that is reserved again. */
+  async function broken(seats: string[], options: Parameters<typeof rig>[0] = {}): Promise<Rig> {
+    const r = await rig({ ...options, mock: { ...options.mock, rules: RELEASED } });
+    for (const seat of seats) r.store.toggleSeat(seat);
+    await r.settle();
+    r.service.setAccessibleSeats('reserved');
+    await r.advance(MAP_READ);
+    expect(r.state().accessibleSeats).toBe('reserved');
+    expect(ids(r.state().hold)).toEqual([...seats].sort());
+    r.forget();
+    return r;
+  }
+
+  it('is shown as it is, with its flags, and nothing is said of it', async () => {
+    const r = await broken(['S1-A-2', 'S1-B-1']);
+    expect(r.state().holdFlags).toEqual({ 'S1-A-2': ['companion'], 'S1-B-1': [] });
+    // Nothing but the hint about the single seat beside it, which any such selection gets.
+    expect(r.state().message).toEqual(HINT);
+    expect(r.state().busy).toBe(false);
+    expect(await r.store.settle()).toBe(r.state().hold);
+  });
+
+  it.each([['the companion seat', 'S1-A-2', ['S1-B-1', 'S1-B-2']], ['another seat', 'S1-B-1', ['S1-A-2', 'S1-B-2']]])('%s can be removed', async (_name, seat, left) => {
+    const r = await broken(['S1-A-2', 'S1-B-1', 'S1-B-2']);
+    r.store.toggleSeat(seat);
+    await r.settle();
+    expect(changes(r)).toEqual([remove(seat)]);
+    expect(ids(r.state().hold)).toEqual(left);
+    expect(r.state().message).toEqual(left.includes('S1-A-2') ? HINT : null);
+  });
+
+  it('every seat of it can be removed, one after the other, down to a release', async () => {
+    const r = await broken(['S1-A-2', 'S1-B-1']);
+    r.store.toggleSeat('S1-B-1');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-A-2']);
+    r.store.toggleSeat('S1-A-2');
+    await r.settle();
+    expect(r.state().hold).toBeNull();
+    expect(r.calls('releaseHold')).toHaveLength(1);
+  });
+
+  it('it can be added to, and its wheelchair space can be added, which mends it', async () => {
+    const r = await broken(['S1-A-2', 'S1-B-1']);
+    r.store.toggleSeat('S1-B-2');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-A-2', 'S1-B-1', 'S1-B-2']);
+    take(r, 'S1-A-1');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-A-1', 'S1-A-2', 'S1-B-1', 'S1-B-2']);
+    expect(r.state().message).toBeNull();
+  });
+
+  it('a wheelchair space of another row goes without the companion seat that was alone already', async () => {
+    const r = await broken(['S1-A-2', 'S1-B-4', 'S1-B-5'], { chart: TWO });
+    r.store.toggleSeat('S1-B-4');
+    await r.settle();
+    expect(changes(r)).toEqual([remove('S1-B-4', 'S1-B-5')]);
+    expect(ids(r.state().hold)).toEqual(['S1-A-2']);
+  });
+
+  it('read back after the page was loaded again, it is shown and its seats can be removed', async () => {
+    const r = await rig({
+      mock: { rules: RELEASED },
+      setup: async (service) => {
+        const hold = ok(await service.adapter('buyer-1').createHold({ seats: ['S1-A-2', 'S1-B-1'] }, fresh()));
+        service.setAccessibleSeats('reserved');
+        return { resumeHoldId: hold.holdId };
+      },
+    });
+    await r.settle();
+    expect(r.state().accessibleSeats).toBe('reserved');
+    expect(ids(r.state().hold)).toEqual(['S1-A-2', 'S1-B-1']);
+    expect(r.state().holdFlags).toEqual({ 'S1-A-2': ['companion'], 'S1-B-1': [] });
+    r.forget();
+    r.store.toggleSeat('S1-B-1');
+    await r.settle();
+    expect(changes(r)).toEqual([remove('S1-B-1')]);
+    expect(ids(r.state().hold)).toEqual(['S1-A-2']);
+  });
+});
+
+describe('requestBestAvailable with wheelchair spaces', () => {
+  it('sends accessible on a new hold, asks for no confirmation, and the buyer has confirmed once it is answered', async () => {
+    const r = await rig({ chart: TWO });
+    r.forget();
+    r.store.requestBestAvailable('A', 2, { wheelchair: 1 });
+    expect(r.state().confirmation).toBeNull();
+    await r.settle();
+    expect(created(r)).toEqual([{ bestAvailable: { category: 'A', quantity: 2, accessible: { wheelchair: 1 } } }]);
+    expect(ids(r.state().hold)).toEqual(['S1-A-1', 'S1-A-2']);
+    expect(r.state().holdFlags).toEqual({ 'S1-A-1': ['wheelchair'], 'S1-A-2': ['companion'] });
+    r.store.toggleSeat('S1-B-4');
+    expect(r.state().confirmation).toBeNull();
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-A-1', 'S1-A-2', 'S1-B-4']);
+  });
+
+  it('sends accessible on an add, and the buyer has confirmed once that is answered', async () => {
+    const r = await holding(['S1-B-1'], { chart: TWO });
+    r.store.requestBestAvailable('A', 2, { wheelchair: 1 });
+    await r.settle();
+    expect(changed(r)).toEqual([{ version: 0, add: { bestAvailable: { category: 'A', quantity: 2, accessible: { wheelchair: 1 } } } }]);
+    expect(ids(r.state().hold)).toEqual(['S1-A-1', 'S1-A-2', 'S1-B-1']);
+    r.store.toggleSeat('S1-B-4');
+    expect(r.state().confirmation).toBeNull();
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-A-1', 'S1-A-2', 'S1-B-1', 'S1-B-4']);
+  });
+
+  it('sends exactly the number of wheelchair spaces, whatever else the caller put beside it', async () => {
+    const r = await rig();
+    r.forget();
+    r.store.requestBestAvailable('A', 1, { wheelchair: 1, companion: 1 } as { wheelchair: number });
+    await r.settle();
+    expect(created(r)).toEqual([{ bestAvailable: { category: 'A', quantity: 1, accessible: { wheelchair: 1 } } }]);
+    expect(ids(r.state().hold)).toEqual(['S1-A-1']);
+  });
+
+  it('without the third argument the request carries no accessible, as before: not even a key with nothing in it', async () => {
+    // What the adapter is handed, before anything writes it as JSON, which would drop such a key.
+    const handed: unknown[][] = [];
+    const r = await rig({ wrap: noting('createHold', handed) });
+    r.forget();
+    r.store.requestBestAvailable('A', 2);
+    r.store.requestBestAvailable('A', 2, undefined);
+    await r.settle();
+    expect(created(r)).toEqual([{ bestAvailable: { category: 'A', quantity: 2 } }]);
+    expect(handed).toHaveLength(1);
+    expect(Object.keys((handed[0]?.[0] as { bestAvailable: object }).bestAvailable)).toEqual(['category', 'quantity']);
+  });
+
+  it.each([
+    ['no wheelchair space', { wheelchair: 0 }],
+    ['more than the quantity', { wheelchair: 3 }],
+    ['a number that is not whole', { wheelchair: 1.5 }],
+    ['a text', { wheelchair: '1' }],
+    ['nothing in it', {}],
+    ['null', null],
+    ['a number', 1],
+    ['true', true],
+  ])('a third argument with %s is the caller\'s error: nothing is sent', async (_name, accessible) => {
+    const r = await rig();
+    r.forget();
+    r.store.requestBestAvailable('A', 2, accessible as { wheelchair: number });
+    await r.settle();
+    expect(r.holdCalls()).toEqual([]);
+    expect(r.state().busy).toBe(false);
+    expect(r.state().hold).toBeNull();
+    expect(r.state().message).toBeNull();
+  });
+
+  it('a request that the service cannot meet is no yes: the next wheelchair space is asked about', async () => {
+    const r = await rig({ chart: TWO });
+    r.store.requestBestAvailable('B', 1, { wheelchair: 1 });
+    await r.settle();
+    expect(r.state().hold).toBeNull();
+    expect(r.state().message).toEqual({ key: 'code.SEAT_NOT_AVAILABLE' });
+    r.store.toggleSeat('S1-B-4');
+    expect(r.state().confirmation).toEqual(asks('S1-B-4'));
+  });
+
+  it('a request for the best seats without wheelchair spaces is no yes either', async () => {
+    const r = await rig();
+    r.store.requestBestAvailable('A', 2);
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-A-3', 'S1-A-4']);
+    r.store.toggleSeat('S1-A-1');
+    expect(r.state().confirmation).toEqual(asks('S1-A-1'));
+  });
+
+  it('is sent while released too', async () => {
+    const r = await rig({ mock: { rules: RELEASED } });
+    r.forget();
+    r.store.requestBestAvailable('A', 3, { wheelchair: 1 });
+    await r.settle();
+    expect(created(r)).toEqual([{ bestAvailable: { category: 'A', quantity: 3, accessible: { wheelchair: 1 } } }]);
+    expect(ids(r.state().hold)).toEqual(['S1-A-1', 'S1-A-2', 'S1-A-3']);
+  });
+
+  it('counts toward the most seats like any request for the best seats', async () => {
+    const r = await holding(['S1-B-1'], { picker: { maxSeats: 2 } });
+    r.store.requestBestAvailable('A', 2, { wheelchair: 1 });
+    await r.settle();
+    expect(r.holdCalls()).toEqual([]);
+    expect(r.state().message).toEqual({ key: 'limit.max', vars: { max: 2 } });
+  });
+});

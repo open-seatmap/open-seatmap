@@ -58,8 +58,11 @@ export interface HoldQueue {
   setPlaces(areaId: string, quantity: number): void;
   /** How many places of an area the buyer wants, when a number waits to be sent. */
   placesWanted(areaId: string): number | undefined;
-  /** A request for the best seats of a category. `false` when one is waiting or in flight: two would double it. */
-  askBest(category: string, quantity: number): boolean;
+  /**
+   * A request for the best seats of a category, `wheelchair` of them wheelchair spaces where that is given. `false`
+   * when one is waiting or in flight: two would double it.
+   */
+  askBest(category: string, quantity: number, wheelchair?: number): boolean;
   /** How many seats a waiting or flying request for the best seats asks for. */
   bestCount(): number;
   /** The next write, which is then in flight, or `null` when nothing waits. Called only when none is in flight. */
@@ -76,6 +79,9 @@ export interface HoldQueue {
   idle(): boolean;
 }
 
+/** A request for the best seats, as it is sent. */
+type Best = Extract<CreateHoldRequest, { bestAvailable: object }>['bestAvailable'];
+
 export function createHoldQueue(): HoldQueue {
   // Seats tapped and still to be sent.
   const wantAdd = new Set<string>();
@@ -88,8 +94,8 @@ export function createHoldQueue(): HoldQueue {
   let flyPlaces: { areaId: string; target: number } | undefined;
   // The numbers that waited when a release took their place: back to wait if the release is to be asked again.
   let flyTargets: Map<string, number> | undefined;
-  let best: { category: string; quantity: number } | undefined;
-  let flyBest: { category: string; quantity: number } | undefined;
+  let best: Best | undefined;
+  let flyBest: Best | undefined;
   // The removals that wait behind the addition in flight because they would have left the hold empty: the buyer
   // asked for these seats in place of those. When the addition is refused, they are dropped with it.
   let flyInPlaceOf: string[] | undefined;
@@ -137,9 +143,10 @@ export function createHoldQueue(): HoldQueue {
       places.set(areaId, quantity);
     },
     placesWanted: (areaId) => places.get(areaId),
-    askBest: (category, quantity) => {
+    askBest: (category, quantity, wheelchair) => {
       if (best !== undefined || flyBest !== undefined) return false;
-      best = { category, quantity };
+      // What is sent has `accessible` only where wheelchair spaces were asked for.
+      best = wheelchair === undefined ? { category, quantity } : { category, quantity, accessible: { wheelchair } };
       return true;
     },
     bestCount: () => (best?.quantity ?? 0) + (flyBest?.quantity ?? 0),

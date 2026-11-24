@@ -142,6 +142,9 @@ export function answersPart(core: Core): Pick<Core, 'answered'> {
       }
       return repeat(flying, after, hold);
     }
+    // Wheelchair spaces were asked for, and the service gave them: to ask was the buyer's own statement of what they
+    // are for, so a wheelchair space tapped after this is not asked about.
+    if ((op.kind === 'create' || op.kind === 'add') && op.ask.bestAvailable?.accessible !== undefined) core.wheelchairConfirmed = true;
     if (op.kind === 'remove') core.freed(op.seats.filter((seat) => !hold.seats.some((kept) => kept.seatId === seat)));
     queue.settle('done', new Set(hold.seats.map((seat) => seat.seatId)));
     if (!core.applyHold(hold, false, flying.sentAt, flying.steadyAt)) queue.clear(NO_SEATS);

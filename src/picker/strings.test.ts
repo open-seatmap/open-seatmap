@@ -40,6 +40,22 @@ describe('the strings of the picker', () => {
     for (const key of wanted) expect(keys).toContain(key);
   });
 
+  it('has the texts of accessible seats: the notice for a wheelchair space, its two answers, and the two of a companion seat', () => {
+    const wanted: StringKey[] = ['wheelchair.notice', 'wheelchair.confirm', 'wheelchair.cancel', 'companion.needsWheelchair', 'companion.removedWith', 'code.COMPANION_NEEDS_WHEELCHAIR'];
+    const keys: readonly string[] = STRING_KEYS;
+    for (const key of wanted) {
+      expect(keys).toContain(key);
+      expect(formatString(undefined, key, { count: 2 })).toBe(defaultStrings[key]);
+    }
+    // The two answers are short, for a button; none of the texts leaves a placeholder unfilled.
+    expect((defaultStrings['wheelchair.confirm'] as string).length).toBeLessThan(40);
+    expect((defaultStrings['wheelchair.cancel'] as string).length).toBeLessThan(40);
+    for (const key of wanted) expect(formatString(undefined, key, { count: 1 })).not.toMatch(/[{}]/);
+    // A host's own text is handed how many companion seats went with the space.
+    const plural = (vars: Record<string, string | number>): string => (vars.count === 1 ? 'one seat went with it' : `${vars.count} seats went with it`);
+    expect(formatString({ 'companion.removedWith': plural }, 'companion.removedWith', { count: 2 })).toBe('2 seats went with it');
+  });
+
   it('a key whose value is neither a text nor a function is missing, and so is an empty text', () => {
     const strings = { ...defaultStrings, 'view.list': '', 'view.map': 7 } as unknown as Partial<PickerStrings>;
     expect(missingStringKeys(strings)).toEqual(['view.list', 'view.map']);

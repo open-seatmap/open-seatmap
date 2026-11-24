@@ -110,6 +110,10 @@ export interface CoreState {
   notOnSaleAt: number | undefined;
   /** The limit a refusal gave, which may be lower than the map's. */
   learnedMax: number | undefined;
+  /** The question the buyer has still to answer before a tap is sent, which the state shows as `confirmation`. */
+  asking: PickerState['confirmation'];
+  /** The buyer has said in this run what a wheelchair space is for: the question is not asked again until stop(). */
+  wheelchairConfirmed: boolean;
 
   // What is said. A notice is the answer to something the buyer did, and goes with their next action. A trouble is
   // about a document that cannot be read, and goes when it can be again.
@@ -210,7 +214,9 @@ export interface CoreParts {
 
   // acts.ts
   toggleSeat: (seatId: string) => void;
-  requestBestAvailable: (category: string, quantity: number) => void;
+  acceptConfirmation: () => void;
+  declineConfirmation: () => void;
+  requestBestAvailable: (category: string, quantity: number, accessible?: { wheelchair: number }) => void;
   requestPlaces: (area: string, quantity: number) => void;
   releaseHold: () => Promise<boolean>;
   releaseOtherHold: () => Promise<void>;
@@ -252,6 +258,8 @@ export function createCore(options: PickerOptions): CoreState & CoreTools {
       busy: false,
       categories: record(),
       holdFlags: record(),
+      accessibleSeats: 'reserved',
+      confirmation: null,
     },
     listeners: new Set<() => void>(),
     started: false,
@@ -306,6 +314,8 @@ export function createCore(options: PickerOptions): CoreState & CoreTools {
     levelFromHold: false,
     notOnSaleAt: undefined,
     learnedMax: undefined,
+    asking: null,
+    wheelchairConfirmed: false,
     notice: null,
     troubles: new Map<string, PickerMessage>(),
     why: null,

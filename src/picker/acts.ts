@@ -1,14 +1,17 @@
-// What the buyer does: a tap on a seat, a request for the best seats, a
-// number of places, giving a hold up. Each checks what may be asked now, says
-// why when it may not, puts what is asked into the queue, and lets the flight
-// go. `settle()` is in `owed-read.ts`; opening a section is `loader.ts`.
+// What the buyer does: a tap on a seat, an answer to the question about a
+// wheelchair space, a request for the best seats, a number of places, giving
+// a hold up. Each checks what may be asked now, says why when it may not,
+// puts what is asked into the queue, and lets the flight go. `settle()` is in
+// `owed-read.ts`; opening a section is `loader.ts`. What a wheelchair space
+// and a companion seat are, and which stand together, is `accessible.ts`.
 
+import { companionsLeftAlone, isCompanion, isWheelchair, wheelchairSpacesBeside } from './accessible';
 import type { Core } from './core';
 import { wantedOf } from './hold-queue';
 import { NO_PLACES, codeMessage, isWhole, own, type SeatRef } from './shared';
 
 /** Makes the functions of this module on the core they share, and hands back those that another module calls: `store.ts` adds them to the core. Nothing runs here. */
-export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'requestBestAvailable' | 'requestPlaces' | 'releaseHold' | 'releaseOtherHold'> {
+export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'acceptConfirmation' | 'declineConfirmation' | 'requestBestAvailable' | 'requestPlaces' | 'releaseHold' | 'releaseOtherHold'> {
   const { deviceNow, marks, mode, options, otherWaiters, places, queue, refs, releaseWaiters, unsure } = core;
 
   /**
@@ -60,7 +63,36 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'requestBestAvai
     return wanted.size > 0 && !wanted.has(core.soldAs(ref));
   }
 
+  /**
+   * A question that is open gives way to whatever the buyer does next about
+   * the hold: it was not answered, and nothing of its seat is sent. A picker
+   * that shows it beside the map is not left with seats that do nothing.
+   */
+  function giveWay(): void {
+    if (core.asking === null) return;
+    core.asking = null;
+    core.publish();
+  }
+
+  /** The companion seats the buyer wants that would be left without a wheelchair space once this seat is not wanted, and are not left so already. */
+  function leftAloneWithout(seatId: string, wanted: ReadonlySet<string>): string[] {
+    const where = (id: string): SeatRef | undefined => refs.get(id);
+    const already = new Set(companionsLeftAlone(wanted, where));
+    const without = new Set(wanted);
+    without.delete(seatId);
+    return companionsLeftAlone(without, where).filter((id) => !already.has(id));
+  }
+
   function toggleSeat(seatId: string): void {
+    const asked = core.asking;
+    giveWay();
+    // A tap on the seat the question was about is the tap taken back.
+    if (asked !== null && asked.seatId === seatId) return;
+    tap(seatId);
+  }
+
+  /** A tap on a seat, with no question open. */
+  function tap(seatId: string): void {
     if (!choosing()) return;
     const ref = typeof seatId === 'string' ? refs.get(seatId) : undefined;
     // A seat the chart does not have, or of a section that is not loaded, is no seat to ask for.
@@ -68,7 +100,16 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'requestBestAvai
       core.publish();
       return;
     }
-    if (!queue.wants(seatId, core.held)) {
+    const wanted = wantedOf(queue, core.held);
+    const reserved = core.state.accessibleSeats === 'reserved';
+    if (queue.wants(seatId, core.held)) {
+      // The buyer gives the seat up. A wheelchair space takes with it the companion seats that would be left without
+      // one: the service would refuse the space alone, and the seats go in the one request.
+      const alone = reserved ? leftAloneWithout(seatId, wanted.seats) : [];
+      queue.toggle(seatId, core.held);
+      for (const companion of alone) queue.toggle(companion, core.held);
+      if (alone.length > 0) core.notice = { key: 'companion.removedWith', vars: { count: alone.length } };
+    } else {
       // A seat that is shown as taken is not asked for, and the buyer is told. But a seat of a new hold that nobody
       // answered may be the buyer's own, held by a hold the picker cannot see: it is asked for, whatever the
       // documents say, and the service's answer decides.
@@ -79,7 +120,7 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'requestBestAvai
         core.publish();
         return;
       }
-      if (wantedOf(queue, core.held).count + 1 > core.state.maxSeats) {
+      if (wanted.count + 1 > core.state.maxSeats) {
         core.notice = { key: 'limit.max', vars: { max: core.state.maxSeats } };
         core.publish();
         return;
@@ -89,15 +130,49 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'requestBestAvai
         core.publish();
         return;
       }
+      // A companion seat is taken with a wheelchair space of its row or table that the buyer wants: one they hold, or
+      // one on its way. A space that was only asked about is not wanted.
+      if (reserved && isCompanion(ref.seat) && !wheelchairSpacesBeside(ref).some((space) => wanted.seats.has(space))) {
+        core.notice = { key: 'companion.needsWheelchair' };
+        core.publish();
+        return;
+      }
+      // A wheelchair space is asked about before it is sent, until the buyer has said once what it is for. Last of
+      // the checks: a question is asked only about a tap that would be sent.
+      if (reserved && isWheelchair(ref.seat) && !core.wheelchairConfirmed) {
+        core.asking = { kind: 'wheelchair', seatId };
+        core.publish();
+        return;
+      }
+      queue.toggle(seatId, core.held);
     }
-    queue.toggle(seatId, core.held);
     core.pump();
   }
 
-  function requestBestAvailable(category: string, quantity: number): void {
+  function acceptConfirmation(): void {
+    const asked = core.asking;
+    if (asked === null) return;
+    core.asking = null;
+    core.wheelchairConfirmed = true;
+    // The yes is held to what is so now: the seat is tapped again, with every check a tap meets but this question.
+    // Where the seat has become the buyer's meanwhile, in another window, there is nothing to add, and the yes is
+    // not taken for a tap that gives the seat up.
+    if (!queue.wants(asked.seatId, core.held)) tap(asked.seatId);
+    core.publish();
+  }
+
+  function declineConfirmation(): void {
+    giveWay();
+  }
+
+  function requestBestAvailable(category: string, quantity: number, accessible?: { wheelchair: number }): void {
+    giveWay();
     if (!choosing()) return;
     const map = core.state.map;
-    if (map === null || typeof category !== 'string' || !own(map.categories, category) || !isWhole(quantity, 1)) {
+    // How many of them are to be wheelchair spaces, where that was said: a whole number from 1 to the quantity.
+    const asksSpaces = accessible !== undefined;
+    const spaces: unknown = asksSpaces && typeof accessible === 'object' && accessible !== null ? accessible.wheelchair : undefined;
+    if (map === null || typeof category !== 'string' || !own(map.categories, category) || !isWhole(quantity, 1) || (asksSpaces && (!isWhole(spaces, 1) || spaces > quantity))) {
       core.publish();
       return;
     }
@@ -106,11 +181,12 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'requestBestAvai
       core.publish();
       return;
     }
-    queue.askBest(category, quantity);
+    queue.askBest(category, quantity, isWhole(spaces, 1) ? spaces : undefined);
     core.pump();
   }
 
   function requestPlaces(area: string, quantity: number): void {
+    giveWay();
     if (!choosing()) return;
     if (typeof area !== 'string' || places.get(area)?.kind !== 'area' || !isWhole(quantity, 0)) {
       core.publish();
@@ -128,6 +204,7 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'requestBestAvai
 
   function releaseHold(): Promise<boolean> {
     if (mode === 'view') return Promise.resolve(false);
+    giveWay();
     core.notice = null;
     // Everything that waits to be sent is dropped. A write in flight is let land, and what it made is released.
     queue.clearAdditions(NO_PLACES);
@@ -162,5 +239,5 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'requestBestAvai
     return done;
   }
 
-  return { toggleSeat, requestBestAvailable, requestPlaces, releaseHold, releaseOtherHold };
+  return { toggleSeat, acceptConfirmation, declineConfirmation, requestBestAvailable, requestPlaces, releaseHold, releaseOtherHold };
 }
