@@ -3,7 +3,12 @@
 // one change to a hold at a time, each naming the version it changes. So one
 // write is in flight at a time, and the taps made meanwhile are folded into
 // the fewest writes that say the same thing: one for the removals and then
-// one for the additions, because a change is one or the other.
+// one for the additions, because a change is one or the other. A removal
+// that can only follow an addition waits behind it: a swap of every seat of
+// the hold, which would leave the hold empty and is dropped with the
+// addition when that is refused; and a removal that keeps the companion rule
+// only once the addition has landed (`flight.ts` has that rule, and drops
+// the removal when the addition did not land).
 //
 // The queue holds no hold. It is told what the buyer holds each time it is
 // asked something, and answers the next write to make. It never sends, never
@@ -65,8 +70,15 @@ export interface HoldQueue {
   askBest(category: string, quantity: number, wheelchair?: number): boolean;
   /** How many seats a waiting or flying request for the best seats asks for. */
   bestCount(): number;
-  /** The next write, which is then in flight, or `null` when nothing waits. Called only when none is in flight. */
-  next(held: HeldNow | null): QueueOp | null;
+  /**
+   * The next write, which is then in flight, or `null` when nothing waits.
+   * Called only when none is in flight. `behind`, where it is handed over,
+   * answers which of the seats that wait to be removed can only go once an
+   * addition has landed: they wait behind the additions.
+   */
+  next(held: HeldNow | null, behind?: (removals: readonly string[]) => readonly string[]): QueueOp | null;
+  /** Seats of the write in flight that are not sent with it after all: they are no longer on their way in or out. */
+  unfly(seats: readonly string[]): void;
   /** What became of the write in flight. `held` is what the buyer holds after it. */
   settle(outcome: Outcome, held: ReadonlySet<string>): void;
   /** Drops what waits and what is in flight: nothing more will be sent of it. */
@@ -150,7 +162,13 @@ export function createHoldQueue(): HoldQueue {
       return true;
     },
     bestCount: () => (best?.quantity ?? 0) + (flyBest?.quantity ?? 0),
-    next: (held) => {
+    unfly: (seats) => {
+      for (const seat of seats) {
+        flyAdd.delete(seat);
+        flyRemove.delete(seat);
+      }
+    },
+    next: (held, behind) => {
       if (held === null) {
         // No hold: nothing to remove, and the first thing wanted makes the hold.
         wantRemove.clear();
@@ -176,12 +194,13 @@ export function createHoldQueue(): HoldQueue {
       const morePlaces = [...places].some(([areaId, quantity]) => quantity > (held.places.get(areaId) ?? 0));
       const toAdd = wantAdd.size > 0 || best !== undefined || morePlaces;
 
-      // The removals first, in one change.
-      const removals = [...wantRemove];
+      // The removals first, in one change: all but those that can only go once an addition that waits has landed.
+      const wait = wantRemove.size > 0 && wantAdd.size > 0 && behind !== undefined ? behind([...wantRemove]) : [];
+      const removals = [...wantRemove].filter((seat) => !wait.includes(seat));
       if (removals.length > 0) {
         if (held.seats.size - removals.length + placesHeld > 0) {
           flyRemove = new Set(removals);
-          wantRemove.clear();
+          for (const seat of removals) wantRemove.delete(seat);
           return { kind: 'remove', seats: removals };
         }
         // They are all the hold has. With nothing to add, that is a release. With something to add, the addition goes

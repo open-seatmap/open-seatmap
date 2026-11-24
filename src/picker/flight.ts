@@ -3,14 +3,78 @@
 // to be answered. A change of a hold that is shown goes before a read that
 // is owed; a new hold waits for one. What an answer means is `answers.ts`;
 // what waits to be sent is `hold-queue.ts`.
+//
+// No request leaves that the service is known to refuse for the companion
+// rule. Before any request leaves, what it would leave the buyer holding,
+// were it answered yes, keeps the companion rule, under the rule of the
+// event as the picker last read it. A waiting change that cannot keep it is
+// reordered behind the addition it depends on, or dropped when that addition
+// is refused. The check stands at the one place every request passes: `fly`
+// asks `fits` before each send, of a request the queue planned and of one an
+// answer made of it (a change made again at a version that was read, an
+// addition sent again as a new hold). The order is the queue's, which `plan`
+// tells which removals can only follow an addition. `docs/picker.md`,
+// "Accessible seats", says it in words.
 
+import { companionsNewlyAlone, wheelchairSpacesBeside } from './accessible';
 import type { AdapterResult, CallOptions } from './adapter';
 import type { Core } from './core';
 import type { Flight, Op } from './shared';
 
 /** Makes the functions of this module on the core they share, and hands back those that another module calls: `store.ts` adds them to the core. Nothing runs here. */
 export function flightPart(core: Core): Pick<Core, 'pump' | 'resolveAll' | 'tellWaiters'> {
-  const { adapter, deviceNow, lookDeadline, makeKey, otherWaiters, pollMs, queue, readDeadline, releaseWaiters, settlers, steadyNow, within, writeDeadline } = core;
+  const { adapter, deviceNow, lookDeadline, makeKey, otherWaiters, pollMs, queue, readDeadline, refs, releaseWaiters, settlers, steadyNow, within, writeDeadline } = core;
+
+  /** The companion seats a change of the hold's seats would newly leave without a wheelchair space, where such seats are kept. */
+  const newlyAlone = (before: ReadonlySet<string>, after: ReadonlySet<string>): string[] =>
+    core.state.accessibleSeats === 'reserved' ? companionsNewlyAlone(before, after, (id) => refs.get(id)) : [];
+
+  /** Of seats that are to be removed from the hold, the wheelchair spaces that cannot go as the hold is: a companion seat that stays would be left alone. */
+  function staying(removals: readonly string[]): string[] {
+    const after = new Set(core.held);
+    for (const seat of removals) after.delete(seat);
+    const spaces = new Set<string>();
+    for (const companion of newlyAlone(core.held, after)) {
+      const ref = refs.get(companion);
+      for (const space of ref === undefined ? [] : wheelchairSpacesBeside(ref)) spaces.add(space);
+    }
+    return removals.filter((seat) => spaces.has(seat));
+  }
+
+  /**
+   * Holds a request to the companion rule before it is sent, and answers
+   * whether anything of it is left to send. Seats that would leave a
+   * companion seat without a wheelchair space are taken out of it: a
+   * companion seat out of an addition or a new hold, a wheelchair space out
+   * of a removal. They are undone as a tap that was refused is, with no
+   * round trip. What the buyer is told is the message of the refusal that
+   * brought this about, where one is shown; else why the seat is not sent.
+   */
+  function fits(flying: Flight): boolean {
+    const op = flying.op;
+    let left: string[];
+    let out: string[];
+    if ((op.kind === 'create' || op.kind === 'add') && op.ask.seats !== undefined) {
+      // A new hold is made only where the store has none, and then it holds no seat: `core.held` is empty.
+      const alone = new Set(newlyAlone(core.held, new Set([...core.held, ...op.ask.seats])));
+      out = [...alone];
+      left = op.ask.seats.filter((seat) => !alone.has(seat));
+      if (out.length > 0 && left.length > 0) flying.op = { kind: op.kind, ask: { seats: left } };
+    } else if (op.kind === 'remove') {
+      out = staying(op.seats);
+      left = op.seats.filter((seat) => !out.includes(seat));
+      if (out.length > 0 && left.length > 0) flying.op = { kind: 'remove', seats: left };
+    } else {
+      return true;
+    }
+    if (out.length === 0) return true;
+    queue.unfly(out);
+    // What is left is another request than the one that was planned: it has a key of its own.
+    flying.key = '';
+    if (core.notice === null) core.notice = { key: 'companion.needsWheelchair' };
+    core.publish();
+    return left.length > 0;
+  }
 
   /**
    * Those who wait for a release are answered once the store has finished with it: when the call is no longer in
@@ -25,6 +89,9 @@ export function flightPart(core: Core): Pick<Core, 'pump' | 'resolveAll' | 'tell
   const tellWaiters = (): void => {
     for (const resolve of answeredWaiters.splice(0)) resolve();
   };
+
+  /** The next change the queue has for the hold as the store has it, or a new hold where it has none. The queue is told which removals can only follow an addition. */
+  const change = (): Op | null => queue.next(core.state.hold === null ? null : { seats: core.held, places: core.heldPlaces }, staying);
 
   /** The next hold call, when none is in flight and the store is not waiting. */
   function plan(): Op | null {
@@ -50,15 +117,15 @@ export function flightPart(core: Core): Pick<Core, 'pump' | 'resolveAll' | 'tell
       // back no change of the hold the store shows: a change carries the version it was shown at, and the service
       // answers it with the hold, or refuses it with HOLD_CHANGED or HOLD_ENDED, which say what a read would.
       if (core.state.hold !== null && core.state.hold.state !== 'locked') {
-        const change = queue.next({ seats: core.held, places: core.heldPlaces });
-        if (change !== null) return change;
+        const next = change();
+        if (next !== null) return next;
       }
       if (core.sync.parked !== false) return null;
       if (core.sync.gated && core.state.status === 'loading' && settlers.length === 0) return null;
       return { kind: 'read', holdId: core.sync.holdId, quiet: core.sync.quiet, soft: core.sync.soft, atZero: core.sync.atZero, wished: core.sync.wished, single: core.sync.check || core.sync.soft || core.sync.confirm !== undefined || core.sync.fails > 0 };
     }
     if (core.state.hold?.state === 'locked') return null;
-    return queue.next(core.state.hold === null ? null : { seats: core.held, places: core.heldPlaces });
+    return change();
   }
 
   function pump(): void {
@@ -89,6 +156,8 @@ export function flightPart(core: Core): Pick<Core, 'pump' | 'resolveAll' | 'tell
 
   async function fly(flying: Flight, mine: number): Promise<void> {
     for (;;) {
+      // Nothing of a request that would break the companion rule is sent: where none of it is left, it is undone below.
+      if (!fits(flying)) break;
       const result = await send(flying);
       if (mine !== core.run || core.flight !== flying) return;
       const next = await core.answered(flying, result, mine);

@@ -6,7 +6,7 @@
 // in `store.codes.test.ts`; the rules themselves in `accessible.test.ts`.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Hold } from './adapter';
+import type { Hold, SeatingAdapter } from './adapter';
 import { THEATRE, flagged, fresh, ids, noting, ok, rig, tampering, type Rig } from './rig.test';
 
 afterEach(() => {
@@ -720,6 +720,387 @@ describe('removing a wheelchair space takes its companion seats with it', () => 
   });
 });
 
+/** Writes down the code of every refusal the store's own hold writes meet. */
+const refusals = (codes: string[]) => (inner: SeatingAdapter): SeatingAdapter => ({
+  ...inner,
+  createHold: async (request, options) => {
+    const answer = await inner.createHold(request, options);
+    if (!answer.ok) codes.push(answer.code);
+    return answer;
+  },
+  changeHold: async (holdId, request, options) => {
+    const answer = await inner.changeHold(holdId, request, options);
+    if (!answer.ok) codes.push(answer.code);
+    return answer;
+  },
+});
+
+describe('no request leaves the store that would leave a companion seat without a wheelchair space', () => {
+  const TAKEN = { key: 'code.SEAT_NOT_AVAILABLE' };
+
+  it('one wheelchair space swapped for another of the row: the new one is added first, and the old one removed after it', async () => {
+    const codes: string[] = [];
+    const r = await holding(['S1-B-4', 'S1-B-5', 'S1-C-1'], { chart: TWO, mock: { latencyMs: 50 }, wrap: refusals(codes) });
+    r.store.toggleSeat('S1-C-2');
+    await r.advance(10);
+    // A write is in flight. The other space waits to be added, and then the first is given up: the companion seat
+    // stays, because a space of its row is wanted.
+    r.store.toggleSeat('S1-B-6');
+    r.store.toggleSeat('S1-B-4');
+    expect(r.state().pending).toEqual({ add: ['S1-C-2', 'S1-B-6'], remove: ['S1-B-4'] });
+    expect(r.state().message).toBeNull();
+    await r.advance(500);
+    expect(changes(r)).toEqual([add('S1-C-2'), add('S1-B-6'), remove('S1-B-4')]);
+    expect(codes).toEqual([]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-5', 'S1-B-6', 'S1-C-1', 'S1-C-2']);
+    expect(r.state().message).toBeNull();
+    expect(r.state().pending).toEqual(NONE);
+  });
+
+  it('a removal that needs nothing goes first all the same, and only the one that needs the addition waits behind it', async () => {
+    const codes: string[] = [];
+    const r = await holding(['S1-B-4', 'S1-B-5', 'S1-C-1'], { chart: TWO, mock: { latencyMs: 50 }, wrap: refusals(codes) });
+    r.store.toggleSeat('S1-C-2');
+    await r.advance(10);
+    r.store.toggleSeat('S1-B-6');
+    r.store.toggleSeat('S1-B-4');
+    r.store.toggleSeat('S1-C-1');
+    await r.advance(500);
+    expect(changes(r)).toEqual([add('S1-C-2'), remove('S1-C-1'), add('S1-B-6'), remove('S1-B-4')]);
+    expect(codes).toEqual([]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-5', 'S1-B-6', 'S1-C-2']);
+  });
+
+  it('where the space that was to take its place is refused, the removal that waited for it is dropped: the buyer keeps what they had', async () => {
+    const codes: string[] = [];
+    const r = await holding(['S1-B-4', 'S1-B-5', 'S1-C-1'], { chart: TWO, mock: { latencyMs: 50 }, wrap: refusals(codes) });
+    r.service.takeAsOther(['S1-B-6']);
+    r.store.toggleSeat('S1-C-2');
+    await r.advance(10);
+    r.store.toggleSeat('S1-B-6');
+    r.store.toggleSeat('S1-B-4');
+    await r.advance(500);
+    expect(changes(r)).toEqual([add('S1-C-2'), add('S1-B-6')]);
+    expect(codes).toEqual(['SEAT_NOT_AVAILABLE']);
+    expect(ids(r.state().hold)).toEqual(['S1-B-4', 'S1-B-5', 'S1-C-1', 'S1-C-2']);
+    expect(r.state().message).toEqual(TAKEN);
+    expect(r.state().pending).toEqual(NONE);
+    expect(r.state().busy).toBe(false);
+  });
+
+  it('the replacement is refused while it is in flight, and the removal waits behind it: the removal is not sent', async () => {
+    const codes: string[] = [];
+    const r = await holding(['S1-B-4', 'S1-B-5', 'S1-C-1'], { chart: TWO, mock: { latencyMs: 50 }, wrap: refusals(codes) });
+    r.service.takeAsOther(['S1-B-6']);
+    r.store.toggleSeat('S1-B-6');
+    await r.advance(10);
+    r.store.toggleSeat('S1-B-4');
+    expect(r.state().pending).toEqual({ add: ['S1-B-6'], remove: ['S1-B-4'] });
+    await r.advance(500);
+    expect(changes(r)).toEqual([add('S1-B-6')]);
+    expect(codes).toEqual(['SEAT_NOT_AVAILABLE']);
+    expect(ids(r.state().hold)).toEqual(['S1-B-4', 'S1-B-5', 'S1-C-1']);
+    // The buyer is told once, by the refusal that came, and the tap that could not be carried out is undone.
+    expect(r.state().message).toEqual(TAKEN);
+    expect(r.state().pending).toEqual(NONE);
+    expect(r.state().busy).toBe(false);
+    // Nothing is marked that is not taken: the space the buyer keeps can still be given up, with its companion seat.
+    r.forget();
+    r.store.toggleSeat('S1-B-4');
+    await r.advance(500);
+    expect(changes(r)).toEqual([remove('S1-B-4', 'S1-B-5')]);
+    expect(ids(r.state().hold)).toEqual(['S1-C-1']);
+  });
+
+  it('of a removal that waits, only what would leave a companion seat alone is dropped: another seat of it is still removed', async () => {
+    const codes: string[] = [];
+    const r = await holding(['S1-B-4', 'S1-B-5', 'S1-C-1', 'S1-C-2'], { chart: TWO, mock: { latencyMs: 50 }, wrap: refusals(codes) });
+    r.service.takeAsOther(['S1-B-6']);
+    r.store.toggleSeat('S1-B-6');
+    await r.advance(10);
+    r.store.toggleSeat('S1-B-4');
+    r.store.toggleSeat('S1-C-2');
+    // The addition is refused 50 ms after it was sent, and what is left of the removal goes. While that is in
+    // flight, the space that stays is no longer shown as on its way out.
+    await r.advance(60);
+    expect(r.state().pending).toEqual({ add: [], remove: ['S1-C-2'] });
+    await r.advance(500);
+    expect(changes(r)).toEqual([add('S1-B-6'), remove('S1-C-2')]);
+    expect(codes).toEqual(['SEAT_NOT_AVAILABLE']);
+    expect(ids(r.state().hold)).toEqual(['S1-B-4', 'S1-B-5', 'S1-C-1']);
+    expect(r.state().message).toEqual(TAKEN);
+    expect(r.state().pending).toEqual(NONE);
+  });
+
+  it.each([
+    ['a wheelchair space', THEATRE, 'S1-A-1', 'S1-A-2'],
+    ['a seat with both flags', PLATFORM, 'S1-C-1', 'S1-C-4'],
+  ])('a companion seat waits behind %s whose new hold is refused as taken: it is not sent, and the first refusal is what the buyer reads', async (_name, chart, space, companion) => {
+    const codes: string[] = [];
+    const messages: unknown[] = [];
+    const r = await rig({ chart, mock: { latencyMs: 50 }, wrap: refusals(codes) });
+    r.store.subscribe(() => {
+      const message = r.state().message;
+      if (message !== null && JSON.stringify(messages[messages.length - 1]) !== JSON.stringify(message)) messages.push(message);
+    });
+    r.service.takeAsOther([space]);
+    r.forget();
+    take(r, space);
+    r.store.toggleSeat(companion);
+    expect(r.state().pending).toEqual({ add: [space, companion], remove: [] });
+    await r.advance(500);
+    expect(created(r)).toEqual([{ seats: [space] }]);
+    expect(changed(r)).toEqual([]);
+    expect(codes).toEqual(['SEAT_NOT_AVAILABLE']);
+    expect(r.state().hold).toBeNull();
+    expect(messages).toEqual([TAKEN]);
+    expect(r.state().pending).toEqual(NONE);
+    expect(r.state().busy).toBe(false);
+    // The companion seat was never refused by anybody: it is not shown as taken.
+    r.store.openSection('S1');
+    await r.advance(200);
+    expect(r.state().taken.S1?.has(companion)).toBe(false);
+    expect(r.state().taken.S1?.has(space)).toBe(true);
+  });
+
+  it('of what waits behind a refused space, the companion seat is dropped and another seat is still sent', async () => {
+    const codes: string[] = [];
+    const r = await rig({ mock: { latencyMs: 50 }, wrap: refusals(codes) });
+    r.service.takeAsOther(['S1-A-1']);
+    r.forget();
+    take(r, 'S1-A-1');
+    r.store.toggleSeat('S1-A-2');
+    r.store.toggleSeat('S1-B-2');
+    // The space is refused after 50 ms, and what is left of what waited is sent. While that is in flight, the
+    // companion seat is no longer shown as on its way.
+    await r.advance(70);
+    expect(r.state().pending).toEqual({ add: ['S1-B-2'], remove: [] });
+    await r.advance(500);
+    expect(created(r)).toEqual([{ seats: ['S1-A-1'] }, { seats: ['S1-B-2'] }]);
+    expect(codes).toEqual(['SEAT_NOT_AVAILABLE']);
+    expect(ids(r.state().hold)).toEqual(['S1-B-2']);
+    expect(r.state().message).toEqual(TAKEN);
+    expect(r.state().pending).toEqual(NONE);
+  });
+
+  it.each([
+    ['cannot say what the live hold is', false],
+    ['can say what the live hold is', true],
+  ])('the hold with the wheelchair space has ended somewhere else, and the adapter %s: the companion seat is not made a hold of its own', async (_name, current) => {
+    const codes: string[] = [];
+    const r = await holding(['S1-A-1'], { wrap: refusals(codes), current });
+    ok(await r.direct(r.window.releaseHold(r.state().hold?.holdId ?? '', fresh())));
+    r.forget();
+    r.store.toggleSeat('S1-A-2');
+    await r.advance(100);
+    expect(changes(r)).toEqual([add('S1-A-2')]);
+    expect(created(r)).toEqual([]);
+    expect(codes).toEqual(['HOLD_ENDED']);
+    expect(r.state().hold).toBeNull();
+    expect(r.state().message).toEqual({ key: 'code.HOLD_ENDED' });
+    expect(r.state().pending).toEqual(NONE);
+    expect(r.state().busy).toBe(false);
+  });
+
+  it('a hold that ended somewhere else, with a companion seat and another seat tapped: the other seat makes the new hold alone', async () => {
+    const codes: string[] = [];
+    const r = await holding(['S1-A-1'], { mock: { latencyMs: 50 }, wrap: refusals(codes) });
+    ok(await r.direct(r.window.releaseHold(r.state().hold?.holdId ?? '', fresh())));
+    r.store.toggleSeat('S1-B-1');
+    await r.advance(10);
+    r.store.toggleSeat('S1-A-2');
+    r.store.toggleSeat('S1-B-2');
+    await r.advance(800);
+    expect(codes.filter((code) => code === 'COMPANION_NEEDS_WHEELCHAIR')).toEqual([]);
+    expect(ids(r.state().hold)).not.toContain('S1-A-2');
+    expect(r.state().pending).toEqual(NONE);
+  });
+
+  it('the hold was changed in another window: the change is made again at the version read only as far as it keeps the rule', async () => {
+    const codes: string[] = [];
+    const r = await holding(['S1-A-1', 'S1-B-1'], { wrap: refusals(codes) });
+    const hold = r.state().hold as Hold;
+    ok(await r.direct(r.window.changeHold(hold.holdId, { version: hold.version, remove: { seats: ['S1-A-1'] } }, fresh())));
+    r.forget();
+    // As this window knows the hold, the companion seat goes with a space that is held. The service says the hold
+    // changed; it is read, and has no space any more.
+    r.store.toggleSeat('S1-A-2');
+    await r.settle();
+    expect(changes(r)).toEqual([add('S1-A-2')]);
+    expect(r.calls('readHold')).toHaveLength(1);
+    expect(codes).toEqual(['HOLD_CHANGED']);
+    expect(ids(r.state().hold)).toEqual(['S1-B-1']);
+    expect(r.state().pending).toEqual(NONE);
+    expect(r.state().busy).toBe(false);
+    // No refusal said anything, so the store says why the seat is not in the hold.
+    expect(r.state().message).toEqual({ key: 'companion.needsWheelchair' });
+  });
+
+  it('a change that is made again at the version read, and cut down for the rule: what is cut is undone at once, and the rest is sent', async () => {
+    const codes: string[] = [];
+    const r = await holding(['S1-A-1', 'S1-B-1'], { mock: { latencyMs: 50 }, wrap: refusals(codes) });
+    const hold = r.state().hold as Hold;
+    ok(await r.direct(r.window.changeHold(hold.holdId, { version: hold.version, remove: { seats: ['S1-A-1'] } }, fresh())));
+    r.forget();
+    // The first addition is told to wait a second, so that three seats come to be sent as one change.
+    r.service.failNext('changeHold', { ok: false, code: 'HOLD_RATE_LIMITED', retryAfterSec: 1 });
+    r.store.toggleSeat('S1-B-3');
+    await r.advance(60);
+    r.store.toggleSeat('S1-A-2');
+    r.store.toggleSeat('S1-B-2');
+    expect(r.state().pending.add).toEqual(['S1-B-3', 'S1-A-2', 'S1-B-2']);
+    // The wait ends a second after the refusal. Then, 50 ms each: the change, refused because the hold changed; the
+    // read of the hold; and the change again, which is in flight 110 ms after the wait.
+    await r.advance(1000 + 110);
+    expect(codes).toEqual(['HOLD_RATE_LIMITED', 'HOLD_CHANGED']);
+    expect(r.state().pending).toEqual({ add: ['S1-B-3', 'S1-B-2'], remove: [] });
+    expect(r.state().message).toEqual({ key: 'companion.needsWheelchair' });
+    await r.advance(200);
+    expect(changes(r)).toEqual([add('S1-B-3'), add('S1-B-3', 'S1-A-2', 'S1-B-2'), add('S1-B-3', 'S1-B-2')]);
+    expect(codes).toEqual(['HOLD_RATE_LIMITED', 'HOLD_CHANGED']);
+    expect(ids(r.state().hold)).toEqual(['S1-B-1', 'S1-B-2', 'S1-B-3']);
+    expect(r.state().pending).toEqual(NONE);
+  });
+
+  it('a request that is cut down between two sends is another request, with a key of its own', async () => {
+    // The picker reads released and the service keeps reserved only after the first send: the rule turns while the
+    // change waits to be sent again.
+    const r = await rig({ mock: { rules: RELEASED, latencyMs: 50 } });
+    for (const seat of ['S1-B-1']) r.store.toggleSeat(seat);
+    await r.advance(100);
+    r.store.toggleSeat('S1-B-2');
+    await r.advance(10);
+    r.forget();
+    r.service.failNext('changeHold', { ok: false, code: 'SEATING_BUSY' });
+    r.store.toggleSeat('S1-A-2');
+    r.store.toggleSeat('S1-B-3');
+    // 40 ms on the first change lands and the second is sent; 50 ms later it is told the service is busy.
+    await r.advance(100);
+    r.service.setAccessibleSeats('reserved');
+    r.store.setVisible(false);
+    r.store.setVisible(true);
+    await r.advance(1000);
+    expect(r.state().accessibleSeats).toBe('reserved');
+    const adds = r.calls('changeHold').filter((call) => (call.args[1] as { add?: unknown }).add !== undefined);
+    expect(adds.map((call) => (call.args[1] as { add: unknown }).add)).toEqual([{ seats: ['S1-A-2', 'S1-B-3'] }, { seats: ['S1-B-3'] }]);
+    const keys = adds.map((call) => (call.args[2] as { idempotencyKey: string }).idempotencyKey);
+    expect(keys[0]).not.toBe(keys[1]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-1', 'S1-B-2', 'S1-B-3']);
+  });
+
+  it('while released nothing is held back or reordered: the removal goes first, as it always did', async () => {
+    const r = await rig({ chart: TWO, mock: { rules: RELEASED, latencyMs: 50 } });
+    for (const seat of ['S1-B-4', 'S1-B-5', 'S1-C-1']) r.store.toggleSeat(seat);
+    await r.advance(200);
+    r.forget();
+    r.store.toggleSeat('S1-C-2');
+    await r.advance(10);
+    r.store.toggleSeat('S1-B-6');
+    r.store.toggleSeat('S1-B-4');
+    await r.advance(500);
+    expect(changes(r)).toEqual([add('S1-C-2'), remove('S1-B-4'), add('S1-B-6')]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-5', 'S1-B-6', 'S1-C-1', 'S1-C-2']);
+  });
+});
+
+describe('whatever the buyer taps, and whatever is refused meanwhile, the service never has to say the companion rule', () => {
+  // Row B with two wheelchair spaces and a companion seat between them; row C with a pair of seats that have both
+  // flags and a companion seat of theirs.
+  const CHART = flagged(THEATRE, {
+    'S1-A-1': [],
+    'S1-A-2': [],
+    'S1-B-4': ['wheelchair'],
+    'S1-B-5': ['companion'],
+    'S1-B-6': ['wheelchair'],
+    'S1-C-1': ['wheelchair', 'companion'],
+    'S1-C-2': ['wheelchair', 'companion'],
+    'S1-C-4': ['companion'],
+  });
+  const POOL = ['S1-B-3', 'S1-B-4', 'S1-B-5', 'S1-B-6', 'S1-C-1', 'S1-C-2', 'S1-C-4', 'S1-C-6'];
+  const CODES = ['SEAT_NOT_AVAILABLE', 'HOLD_LIMIT_REACHED', 'SEATING_BUSY', 'HOLD_CHANGED', 'HOLD_ENDED', 'INTERNAL_ERROR', 'NETWORK', 'BAD_REQUEST'];
+  const STEPS = 16;
+  // A hundred and fifty seeds, and six more that a longer search found: runs in which one wheelchair space is swapped
+  // for another of its row while a write flies, which few random runs do.
+  const SEEDS = [...Array.from({ length: 150 }, (_, i) => i + 1), 1658, 2781, 3041, 3045, 3072, 3381];
+
+  /** Numbers from 0 up to 1 that are the same from run to run for one seed. */
+  function random(seed: number): () => number {
+    let state = seed >>> 0;
+    return () => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let mixed = Math.imul(state ^ (state >>> 15), state | 1);
+      mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+      return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /** One run: random taps, waits, refusals, another buyer and another window. Answers the codes the store's writes met, and what was done. */
+  async function run(seed: number): Promise<{ codes: string[]; trace: string[] }> {
+    const next = random(seed);
+    const pick = <T>(list: readonly T[]): T => list[Math.floor(next() * list.length)] as T;
+    const codes: string[] = [];
+    const trace: string[] = [];
+    const r = await rig({ chart: CHART, mock: { latencyMs: 30 }, wrap: refusals(codes), current: next() < 0.5 });
+    for (let step = 0; step < STEPS; step += 1) {
+      const dice = next();
+      if (dice < 0.45) {
+        const seat = pick(POOL);
+        r.store.toggleSeat(seat);
+        const asked = r.state().confirmation !== null;
+        const yes = asked && next() < 0.8;
+        if (yes) r.store.acceptConfirmation();
+        trace.push(`tap ${seat}${asked ? (yes ? ' yes' : ' unanswered') : ''}`);
+      } else if (dice < 0.65) {
+        const ms = pick([0, 10, 30, 60, 120]);
+        await r.advance(ms);
+        trace.push(`wait ${ms}`);
+      } else if (dice < 0.75) {
+        const seat = pick(POOL);
+        void r.other.createHold({ seats: [seat] }, fresh());
+        trace.push(`other buyer asks for ${seat}`);
+      } else if (dice < 0.85) {
+        const method = pick(['createHold', 'changeHold'] as const);
+        const code = pick(CODES);
+        r.service.failNext(method, code === 'SEAT_NOT_AVAILABLE' ? { ok: false, code, seats: [pick(POOL)] } : { ok: false, code });
+        trace.push(`next ${method} answers ${code}`);
+      } else if (dice < 0.92) {
+        const hold = r.state().hold;
+        if (hold === null) continue;
+        if (next() < 0.5) {
+          void r.window.releaseHold(hold.holdId, fresh());
+          trace.push('other window releases');
+        } else {
+          const seat = pick(hold.seats).seatId;
+          void r.window.changeHold(hold.holdId, { version: hold.version, remove: { seats: [seat] } }, fresh());
+          trace.push(`other window removes ${seat}`);
+        }
+      } else if (dice < 0.97) {
+        const spaces = next() < 0.5;
+        r.store.requestBestAvailable('A', 2, spaces ? { wheelchair: 1 } : undefined);
+        trace.push(`best 2${spaces ? ' with a space' : ''}`);
+      } else {
+        void r.store.releaseHold();
+        trace.push('release');
+      }
+    }
+    await r.advance(5 * SECOND);
+    r.store.stop();
+    vi.useRealTimers();
+    return { codes, trace };
+  }
+
+  it(`${SEEDS.length} runs of ${STEPS} random steps: no write of the store is refused with COMPANION_NEEDS_WHEELCHAIR`, async () => {
+    const met = new Set<string>();
+    for (const seed of SEEDS) {
+      const { codes, trace } = await run(seed);
+      expect(codes.filter((code) => code === 'COMPANION_NEEDS_WHEELCHAIR'), `seed ${seed}: ${trace.join('; ')}`).toEqual([]);
+      for (const code of codes) met.add(code);
+    }
+    // The runs are worth something: the store's writes did meet the refusals that set these paths off.
+    for (const code of ['SEAT_NOT_AVAILABLE', 'HOLD_CHANGED', 'HOLD_ENDED']) expect([...met]).toContain(code);
+  });
+});
+
 describe('a hold that breaks the companion rule as it is read', () => {
   /** A rig whose buyer holds a companion seat with no wheelchair space, made while released, under a rule that is reserved again. */
   async function broken(seats: string[], options: Parameters<typeof rig>[0] = {}): Promise<Rig> {
@@ -767,7 +1148,10 @@ describe('a hold that breaks the companion rule as it is read', () => {
     const r = await broken(['S1-A-2', 'S1-B-1']);
     r.store.toggleSeat('S1-B-2');
     await r.settle();
+    expect(changes(r)).toEqual([add('S1-B-2')]);
     expect(ids(r.state().hold)).toEqual(['S1-A-2', 'S1-B-1', 'S1-B-2']);
+    // The seat that was alone already is not held against the addition: nothing is said but the hint.
+    expect(r.state().message).toEqual(HINT);
     take(r, 'S1-A-1');
     await r.settle();
     expect(ids(r.state().hold)).toEqual(['S1-A-1', 'S1-A-2', 'S1-B-1', 'S1-B-2']);

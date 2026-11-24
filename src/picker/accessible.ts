@@ -77,6 +77,19 @@ export function companionsLeftAlone(wanted: ReadonlySet<string>, where: (seatId:
 }
 
 /**
+ * The companion seats a change of a hold would newly leave without a
+ * wheelchair space: those that are left alone among the seats `after` it
+ * and were not among the seats `before` it. A change keeps the companion
+ * rule when this is empty. A hold that breaks the rule already is not held
+ * against a change that leaves no further companion seat alone, so that
+ * every seat of such a hold can still be given up.
+ */
+export function companionsNewlyAlone(before: ReadonlySet<string>, after: ReadonlySet<string>, where: (seatId: string) => Standing | undefined): string[] {
+  const already = new Set(companionsLeftAlone(before, where));
+  return companionsLeftAlone(after, where).filter((id) => !already.has(id));
+}
+
+/**
  * The wheelchair spaces a companion seat accompanies, found in what a store
  * shows of the chart: hand it the store's state. A host application points a
  * buyer at them when a companion seat was tapped and no space with it. The

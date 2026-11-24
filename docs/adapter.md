@@ -411,7 +411,7 @@ The table is `provisional`. A refusal's code is the `detail` of its body. "Carri
 
 `HOLD_ENDED` has two cases. On a change that adds, the row above holds: the picker sends the refused addition once as a new hold. On `createHold` there is no addition, and the refusal names no other hold: the picker drops what it was making and sends nothing again by itself, and the buyer chooses again. A resend there would let two windows of one buyer end each other's holds in turn.
 
-`COMPANION_NEEDS_WHEELCHAIR` comes with status 409 ("Accessible seats"). The picker keeps the companion rule itself wherever it can see the seats, so it meets the code only where the service knows more than this window does: a seat of a section it has not loaded, a hold that another window changed, a rule that changed since the map was read. That is why it reads the map again. It does not read `seats`: it undoes the change it asked for, and that change only.
+`COMPANION_NEEDS_WHEELCHAIR` comes with status 409 ("Accessible seats"). The picker holds every request to the companion rule itself before it sends it, as far as it can see the seats, so it meets the code only where the service knows more than this window does: a seat of a section it has not loaded, or a rule that changed since the map was read. A hold that another window changed is no such case: the service says `HOLD_CHANGED` or `HOLD_ENDED` first, and the picker holds the change to the rule again before it makes it again. That is why it reads the map again when it does meet the code. It does not read `seats`: it undoes the change it asked for, and that change only.
 
 `NOT_FOUND` for the chart is the adapter's answer for a refused chart file, which carries no code ("Answers and refusals").
 

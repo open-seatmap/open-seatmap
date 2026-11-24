@@ -55,7 +55,7 @@ import type {
   SeatingAdapter,
   SectionTakenDocument,
 } from '../picker/adapter';
-import { companionsLeftAlone } from '../picker/accessible';
+import { companionsNewlyAlone } from '../picker/accessible';
 import { bestAvailable } from './best-available';
 import { sha256 } from './sha256';
 
@@ -770,9 +770,7 @@ export function createMockService(options: MockOptions): MockService {
    */
   const companionRule = (before: ReadonlySet<string>, after: ReadonlySet<string>): Refusal | undefined => {
     if (accessibleSeats === 'released') return undefined;
-    const where = (id: string): SeatInfo | undefined => seats.get(id);
-    const already = new Set(companionsLeftAlone(before, where));
-    const alone = companionsLeftAlone(after, where).filter((id) => !already.has(id));
+    const alone = companionsNewlyAlone(before, after, (id) => seats.get(id));
     if (alone.length === 0) return undefined;
     return { ok: false, code: 'COMPANION_NEEDS_WHEELCHAIR', seats: alone.sort((a, b) => seatInfo(a).order - seatInfo(b).order) };
   };

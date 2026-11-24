@@ -5,7 +5,7 @@
 // `owed-read.ts`; opening a section is `loader.ts`. What a wheelchair space
 // and a companion seat are, and which stand together, is `accessible.ts`.
 
-import { companionsLeftAlone, isCompanion, isWheelchair, wheelchairSpacesBeside } from './accessible';
+import { companionsNewlyAlone, isCompanion, isWheelchair, wheelchairSpacesBeside } from './accessible';
 import type { Core } from './core';
 import { wantedOf } from './hold-queue';
 import { NO_PLACES, codeMessage, isWhole, own, type SeatRef } from './shared';
@@ -76,11 +76,9 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'acceptConfirmat
 
   /** The companion seats the buyer wants that would be left without a wheelchair space once this seat is not wanted, and are not left so already. */
   function leftAloneWithout(seatId: string, wanted: ReadonlySet<string>): string[] {
-    const where = (id: string): SeatRef | undefined => refs.get(id);
-    const already = new Set(companionsLeftAlone(wanted, where));
     const without = new Set(wanted);
     without.delete(seatId);
-    return companionsLeftAlone(without, where).filter((id) => !already.has(id));
+    return companionsNewlyAlone(wanted, without, (id) => refs.get(id));
   }
 
   function toggleSeat(seatId: string): void {
