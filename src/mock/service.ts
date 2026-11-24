@@ -452,9 +452,10 @@ interface Session {
  *   and is read when a request arrives. While `reserved`:
  *   a request for the best seats is given no seat flagged `wheelchair` or
  *   `companion` unless it carries `accessible`; and the companion rule is
- *   kept: a hold holds a seat flagged `companion` only while it holds
- *   another seat of the same row, or at the same table, that is flagged
- *   `wheelchair`. Seats asked for by id, on a create or an add, and a remove
+ *   kept: a hold holds a companion seat, one flagged `companion` and not
+ *   `wheelchair`, only while it holds a seat of the same row, or at the
+ *   same table, that is flagged `wheelchair`. A seat with both flags is a
+ *   wheelchair space: it is held alone, and a companion seat goes with it. Seats asked for by id, on a create or an add, and a remove
  *   of seats are refused with `COMPANION_NEEDS_WHEELCHAIR` when the hold as
  *   the request would leave it has a companion seat without such a space
  *   that the hold as it is has not: `seats` names those seats, in the order

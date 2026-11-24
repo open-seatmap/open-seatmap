@@ -23,8 +23,16 @@ export interface Standing {
 /** Whether a seat is a wheelchair space. A seat with both flags is one. */
 export const isWheelchair = (seat: Seat): boolean => seat.flags.includes('wheelchair');
 
-/** Whether a seat is a companion seat. A seat with both flags is one too. */
-export const isCompanion = (seat: Seat): boolean => seat.flags.includes('companion');
+/**
+ * Whether a seat is a companion seat: flagged `companion`, and not
+ * `wheelchair`. A seat with both flags is a wheelchair space, which a buyer
+ * may hold alone like any, and which a companion seat of its row may
+ * accompany; it is no companion seat for any rule here. The format asks of
+ * a chart that such a seat have another wheelchair seat in its row or at its
+ * table, so that it can serve as the companion seat to that one. That is a
+ * rule about the chart, and none about who may hold the seat.
+ */
+export const isCompanion = (seat: Seat): boolean => seat.flags.includes('companion') && !isWheelchair(seat);
 
 /**
  * The seats of the same row, or at the same table: the row's own list for a
@@ -40,8 +48,8 @@ export function sameLine(at: Standing): readonly Seat[] {
 /**
  * The wheelchair spaces a seat stands with: the seats of its row or table
  * that are flagged `wheelchair`, in the order of the row, and never the seat
- * itself. For a companion seat they are the spaces it accompanies. A seat
- * that is both needs another one, as the format requires of the chart.
+ * itself. For a companion seat they are the spaces it accompanies, and a
+ * seat with both flags is one of them.
  */
 export function wheelchairSpacesBeside(at: Standing): string[] {
   return sameLine(at)
@@ -51,8 +59,9 @@ export function wheelchairSpacesBeside(at: Standing): string[] {
 
 /**
  * The companion seats among `wanted` that are left without a wheelchair
- * space: each seat of it that is flagged `companion` while `wanted` has none
- * of the wheelchair spaces it stands with. They are answered in the order of
+ * space: each seat of it that is a companion seat (`isCompanion`, so never
+ * a seat with both flags) while `wanted` has none of the wheelchair spaces
+ * it stands with. They are answered in the order of
  * `wanted`. `where` says where a seat stands; a seat it does not know is
  * left out, because nothing can be said of it, and whoever knows the whole
  * chart has the last word.

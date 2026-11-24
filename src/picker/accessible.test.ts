@@ -5,13 +5,15 @@ import * as entry from './index';
 import { MIXED, THEATRE, flagged } from './rig.test';
 
 // theatre-50 with more flags: row A as the sample has it (S1-A-1 a wheelchair space, S1-A-2 its companion); row B
-// with two wheelchair spaces and one companion seat between other seats; row C with two seats that are both.
+// with two wheelchair spaces and one companion seat between other seats; row C with two seats that have both flags,
+// and a companion seat, S1-C-5, whose only wheelchair spaces they are.
 const FLAGS = flagged(THEATRE, {
   'S1-B-4': ['wheelchair'],
   'S1-B-5': ['companion'],
   'S1-B-6': ['wheelchair'],
   'S1-C-1': ['wheelchair', 'companion'],
   'S1-C-2': ['companion', 'wheelchair'],
+  'S1-C-5': ['companion'],
   'S1-C-9': ['restricted_view'],
 });
 // mixed-floor with a wheelchair space and its companion at the table T2.
@@ -38,12 +40,14 @@ const idsOf = (seats: readonly Seat[]): string[] => seats.map((seat) => seat.id)
 const range = (prefix: string, from: number, to: number): string[] => Array.from({ length: to - from + 1 }, (_, i) => `${prefix}${from + i}`);
 
 describe('which seats are wheelchair spaces and which are companion seats', () => {
-  it('a seat is what its flags say, and a seat with both flags is both', () => {
+  it('a seat is what its flags say, and a seat with both flags is a wheelchair space and no companion seat', () => {
     const flags = (id: string): [boolean, boolean] => [isWheelchair(at(IN_FLAGS, id).seat), isCompanion(at(IN_FLAGS, id).seat)];
     expect(flags('S1-A-1')).toStrictEqual([true, false]);
     expect(flags('S1-A-2')).toStrictEqual([false, true]);
-    expect(flags('S1-C-1')).toStrictEqual([true, true]);
-    expect(flags('S1-C-2')).toStrictEqual([true, true]);
+    // Whichever of the two flags the chart writes first.
+    expect(flags('S1-C-1')).toStrictEqual([true, false]);
+    expect(flags('S1-C-2')).toStrictEqual([true, false]);
+    expect(flags('S1-C-5')).toStrictEqual([false, true]);
     expect(flags('S1-C-9')).toStrictEqual([false, false]);
     expect(flags('S1-A-3')).toStrictEqual([false, false]);
   });
@@ -69,11 +73,15 @@ describe('the wheelchair spaces a seat stands with', () => {
     expect(wheelchairSpacesBeside(at(IN_FLAGS, 'S1-B-10'))).toStrictEqual(['S1-B-4', 'S1-B-6']);
   });
 
-  it('never the seat itself: a wheelchair space is not beside itself, and a seat that is both needs another', () => {
+  it('never the seat itself: a wheelchair space is not beside itself', () => {
     expect(wheelchairSpacesBeside(at(IN_FLAGS, 'S1-A-1'))).toStrictEqual([]);
     expect(wheelchairSpacesBeside(at(IN_FLAGS, 'S1-B-4'))).toStrictEqual(['S1-B-6']);
     expect(wheelchairSpacesBeside(at(IN_FLAGS, 'S1-C-1'))).toStrictEqual(['S1-C-2']);
     expect(wheelchairSpacesBeside(at(IN_FLAGS, 'S1-C-2'))).toStrictEqual(['S1-C-1']);
+  });
+
+  it('a seat with both flags is among the wheelchair spaces a companion seat of its row stands with', () => {
+    expect(wheelchairSpacesBeside(at(IN_FLAGS, 'S1-C-5'))).toStrictEqual(['S1-C-1', 'S1-C-2']);
   });
 
   it('none of another row, and at a table those of the table', () => {
@@ -106,10 +114,18 @@ describe('the companion seats a set of wanted seats leaves without a wheelchair 
     expect(alone(AT_TABLES, 'S1-1-2', 'T2-3')).toStrictEqual(['S1-1-2']);
   });
 
-  it('a seat that is both needs another wheelchair space: itself does not count, another that is both does', () => {
-    expect(alone(IN_FLAGS, 'S1-C-1')).toStrictEqual(['S1-C-1']);
-    expect(alone(IN_FLAGS, 'S1-C-1', 'S1-C-3')).toStrictEqual(['S1-C-1']);
+  it('a seat with both flags is a wheelchair space: it is never left alone, with or without another beside it', () => {
+    expect(alone(IN_FLAGS, 'S1-C-1')).toStrictEqual([]);
+    expect(alone(IN_FLAGS, 'S1-C-1', 'S1-C-3')).toStrictEqual([]);
     expect(alone(IN_FLAGS, 'S1-C-1', 'S1-C-2')).toStrictEqual([]);
+    expect(alone(IN_FLAGS, 'S1-C-2', 'S1-A-2')).toStrictEqual(['S1-A-2']);
+  });
+
+  it('and it is a wheelchair space for a companion seat of its row: with one of them wanted, the companion seat is not alone', () => {
+    expect(alone(IN_FLAGS, 'S1-C-5')).toStrictEqual(['S1-C-5']);
+    expect(alone(IN_FLAGS, 'S1-C-5', 'S1-C-1')).toStrictEqual([]);
+    expect(alone(IN_FLAGS, 'S1-C-2', 'S1-C-5')).toStrictEqual([]);
+    expect(alone(IN_FLAGS, 'S1-C-5', 'S1-C-4', 'S1-B-4')).toStrictEqual(['S1-C-5']);
   });
 
   it('a wheelchair space alone, and seats with no flag, leave nothing', () => {
@@ -119,8 +135,8 @@ describe('the companion seats a set of wanted seats leaves without a wheelchair 
   });
 
   it('answers them in the order they were wanted in', () => {
-    expect(alone(IN_FLAGS, 'S1-C-1', 'S1-B-5', 'S1-A-2')).toStrictEqual(['S1-C-1', 'S1-B-5', 'S1-A-2']);
-    expect(alone(IN_FLAGS, 'S1-A-2', 'S1-B-5', 'S1-C-1')).toStrictEqual(['S1-A-2', 'S1-B-5', 'S1-C-1']);
+    expect(alone(IN_FLAGS, 'S1-C-5', 'S1-B-5', 'S1-A-2')).toStrictEqual(['S1-C-5', 'S1-B-5', 'S1-A-2']);
+    expect(alone(IN_FLAGS, 'S1-A-2', 'S1-B-5', 'S1-C-5')).toStrictEqual(['S1-A-2', 'S1-B-5', 'S1-C-5']);
   });
 
   it('a seat nobody can say the place of is left out, and is no wheelchair space for another', () => {
@@ -141,7 +157,8 @@ describe('wheelchairSpacesFor: the wheelchair spaces a companion seat accompanie
   it('for a companion seat in a section that is loaded: the wheelchair spaces of its row', () => {
     expect(wheelchairSpacesFor('S1-A-2', whole)).toStrictEqual(['S1-A-1']);
     expect(wheelchairSpacesFor('S1-B-5', whole)).toStrictEqual(['S1-B-4', 'S1-B-6']);
-    expect(wheelchairSpacesFor('S1-C-1', whole)).toStrictEqual(['S1-C-2']);
+    // Seats with both flags are wheelchair spaces a companion seat accompanies.
+    expect(wheelchairSpacesFor('S1-C-5', whole)).toStrictEqual(['S1-C-1', 'S1-C-2']);
   });
 
   it('is what the picker\'s entry hands a host, and of these rules the only one it hands on', () => {
@@ -156,6 +173,8 @@ describe('wheelchairSpacesFor: the wheelchair spaces a companion seat accompanie
 
   it('nothing for a seat that is no companion seat, for a seat of a section that is not loaded, and for no seat at all', () => {
     expect(wheelchairSpacesFor('S1-A-1', whole)).toStrictEqual([]);
+    // A seat with both flags is a wheelchair space: it accompanies none.
+    expect(wheelchairSpacesFor('S1-C-1', whole)).toStrictEqual([]);
     expect(wheelchairSpacesFor('S1-B-10', whole)).toStrictEqual([]);
     expect(wheelchairSpacesFor('S1-A-2', { index: split.index, sections: {} })).toStrictEqual([]);
     expect(wheelchairSpacesFor('S1-A-2', { index: split.index, sections: { S1: undefined } })).toStrictEqual([]);
