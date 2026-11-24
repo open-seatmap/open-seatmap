@@ -11,6 +11,7 @@ import type { CategoryText, PickerMessage, PickerState } from './api';
 import type { Core } from './core';
 import { remainingAt } from './countdown';
 import { overlayCategory, record } from './documents';
+import { wantedOf } from './hold-queue';
 import { NO_SEATS, STATE_KEYS, codeMessage, isName, own, sameJson, sameList, type SeatRef } from './shared';
 import { strandedSeats } from './stranded';
 
@@ -68,9 +69,7 @@ export function viewPart(core: Core): Pick<Core, 'publish' | 'halt' | 'unavailab
 
   /** The free seats the selection would leave on their own, over every row that has a seat the buyer wants. */
   function stranded(taken: Record<string, ReadonlySet<string>>): string[] {
-    const wanted = new Set<string>();
-    for (const seat of core.held) if (queue.wants(seat, core.held)) wanted.add(seat);
-    for (const seat of queue.wanted(core.held)) wanted.add(seat);
+    const wanted = wantedOf(queue, core.held).seats;
     const rows = new Map<Row, string>();
     for (const seat of wanted) {
       const ref = refs.get(seat);

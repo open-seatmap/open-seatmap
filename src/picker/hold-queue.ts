@@ -256,3 +256,26 @@ export function createHoldQueue(): HoldQueue {
     idle: () => wantAdd.size === 0 && wantRemove.size === 0 && places.size === 0 && best === undefined && flyAdd.size === 0 && flyRemove.size === 0 && flyPlaces === undefined && flyBest === undefined && flyTargets === undefined,
   };
 }
+
+/**
+ * What the buyer wants: the hold as it will be once everything that is
+ * pending is carried out. Every rule about what a buyer may choose is about
+ * this, and not about the hold as the service last answered it.
+ */
+export interface Wanted {
+  /** Every seat the buyer wants: those of the hold that are not being given up, then those on their way into it. */
+  seats: ReadonlySet<string>;
+  /** Those of them the hold has not got yet, in the order they will be asked for. */
+  coming: readonly string[];
+  /** How many seats that is in all, with the seats a request for the best seats asks for, whichever they will be. */
+  count: number;
+}
+
+/** What the buyer wants, pending taps included. `held` is what the service last answered as theirs. */
+export function wantedOf(queue: HoldQueue, held: ReadonlySet<string>): Wanted {
+  const coming = queue.wanted(held);
+  const seats = new Set<string>();
+  for (const seat of held) if (queue.wants(seat, held)) seats.add(seat);
+  for (const seat of coming) seats.add(seat);
+  return { seats, coming, count: queue.count(held) + queue.bestCount() };
+}

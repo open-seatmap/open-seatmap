@@ -4,6 +4,7 @@
 // go. `settle()` is in `owed-read.ts`; opening a section is `loader.ts`.
 
 import type { Core } from './core';
+import { wantedOf } from './hold-queue';
 import { NO_PLACES, codeMessage, isWhole, own, type SeatRef } from './shared';
 
 /** Makes the functions of this module on the core they share, and hands back those that another module calls: `store.ts` adds them to the core. Nothing runs here. */
@@ -52,7 +53,7 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'requestBestAvai
       if (known !== undefined && core.soldAs(known) !== seat.category) return false;
     }
     for (const entry of core.state.hold?.places ?? []) wanted.add(entry.category);
-    for (const seat of queue.wanted(core.held)) {
+    for (const seat of wantedOf(queue, core.held).coming) {
       const known = refs.get(seat);
       if (known !== undefined) wanted.add(core.soldAs(known));
     }
@@ -78,7 +79,7 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'requestBestAvai
         core.publish();
         return;
       }
-      if (queue.count(core.held) + queue.bestCount() + 1 > core.state.maxSeats) {
+      if (wantedOf(queue, core.held).count + 1 > core.state.maxSeats) {
         core.notice = { key: 'limit.max', vars: { max: core.state.maxSeats } };
         core.publish();
         return;
@@ -100,7 +101,7 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'requestBestAvai
       core.publish();
       return;
     }
-    if (queue.count(core.held) + queue.bestCount() + quantity > core.state.maxSeats) {
+    if (wantedOf(queue, core.held).count + quantity > core.state.maxSeats) {
       core.notice = { key: 'limit.max', vars: { max: core.state.maxSeats } };
       core.publish();
       return;
