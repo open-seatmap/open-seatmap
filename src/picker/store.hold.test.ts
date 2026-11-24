@@ -795,26 +795,32 @@ describe('a polled read that never answers', () => {
 });
 
 describe('seats swapped while a write is in flight', () => {
-  it('at the seat limit, an addition that was put first to keep the hold from being empty and is refused takes its removal with it: the buyer keeps what they had', async () => {
+  it('at the seat limit, a seat tapped in place of the whole hold is refused at the tap: it would be added first, to a hold that is full, and that request is never sent', async () => {
     const r = await rig({ mock: { latencyMs: 300, rules: { holdSeconds: 600, maxSeatsPerOrder: 1 } } });
     r.forget();
     r.store.toggleSeat('S1-B-1');
     await r.advance(100);
-    // The buyer wants B-2 instead.
+    // The buyer wants B-2 instead. B-1 is given up; B-2 would have to be added before B-1 is gone, to keep the hold
+    // from being empty, and the hold may have one seat.
     r.store.toggleSeat('S1-B-1');
     r.store.toggleSeat('S1-B-2');
+    expect(r.state().message).toEqual({ key: 'limit.max', vars: { max: 1 } });
+    // B-1 is still being added, and is to go once it has landed; B-2 is not on its way.
+    expect(r.state().pending).toEqual({ add: ['S1-B-1'], remove: ['S1-B-1'] });
     await r.advance(2000);
-    expect(r.holdCalls().map((call) => [call.method, call.args[call.args.length - 2]])).toEqual([
-      ['createHold', { seats: ['S1-B-1'] }],
-      ['changeHold', { version: 0, add: { seats: ['S1-B-2'] } }],
-    ]);
-    expect(ids(r.state().hold)).toEqual(['S1-B-1']);
+    // What the buyer gave up is given up, and nothing was asked of the service that it would refuse.
+    expect(methods(r.holdCalls())).toEqual(['createHold', 'readHold', 'releaseHold']);
+    expect(r.state().hold).toBeNull();
     expect(r.state().pending).toEqual(NONE);
-    expect(r.state().message).toEqual({ key: 'code.HOLD_LIMIT_REACHED', vars: { max: 1 } });
+    expect(r.state().message).toEqual({ key: 'limit.max', vars: { max: 1 } });
     expect(r.state().busy).toBe(false);
+    // With the seat gone, the other is taken at a tap.
+    r.store.toggleSeat('S1-B-2');
+    await r.advance(400);
+    expect(ids(r.state().hold)).toEqual(['S1-B-2']);
   });
 
-  it('the same for two seats swapped for two at a limit of two, and for a swap to a seat that is taken', async () => {
+  it('two seats swapped for two at a limit of two: the first new seat has room once one old seat is gone, the second is refused at the tap; and a swap to a seat that is taken', async () => {
     const r = await holding(['S1-B-1', 'S1-B-2'], { mock: { latencyMs: 100, rules: { holdSeconds: 600, maxSeatsPerOrder: 2 } } });
     // A write in flight, so that what follows is folded behind it.
     r.service.failNext('changeHold', { ok: false, code: 'SEATING_BUSY' });
@@ -822,11 +828,14 @@ describe('seats swapped while a write is in flight', () => {
     await r.advance(10);
     r.store.toggleSeat('S1-B-1');
     r.store.toggleSeat('S1-C-1');
+    expect(r.state().message).toBeNull();
     r.store.toggleSeat('S1-C-2');
+    expect(r.state().message).toEqual({ key: 'limit.max', vars: { max: 2 } });
     await r.advance(3000);
     expect(r.calls('releaseHold')).toEqual([]);
-    expect(r.state().hold).not.toBeNull();
+    expect(ids(r.state().hold)).toEqual(['S1-C-1']);
     expect(r.state().pending).toEqual(NONE);
+    expect(r.state().message).toEqual({ key: 'limit.max', vars: { max: 2 } });
 
     vi.useRealTimers();
     const taken = await holding(['S1-B-1'], { mock: { latencyMs: 100 } });

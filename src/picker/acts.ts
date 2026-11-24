@@ -127,7 +127,9 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'acceptConfirmat
         core.publish();
         return;
       }
-      if (wanted.count + 1 > core.state.maxSeats) {
+      // The most seats, at every moment of the order the requests are sent in: a seat that waits to be given up
+      // behind an addition is still held while this one is added, and counts until it is gone.
+      if (wanted.count + 1 + queue.heldBack({ seats: core.held, places: core.heldPlaces }, core.staying) > core.state.maxSeats) {
         core.notice = { key: 'limit.max', vars: { max: core.state.maxSeats } };
         core.publish();
         return;
@@ -187,7 +189,7 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'acceptConfirmat
       core.publish();
       return;
     }
-    if (wantedOf(queue, core.held).count + quantity > core.state.maxSeats) {
+    if (wantedOf(queue, core.held).count + quantity + queue.heldBack({ seats: core.held, places: core.heldPlaces }, core.staying) > core.state.maxSeats) {
       core.notice = { key: 'limit.max', vars: { max: core.state.maxSeats } };
       core.publish();
       return;

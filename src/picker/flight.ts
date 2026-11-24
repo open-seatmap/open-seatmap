@@ -15,26 +15,32 @@
 // addition sent again as a new hold). The order is the queue's, which `plan`
 // tells which removals can only follow an addition. `docs/picker.md`,
 // "Accessible seats", says it in words.
+//
+// The same place holds an addition to the most seats a hold may have, as the
+// store knows it: one that would take the hold over it is not sent. A buyer
+// meets the limit at the tap, which counts the seats that will still be
+// held while the addition is sent (`acts.ts`); this is for what a tap cannot
+// know, a hold that grew in another window or a removal that was refused.
 
 import { companionsNewlyAlone, wheelchairSpacesBeside } from './accessible';
 import type { AdapterResult, CallOptions } from './adapter';
 import type { Core } from './core';
-import type { Flight, Op } from './shared';
+import { codeMessage, type Flight, type Op } from './shared';
 
 /** Makes the functions of this module on the core they share, and hands back those that another module calls: `store.ts` adds them to the core. Nothing runs here. */
-export function flightPart(core: Core): Pick<Core, 'pump' | 'resolveAll' | 'tellWaiters'> {
+export function flightPart(core: Core): Pick<Core, 'pump' | 'resolveAll' | 'staying' | 'tellWaiters'> {
   const { adapter, deviceNow, lookDeadline, makeKey, otherWaiters, pollMs, queue, readDeadline, refs, releaseWaiters, settlers, steadyNow, within, writeDeadline } = core;
 
   /** The companion seats a change of the hold's seats would newly leave without a wheelchair space, where such seats are kept. */
   const newlyAlone = (before: ReadonlySet<string>, after: ReadonlySet<string>): string[] =>
     core.state.accessibleSeats === 'reserved' ? companionsNewlyAlone(before, after, (id) => refs.get(id)) : [];
 
-  /** Of seats that are to be removed from the hold, the wheelchair spaces that cannot go as the hold is: a companion seat that stays would be left alone. */
-  function staying(removals: readonly string[]): string[] {
-    const after = new Set(core.held);
+  /** Of seats that are to be removed from a hold of these seats, the wheelchair spaces that cannot go as that hold is: a companion seat that stays would be left alone. */
+  function staying(removals: readonly string[], held: ReadonlySet<string>): string[] {
+    const after = new Set(held);
     for (const seat of removals) after.delete(seat);
     const spaces = new Set<string>();
-    for (const companion of newlyAlone(core.held, after)) {
+    for (const companion of newlyAlone(held, after)) {
       const ref = refs.get(companion);
       for (const space of ref === undefined ? [] : wheelchairSpacesBeside(ref)) spaces.add(space);
     }
@@ -48,20 +54,34 @@ export function flightPart(core: Core): Pick<Core, 'pump' | 'resolveAll' | 'tell
    * companion seat out of an addition or a new hold, a wheelchair space out
    * of a removal. They are undone as a tap that was refused is, with no
    * round trip. What the buyer is told is the message of the refusal that
-   * brought this about, where one is shown; else why the seat is not sent.
+   * brought this about, where one is shown. Where none is: for a seat that
+   * is not added, the rule; for a seat that is not removed, that the hold
+   * was changed somewhere else, which is how a removal the buyer could tap
+   * comes not to keep the rule.
+   *
+   * An addition that would take the hold over the most seats it may have is
+   * not sent at all, with the limit's own text where no refusal is shown.
    */
   function fits(flying: Flight): boolean {
     const op = flying.op;
+    const adds = op.kind === 'create' || op.kind === 'add';
+    if (adds) {
+      // A new hold is made only where the store has none, and then `core.held` is empty.
+      const more = op.ask.seats?.length ?? op.ask.bestAvailable?.quantity ?? 0;
+      if (core.held.size + more > core.state.maxSeats) {
+        if (core.notice === null) core.notice = { key: 'limit.max', vars: { max: core.state.maxSeats } };
+        return false;
+      }
+    }
     let left: string[];
     let out: string[];
-    if ((op.kind === 'create' || op.kind === 'add') && op.ask.seats !== undefined) {
-      // A new hold is made only where the store has none, and then it holds no seat: `core.held` is empty.
+    if (adds && op.ask.seats !== undefined) {
       const alone = new Set(newlyAlone(core.held, new Set([...core.held, ...op.ask.seats])));
       out = [...alone];
       left = op.ask.seats.filter((seat) => !alone.has(seat));
       if (out.length > 0 && left.length > 0) flying.op = { kind: op.kind, ask: { seats: left } };
     } else if (op.kind === 'remove') {
-      out = staying(op.seats);
+      out = staying(op.seats, core.held);
       left = op.seats.filter((seat) => !out.includes(seat));
       if (out.length > 0 && left.length > 0) flying.op = { kind: 'remove', seats: left };
     } else {
@@ -71,7 +91,7 @@ export function flightPart(core: Core): Pick<Core, 'pump' | 'resolveAll' | 'tell
     queue.unfly(out);
     // What is left is another request than the one that was planned: it has a key of its own.
     flying.key = '';
-    if (core.notice === null) core.notice = { key: 'companion.needsWheelchair' };
+    if (core.notice === null) core.notice = adds ? { key: 'companion.needsWheelchair' } : codeMessage('HOLD_CHANGED');
     core.publish();
     return left.length > 0;
   }
@@ -237,5 +257,5 @@ export function flightPart(core: Core): Pick<Core, 'pump' | 'resolveAll' | 'tell
     }
   }
 
-  return { pump, resolveAll, tellWaiters };
+  return { pump, resolveAll, staying, tellWaiters };
 }

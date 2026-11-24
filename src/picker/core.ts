@@ -206,6 +206,7 @@ export interface CoreParts {
 
   // flight.ts
   pump: () => void;
+  staying: (removals: readonly string[], held: ReadonlySet<string>) => string[];
   resolveAll: { (waiters: (() => void)[]): void; (waiters: ((released: boolean) => void)[], released: boolean): void };
   tellWaiters: () => void;
 

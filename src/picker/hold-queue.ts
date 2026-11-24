@@ -41,6 +41,9 @@ export interface HeldNow {
   places: ReadonlyMap<string, number>;
 }
 
+/** Of seats that wait to be removed from a hold of these seats, those that can only go once an addition has landed. */
+export type Behind = (removals: readonly string[], held: ReadonlySet<string>) => readonly string[];
+
 /** What became of the write that was in flight. */
 export type Outcome =
   /** The service carried it out. */
@@ -73,10 +76,18 @@ export interface HoldQueue {
   /**
    * The next write, which is then in flight, or `null` when nothing waits.
    * Called only when none is in flight. `behind`, where it is handed over,
-   * answers which of the seats that wait to be removed can only go once an
-   * addition has landed: they wait behind the additions.
+   * answers which of the seats that wait to be removed from a hold can only
+   * go once an addition has landed: they wait behind the additions.
    */
-  next(held: HeldNow | null, behind?: (removals: readonly string[]) => readonly string[]): QueueOp | null;
+  next(held: HeldNow | null, behind?: Behind): QueueOp | null;
+  /**
+   * How many of the seats that wait to be removed will still be in the hold
+   * while the next addition is sent, in the order `next` sends things: every
+   * one of them where they are all the hold has, since the addition then
+   * goes first; else those that `behind` says must follow an addition.
+   * They count toward the most seats a hold may have until they are gone.
+   */
+  heldBack(held: HeldNow, behind?: Behind): number;
   /** Seats of the write in flight that are not sent with it after all: they are no longer on their way in or out. */
   unfly(seats: readonly string[]): void;
   /** What became of the write in flight. `held` is what the buyer holds after it. */
@@ -168,6 +179,17 @@ export function createHoldQueue(): HoldQueue {
         flyRemove.delete(seat);
       }
     },
+    heldBack: (held, behind) => {
+      // The hold as the next write will find it: with the write in flight landed.
+      const landed = new Set<string>();
+      for (const seat of held.seats) if (!flyRemove.has(seat)) landed.add(seat);
+      for (const seat of flyAdd) landed.add(seat);
+      const removals = [...wantRemove].filter((seat) => landed.has(seat));
+      let placesHeld = 0;
+      for (const quantity of held.places.values()) placesHeld += quantity;
+      if (removals.length > 0 && landed.size - removals.length + placesHeld <= 0) return removals.length;
+      return behind === undefined ? 0 : behind(removals, landed).length;
+    },
     next: (held, behind) => {
       if (held === null) {
         // No hold: nothing to remove, and the first thing wanted makes the hold.
@@ -195,7 +217,7 @@ export function createHoldQueue(): HoldQueue {
       const toAdd = wantAdd.size > 0 || best !== undefined || morePlaces;
 
       // The removals first, in one change: all but those that can only go once an addition that waits has landed.
-      const wait = wantRemove.size > 0 && wantAdd.size > 0 && behind !== undefined ? behind([...wantRemove]) : [];
+      const wait = wantRemove.size > 0 && wantAdd.size > 0 && behind !== undefined ? behind([...wantRemove], held.seats) : [];
       const removals = [...wantRemove].filter((seat) => !wait.includes(seat));
       if (removals.length > 0) {
         if (held.seats.size - removals.length + placesHeld > 0) {

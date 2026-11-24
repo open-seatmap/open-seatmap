@@ -159,7 +159,7 @@ export const defaultStrings: PickerStrings = Object.freeze({
   'wheelchair.confirm': 'Yes, we need this space',
   'wheelchair.cancel': 'No, choose another seat',
   'companion.needsWheelchair': 'A companion seat can only be chosen together with a wheelchair space in the same row or at the same table. Please choose the wheelchair space first.',
-  'companion.noWheelchairFree': 'A companion seat can only be chosen together with a wheelchair space in the same row or at the same table.',
+  'companion.noWheelchairFree': 'A companion seat can only be chosen together with a wheelchair space in the same row or at the same table, and none is free there.',
   'companion.removedWith': 'Companion seats removed together with that wheelchair space: {count}.',
   'other.heading': 'You have seats in payment',
   'other.release': 'Give those seats up',

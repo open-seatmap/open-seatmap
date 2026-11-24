@@ -62,8 +62,12 @@ describe('the strings of the picker', () => {
       expect(text, key).not.toMatch(/\btaken\b|\bbeside\b/);
     }
     expect(defaultStrings['companion.removedWith']).not.toMatch(/\bbeside\b|seating/);
-    // Where no wheelchair space of the row is free, the buyer is not told to choose one: the text is the first without its last sentence.
-    expect(defaultStrings['companion.needsWheelchair']).toBe(`${defaultStrings['companion.noWheelchairFree'] as string} Please choose the wheelchair space first.`);
+    // Where no wheelchair space of the row is free, the buyer is told so, and is not told to choose one.
+    expect(defaultStrings['companion.needsWheelchair']).toMatch(/Please choose the wheelchair space first\.$/);
+    expect(defaultStrings['companion.noWheelchairFree']).toMatch(/\bnone is free\b/);
+    expect(defaultStrings['companion.noWheelchairFree']).not.toMatch(/choose the wheelchair space/);
+    // Three situations, three texts: a host that translates one does not find it used for another.
+    expect(new Set([defaultStrings['companion.needsWheelchair'], defaultStrings['companion.noWheelchairFree'], defaultStrings['code.COMPANION_NEEDS_WHEELCHAIR']]).size).toBe(3);
     // A host's own text is handed how many companion seats went with the space.
     const plural = (vars: Record<string, string | number>): string => (vars.count === 1 ? 'one seat went with it' : `${vars.count} seats went with it`);
     expect(formatString({ 'companion.removedWith': plural }, 'companion.removedWith', { count: 2 })).toBe('2 seats went with it');
