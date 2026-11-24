@@ -121,8 +121,8 @@ A service may refuse a hold with `NOT_ON_SALE` while the map the picker read sti
 - **One write at a time.** The first tap is a new hold of that seat. Taps made while a write is in flight are folded into the next writes: one change for the removals, then one for the additions. A seat tapped twice before it is sent is never sent. A seat tapped again while it is being added is removed afterwards.
 - **A hold is never left empty.** Removing the last of what it has is a release. Before that release the hold is read: where another window of the buyer added to it, the seats this window knew of are removed at the version read, and nothing is released.
 - **These in place of those.** Swapping every seat for others adds first and removes afterwards, so that the hold is never empty. The removal belongs to the addition: when the addition is refused (the seat is taken, the limit is reached), the removal is not sent, and the buyer keeps what they had. At the seat limit such a swap is therefore refused with the limit's message; the buyer gives a seat up first and chooses the other then.
-- **What is not sent, and what the buyer is told.** A tap on a seat that is shown as taken (`code.SEAT_NOT_AVAILABLE`); beyond `maxSeats` (`limit.max`); with `oneCategoryPerHold`, on a seat of another category than what is held (`limit.category`); on a hold that is in payment (`code.HOLD_LOCKED`); on a map whose seats cannot be chosen (the text of its state, or `code.NOT_ON_SALE`). A tap on a seat the loaded chart does not have does nothing and says nothing: no picker draws such a seat. `maxSeats` is the smallest of the option, the map's `rules.maxSeatsPerOrder`, and the `max` of a `HOLD_LIMIT_REACHED` the service answered in this run.
-- **`requestBestAvailable(category, quantity)`** asks for that many more seats of one of the seller's categories. A second request while one is on its way is not taken: it would double the seats.
+- **What is not sent, and what the buyer is told.** A tap on a seat that is shown as taken (`code.SEAT_NOT_AVAILABLE`); beyond `maxSeats` (`limit.max`); with `oneCategoryPerHold`, on a seat of another category than what is held (`limit.category`); on a hold that is in payment (`code.HOLD_LOCKED`); on a map whose seats cannot be chosen (the text of its state, or `code.NOT_ON_SALE`); on a companion seat with no wheelchair space wanted beside it (`companion.needsWheelchair`, in "Accessible seats", which also says when a tap on a wheelchair space is held back for a question). A tap on a seat the loaded chart does not have does nothing and says nothing: no picker draws such a seat. `maxSeats` is the smallest of the option, the map's `rules.maxSeatsPerOrder`, and the `max` of a `HOLD_LIMIT_REACHED` the service answered in this run.
+- **`requestBestAvailable(category, quantity)`** asks for that many more seats of one of the seller's categories. A second request while one is on its way is not taken: it would double the seats. A third argument asks for wheelchair spaces among them: "Accessible seats".
 - **`requestPlaces(area, quantity)`** sets how many places of a standing area the buyer wants in all. The store sends the difference, and the same number twice asks for nothing.
 - **`releaseHold()`** drops what waits to be sent, lets a write that is in flight land, and releases the hold. It resolves when the service has answered or could not be reached, and is never rejected: `true` when the buyer holds nothing now (released, gone already, or there was none), `false` when the hold is still there, its seats are sold, or nobody can tell. It needs no read of the hold first: it is what it says. It releases a hold the store only knows by the id it was to resume. It works after `stop()` too.
 - **A write has a deadline**, 15 s unless `writeDeadlineMs` says otherwise. At the deadline it is given up through `options.signal` and counts as an answer that did not come.
@@ -174,6 +174,57 @@ Every write carries a key from `newIdempotencyKey()`, or from the function the h
 
 The store does not count on a service acting on the key. A new hold that was sent twice may have been made twice: the second takes the place of the first, and the store shows the answer it got. A change that was sent twice may meet `HOLD_CHANGED` the second time: the store reads the hold, finds the change made, and sends nothing more.
 
+## Accessible seats
+
+A chart flags a seat `wheelchair`, a space for a wheelchair user, or `companion`, a seat for the person who comes with them. `accessibleSeats` in the state is the rule of the event for those seats, as the map last read says it (`docs/adapter.md`, "Accessible seats"): `released` for a map whose `rules.accessibleSeats` is exactly that, and `reserved` for every other map: one that says `reserved`, one that says nothing, one that says a word the store does not know. It is `reserved` before a map is read, and it follows a map that changes between reads.
+
+While it is `released`, the store does nothing of what follows: a flagged seat is tapped, sent and removed like any seat. While it is `reserved`:
+
+**A wheelchair space is asked about before it is sent.** A tap that would add a seat flagged `wheelchair` sends nothing. `confirmation` in the state becomes `{ kind: 'wheelchair', seatId }`, and `pending` does not show the seat. A picker says what the space is for (`wheelchair.notice`) and offers two answers:
+
+- `acceptConfirmation()`: the seat is sent as any tap is. The yes is held to what is so when it is said: the seat meets every check a tap meets but this question, so a space that is shown as taken by then is not asked for, and the buyer is told. Where the seat has become the buyer's meanwhile, in another window, nothing is sent.
+- `declineConfirmation()`: nothing was sent, and nothing is.
+
+Both do nothing where no question is open. `message` is not used for the question: it is a field of its own, so that a picker can draw it with its two answers.
+
+Once the buyer has said yes, a later wheelchair space is added without the question, until `stop()`: a store that is started again asks again. A no is no yes, and neither is a question that gave way. A tap that removes a wheelchair space asks nothing. The question is the last of a tap's checks, so it is asked only about a tap that would be sent: not about a space that is shown as taken, one beyond `maxSeats`, one of another category under `oneCategoryPerHold`, or on a map whose seats cannot be chosen.
+
+No proof is asked for and nothing about the buyer is kept or sent: the store keeps one yes for the length of a run, and the request for the seat is the request for any seat.
+
+**A second act while a question is open: the question gives way.** Whatever the buyer does next about the hold takes the question away, and nothing of its seat is sent:
+
+- a tap on another seat is carried out as the tap it is; where that seat is a wheelchair space, the question is asked about it in place of the first;
+- a tap on the seat the question is about takes that tap back, as a second tap on a seat does anywhere;
+- `requestBestAvailable`, `requestPlaces` and `releaseHold` are carried out.
+
+It is not ignored, because a picker that shows the question beside the map would then be left with seats that do nothing when tapped; and no second question waits behind the first, because a picker would have to draw a queue of them. What is no act of the buyer on the hold leaves the question open: opening a section, changing the level, a poll, a read of the hold, the page hidden and shown.
+
+**A map that turns to `released` while a question is open.** The question is dropped, and nothing is sent. A write begins with something the buyer does, never with a map that was read: the buyer had not said yes, so the seat is not added for them. The next tap on the space is sent at once.
+
+**A companion seat is taken with a wheelchair space of its row or table.** A tap that would add a seat flagged `companion` while the buyer wants no wheelchair space of the same row, or at the same table, sends nothing, and the message is `companion.needsWheelchair`. What the buyer wants is the hold as it will be once everything that is pending is carried out: a space that is held, or one that was confirmed and is on its way, counts, and the two then go as the queue sends them; a space that is being given up does not count, and neither does one that was only asked about. A table counts as the row.
+
+`wheelchairSpacesFor(seatId, state)`, of the picker's entry, answers the wheelchair spaces a companion seat accompanies, from the `index` and the `sections` of the state, so that a host application can point at them when it shows that message. It answers an empty list for a seat that is no companion seat, and for a seat of a section that is not loaded.
+
+A seat with both flags is a wheelchair space and a companion seat. It is held to the companion rule first, and needs another wheelchair space of its row or table to be wanted; with one, it is asked about like any wheelchair space. Two such seats with no other wheelchair space beside them cannot be chosen one tap after the other, since each needs the other first: they are had with `requestBestAvailable` and two wheelchair spaces.
+
+**Removing a wheelchair space takes its companion seats with it.** A tap that removes a wheelchair space removes with it the companion seats the buyer wants that would be left without one, in the same request (`remove: { seats: [...] }`), and the message is `companion.removedWith`, with `{count}` the number of companion seats that went. A service would refuse the space alone. Where another wheelchair space of the row is wanted, the companion seat stays with that one, and nothing is said. A companion seat that only waited to be sent is not sent.
+
+**A hold that breaks the rule as it is read.** A hold may come to the store with a companion seat and no wheelchair space: read back after the page was loaded again, made in another window, or made while the rule was `released`. It is shown as it is, with its flags in `holdFlags`, and nothing is said of it. Every seat of it can be removed, and it can be added to. Removing a wheelchair space from such a hold takes with it only the companion seats that the removal leaves alone, and not one that was alone already.
+
+**The best seats, with wheelchair spaces.** `requestBestAvailable(category, quantity, accessible)` takes an optional third argument, `{ wheelchair: n }`, and sends it as `bestAvailable.accessible`: `n` of the seats are to be wheelchair spaces, and the service takes the rest from the companion seats beside them and then from the seats next to those, all in one row or at one table. `n` is a whole number from 1 to `quantity`; anything else is the caller's error, and nothing is sent, as with a `quantity` that is none. What is sent is `{ wheelchair: n }` and nothing else of the argument. No question is asked: asking for wheelchair spaces is the buyer's statement. Once the request is answered, the buyer has said yes in the sense above. It is sent under `released` too. Without the third argument, a request for the best seats is given no flagged seat while the rule is `reserved`; that is the service's doing, and the store sends such a request as it always did.
+
+**What the store cannot see, the service decides.** The store keeps these rules for the seats it has loaded. A seat of the hold in a section that was never opened is no seat it can place, and it leaves the rule to the service, whose refusal is `COMPANION_NEEDS_WHEELCHAIR`: the refused change is undone, and only that one; the code's message is shown; no seat is marked as taken; and the map is read again, so that `accessibleSeats` is what the service has now.
+
+| Text | Shown |
+|---|---|
+| `wheelchair.notice` | with an open `confirmation`: what a wheelchair space is for |
+| `wheelchair.confirm`, `wheelchair.cancel` | the two answers, for `acceptConfirmation()` and `declineConfirmation()` |
+| `companion.needsWheelchair` | in `message`, after a tap on a companion seat with no wheelchair space wanted beside it |
+| `companion.removedWith` | in `message`, after a tap that removed a wheelchair space and `{count}` companion seats with it |
+| `code.COMPANION_NEEDS_WHEELCHAIR` | in `message`, after the service refused a change with that code |
+
+The defaults are short and make no legal claim. The law on selling accessible seats differs from place to place, and it is the seller's to know; a host hands over the words that fit its own.
+
 ## The countdown
 
 `remainingSeconds` is worked out from the hold's `expiresAt` and the service's `now`, less what has passed on this device **since the request was sent** whose answer gave the two. From the sending, and not from the answer's arrival: the service read its clock after the request reached it, so the count can only be early, by the round trip at most, and never shows time the service does not give.
@@ -197,6 +248,7 @@ The table of codes is in `docs/adapter.md`. The store does what a row says on th
 | `NOT_ON_SALE` | undone; view-only | undone; view-only; a removal that waited is still sent | | stays owed |
 | `HOLD_IN_PAYMENT` | undone; `otherHold` | | | |
 | `HOLD_LIMIT_REACHED` | undone; `maxSeats` is the `max` it carries | the same; a removal that waited is still sent, but one that belonged to the refused addition | | |
+| `COMPANION_NEEDS_WHEELCHAIR` | undone; the map is read again | the same; the hold and its version stay; what waited behind it is still sent | the hold stays; the map is read again | stays owed |
 | `HOLD_LOCKED` | | undone with what waits; the hold is `locked`; it is read once, for its expiry | the same | |
 | `HOLD_ENDED` | undone with what waits; nothing is sent again; the live hold is read where the adapter can | an addition: the buyer's live hold is looked for where the adapter can, and the addition goes into it; where there is none, or no look, it is sent once as a new hold. A removal: no hold | no hold | no hold |
 | `HOLD_CHANGED` | | the hold is read, and the change made once more at that version | | |
@@ -211,7 +263,8 @@ The table of codes is in `docs/adapter.md`. The store does what a row says on th
 
 "Stays owed" is "A read of the hold that is owed", above.
 
-- **What is undone.** The refused request always. What waited behind it too, but after `SEAT_NOT_AVAILABLE`, where the other taps are about other seats, and after `NOT_ON_SALE` and `HOLD_LIMIT_REACHED`, where a removal that waited is still worth sending.
+- **What is undone.** The refused request always. What waited behind it too, but after `SEAT_NOT_AVAILABLE` and `COMPANION_NEEDS_WHEELCHAIR`, where the other taps are about other seats, and after `NOT_ON_SALE` and `HOLD_LIMIT_REACHED`, where a removal that waited is still worth sending.
+- **`COMPANION_NEEDS_WHEELCHAIR`.** The store keeps the companion rule itself where it can see the seats ("Accessible seats"), so this comes from a service that knows more, or whose rule changed since the map was read. No seat is marked as taken: the seats the refusal names are nobody else's. The map is read again at once, where there is a map to read and the store is started.
 - **`SEAT_NOT_AVAILABLE`.** The refusal may name only the first seat that was refused. Those it names are marked as taken at once. Nothing is concluded of the others: they are what the documents say. A seat of the buyer's own hold is never marked. The section is read again `pollSeconds` after the refusal, and a mark is dropped only by a document that was asked for at least `pollSeconds` after it: one asked for sooner may be older than the refusal and show the seat free.
 - **`HOLD_IN_PAYMENT`.** `otherHold` has the other hold's id and the seconds it has left, from the refusal's `expiresAt` and `now`. `releaseOtherHold()` releases it. A refusal that lacks one of the three, or whose two times do not hold together, shows the message and offers nothing: a countdown is never made up.
 - **`HOLD_ENDED` on an addition.** The hold this window showed has ended, often because another window of the buyer made one. Where the adapter has `readCurrentHold`, the store looks for the buyer's live hold first: once, with the deadline of a look that is worth a try. A live hold that it finds is shown, and the addition goes into it at the version that was read, so the other window's hold is not ended; one that is in payment is shown and not changed. Where there is no live hold, the look cannot be had, or the adapter cannot look, the addition is sent once as a new hold. An addition that is refused `HOLD_ENDED` a second time is not sent again.
@@ -273,13 +326,13 @@ A release answers `{ released: true }`, also for a hold that had already ended: 
 
 Every category id the store reads from a service is the seller's. `categories` has, for each category of the map: the `name` and the `price` the host gave in `categoryText`; for a `color`, the host's `theme.categoryColors`, else the chart's category of the same id; for a `name` the host gave none for, the chart's. Where neither has one, the entry has none: nothing is made up.
 
-`holdFlags` has the flags (`wheelchair`, `companion`, `restricted_view`) of every seat of the hold, however the seat came to be in it. For a split chart a seat may be in a section the buyer never opened: the store reads that section for it and does not keep it. The printed name of the section says where to look first, and the seat's id decides.
+`holdFlags` has the flags (`wheelchair`, `companion`, `restricted_view`) of every seat of the hold, however the seat came to be in it. What the store does about the first two is "Accessible seats". For a split chart a seat may be in a section the buyer never opened: the store reads that section for it and does not keep it. The printed name of the section says where to look first, and the seat's id decides.
 
 With `oneCategoryPerHold`, a seat's category is the map's `overlay` when it names one, else `seatCategory` of the chart. Where the service answers another category for a seat than the picker would have said, the picker cannot tell what a seat is sold as, and leaves the rule to the service.
 
 ## Messages and hints
 
-`message` is one text at a time, the first there is of: the answer to what the buyer last did; a document or a hold that cannot be read; why there is no map; why seats cannot be chosen; the hint below. The answer to what the buyer did stays until they next act.
+`message` is one text at a time, the first there is of: the answer to what the buyer last did; a document or a hold that cannot be read; why there is no map; why seats cannot be chosen; the hint below. The answer to what the buyer did stays until they next act. The question about a wheelchair space is not a message: it is `confirmation`.
 
 `stranded` lists the free seats the buyer's selection would leave on their own: `strandedSeats` says which. The message is `hint.stranded`. It is a hint: no call is held back for it.
 

@@ -123,9 +123,10 @@ Their addresses hold a tenant and an event key. The picker holds neither. **The 
 | `chartPath` | string | no | `provisional` | where the chart file is: a path that begins with `/`, on the origin the map was read from, for example `/charts/<chartHash>.json`. "The chart" says how an adapter resolves it |
 | `categories` | object | no | `provisional` | the seller's categories for the event: for each category id, an object with `priceRef` |
 | `categories.<id>.priceRef` | string | no | `provisional` | the host application's own reference to what it sells in that category. The host application resolves it; this package holds no price and no currency |
-| `rules` | object | no | `provisional` | the two rules below |
+| `rules` | object | no | `provisional` | the rules below |
 | `rules.holdSeconds` | number | no | `provisional` | how long a hold lasts, in seconds |
 | `rules.maxSeatsPerOrder` | number | no | `provisional` | the most seats one order may have |
+| `rules.accessibleSeats` | string | yes | `provisional` | `reserved` or `released`: whether the seats the chart flags `wheelchair` and `companion` are kept for the buyers who need them, or sold like any seat. "Accessible seats" says what a service does for each. A map without it is taken as `reserved`, and so is a value the picker does not know. A later release may add a value; an adapter hands on whatever it reads |
 | `pollSeconds` | number | yes | `provisional` | the interval at which the picker polls, in seconds. After `SEAT_NOT_AVAILABLE` it reads the section again no sooner than this. When it is absent, the picker uses an interval of its own |
 | `chartIndexPath` | string | yes | `reserved` | where the index of the chart is, for a chart that is split (`spec/v1/SPEC.md`, "Splitting a chart"). A path like `chartPath`, resolved the same way |
 | `overlay` | object | yes | `reserved` | for an event that sells part of the chart in another category than the chart gives it. Its two fields may each be absent |
@@ -238,6 +239,7 @@ The four hold routes carry the token of the adapter's session as `Authorization:
 | `{ "seats": ["S1-A-1", "S1-A-2"] }` | these seats, by id |
 | `{ "places": { "areaId": "pit", "quantity": 2 } }` | this many places in one standing area |
 | `{ "bestAvailable": { "category": "stalls", "quantity": 2 } }` | this many of the best free seats of one of the seller's categories |
+| `{ "bestAvailable": { "category": "stalls", "quantity": 2, "accessible": { "wheelchair": 1 } } }` | the same, of which this many are wheelchair spaces ("Accessible seats") |
 
 | Field | Type | Mark |
 |---|---|---|
@@ -246,10 +248,12 @@ The four hold routes carry the token of the adapter's session as `Authorization:
 | `places.quantity` | number | `provisional` |
 | `bestAvailable.category` | string: a category id of the seller's | `provisional` |
 | `bestAvailable.quantity` | number | `provisional` |
+| `bestAvailable.accessible` | object, sent only when wheelchair spaces are asked for: it holds `wheelchair` and nothing else | `provisional` |
+| `bestAvailable.accessible.wheelchair` | number: how many of the `quantity` are to be wheelchair spaces, a whole number from 1 to `quantity` | `provisional` |
 
 A body has one of the keys `seats`, `places` and `bestAvailable`, and never two. The TypeScript type refuses a value with two of them. An adapter in another language has only this sentence, and sends the one key it was given.
 
-Which seats a service chooses for a best-available request is the service's. A service should leave out a seat flagged `wheelchair` or `companion`: those seats are for the buyers who need them, who choose them on the map, and a request for the best seats may come from anyone. A picker does not count on it: a hold may hold a flagged seat, whether it was asked for by its id or chosen by a service that chooses otherwise, and a picker shows the flags of every seat of a hold, however the seat came to be in it.
+Which seats a service chooses for a best-available request is the service's, within what "Accessible seats" says of the seats a chart flags `wheelchair` and `companion`. While the map's `rules.accessibleSeats` is `reserved`, which it also is for a service that never sends the rule, a request for the best seats is given no such seat unless it asks for wheelchair spaces with `accessible`: those seats are for the buyers who need them, and a request for the best seats may come from anyone. While it is `released`, a service chooses them like any seat. A hold may hold a flagged seat under either rule, asked for by its id or chosen by the service, and a picker shows the flags of every seat of a hold, however the seat came to be in it.
 
 A service may keep one live hold for a buyer and an event. A new hold can then end an earlier hold of the same buyer, and the next change to that earlier hold is refused with `HOLD_ENDED`.
 
@@ -280,7 +284,47 @@ A body has `add` or `remove`, never both and never neither. Inside `add` there i
 
 A refused `add` leaves the hold's seats, its places and its version as they were. Only `HOLD_CHANGED` says that the version moved.
 
+A `remove` of seats may be refused with `COMPANION_NEEDS_WHEELCHAIR`, where it would take a wheelchair space from beside a companion seat that stays in the hold ("Accessible seats"). It leaves the hold as it was too.
+
 A hold is never left empty: a `remove` that would leave it with no seat and no place is refused with `BAD_REQUEST`, and nothing changes. To give up the last of what it holds, a picker releases the hold.
+
+### Accessible seats
+
+A chart flags a seat `wheelchair`, a space for a wheelchair user, or `companion`, a seat for the person who comes with them (`spec/v1/SPEC.md`, "A chart"). Whether those seats are kept for the buyers who need them is a rule of the event, which the seller sets: `rules.accessibleSeats` of the map, `reserved` or `released`. A service that never sends the rule is taken as `reserved`. Everything in this section is `provisional`.
+
+| | While `reserved`, and for a map without the rule | While `released` |
+|---|---|---|
+| A request for the best seats without `accessible` | is never given a seat flagged `wheelchair` or `companion` | may be given one, like any seat |
+| A request for the best seats with `accessible` | is answered as "Asking for wheelchair spaces" says | the same: a buyer who needs a space can always ask for one |
+| A wheelchair space asked for by its id | is held like any seat | the same |
+| A companion seat | is held only with a wheelchair space of its row or table: "The companion rule" | is held like any seat |
+
+**Asking for wheelchair spaces.** A `bestAvailable` request may carry `accessible: { "wheelchair": n }`, where `n` is a whole number from 1 to `quantity`. The service then chooses `n` free wheelchair spaces, and takes the rest of the quantity from the companion seats beside them first and then from the seats next to those. Every seat of the answer is free, of the category asked, and in one row or at one table. Which row, and which of its seats, is the service's own ranking, as for any request for the best seats. When no row and no table can give all of it, the service answers `SEAT_NOT_AVAILABLE`: it does not gather the seats across rows. What it answers keeps the companion rule, so such a request is never refused with `COMPANION_NEEDS_WHEELCHAIR`. An `accessible` whose `wheelchair` is not a whole number from 1 to `quantity`, or that holds any other key, is `BAD_REQUEST`. `bestAvailable` of `src/mock/best-available.ts` is one way of choosing, written out in words in its comment.
+
+**A wheelchair space is taken by its id like any seat.** A service asks for no proof and stores nothing about the buyer, and no request says who the seat is for. Telling the buyer what the space is for, and asking them to confirm before the request is sent, is the picker's (`docs/picker.md`, "Accessible seats"), in words the host application supplies.
+
+**The companion rule.** While the rule is `reserved`, a hold holds a seat flagged `companion` only while it also holds another seat, flagged `wheelchair`, of the same row or at the same table. A table counts as the row, as in the format's rule `companion-needs-wheelchair`, which makes every companion seat of a chart stand in a row or at a table with a wheelchair seat. A seat with both flags is a wheelchair space for the seats beside it and a companion seat itself: it needs another wheelchair space of its row or table in the hold.
+
+A service refuses with `COMPANION_NEEDS_WHEELCHAIR`, status 409, a request that would leave a companion seat in the hold without such a space:
+
+- a new hold of seats by their ids, and an `add` of seats by their ids, where a companion seat among them would have no wheelchair space of its row or table in the hold as the request would leave it. The space may be in the same request, or in the hold already;
+- a `remove` of seats that takes a wheelchair space from beside a companion seat the hold keeps. A `remove` of both in one request is allowed, and so is a `remove` of one of two wheelchair spaces of the row, which leaves the companion seat with the other.
+
+The refusal carries `seats`: the ids of the companion seats the request would leave without a wheelchair space, in the order of the chart. Nothing is written: the hold's seats, its places and its version are as they were, and no seat is taken from another buyer.
+
+A hold may break the rule already: it was made while the rule was `released`, and the seller has set it to `reserved` since. A service leaves such a hold as it is, and refuses only what a request would newly leave alone: `seats` names the companion seats that are without a wheelchair space after the request and were not before it. So such a hold can be changed in every way that leaves no further companion seat alone, and every seat of it can be removed.
+
+**Where the rule stands among the refusals.** A request may break more than one rule. A service answers `COMPANION_NEEDS_WHEELCHAIR` after every refusal that is of the request's shape, of the sale, of the hold and its version, and of the limit, and before the one that is of what is free:
+
+- on a new hold: after `BAD_REQUEST`, `NOT_ON_SALE`, `HOLD_IN_PAYMENT` and `HOLD_LIMIT_REACHED`, and before `SEAT_NOT_AVAILABLE`;
+- on an `add`: after `BAD_REQUEST`, `HOLD_NOT_FOUND`, `HOLD_NOT_YOURS`, `HOLD_ENDED`, `HOLD_LOCKED`, `NOT_ON_SALE`, `HOLD_CHANGED` and `HOLD_LIMIT_REACHED`, and before `SEAT_NOT_AVAILABLE`;
+- on a `remove` of seats: after `BAD_REQUEST`, `HOLD_NOT_FOUND`, `HOLD_NOT_YOURS`, `HOLD_ENDED`, `HOLD_LOCKED` and `HOLD_CHANGED`. A `remove` is answered in every state of the map, and the rule holds for it in every state.
+
+So a request for a companion seat that is another buyer's, with no wheelchair space, is told of the rule and not of the seat; and one that keeps the rule and names a taken seat is told of the seat. The rule comes before a taken seat because it is of the request, the chart and the hold alone: a service can say it before it looks at what another buyer holds, and the answer does not change with who else is buying.
+
+**Same price, same moment.** Nothing here prices or times a flagged seat otherwise than the seats around it. A wheelchair space and a companion seat are sold in the category the seller gives them, like any seat, and they are on sale when the map is.
+
+The law on selling accessible seats differs from place to place, and it is the seller's to know: what is described here is a practice, not legal advice.
 
 ### Releasing a hold
 
@@ -365,6 +409,8 @@ The table is `provisional`. A refusal's code is the `detail` of its body. "Carri
 
 `HOLD_ENDED` has two cases. On a change that adds, the row above holds: the picker sends the refused addition once as a new hold. On `createHold` there is no addition, and the refusal names no other hold: the picker drops what it was making and sends nothing again by itself, and the buyer chooses again. A resend there would let two windows of one buyer end each other's holds in turn.
 
+`COMPANION_NEEDS_WHEELCHAIR` comes with status 409 ("Accessible seats"). The picker keeps the companion rule itself wherever it can see the seats, so it meets the code only where the service knows more than this window does: a seat of a section it has not loaded, a hold that another window changed, a rule that changed since the map was read. That is why it reads the map again. It does not read `seats`: it undoes the change it asked for, and that change only.
+
 `NOT_FOUND` for the chart is the adapter's answer for a refused chart file, which carries no code ("Answers and refusals").
 
 `ORIGIN_REFUSED` comes, for example, from a service that takes requests only through the address it publishes.
@@ -439,4 +485,4 @@ const createHold = (request: CreateHoldRequest, options: CallOptions): Promise<A
 
 ## What a later release may add
 
-Optional methods on `SeatingAdapter`, and values of `state`: an adapter written for this release keeps working, and hands on a state it does not know. A table is a group of seats and a hold is a list of seat ids, so a table that is taken whole is a request for its seat ids.
+Optional methods on `SeatingAdapter`, and values of `state` and of `rules.accessibleSeats`: an adapter written for this release keeps working, and hands on a value it does not know. A table is a group of seats and a hold is a list of seat ids, so a table that is taken whole is a request for its seat ids.
