@@ -16,11 +16,12 @@
 // tells which removals can only follow an addition. `docs/picker.md`,
 // "Accessible seats", says it in words.
 //
-// The same place holds an addition to the most seats a hold may have, as the
-// store knows it: one that would take the hold over it is not sent. A buyer
-// meets the limit at the tap, which counts the seats that will still be
-// held while the addition is sent (`acts.ts`); this is for what a tap cannot
-// know, a hold that grew in another window or a removal that was refused.
+// The same place holds an addition to the most seats and places a hold may
+// have, as the store knows it: one that would take the hold over it, seats
+// and places counted together, is not sent. A buyer meets the limit at the
+// tap, which counts what will still be held while the addition is sent
+// (`acts.ts`); this is for what a tap cannot know, a hold that grew in
+// another window or a removal that was refused.
 
 import { companionsNewlyAlone, wheelchairSpacesBeside } from './accessible';
 import type { AdapterResult, CallOptions } from './adapter';
@@ -59,16 +60,19 @@ export function flightPart(core: Core): Pick<Core, 'pump' | 'resolveAll' | 'stay
    * was changed somewhere else, which is how a removal the buyer could tap
    * comes not to keep the rule.
    *
-   * An addition that would take the hold over the most seats it may have is
-   * not sent at all, with the limit's own text where no refusal is shown.
+   * An addition that would take the hold over the most seats and places it
+   * may have, the two counted together, is not sent at all, with the
+   * limit's own text where no refusal is shown.
    */
   function fits(flying: Flight): boolean {
     const op = flying.op;
     const adds = op.kind === 'create' || op.kind === 'add';
     if (adds) {
       // A new hold is made only where the store has none, and then `core.held` is empty.
-      const more = op.ask.seats?.length ?? op.ask.bestAvailable?.quantity ?? 0;
-      if (core.held.size + more > core.state.maxSeats) {
+      const more = op.ask.seats?.length ?? op.ask.places?.quantity ?? op.ask.bestAvailable?.quantity ?? 0;
+      let places = 0;
+      for (const quantity of core.heldPlaces.values()) places += quantity;
+      if (core.held.size + places + more > core.state.maxSeats) {
         if (core.notice === null) core.notice = { key: 'limit.max', vars: { max: core.state.maxSeats } };
         return false;
       }
@@ -111,7 +115,7 @@ export function flightPart(core: Core): Pick<Core, 'pump' | 'resolveAll' | 'stay
   };
 
   /** The next change the queue has for the hold as the store has it, or a new hold where it has none. The queue is told which removals can only follow an addition. */
-  const change = (): Op | null => queue.next(core.state.hold === null ? null : { seats: core.held, places: core.heldPlaces }, staying);
+  const change = (): Op | null => queue.next(core.state.hold === null ? null : { seats: core.held, places: core.heldPlaces }, staying, core.state.maxSeats);
 
   /** The next hold call, when none is in flight and the store is not waiting. */
   function plan(): Op | null {

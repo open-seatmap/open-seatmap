@@ -81,7 +81,7 @@ The fields a refusal may carry, all `provisional`:
 | `holdId` | string | `HOLD_IN_PAYMENT` | the buyer's other hold, the one that is in payment |
 | `expiresAt` | number | `HOLD_IN_PAYMENT` | when that hold ends, in epoch seconds |
 | `now` | number | `HOLD_IN_PAYMENT` | the service's clock when it answered, in epoch seconds |
-| `max` | number | `HOLD_LIMIT_REACHED` | how many seats one buyer may hold. It may be lower than the map's `rules.maxSeatsPerOrder`, and a picker goes by the `max` it was given |
+| `max` | number | `HOLD_LIMIT_REACHED` | how many seats and places together one buyer may hold. It may be lower than the map's `rules.maxSeatsPerOrder`, and a picker goes by the `max` it was given |
 | `version` | number | `HOLD_CHANGED` | a version of the hold, as the service answers it. The picker reads the hold all the same |
 | `retryAfterSec` | number | `HOLD_RATE_LIMITED` | how many seconds to send nothing |
 
@@ -125,7 +125,7 @@ Their addresses hold a tenant and an event key. The picker holds neither. **The 
 | `categories.<id>.priceRef` | string | no | `provisional` | the host application's own reference to what it sells in that category. The host application resolves it; this package holds no price and no currency |
 | `rules` | object | no | `provisional` | the rules below |
 | `rules.holdSeconds` | number | no | `provisional` | how long a hold lasts, in seconds |
-| `rules.maxSeatsPerOrder` | number | no | `provisional` | the most seats one order may have |
+| `rules.maxSeatsPerOrder` | number | no | `provisional` | the most one order may have, seats and places counted together: a place in a standing area counts as one seat. A service refuses with `HOLD_LIMIT_REACHED` a request that would take a hold's seats and places together over it, and a picker counts the two together as well |
 | `rules.accessibleSeats` | string | yes | `provisional` | `reserved` or `released`: whether the seats the chart flags `wheelchair` and `companion` are kept for the buyers who need them, or sold like any seat. "Accessible seats" says what a service does for each. A map without it is taken as `reserved`, and so is a value the picker does not know. A later release may add a value; an adapter hands on whatever it reads |
 | `pollSeconds` | number | yes | `provisional` | the interval at which the picker polls, in seconds. After `SEAT_NOT_AVAILABLE` it reads the section again no sooner than this. When it is absent, the picker uses an interval of its own |
 | `chartIndexPath` | string | yes | `reserved` | where the index of the chart is, for a chart that is split (`spec/v1/SPEC.md`, "Splitting a chart"). A path like `chartPath`, resolved the same way |
@@ -393,7 +393,7 @@ The table is `provisional`. A refusal's code is the `detail` of its body. "Carri
 | `SEAT_NOT_AVAILABLE` | `seats`, or `area` for places | `mark-taken` | marks the named seats taken at once, in a set of its own; undoes the pending change; reads their section again no sooner than `pollSeconds` |
 | `NOT_ON_SALE` | | `view-only` | shows the map as view-only; a hold that exists can still be released |
 | `HOLD_IN_PAYMENT` | `holdId`, `expiresAt`, `now` | `show-other-hold` | shows that hold's countdown, from `expiresAt` and `now`, and offers to release it |
-| `HOLD_LIMIT_REACHED` | `max` | `revert` | undoes the pending change and says how many seats one buyer may hold |
+| `HOLD_LIMIT_REACHED` | `max` | `revert` | undoes the pending change and says how many seats and places together one buyer may hold |
 | `COMPANION_NEEDS_WHEELCHAIR` | `seats`, the companion seats the request would newly leave alone | `reread-map` | undoes the pending change, says that a companion seat goes with a wheelchair space, marks no seat taken, and reads the map again, so that `rules.accessibleSeats` is what the service has now |
 | `HOLD_LOCKED` | | `freeze` | keeps the hold as it is and sends no further change |
 | `HOLD_ENDED` | | `restart` | drops the hold and sends the refused addition once as a new hold, or, where the adapter has `readCurrentHold` and the buyer has a live hold, into that hold; a second one in a row only shows the message |

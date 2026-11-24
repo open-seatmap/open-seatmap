@@ -80,7 +80,7 @@ export interface PickerOptions {
   mode?: 'select' | 'view';
   /** Which of its two views a picker shows first. The store does not read it: it is for whatever draws the picker. */
   initialView?: 'list' | 'map';
-  /** The most seats the buyer may choose. The map's `rules.maxSeatsPerOrder` applies as well, and the smaller wins. */
+  /** The most seats and places together the buyer may choose. The map's `rules.maxSeatsPerOrder` applies as well, and the smaller wins. */
   maxSeats?: number;
   /** Whether a tap on a seat of another category than the hold's is not sent. The service has the rule; this spares the call. */
   oneCategoryPerHold?: boolean;
@@ -180,7 +180,7 @@ export interface PickerState {
   message: PickerMessage | null;
   /** Free seats the selection would leave on their own. A hint: nothing is refused for it. */
   stranded: string[];
-  /** The most seats the buyer may choose, as far as the store knows. */
+  /** The most seats and places together the buyer may choose, as far as the store knows: a place in a standing area counts as a seat. */
   maxSeats: number;
   /**
    * Whether the store is not done with the hold: a hold call is in flight or

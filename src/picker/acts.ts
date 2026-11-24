@@ -127,9 +127,10 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'acceptConfirmat
         core.publish();
         return;
       }
-      // The most seats, at every moment of the order the requests are sent in: a seat that waits to be given up
-      // behind an addition is still held while this one is added, and counts until it is gone.
-      if (wanted.count + 1 + queue.heldBack({ seats: core.held, places: core.heldPlaces }, core.staying) > core.state.maxSeats) {
+      // The most seats and places together, at every moment of the order the requests are sent in. A wheelchair
+      // space that waits to be given up behind the other of its row is still held while this seat is added, and
+      // counts until it is gone. So does a place that is being given up: seats are sent before places.
+      if (wanted.count + 1 + queue.heldBack(core.held, core.staying) + queue.placesCount(core.heldPlaces, true) > core.state.maxSeats) {
         core.notice = { key: 'limit.max', vars: { max: core.state.maxSeats } };
         core.publish();
         return;
@@ -189,7 +190,8 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'acceptConfirmat
       core.publish();
       return;
     }
-    if (wantedOf(queue, core.held).count + quantity + queue.heldBack({ seats: core.held, places: core.heldPlaces }, core.staying) > core.state.maxSeats) {
+    // It is sent last, after every seat and place that waits to go has gone: it is held to what there will be then.
+    if (wantedOf(queue, core.held).count + quantity + queue.placesCount(core.heldPlaces, false) > core.state.maxSeats) {
       core.notice = { key: 'limit.max', vars: { max: core.state.maxSeats } };
       core.publish();
       return;
@@ -205,7 +207,9 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'acceptConfirmat
       core.publish();
       return;
     }
-    if (quantity > core.state.maxSeats) {
+    // Places count with the seats. More places than are held are sent after the seats, so they are held to the
+    // seats the buyer wants, with the places of other areas; fewer are never refused.
+    if (quantity > (core.heldPlaces.get(area) ?? 0) && wantedOf(queue, core.held).count + queue.placesCount(core.heldPlaces, true, area) + quantity > core.state.maxSeats) {
       core.notice = { key: 'limit.max', vars: { max: core.state.maxSeats } };
       core.publish();
       return;

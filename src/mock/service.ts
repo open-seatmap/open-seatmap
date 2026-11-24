@@ -511,7 +511,6 @@ interface Session {
  *   empty and no `places`, and as `expiresAt` the second it ended; a booked
  *   one has what it held, and as `expiresAt` the second it was booked.
  * - A create by a buyer whose last hold was booked makes a new hold.
- * - Places count toward the limit, with the seats.
  * - An add of a seat the hold already has is `BAD_REQUEST`. A service may
  *   answer `SEAT_NOT_AVAILABLE` naming the buyer's own seat: a picker never
  *   sends such an add, and never marks a seat of its own hold taken.

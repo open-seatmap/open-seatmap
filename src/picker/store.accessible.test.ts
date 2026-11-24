@@ -6,6 +6,7 @@
 // in `store.codes.test.ts`; the rules themselves in `accessible.test.ts`.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { validateChart, type Chart } from '../format/index';
 import type { Hold, SeatingAdapter } from './adapter';
 import { wheelchairSpacesFor } from './index';
 import { HALL, MIXED, THEATRE, flagged, fresh, ids, noting, ok, rig, tampering, type Rig } from './rig.test';
@@ -31,6 +32,7 @@ const asks = (seatId: string): { kind: 'wheelchair'; seatId: string } => ({ kind
 const created = (r: Rig): unknown[] => r.calls('createHold').map((call) => call.args[0]);
 const changed = (r: Rig): unknown[] => r.calls('changeHold').map((call) => call.args[1]);
 /** What the changes asked for, without the version each named. */
+const methods = (calls: { method: string }[]): string[] => calls.map((call) => call.method);
 const changes = (r: Rig): unknown[] => changed(r).map((body) => ({ ...(body as object), version: undefined }));
 const add = (...seats: string[]): unknown => ({ add: { seats }, version: undefined });
 const remove = (...seats: string[]): unknown => ({ remove: { seats }, version: undefined });
@@ -1170,30 +1172,56 @@ describe('the most seats, at every moment of the order the requests are sent in'
     expect(ids(r.state().hold)).toEqual(['S1-B-5', 'S1-B-6', 'S1-C-1', 'S1-C-3']);
   });
 
-  it('every seat of the hold waits to be given up, at the limit: a seat tapped then would be added first, to a full hold, and is refused at the tap', async () => {
+  it('every seat of the hold waits to be given up, at the limit: the new seats do not fit beside them, so the hold is released first and they make a new hold', async () => {
     const codes: string[] = [];
     const r = await holding(['S1-B-1', 'S1-B-2'], { mock: { latencyMs: 50, rules: limit(2) }, wrap: refusals(codes) });
+    const first = r.state().hold?.holdId;
     // The first removal is told to wait a second, so that both removals come to wait together.
     r.service.failNext('changeHold', { ok: false, code: 'HOLD_RATE_LIMITED', retryAfterSec: 1 });
     r.store.toggleSeat('S1-B-1');
     await r.advance(60);
     r.store.toggleSeat('S1-B-2');
+    // No tap is refused: the buyer wants two seats, and may have two.
     r.store.toggleSeat('S1-C-1');
-    expect(r.state().message).toEqual({ key: 'limit.max', vars: { max: 2 } });
     r.store.toggleSeat('S1-C-2');
-    expect(r.state().pending).toEqual({ add: [], remove: ['S1-B-1', 'S1-B-2'] });
-    await r.advance(1500);
+    expect(r.state().message).toBeNull();
+    expect(r.state().pending).toEqual({ add: ['S1-C-1', 'S1-C-2'], remove: ['S1-B-1', 'S1-B-2'] });
+    // The wait ends a second after the refusal; 20 ms on, the hold is being read for its release. What is shown as
+    // on its way is the same: each old seat once, going, and the new seats, coming.
+    await r.advance(1010);
+    expect(methods(r.holdCalls()).slice(-1)).toEqual(['readHold']);
+    expect(r.state().pending).toEqual({ add: ['S1-C-1', 'S1-C-2'], remove: ['S1-B-1', 'S1-B-2'] });
+    await r.advance(500);
     expect(codes).toEqual(['HOLD_RATE_LIMITED']);
     expect(r.calls('releaseHold')).toHaveLength(1);
-    expect(r.state().hold).toBeNull();
-    // With the hold given up, the seat is taken.
-    r.store.toggleSeat('S1-C-1');
-    await r.advance(200);
-    expect(ids(r.state().hold)).toEqual(['S1-C-1']);
-    expect(codes).toEqual(['HOLD_RATE_LIMITED']);
+    expect(created(r)).toEqual([{ seats: ['S1-C-1', 'S1-C-2'] }]);
+    expect(methods(r.holdCalls()).slice(-3)).toEqual(['readHold', 'releaseHold', 'createHold']);
+    expect(ids(r.state().hold)).toEqual(['S1-C-1', 'S1-C-2']);
+    expect(r.state().hold?.holdId).not.toBe(first);
+    expect(r.state().message).toBeNull();
+    expect(r.state().pending).toEqual(NONE);
+    expect(r.state().busy).toBe(false);
   });
 
-  it('below the limit, a swap of every seat is as it was: the new seat first, to a hold that has room for it, then the old ones', async () => {
+  it('where the new seat fits beside the old ones, a swap of every seat is as it was: the new seat first, then the old ones, in the hold there is', async () => {
+    const codes: string[] = [];
+    const r = await holding(['S1-B-1', 'S1-B-2'], { mock: { latencyMs: 50, rules: limit(3) }, wrap: refusals(codes) });
+    const first = r.state().hold?.holdId;
+    r.service.failNext('changeHold', { ok: false, code: 'HOLD_RATE_LIMITED', retryAfterSec: 1 });
+    r.store.toggleSeat('S1-B-1');
+    await r.advance(60);
+    r.store.toggleSeat('S1-B-2');
+    r.store.toggleSeat('S1-C-1');
+    expect(r.state().message).toBeNull();
+    await r.advance(1500);
+    expect(changes(r)).toEqual([remove('S1-B-1'), add('S1-C-1'), remove('S1-B-1', 'S1-B-2')]);
+    expect(r.calls('releaseHold')).toEqual([]);
+    expect(codes).toEqual(['HOLD_RATE_LIMITED']);
+    expect(ids(r.state().hold)).toEqual(['S1-C-1']);
+    expect(r.state().hold?.holdId).toBe(first);
+  });
+
+  it('one seat more than fits beside the old ones, and it is the release first: the count is of all that is added in the one request', async () => {
     const codes: string[] = [];
     const r = await holding(['S1-B-1', 'S1-B-2'], { mock: { latencyMs: 50, rules: limit(3) }, wrap: refusals(codes) });
     r.service.failNext('changeHold', { ok: false, code: 'HOLD_RATE_LIMITED', retryAfterSec: 1 });
@@ -1201,19 +1229,37 @@ describe('the most seats, at every moment of the order the requests are sent in'
     await r.advance(60);
     r.store.toggleSeat('S1-B-2');
     r.store.toggleSeat('S1-C-1');
-    expect(r.state().message).toBeNull();
-    // A second new seat would make four while the old two are still held.
     r.store.toggleSeat('S1-C-2');
-    expect(r.state().message).toEqual({ key: 'limit.max', vars: { max: 3 } });
+    expect(r.state().message).toBeNull();
     await r.advance(1500);
-    expect(changes(r)).toEqual([remove('S1-B-1'), add('S1-C-1'), remove('S1-B-1', 'S1-B-2')]);
+    expect(changes(r)).toEqual([remove('S1-B-1')]);
+    expect(r.calls('releaseHold')).toHaveLength(1);
+    expect(created(r)).toEqual([{ seats: ['S1-C-1', 'S1-C-2'] }]);
     expect(codes).toEqual(['HOLD_RATE_LIMITED']);
-    expect(ids(r.state().hold)).toEqual(['S1-C-1']);
+    expect(ids(r.state().hold)).toEqual(['S1-C-1', 'S1-C-2']);
   });
 
-  it('where the hold has places too, its seats can all go before the new seat comes, and are not counted: the hold is not left empty', async () => {
+  it('where the new hold is refused, the buyer holds nothing and reads that refusal: the seats they gave up are given up', async () => {
     const codes: string[] = [];
-    const r = await rig({ chart: HALL, mock: { latencyMs: 50 }, picker: { maxSeats: 2 }, wrap: refusals(codes) });
+    const r = await holding(['S1-B-1', 'S1-B-2'], { mock: { latencyMs: 50, rules: limit(2) }, wrap: refusals(codes) });
+    r.service.takeAsOther(['S1-C-1']);
+    r.service.failNext('changeHold', { ok: false, code: 'HOLD_RATE_LIMITED', retryAfterSec: 1 });
+    r.store.toggleSeat('S1-B-1');
+    await r.advance(60);
+    r.store.toggleSeat('S1-B-2');
+    r.store.toggleSeat('S1-C-1');
+    r.store.toggleSeat('S1-C-2');
+    await r.advance(1500);
+    expect(codes).toEqual(['HOLD_RATE_LIMITED', 'SEAT_NOT_AVAILABLE']);
+    expect(r.state().hold).toBeNull();
+    expect(r.state().message).toEqual({ key: 'code.SEAT_NOT_AVAILABLE' });
+    expect(r.state().pending).toEqual(NONE);
+    expect(r.state().busy).toBe(false);
+  });
+
+  it('where the hold has places too, its seats can all go before the new seat comes: the hold is not left empty, and nothing is released', async () => {
+    const codes: string[] = [];
+    const r = await rig({ chart: HALL, mock: { latencyMs: 50 }, picker: { maxSeats: 3 }, wrap: refusals(codes) });
     r.store.toggleSeat('S1-B-1');
     r.store.toggleSeat('S1-B-2');
     r.store.requestPlaces('GA1', 1);
@@ -1226,27 +1272,326 @@ describe('the most seats, at every moment of the order the requests are sent in'
     await r.advance(60);
     r.store.toggleSeat('S1-B-2');
     r.store.toggleSeat('S2-B-1');
+    r.store.toggleSeat('S2-B-2');
     expect(r.state().message).toBeNull();
     await r.advance(1500);
-    expect(changes(r)).toEqual([remove('S1-B-1'), remove('S1-B-1', 'S1-B-2'), add('S2-B-1')]);
+    expect(changes(r)).toEqual([remove('S1-B-1'), remove('S1-B-1', 'S1-B-2'), add('S2-B-1', 'S2-B-2')]);
+    expect(r.calls('releaseHold')).toEqual([]);
     expect(codes).toEqual(['HOLD_RATE_LIMITED']);
-    expect(ids(r.state().hold)).toEqual(['S2-B-1']);
+    expect(ids(r.state().hold)).toEqual(['S2-B-1', 'S2-B-2']);
   });
 
-  it('a request for the best seats is held to the same count while every seat of the hold waits to be given up', async () => {
+  it('a request for the best seats in place of the whole hold: beside the old seats where it fits, as a new hold where it does not', async () => {
     const codes: string[] = [];
-    const r = await holding(['S1-B-1', 'S1-B-2'], { mock: { latencyMs: 50, rules: limit(3) }, wrap: refusals(codes) });
+    const fits = await holding(['S1-B-1', 'S1-B-2'], { mock: { latencyMs: 50, rules: limit(3) }, wrap: refusals(codes) });
+    fits.service.failNext('changeHold', { ok: false, code: 'HOLD_RATE_LIMITED', retryAfterSec: 1 });
+    fits.store.toggleSeat('S1-B-1');
+    await fits.advance(60);
+    fits.store.toggleSeat('S1-B-2');
+    fits.store.requestBestAvailable('B', 1);
+    expect(fits.state().message).toBeNull();
+    await fits.advance(1500);
+    expect(fits.calls('releaseHold')).toEqual([]);
+    expect(ids(fits.state().hold)).toEqual(['S2-D-1']);
+    vi.useRealTimers();
+
+    const more = await holding(['S1-B-1', 'S1-B-2'], { mock: { latencyMs: 50, rules: limit(3) }, wrap: refusals(codes) });
+    more.service.failNext('changeHold', { ok: false, code: 'HOLD_RATE_LIMITED', retryAfterSec: 1 });
+    more.store.toggleSeat('S1-B-1');
+    await more.advance(60);
+    more.store.toggleSeat('S1-B-2');
+    more.store.requestBestAvailable('B', 2);
+    expect(more.state().message).toBeNull();
+    await more.advance(1500);
+    expect(more.calls('releaseHold')).toHaveLength(1);
+    expect(created(more)).toEqual([{ bestAvailable: { category: 'B', quantity: 2 } }]);
+    expect(ids(more.state().hold)).toEqual(['S2-D-1', 'S2-D-2']);
+    expect(codes).toEqual(['HOLD_RATE_LIMITED', 'HOLD_RATE_LIMITED']);
+  });
+
+  it('places asked for in place of every seat of the hold: beside the seats where they fit, as a new hold where they do not', async () => {
+    const codes: string[] = [];
+    const r = await holding(['S1-B-1', 'S1-B-2'], { chart: HALL, mock: { latencyMs: 50, rules: limit(3) }, wrap: refusals(codes) });
     r.service.failNext('changeHold', { ok: false, code: 'HOLD_RATE_LIMITED', retryAfterSec: 1 });
     r.store.toggleSeat('S1-B-1');
     await r.advance(60);
     r.store.toggleSeat('S1-B-2');
-    r.store.requestBestAvailable('A', 2);
-    expect(r.state().message).toEqual({ key: 'limit.max', vars: { max: 3 } });
-    r.store.requestBestAvailable('A', 1);
+    r.store.requestPlaces('GA1', 2);
     expect(r.state().message).toBeNull();
     await r.advance(1500);
     expect(codes).toEqual(['HOLD_RATE_LIMITED']);
-    expect(r.state().hold?.seats).toHaveLength(1);
+    expect(r.calls('releaseHold')).toHaveLength(1);
+    expect(created(r)).toEqual([{ places: { areaId: 'GA1', quantity: 2 } }]);
+    expect(r.state().hold?.seats).toEqual([]);
+    expect(r.state().hold?.places?.[0]?.quantity).toBe(2);
+    vi.useRealTimers();
+
+    const one = await holding(['S1-B-1', 'S1-B-2'], { chart: HALL, mock: { latencyMs: 50, rules: limit(3) }, wrap: refusals(codes) });
+    one.service.failNext('changeHold', { ok: false, code: 'HOLD_RATE_LIMITED', retryAfterSec: 1 });
+    one.store.toggleSeat('S1-B-1');
+    await one.advance(60);
+    one.store.toggleSeat('S1-B-2');
+    one.store.requestPlaces('GA1', 1);
+    await one.advance(1500);
+    expect(one.calls('releaseHold')).toEqual([]);
+    expect(one.state().hold?.seats).toEqual([]);
+    expect(one.state().hold?.places?.[0]?.quantity).toBe(1);
+  });
+
+  it('a request for the best seats is sent after the old space of a waiting swap has gone, and is not held to it', async () => {
+    const codes: string[] = [];
+    const r = await holding(['S1-B-4', 'S1-B-5'], { chart: TWO, mock: { latencyMs: 50, rules: limit(4) }, wrap: refusals(codes) });
+    r.store.toggleSeat('S1-C-1');
+    await r.advance(10);
+    r.store.toggleSeat('S1-B-6');
+    r.store.toggleSeat('S1-B-4');
+    // The buyer wants three seats, and a fourth is allowed. A tapped seat would be sent with the new space, while
+    // the old one is held; the best seat is asked for last, when it has gone.
+    r.store.requestBestAvailable('B', 1);
+    expect(r.state().message).toBeNull();
+    await r.advance(1000);
+    expect(codes).toEqual([]);
+    expect(changes(r).slice(0, 3)).toEqual([add('S1-C-1'), add('S1-B-6'), remove('S1-B-4')]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-5', 'S1-B-6', 'S1-C-1', 'S2-D-1']);
+    expect(r.state().message).toBeNull();
+  });
+
+  it('a space that is being added counts as there, and one that is being removed as gone, when the store asks which removals must wait', async () => {
+    // The new space is in flight when the old one is given up: by the time anything else is sent it is in the hold,
+    // the old space goes first, and a further seat has room.
+    const codes: string[] = [];
+    const r = await holding(['S1-B-4', 'S1-B-5', 'S1-C-1'], { chart: TWO, mock: { latencyMs: 50, rules: limit(4) }, wrap: refusals(codes) });
+    r.store.toggleSeat('S1-B-6');
+    await r.advance(10);
+    r.store.toggleSeat('S1-B-4');
+    r.store.toggleSeat('S1-C-2');
+    expect(r.state().message).toBeNull();
+    await r.advance(800);
+    expect(changes(r)).toEqual([add('S1-B-6'), remove('S1-B-4'), add('S1-C-2')]);
+    expect(codes).toEqual([]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-5', 'S1-B-6', 'S1-C-1', 'S1-C-2']);
+    vi.useRealTimers();
+
+    // Three spaces in the row. One is flying out; a third is tapped, and then the second is given up: it must wait
+    // for the third, and is held while a further seat would be added.
+    const three = flagged(THEATRE, { 'S1-B-4': ['wheelchair'], 'S1-B-5': ['companion'], 'S1-B-6': ['wheelchair'], 'S1-B-8': ['wheelchair'] });
+    const s = await holding(['S1-B-4', 'S1-B-5', 'S1-B-6'], { chart: three, mock: { latencyMs: 50, rules: limit(3) }, wrap: refusals(codes) });
+    s.store.toggleSeat('S1-B-6');
+    await s.advance(10);
+    s.store.toggleSeat('S1-B-8');
+    s.store.toggleSeat('S1-B-4');
+    expect(s.state().message).toBeNull();
+    s.store.toggleSeat('S1-C-1');
+    expect(s.state().message).toEqual({ key: 'limit.max', vars: { max: 3 } });
+    await s.advance(800);
+    expect(changes(s)).toEqual([remove('S1-B-6'), add('S1-B-8'), remove('S1-B-4')]);
+    expect(codes).toEqual([]);
+    expect(ids(s.state().hold)).toEqual(['S1-B-5', 'S1-B-8']);
+  });
+
+  it('places count with the seats: a seat tapped beside held places is held to the two together, and is not sent where they fill the hold', async () => {
+    const codes: string[] = [];
+    const r = await rig({ chart: HALL, mock: { latencyMs: 20, rules: limit(3) }, wrap: refusals(codes) });
+    r.store.requestPlaces('GA1', 2);
+    await r.advance(200);
+    r.store.toggleSeat('S1-B-1');
+    await r.advance(200);
+    expect(ids(r.state().hold)).toEqual(['S1-B-1']);
+    expect(r.state().hold?.places?.[0]?.quantity).toBe(2);
+    r.forget();
+    r.store.toggleSeat('S1-B-2');
+    expect(r.state().message).toEqual({ key: 'limit.max', vars: { max: 3 } });
+    await r.advance(200);
+    expect(r.holdCalls()).toEqual([]);
+    expect(codes).toEqual([]);
+    // With a place given up there is room for the seat. The seat would be sent before the place is gone, so it is
+    // taken once the place has gone.
+    r.store.requestPlaces('GA1', 1);
+    r.store.toggleSeat('S1-B-2');
+    expect(r.state().message).toEqual({ key: 'limit.max', vars: { max: 3 } });
+    await r.advance(200);
+    r.store.toggleSeat('S1-B-2');
+    expect(r.state().message).toBeNull();
+    await r.advance(200);
+    expect(codes).toEqual([]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-1', 'S1-B-2']);
+    expect(r.state().hold?.places?.[0]?.quantity).toBe(1);
+  });
+
+  it('places that are asked for and not answered count too, and so do places for a request for the best seats', async () => {
+    const codes: string[] = [];
+    const r = await rig({ chart: HALL, mock: { latencyMs: 50, rules: limit(3) }, wrap: refusals(codes) });
+    r.store.toggleSeat('S1-B-1');
+    await r.advance(10);
+    // The hold is being made. Two places wait behind it: with the seat that is three.
+    r.store.requestPlaces('GA1', 2);
+    r.store.toggleSeat('S1-B-2');
+    expect(r.state().message).toEqual({ key: 'limit.max', vars: { max: 3 } });
+    r.store.requestBestAvailable('A', 1);
+    expect(r.state().message).toEqual({ key: 'limit.max', vars: { max: 3 } });
+    await r.advance(500);
+    expect(codes).toEqual([]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-1']);
+    expect(r.state().hold?.places?.[0]?.quantity).toBe(2);
+    // One place fewer, answered: a request for the best seat has room.
+    r.store.requestPlaces('GA1', 1);
+    await r.advance(200);
+    r.store.requestBestAvailable('A', 1);
+    expect(r.state().message).toBeNull();
+    await r.advance(200);
+    expect(codes).toEqual([]);
+    expect(r.state().hold?.seats).toHaveLength(2);
+  });
+
+  it('a request for the best seats counts the places there will be, not those that are still to go; and more places of an area count once', async () => {
+    const codes: string[] = [];
+    const r = await rig({ chart: HALL, mock: { latencyMs: 50, rules: limit(3) }, wrap: refusals(codes) });
+    r.store.toggleSeat('S1-B-1');
+    r.store.requestPlaces('GA1', 2);
+    await r.advance(300);
+    expect(r.state().hold?.places?.[0]?.quantity).toBe(2);
+    // A place is given up, and before that is answered the best seat is asked for: it is sent after the place has gone.
+    r.store.requestPlaces('GA1', 1);
+    r.store.requestBestAvailable('A', 1);
+    expect(r.state().message).toBeNull();
+    await r.advance(300);
+    expect(codes).toEqual([]);
+    expect(r.state().hold?.seats).toHaveLength(2);
+    expect(r.state().hold?.places?.[0]?.quantity).toBe(1);
+    vi.useRealTimers();
+
+    // One seat and one place held, three allowed: two places in all is one more, not two more.
+    const more = await rig({ chart: HALL, mock: { latencyMs: 20, rules: limit(3) }, wrap: refusals(codes) });
+    more.store.toggleSeat('S1-B-1');
+    more.store.requestPlaces('GA1', 1);
+    await more.advance(200);
+    more.store.requestPlaces('GA1', 2);
+    expect(more.state().message).toBeNull();
+    await more.advance(200);
+    expect(codes).toEqual([]);
+    expect(more.state().hold?.places?.[0]?.quantity).toBe(2);
+    more.store.requestPlaces('GA1', 3);
+    expect(more.state().message).toEqual({ key: 'limit.max', vars: { max: 3 } });
+  });
+
+  it('the places of every standing area count together', async () => {
+    // hall-50 with a second standing area, a copy of the first beside it.
+    const two: Chart = structuredClone(HALL);
+    const level = two.levels[0];
+    const area = level?.areas?.[0];
+    if (level === undefined || area === undefined) throw new Error('hall-50 has a standing area');
+    const width = Math.max(...area.shape.map(([x]) => x)) - Math.min(...area.shape.map(([x]) => x));
+    level.areas = [area, { ...area, id: 'GA2', name: 'Standing 2', shape: area.shape.map(([x, y]) => [x + 2 * width, y]) }];
+    expect(validateChart(two)).toEqual([]);
+    const codes: string[] = [];
+    const r = await rig({ chart: two, mock: { latencyMs: 20, rules: limit(4) }, wrap: refusals(codes) });
+    r.store.requestPlaces('GA1', 2);
+    await r.advance(200);
+    // A seat is on its way, so that what is asked next waits and is judged where it is asked.
+    r.store.toggleSeat('S1-B-1');
+    await r.advance(5);
+    r.store.requestPlaces('GA2', 2);
+    expect(r.state().message).toEqual({ key: 'limit.max', vars: { max: 4 } });
+    r.store.requestPlaces('GA2', 1);
+    expect(r.state().message).toBeNull();
+    await r.advance(200);
+    expect(codes).toEqual([]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-1']);
+    expect(r.state().hold?.places?.map((entry) => [entry.areaId, entry.quantity])).toEqual([['GA1', 2], ['GA2', 1]]);
+    // A seat and three places in two areas: no further seat fits.
+    r.forget();
+    r.store.toggleSeat('S1-B-2');
+    expect(r.state().message).toEqual({ key: 'limit.max', vars: { max: 4 } });
+    await r.advance(200);
+    expect(r.holdCalls()).toEqual([]);
+    expect(codes).toEqual([]);
+  });
+
+  it('fewer places are never refused, also for a hold that is over a limit the store learned since', async () => {
+    const codes: string[] = [];
+    const r = await rig({ chart: HALL, mock: { latencyMs: 20 }, wrap: refusals(codes) });
+    r.store.toggleSeat('S1-B-1');
+    r.store.toggleSeat('S1-B-2');
+    r.store.requestPlaces('GA1', 2);
+    await r.advance(300);
+    // The service says this buyer may hold two, on a tap that would have been the fifth.
+    r.service.failNext('changeHold', { ok: false, code: 'HOLD_LIMIT_REACHED', max: 2 });
+    r.store.toggleSeat('S1-B-4');
+    await r.advance(100);
+    expect(r.state().maxSeats).toBe(2);
+    r.forget();
+    r.store.requestPlaces('GA1', 1);
+    expect(r.state().message).toBeNull();
+    await r.advance(100);
+    expect(r.calls('changeHold')).toHaveLength(1);
+    expect(r.state().hold?.places?.[0]?.quantity).toBe(1);
+    // And a seat can be given up.
+    r.store.toggleSeat('S1-B-2');
+    await r.advance(100);
+    expect(ids(r.state().hold)).toEqual(['S1-B-1']);
+  });
+
+  it('a number of places is held to the seats the buyer wants beside it: more than fits is refused at the call, fewer is sent', async () => {
+    const codes: string[] = [];
+    const r = await rig({ chart: HALL, mock: { latencyMs: 20, rules: limit(3) }, wrap: refusals(codes) });
+    r.store.toggleSeat('S1-B-1');
+    r.store.toggleSeat('S1-B-2');
+    await r.advance(200);
+    r.forget();
+    r.store.requestPlaces('GA1', 2);
+    expect(r.state().message).toEqual({ key: 'limit.max', vars: { max: 3 } });
+    await r.advance(200);
+    expect(r.holdCalls()).toEqual([]);
+    r.store.requestPlaces('GA1', 1);
+    expect(r.state().message).toBeNull();
+    await r.advance(200);
+    expect(codes).toEqual([]);
+    expect(r.state().hold?.places?.[0]?.quantity).toBe(1);
+    // A seat that is on its way counts beside the places, and so does a request for the best seats that waits.
+    r.store.toggleSeat('S1-B-2');
+    await r.advance(5);
+    r.store.toggleSeat('S1-B-4');
+    r.store.requestPlaces('GA1', 2);
+    expect(r.state().message).toEqual({ key: 'limit.max', vars: { max: 3 } });
+    await r.advance(200);
+    expect(codes).toEqual([]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-1', 'S1-B-4']);
+    // Fewer places than are held is never refused, whatever the hold has.
+    r.store.requestPlaces('GA1', 0);
+    expect(r.state().message).toBeNull();
+    await r.advance(200);
+    expect(r.state().hold?.places).toBeUndefined();
+  });
+
+  it('the hold grew by places in another window: an addition that no longer fits is not sent', async () => {
+    const codes: string[] = [];
+    const r = await holding(['S1-B-1'], { chart: HALL, mock: { rules: limit(3) }, wrap: refusals(codes) });
+    const hold = r.state().hold as Hold;
+    ok(await r.direct(r.window.changeHold(hold.holdId, { version: hold.version, add: { places: { areaId: 'GA1', quantity: 2 } } }, fresh())));
+    r.forget();
+    r.store.toggleSeat('S1-B-2');
+    await r.settle();
+    expect(changes(r)).toEqual([add('S1-B-2')]);
+    expect(codes).toEqual(['HOLD_CHANGED']);
+    expect(ids(r.state().hold)).toEqual(['S1-B-1']);
+    expect(r.state().hold?.places?.[0]?.quantity).toBe(2);
+    expect(r.state().message).toEqual({ key: 'limit.max', vars: { max: 3 } });
+    expect(r.state().pending).toEqual(NONE);
+    vi.useRealTimers();
+
+    // And a number of places that no longer fits beside seats another window added.
+    const p = await holding(['S1-B-1'], { chart: HALL, mock: { rules: limit(3) }, wrap: refusals(codes) });
+    const known = p.state().hold as Hold;
+    ok(await p.direct(p.window.changeHold(known.holdId, { version: known.version, add: { seats: ['S1-B-2', 'S1-B-3'] } }, fresh())));
+    p.forget();
+    codes.length = 0;
+    p.store.requestPlaces('GA1', 1);
+    await p.settle();
+    expect(codes).toEqual(['HOLD_CHANGED']);
+    expect(p.calls('changeHold')).toHaveLength(1);
+    expect(p.state().hold?.places).toBeUndefined();
+    expect(p.state().message).toEqual({ key: 'limit.max', vars: { max: 3 } });
+    expect(p.state().busy).toBe(false);
   });
 
   it('the hold grew in another window: the addition is made again only where the hold still has room, and is not sent where it has none', async () => {
