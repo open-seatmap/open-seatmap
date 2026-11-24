@@ -22,7 +22,14 @@ export interface MapDocument {
   chartPath: string;
   /** The categories the seller sells the event in, by id. They may differ from the categories of the chart. */
   categories: Record<string, { priceRef: string }>;
-  rules: { holdSeconds: number; maxSeatsPerOrder: number };
+  /**
+   * `accessibleSeats` says whether the seats a chart flags `wheelchair` and
+   * `companion` are kept for the buyers who need them (`reserved`) or sold
+   * like any seat (`released`). Left out, it is `reserved`. A later release
+   * may add a value, so any string is taken, and a value the picker does not
+   * know is read as `reserved`.
+   */
+  rules: { holdSeconds: number; maxSeatsPerOrder: number; accessibleSeats?: 'reserved' | 'released' | string };
   pollSeconds?: number;
   /** Reserved: a service may leave it out, and the picker never requires it. */
   chartIndexPath?: string;
@@ -92,11 +99,18 @@ export interface Hold {
 // Tell the members apart with `request.seats !== undefined`: `in` does not
 // narrow them.
 
-/** What a new hold asks for: exactly one of seats, places in a standing area, or the best seats of one of the seller's categories. */
+/**
+ * What a new hold asks for: exactly one of seats, places in a standing area,
+ * or the best seats of one of the seller's categories. A request for the
+ * best seats is never given a seat flagged `wheelchair` or `companion` while
+ * the map's `rules.accessibleSeats` is `reserved`, unless it asks for them:
+ * `accessible.wheelchair` is how many of the `quantity` are to be wheelchair
+ * spaces, a whole number from 1 to `quantity`.
+ */
 export type CreateHoldRequest =
   | { seats: string[]; places?: never; bestAvailable?: never }
   | { places: { areaId: string; quantity: number }; seats?: never; bestAvailable?: never }
-  | { bestAvailable: { category: string; quantity: number }; seats?: never; places?: never };
+  | { bestAvailable: { category: string; quantity: number; accessible?: { wheelchair: number } }; seats?: never; places?: never };
 
 /**
  * A change to a hold, at the version the picker last read: exactly one of an

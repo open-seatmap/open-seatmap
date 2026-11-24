@@ -956,15 +956,15 @@ describe('best available, in a hold', () => {
     expect(await two.createHold({ bestAvailable: { category: 'A', quantity: 1 } }, fresh())).toStrictEqual({ ok: false, code: 'SEAT_NOT_AVAILABLE' });
   });
 
-  it('best available never chooses a seat flagged wheelchair or companion; with bestAvailableTakesFlagged it chooses them like any seat', async () => {
+  it('best available never chooses a seat flagged wheelchair or companion; where the rule of the event releases them it chooses them like any seat', async () => {
     const plain = rig({ chart: MIXED });
     // Row 1 of P begins with a wheelchair seat and its companion.
     expect(seatIds(ok(await plain.one.createHold({ bestAvailable: { category: 'P', quantity: 2 } }, fresh())))).toStrictEqual(['S1-1-3', 'S1-1-4']);
     // Asked for by their ids, such seats may be held.
     expect(seatIds(ok(await plain.two.createHold({ seats: ['S1-1-1', 'S1-1-2'] }, fresh())))).toStrictEqual(['S1-1-1', 'S1-1-2']);
-    const takes = rig({ chart: MIXED, bestAvailableTakesFlagged: true });
+    const takes = rig({ chart: MIXED, rules: { holdSeconds: 600, maxSeatsPerOrder: 8, accessibleSeats: 'released' } });
     expect(seatIds(ok(await takes.one.createHold({ bestAvailable: { category: 'P', quantity: 2 } }, fresh())))).toStrictEqual(['S1-1-1', 'S1-1-2']);
-    const theatre = rig({ bestAvailableTakesFlagged: false });
+    const theatre = rig({ rules: { holdSeconds: 600, maxSeatsPerOrder: 8, accessibleSeats: 'reserved' } });
     expect(seatIds(ok(await theatre.one.createHold({ bestAvailable: { category: 'A', quantity: 2 } }, fresh())))).toStrictEqual(['S1-A-3', 'S1-A-4']);
   });
 
@@ -1075,7 +1075,7 @@ describe('the map and the chart', () => {
     expect(made({ rules: { holdSeconds: 600, maxSeatsPerOrder: 1.5 } })).toThrow(RangeError);
     expect(made({ split: 'yes' as unknown as boolean })).toThrow(TypeError);
     expect(made({ honourIdempotencyKey: 1 as unknown as boolean })).toThrow(TypeError);
-    expect(made({ bestAvailableTakesFlagged: 'no' as unknown as boolean })).toThrow(TypeError);
+    expect(made({ rules: { holdSeconds: 600, maxSeatsPerOrder: 8, accessibleSeats: 'no' as unknown as 'released' } })).toThrow(RangeError);
     expect(made({ seed: 7 as unknown as string })).toThrow(TypeError);
     expect(made({ buyerLimit: 0 })).toThrow(RangeError);
     expect(made({ buyerLimit: 2.5 })).toThrow(RangeError);

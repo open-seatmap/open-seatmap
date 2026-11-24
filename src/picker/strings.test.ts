@@ -18,7 +18,7 @@ describe('the strings of the picker', () => {
     for (const code of Object.keys(PICKER_CODES)) {
       if (SERVICE_CODES.includes(code)) expect(keys).toContain(`code.${code}`);
     }
-    expect(SERVICE_CODES).toHaveLength(16);
+    expect(SERVICE_CODES).toHaveLength(17);
     expect(keys).toContain('code.NETWORK');
     expect(keys).toContain('code.unknown');
     // No `code.` key stands for a code the table does not have.

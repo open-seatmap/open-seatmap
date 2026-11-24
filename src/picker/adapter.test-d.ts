@@ -21,7 +21,7 @@ import type {
 import { PICKER_CODES, SERVICE_CODES, actionFor, type CodeAction } from './codes';
 
 type Places = { areaId: string; quantity: number };
-type Best = { category: string; quantity: number };
+type Best = { category: string; quantity: number; accessible?: { wheelchair: number } };
 
 /** The eight methods an adapter must have, written out here and not taken from the interface. */
 interface Eight {
@@ -161,6 +161,24 @@ describe('CreateHoldRequest', () => {
     create({});
   });
 
+  test('a request for the best seats may say how many of them are wheelchair spaces, and nothing else of them', () => {
+    create({ bestAvailable: { category: 'floor', quantity: 2, accessible: { wheelchair: 1 } } });
+    change({ version: 3, add: { bestAvailable: { category: 'floor', quantity: 2, accessible: { wheelchair: 2 } } } });
+    expectTypeOf<Extract<CreateHoldRequest, { bestAvailable: object }>['bestAvailable']>().toEqualTypeOf<{
+      category: string;
+      quantity: number;
+      accessible?: { wheelchair: number };
+    }>();
+    // @ts-expect-error how many wheelchair spaces is a number
+    create({ bestAvailable: { category: 'floor', quantity: 2, accessible: { wheelchair: true } } });
+    // @ts-expect-error accessible without the number of wheelchair spaces
+    create({ bestAvailable: { category: 'floor', quantity: 2, accessible: {} } });
+    // @ts-expect-error accessible says nothing of companion seats: they come with the spaces
+    create({ bestAvailable: { category: 'floor', quantity: 2, accessible: { wheelchair: 1, companion: 1 } } });
+    // @ts-expect-error seats asked for by id carry no accessible: a wheelchair space is taken by its id like any seat
+    create({ seats: ['A-1'], accessible: { wheelchair: 1 } });
+  });
+
   test('seats and places in one request do not type-check', () => {
     expectTypeOf<{ seats: string[]; places: Places }>().not.toExtend<CreateHoldRequest>();
     // @ts-expect-error seats and places
@@ -287,7 +305,7 @@ describe('the documents', () => {
       chartHash: string;
       chartPath: string;
       categories: Record<string, { priceRef: string }>;
-      rules: { holdSeconds: number; maxSeatsPerOrder: number };
+      rules: { holdSeconds: number; maxSeatsPerOrder: number; accessibleSeats?: string };
       pollSeconds?: number;
       chartIndexPath?: string;
       overlay?: { sections?: Record<string, string>; seats?: Record<string, string> };
@@ -296,6 +314,24 @@ describe('the documents', () => {
     expectTypeOf<MapState>().toExtend<MapDocument['state']>();
     // @ts-expect-error a state that is not one of the five is not a MapState
     take<MapState>('sold_out');
+  });
+
+  test('the rules of a map may say whether accessible seats are reserved or released, or a word a later release adds', () => {
+    const document = map({
+      state: 'on_sale',
+      chartHash: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      chartPath: '/charts/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.json',
+      categories: {},
+      rules: { holdSeconds: 600, maxSeatsPerOrder: 8 },
+    });
+    map({ ...document, rules: { ...document.rules, accessibleSeats: 'reserved' } });
+    map({ ...document, rules: { ...document.rules, accessibleSeats: 'released' } });
+    map({ ...document, rules: { ...document.rules, accessibleSeats: 'something-new' } });
+    expectTypeOf(document.rules.accessibleSeats).toEqualTypeOf<string | undefined>();
+    expectTypeOf<'reserved' | 'released'>().toExtend<NonNullable<MapDocument['rules']['accessibleSeats']>>();
+    expectTypeOf<RequiredKeys<MapDocument['rules']>>().toEqualTypeOf<'holdSeconds' | 'maxSeatsPerOrder'>();
+    // @ts-expect-error the rule is a word, not a switch
+    map({ ...document, rules: { ...document.rules, accessibleSeats: true } });
   });
 
   test('availability and the taken seats of a section have these fields', () => {
@@ -334,12 +370,13 @@ describe('the documents', () => {
 });
 
 describe('the types of the table of codes', () => {
-  test('CodeAction is the fifteen actions of the table', () => {
+  test('CodeAction is the sixteen actions of the table', () => {
     expectTypeOf<CodeAction>().toEqualTypeOf<
       | 'mark-taken'
       | 'view-only'
       | 'show-other-hold'
       | 'revert'
+      | 'reread-map'
       | 'freeze'
       | 'restart'
       | 'reread-and-repeat'

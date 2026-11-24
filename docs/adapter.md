@@ -76,7 +76,7 @@ The fields a refusal may carry, all `provisional`:
 
 | Field | Type | Comes with | What it is |
 |---|---|---|---|
-| `seats` | list of strings | `SEAT_NOT_AVAILABLE` | ids of seats that could not be had. The list may name only the first seat that was refused. A picker may conclude that the seats named are taken, and nothing of the other seats of the request: they may be taken too, which is why the picker reads the section again |
+| `seats` | list of strings | `SEAT_NOT_AVAILABLE`, `COMPANION_NEEDS_WHEELCHAIR` | with `SEAT_NOT_AVAILABLE`: ids of seats that could not be had. The list may name only the first seat that was refused. A picker may conclude that the seats named are taken, and nothing of the other seats of the request: they may be taken too, which is why the picker reads the section again. With `COMPANION_NEEDS_WHEELCHAIR`: the ids of the companion seats the request would leave in the hold without a wheelchair space of their row or table, in the order of the chart. Those seats are not taken, and a picker marks none of them |
 | `area` | string | `SEAT_NOT_AVAILABLE`, when places were asked for | the `id` of the standing area whose places could not be had: the one the request named as `areaId`. This is not the `area` of a hold, which is the printed name |
 | `holdId` | string | `HOLD_IN_PAYMENT` | the buyer's other hold, the one that is in payment |
 | `expiresAt` | number | `HOLD_IN_PAYMENT` | when that hold ends, in epoch seconds |
@@ -340,7 +340,7 @@ An adapter whose host application has no way to renew a session leaves the metho
 
 ## The codes
 
-The table is `provisional`. A refusal's code is the `detail` of its body. "Carries" names the fields that come beside the code, which the adapter copies into its answer. "Action" is the value of `PICKER_CODES` in `src/picker/codes.ts` for the code, which `actionFor` answers. `SERVICE_CODES` there lists the sixteen codes a service answers: every code of the table but `NETWORK`.
+The table is `provisional`. A refusal's code is the `detail` of its body. "Carries" names the fields that come beside the code, which the adapter copies into its answer. "Action" is the value of `PICKER_CODES` in `src/picker/codes.ts` for the code, which `actionFor` answers. `SERVICE_CODES` there lists the seventeen codes a service answers: every code of the table but `NETWORK`.
 
 | Code | Carries | Action | What the picker does |
 |---|---|---|---|
@@ -348,6 +348,7 @@ The table is `provisional`. A refusal's code is the `detail` of its body. "Carri
 | `NOT_ON_SALE` | | `view-only` | shows the map as view-only; a hold that exists can still be released |
 | `HOLD_IN_PAYMENT` | `holdId`, `expiresAt`, `now` | `show-other-hold` | shows that hold's countdown, from `expiresAt` and `now`, and offers to release it |
 | `HOLD_LIMIT_REACHED` | `max` | `revert` | undoes the pending change and says how many seats one buyer may hold |
+| `COMPANION_NEEDS_WHEELCHAIR` | `seats` | `reread-map` | undoes the pending change, says that a companion seat goes with a wheelchair space, marks no seat taken, and reads the map again, so that `rules.accessibleSeats` is what the service has now |
 | `HOLD_LOCKED` | | `freeze` | keeps the hold as it is and sends no further change |
 | `HOLD_ENDED` | | `restart` | drops the hold and sends the refused addition once as a new hold, or, where the adapter has `readCurrentHold` and the buyer has a live hold, into that hold; a second one in a row only shows the message |
 | `HOLD_CHANGED` | `version` | `reread-and-repeat` | reads the hold with `GET` and repeats the change once at the version it read |

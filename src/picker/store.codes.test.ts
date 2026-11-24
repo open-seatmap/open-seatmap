@@ -419,6 +419,110 @@ describe('HOLD_LIMIT_REACHED: revert', () => {
   });
 });
 
+describe('COMPANION_NEEDS_WHEELCHAIR: reread-map', () => {
+  const COMPANION = { key: 'code.COMPANION_NEEDS_WHEELCHAIR' };
+
+  it.each(WRITES)('on %s: undone, its message, nothing sent again, and the map is read again', async (_name, method, act, held) => {
+    const r = await start(held);
+    r.forget();
+    const before = r.state().hold;
+    r.service.failNext(method, refuse('COMPANION_NEEDS_WHEELCHAIR', { seats: ['S1-C-1', 'S1-B-4'] }));
+    act(r);
+    await r.settle();
+    expect(methods(r.holdCalls())).toEqual([method]);
+    expect(r.state().hold).toBe(before);
+    expect(r.state().pending).toEqual(NONE);
+    expect(r.state().busy).toBe(false);
+    expect(r.state().message).toEqual(COMPANION);
+    expect(r.calls('readMap')).toHaveLength(1);
+    expect(r.errors).toEqual([]);
+    await r.advance(RESEND_DELAYS_MS[0] ?? 0);
+    expect(methods(r.holdCalls())).toEqual([method]);
+  });
+
+  it('the seats it names are nobody else\'s: none is shown as taken, and a tap on one is sent again', async () => {
+    const r = await holding(['S1-B-3']);
+    r.store.openSection('S1');
+    await r.advance(100);
+    r.forget();
+    r.service.failNext('changeHold', refuse('COMPANION_NEEDS_WHEELCHAIR', { seats: ['S1-C-1'] }));
+    r.store.toggleSeat('S1-C-1');
+    await r.settle();
+    expect(r.state().taken.S1?.has('S1-C-1')).toBe(false);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    expect(r.state().hold?.version).toBe(0);
+    r.store.toggleSeat('S1-C-1');
+    await r.settle();
+    expect(r.calls('changeHold').map((call) => call.args[1])).toEqual([{ version: 0, add: { seats: ['S1-C-1'] } }, { version: 0, add: { seats: ['S1-C-1'] } }]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3', 'S1-C-1']);
+    expect(r.state().message).toBeNull();
+  });
+
+  it('what waited behind the refused change is sent all the same: only the change that was refused is undone', async () => {
+    const r = await holding(['S1-B-1', 'S1-B-2'], { mock: { latencyMs: 50 } });
+    r.service.failNext('changeHold', refuse('COMPANION_NEEDS_WHEELCHAIR', { seats: ['S1-B-5'] }));
+    r.store.toggleSeat('S1-B-5');
+    await r.advance(10);
+    // The add of S1-B-5 is in flight and will be refused. Another add and a removal wait behind it.
+    r.store.toggleSeat('S1-B-6');
+    r.store.toggleSeat('S1-B-1');
+    await r.advance(200);
+    expect(r.calls('changeHold').map((call) => call.args[1])).toEqual([
+      { version: 1, add: { seats: ['S1-B-5'] } },
+      { version: 1, remove: { seats: ['S1-B-1'] } },
+      { version: 2, add: { seats: ['S1-B-6'] } },
+    ]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-2', 'S1-B-6']);
+    expect(r.state().pending).toEqual(NONE);
+  });
+
+  it('the map that is read again is the one the store shows: a rule that changed at the service is fresh at once', async () => {
+    const r = await holding(['S1-B-3']);
+    expect(r.state().map?.rules.accessibleSeats).toBeUndefined();
+    r.service.setAccessibleSeats('released');
+    r.service.failNext('changeHold', refuse('COMPANION_NEEDS_WHEELCHAIR'));
+    r.store.toggleSeat('S1-B-4');
+    await r.settle();
+    expect(r.state().map?.rules.accessibleSeats).toBe('released');
+    expect(r.state().message).toEqual(COMPANION);
+  });
+
+  it('seats that are no list do not make the refusal unreadable: the picker does not read them', async () => {
+    const r = await holding(['S1-B-3'], { wrap: refusing('changeHold', { ok: false, code: 'COMPANION_NEEDS_WHEELCHAIR', seats: 7 }) });
+    r.store.toggleSeat('S1-B-4');
+    await r.settle();
+    expect(r.state().message).toEqual(COMPANION);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    expect(r.calls('readMap')).toHaveLength(1);
+  });
+
+  it('a store whose map is unavailable reads no map for it, and neither does one that was stopped', async () => {
+    const r = await holding(['S1-B-3']);
+    r.service.failNext('readMap', refuse('ORIGIN_REFUSED'));
+    await r.advance(10 * SECOND);
+    expect(r.state().status).toBe('unavailable');
+    r.forget();
+    r.service.failNext('releaseHold', refuse('COMPANION_NEEDS_WHEELCHAIR'));
+    const released = r.store.releaseHold();
+    await r.settle();
+    expect(await released).toBe(false);
+    expect(methods(r.holdCalls())).toEqual(['releaseHold']);
+    expect(r.calls('readMap')).toEqual([]);
+    vi.useRealTimers();
+
+    const stopped = await holding(['S1-B-3']);
+    stopped.store.stop();
+    expect(stopped.state().status).toBe('ready');
+    stopped.service.failNext('releaseHold', refuse('COMPANION_NEEDS_WHEELCHAIR'));
+    const kept = stopped.store.releaseHold();
+    await stopped.settle();
+    expect(await kept).toBe(false);
+    expect(stopped.state().message).toEqual(COMPANION);
+    expect(methods(stopped.holdCalls())).toContain('releaseHold');
+    expect(stopped.calls('readMap')).toEqual([]);
+  });
+});
+
 describe('HOLD_LOCKED: freeze', () => {
   it('HOLD_LOCKED keeps the hold and later taps send nothing', async () => {
     const r = await holding(['S1-B-3', 'S1-B-4']);

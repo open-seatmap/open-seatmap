@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parseChartBytes, validateChart, type Chart } from '../format/index';
+import { flagged } from '../picker/rig.test';
 import { bestAvailable } from './index';
 
 const SAMPLES = new URL('../../spec/v1/samples/', import.meta.url);
@@ -142,6 +143,12 @@ describe('bestAvailable', () => {
     expect(bestAvailable(THEATRE, NONE, 'A', 30, { takesFlagged: true })).toHaveLength(30);
   });
 
+  it('takesFlagged without accessible chooses a wheelchair space and a companion seat like any seat', () => {
+    expect(bestAvailable(THEATRE, NONE, 'A', 10, { takesFlagged: true })).toStrictEqual(range('S1-A-', 1, 10));
+    // The companion seat alone, where it is the best seat that is free: nothing keeps it for anybody.
+    expect(bestAvailable(THEATRE, new Set(['S1-A-1']), 'A', 1, { takesFlagged: true })).toStrictEqual(['S1-A-2']);
+  });
+
   it('quantity is a whole number from 1 up', () => {
     for (const quantity of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(() => bestAvailable(THEATRE, NONE, 'A', quantity), String(quantity)).toThrow(RangeError);
@@ -155,5 +162,178 @@ describe('bestAvailable', () => {
     expect(bestAvailable(chart, taken, 'A', 11)).toHaveLength(11);
     expect(JSON.stringify(chart)).toBe(before);
     expect([...taken]).toStrictEqual(['S1-A-3']);
+  });
+});
+
+// theatre-50 with a second row of accessible seats: row B has two wheelchair spaces, S1-B-4 and S1-B-6, and the
+// companion seat S1-B-5 between them. Row A is as the sample has it.
+const TWO = flagged(THEATRE, { 'S1-B-4': ['wheelchair'], 'S1-B-5': ['companion'], 'S1-B-6': ['wheelchair'] });
+// theatre-50 with a platform in row C and no flagged seat in row A: S1-C-1 and S1-C-2 are each a wheelchair space
+// and a companion seat, S1-C-3 is a wheelchair space only.
+const PLATFORM = flagged(THEATRE, {
+  'S1-A-1': [],
+  'S1-A-2': [],
+  'S1-C-1': ['wheelchair', 'companion'],
+  'S1-C-2': ['wheelchair', 'companion'],
+  'S1-C-3': ['wheelchair'],
+});
+// mixed-floor with a wheelchair space and its companion at the table T2, of category B.
+const TABLES = flagged(MIXED, { 'T2-3': ['wheelchair'], 'T2-4': ['companion'] });
+// hall-50 with a wheelchair space in S2 too: S1-A-1 and S2-A-5 are both of rank 1.
+const TIE = flagged(HALL, { 'S2-A-5': ['wheelchair'] });
+
+/** A copy of a chart with the ranks of some of its seats changed. */
+function ranked(chart: Chart, ranks: Record<string, number>): Chart {
+  const made = structuredClone(chart);
+  for (const level of made.levels) {
+    for (const seat of [...(level.sections ?? []).flatMap((section) => section.rows.flatMap((row) => row.seats)), ...(level.tables ?? []).flatMap((table) => table.seats)]) {
+      seat.rank = ranks[seat.id] ?? seat.rank;
+    }
+  }
+  if (validateChart(made).length > 0) throw new Error('the chart with these ranks is not valid');
+  return made;
+}
+
+describe('bestAvailable with accessible', () => {
+  const one = { accessible: { wheelchair: 1 } };
+  const two = { accessible: { wheelchair: 2 } };
+
+  it('one wheelchair space: the space; with a second seat its companion; with a third the nearest other seat of the row', () => {
+    expect(bestAvailable(THEATRE, NONE, 'A', 1, one)).toStrictEqual(['S1-A-1']);
+    expect(bestAvailable(THEATRE, NONE, 'A', 2, one)).toStrictEqual(['S1-A-1', 'S1-A-2']);
+    expect(bestAvailable(THEATRE, NONE, 'A', 3, one)).toStrictEqual(['S1-A-1', 'S1-A-2', 'S1-A-3']);
+    expect(bestAvailable(THEATRE, NONE, 'A', 10, one)).toStrictEqual(range('S1-A-', 1, 10));
+  });
+
+  it('when the companion seat is taken, the nearest other seat of the row stands in for it; a taken seat is passed over', () => {
+    expect(bestAvailable(THEATRE, new Set(['S1-A-2']), 'A', 2, one)).toStrictEqual(['S1-A-1', 'S1-A-3']);
+    expect(bestAvailable(THEATRE, new Set(['S1-A-2', 'S1-A-3']), 'A', 3, one)).toStrictEqual(['S1-A-1', 'S1-A-4', 'S1-A-5']);
+  });
+
+  it('one row or one table, and nothing across rows: null when the row cannot give it all', () => {
+    // Row A has ten seats, and the section thirty: the rest is not taken from the rows behind.
+    expect(bestAvailable(THEATRE, NONE, 'A', 11, one)).toBeNull();
+    expect(bestAvailable(THEATRE, new Set(['S1-A-10']), 'A', 10, one)).toBeNull();
+    // The only wheelchair space is taken: no other row has one.
+    expect(bestAvailable(THEATRE, new Set(['S1-A-1']), 'A', 1, one)).toBeNull();
+    // S2 is of category B and has no wheelchair space.
+    expect(bestAvailable(THEATRE, NONE, 'B', 1, one)).toBeNull();
+  });
+
+  it('two wheelchair spaces: only a row that has two free, and null on a chart where no row has', () => {
+    expect(bestAvailable(THEATRE, NONE, 'A', 2, two)).toBeNull();
+    expect(bestAvailable(TWO, NONE, 'A', 2, two)).toStrictEqual(['S1-B-4', 'S1-B-6']);
+    expect(bestAvailable(TWO, NONE, 'A', 3, two)).toStrictEqual(['S1-B-4', 'S1-B-5', 'S1-B-6']);
+    expect(bestAvailable(TWO, new Set(['S1-B-6']), 'A', 2, two)).toBeNull();
+  });
+
+  it('of two seats at the same distance from a chosen space, the one earlier in the row', () => {
+    // S1-B-3 is one place before S1-B-4, and S1-B-7 one place after S1-B-6.
+    expect(bestAvailable(TWO, NONE, 'A', 4, two)).toStrictEqual(['S1-B-3', 'S1-B-4', 'S1-B-5', 'S1-B-6']);
+    expect(bestAvailable(TWO, NONE, 'A', 5, two)).toStrictEqual(['S1-B-3', 'S1-B-4', 'S1-B-5', 'S1-B-6', 'S1-B-7']);
+  });
+
+  it('the distance is to a space that was chosen, and a space that was not chosen is not taken as another seat', () => {
+    const rowB = new Set(['S1-A-1']);
+    // One space of row B: S1-B-4, the earlier of two of one rank. Then its companion, S1-B-3 beside it, and S1-B-2:
+    // S1-B-7 is beside S1-B-6, which was not chosen, and three places from S1-B-4.
+    expect(bestAvailable(TWO, rowB, 'A', 1, one)).toStrictEqual(['S1-B-4']);
+    expect(bestAvailable(TWO, rowB, 'A', 2, one)).toStrictEqual(['S1-B-4', 'S1-B-5']);
+    expect(bestAvailable(TWO, rowB, 'A', 4, one)).toStrictEqual(['S1-B-2', 'S1-B-3', 'S1-B-4', 'S1-B-5']);
+    // With the seats around it taken, S1-B-6 would be the nearest seat. It is a wheelchair space, and only one was
+    // asked for: S1-B-1 and S1-B-7 are both three places away, and the earlier is taken.
+    expect(bestAvailable(TWO, new Set(['S1-A-1', 'S1-B-2', 'S1-B-3', 'S1-B-5']), 'A', 2, one)).toStrictEqual(['S1-B-1', 'S1-B-4']);
+    // Nine seats of row B with one space: every seat but the other space.
+    expect(bestAvailable(TWO, rowB, 'A', 9, one)).toStrictEqual([...range('S1-B-', 1, 5), ...range('S1-B-', 7, 10)]);
+    expect(bestAvailable(TWO, rowB, 'A', 10, one)).toBeNull();
+  });
+
+  it('a companion seat comes before a nearer seat that is none', () => {
+    // S1-B-7 is beside the chosen S1-B-6; the companion S1-B-5 is beside it too, and comes first whatever the distance.
+    expect(bestAvailable(TWO, new Set(['S1-A-1', 'S1-B-4']), 'A', 2, one)).toStrictEqual(['S1-B-5', 'S1-B-6']);
+    const far = flagged(THEATRE, { 'S1-A-2': [], 'S1-A-9': ['companion'] });
+    expect(bestAvailable(far, NONE, 'A', 2, one)).toStrictEqual(['S1-A-1', 'S1-A-9']);
+    expect(bestAvailable(far, NONE, 'A', 3, one)).toStrictEqual(['S1-A-1', 'S1-A-2', 'S1-A-9']);
+  });
+
+  it('which spaces of a row with more than were asked for: the lower rank first, then the earlier in the row', () => {
+    const rowB = new Set(['S1-A-1']);
+    expect(bestAvailable(TWO, rowB, 'A', 1, one)).toStrictEqual(['S1-B-4']);
+    const better = ranked(TWO, { 'S1-B-6': 1 });
+    expect(bestAvailable(better, rowB, 'A', 1, one)).toStrictEqual(['S1-B-6']);
+    expect(bestAvailable(better, rowB, 'A', 3, one)).toStrictEqual(['S1-B-5', 'S1-B-6', 'S1-B-7']);
+  });
+
+  it('a space that is a companion seat too is chosen after one that is not, and alone only where flagged seats are sold like any seat', () => {
+    // S1-C-3 is a space only: it is the one, though S1-C-1 and S1-C-2 come before it in the row.
+    expect(bestAvailable(PLATFORM, NONE, 'A', 1, one)).toStrictEqual(['S1-C-3']);
+    expect(bestAvailable(PLATFORM, NONE, 'A', 2, two)).toStrictEqual(['S1-C-1', 'S1-C-3']);
+    expect(bestAvailable(PLATFORM, NONE, 'A', 3, { accessible: { wheelchair: 3 } })).toStrictEqual(['S1-C-1', 'S1-C-2', 'S1-C-3']);
+    // The other seat of a request for one space is no space: S1-C-4, and neither S1-C-1 nor S1-C-2.
+    expect(bestAvailable(PLATFORM, NONE, 'A', 2, one)).toStrictEqual(['S1-C-3', 'S1-C-4']);
+    // With S1-C-3 taken, the spaces left are companion seats too. Two of them keep each other company.
+    const taken = new Set(['S1-C-3']);
+    expect(bestAvailable(PLATFORM, taken, 'A', 2, two)).toStrictEqual(['S1-C-1', 'S1-C-2']);
+    // One of them alone would be a companion seat with no wheelchair space: no answer, with whatever beside it.
+    expect(bestAvailable(PLATFORM, taken, 'A', 1, one)).toBeNull();
+    expect(bestAvailable(PLATFORM, taken, 'A', 2, one)).toBeNull();
+    expect(bestAvailable(PLATFORM, taken, 'A', 1, { ...one, takesFlagged: false })).toBeNull();
+    expect(bestAvailable(PLATFORM, taken, 'A', 1, { ...one, takesFlagged: true })).toStrictEqual(['S1-C-1']);
+    expect(bestAvailable(PLATFORM, taken, 'A', 2, { ...one, takesFlagged: true })).toStrictEqual(['S1-C-1', 'S1-C-4']);
+  });
+
+  it('of the rows that can, the one whose seats add up to the least, and of two that add up to the same the first in the chart', () => {
+    // Row A, of rank 1, against row B, of rank 2.
+    expect(bestAvailable(TWO, NONE, 'A', 1, one)).toStrictEqual(['S1-A-1']);
+    expect(bestAvailable(TWO, NONE, 'A', 2, one)).toStrictEqual(['S1-A-1', 'S1-A-2']);
+    // Row A made worse than row B: the later row is taken, because it adds up to less.
+    const worse = ranked(TWO, Object.fromEntries(range('S1-A-', 1, 10).map((id) => [id, 5])));
+    expect(bestAvailable(worse, NONE, 'A', 2, one)).toStrictEqual(['S1-B-4', 'S1-B-5']);
+    // S1-A-1 and S2-A-5, both of rank 1: S1 comes first. With S1-A-1 taken, S2.
+    expect(bestAvailable(TIE, NONE, 'A', 1, one)).toStrictEqual(['S1-A-1']);
+    expect(bestAvailable(TIE, NONE, 'A', 2, one)).toStrictEqual(['S1-A-1', 'S1-A-2']);
+    expect(bestAvailable(TIE, new Set(['S1-A-1']), 'A', 2, one)).toStrictEqual(['S2-A-4', 'S2-A-5']);
+  });
+
+  it('at a table, which is a row of its seats', () => {
+    expect(bestAvailable(TABLES, NONE, 'B', 1, one)).toStrictEqual(['T2-3']);
+    expect(bestAvailable(TABLES, NONE, 'B', 2, one)).toStrictEqual(['T2-3', 'T2-4']);
+    expect(bestAvailable(TABLES, NONE, 'B', 3, one)).toStrictEqual(['T2-2', 'T2-3', 'T2-4']);
+    expect(bestAvailable(TABLES, NONE, 'B', 6, one)).toStrictEqual(range('T2-', 1, 6));
+    expect(bestAvailable(TABLES, NONE, 'B', 7, one)).toBeNull();
+    expect(bestAvailable(TABLES, new Set(['T2-3']), 'B', 1, one)).toBeNull();
+  });
+
+  it('every seat of the answer is of the category asked, the wheelchair space too', () => {
+    // Row 1 of mixed-floor is of P, but for S1-1-8, which is A of its own.
+    expect(bestAvailable(MIXED, NONE, 'P', 7, one)).toStrictEqual(range('S1-1-', 1, 7));
+    expect(bestAvailable(MIXED, NONE, 'P', 8, one)).toBeNull();
+    expect(bestAvailable(MIXED, NONE, 'A', 1, one)).toBeNull();
+    expect(bestAvailable(TABLES, NONE, 'P', 1, one)).toStrictEqual(['S1-1-1']);
+  });
+
+  it('is honoured whether flagged seats are sold like any seat or not', () => {
+    for (const takesFlagged of [false, true]) {
+      expect(bestAvailable(THEATRE, NONE, 'A', 2, { ...one, takesFlagged })).toStrictEqual(['S1-A-1', 'S1-A-2']);
+      expect(bestAvailable(TWO, NONE, 'A', 3, { ...two, takesFlagged })).toStrictEqual(['S1-B-4', 'S1-B-5', 'S1-B-6']);
+      expect(bestAvailable(THEATRE, NONE, 'A', 11, { ...one, takesFlagged })).toBeNull();
+    }
+  });
+
+  it('the number of wheelchair spaces is a whole number from 1 to the quantity', () => {
+    for (const wheelchair of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 3]) {
+      expect(() => bestAvailable(THEATRE, NONE, 'A', 2, { accessible: { wheelchair } }), String(wheelchair)).toThrow(RangeError);
+    }
+    expect(() => bestAvailable(THEATRE, NONE, 'A', 2, { accessible: { wheelchair: '1' as unknown as number } })).toThrow(RangeError);
+    expect(bestAvailable(TWO, NONE, 'A', 2, { accessible: { wheelchair: 2 } })).toHaveLength(2);
+  });
+
+  it('changes neither the chart nor the taken set', () => {
+    const chart = structuredClone(TWO);
+    const before = JSON.stringify(chart);
+    const taken = new Set(['S1-A-1']);
+    expect(bestAvailable(chart, taken, 'A', 4, one)).toHaveLength(4);
+    expect(JSON.stringify(chart)).toBe(before);
+    expect([...taken]).toStrictEqual(['S1-A-1']);
   });
 });

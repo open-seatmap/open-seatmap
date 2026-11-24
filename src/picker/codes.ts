@@ -8,6 +8,7 @@ export type CodeAction =
   | 'view-only'
   | 'show-other-hold'
   | 'revert'
+  | 'reread-map'
   | 'freeze'
   | 'restart'
   | 'reread-and-repeat'
@@ -23,12 +24,13 @@ export type CodeAction =
 /** The word an adapter answers for an answer that did not come. No service answers it. */
 const NETWORK = 'NETWORK';
 
-/** Every code the picker knows, with its action: the sixteen a service answers, and `NETWORK`. */
+/** Every code the picker knows, with its action: the seventeen a service answers, and `NETWORK`. */
 export const PICKER_CODES: Readonly<Record<string, CodeAction>> = Object.freeze({
   SEAT_NOT_AVAILABLE: 'mark-taken',
   NOT_ON_SALE: 'view-only',
   HOLD_IN_PAYMENT: 'show-other-hold',
   HOLD_LIMIT_REACHED: 'revert',
+  COMPANION_NEEDS_WHEELCHAIR: 'reread-map',
   HOLD_LOCKED: 'freeze',
   HOLD_ENDED: 'restart',
   HOLD_CHANGED: 'reread-and-repeat',
@@ -44,7 +46,7 @@ export const PICKER_CODES: Readonly<Record<string, CodeAction>> = Object.freeze(
   [NETWORK]: 'resend',
 });
 
-/** The sixteen codes a service answers, in the order of the table. */
+/** The seventeen codes a service answers, in the order of the table. */
 export const SERVICE_CODES: readonly string[] = Object.freeze(Object.keys(PICKER_CODES).filter((code) => code !== NETWORK));
 
 /**

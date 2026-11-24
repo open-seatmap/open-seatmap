@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { expect, it, vi } from 'vitest';
-import { parseChartBytes, type Chart } from '../format/index';
+import { parseChartBytes, validateChart, type Chart, type Seat, type SeatFlag } from '../format/index';
 import { createMockService, type MockOptions, type MockService } from '../mock/index';
 import type { AdapterResult, CallOptions, Hold, SeatingAdapter } from './adapter';
 import { createPickerStore, type PickerOptions, type PickerState, type PickerStore } from './store';
@@ -33,6 +33,27 @@ export const HALL = sample('hall-50');
 // mixed-floor: S1 "Front rows" with "Row 1" of category P and "Row 2" of the section's A; tables T1 to T3 of B, six
 // seats each (T1-1 is P of its own); GA1 "Standing floor", 150 places of C.
 export const MIXED = sample('mixed-floor');
+
+/**
+ * A copy of a chart with the flags of some of its seats set, for what no
+ * sample has: two wheelchair spaces in one row, a flagged seat at a table, a
+ * seat that is both. The copy is a valid chart, or this throws.
+ */
+export function flagged(chart: Chart, flags: Record<string, SeatFlag[]>): Chart {
+  const made = structuredClone(chart);
+  const left = new Set(Object.keys(flags));
+  const set = (seat: Seat): void => {
+    if (left.delete(seat.id)) seat.flags = [...(flags[seat.id] ?? [])];
+  };
+  for (const level of made.levels) {
+    for (const section of level.sections ?? []) for (const row of section.rows) row.seats.forEach(set);
+    for (const table of level.tables ?? []) table.seats.forEach(set);
+  }
+  if (left.size > 0) throw new Error(`the chart has no seat ${[...left].join(', ')}`);
+  const problem = validateChart(made)[0];
+  if (problem !== undefined) throw new Error(`the chart with these flags is not valid: ${problem.rule} at ${problem.path}`);
+  return made;
+}
 
 /** When the clock of every test starts, in milliseconds: on a whole second. */
 export const T0 = 1_800_000_000_000;

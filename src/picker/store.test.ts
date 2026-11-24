@@ -1937,9 +1937,9 @@ describe('the flags of the seats of a hold', () => {
     r.store.toggleSeat('SR-A-3');
     await r.settle();
     expect(r.state().holdFlags).toEqual({ 'SL-A-1': ['wheelchair'], 'SL-A-2': ['companion'], 'BL-B-6': ['restricted_view'], 'SR-A-3': [] });
-    r.store.toggleSeat('SL-A-1');
+    r.store.toggleSeat('SL-A-2');
     await r.settle();
-    expect(Object.keys(r.state().holdFlags).sort()).toEqual(['BL-B-6', 'SL-A-2', 'SR-A-3']);
+    expect(Object.keys(r.state().holdFlags).sort()).toEqual(['BL-B-6', 'SL-A-1', 'SR-A-3']);
     await r.store.releaseHold();
     expect(r.state().holdFlags).toEqual({});
   });
@@ -1948,7 +1948,7 @@ describe('the flags of the seats of a hold', () => {
   const others = THEATRE.levels[0]?.sections?.[0]?.rows.flatMap((row) => row.seats.map((seat) => seat.id)).filter((id) => id !== 'S1-A-1' && id !== 'S1-A-2') ?? [];
 
   it('a seat chosen by a request for the best seats shows its flags too', async () => {
-    const r = await rig({ mock: { bestAvailableTakesFlagged: true } });
+    const r = await rig({ mock: { rules: { holdSeconds: 600, maxSeatsPerOrder: 8, accessibleSeats: 'released' } } });
     r.service.takeAsOther(others);
     r.store.requestBestAvailable('A', 2);
     await r.settle();
@@ -1957,7 +1957,7 @@ describe('the flags of the seats of a hold', () => {
   });
 
   it('on a split chart the section of a chosen seat is read for its flags, though the buyer never opened it', async () => {
-    const r = await rig({ mock: { split: true, bestAvailableTakesFlagged: true } });
+    const r = await rig({ mock: { split: true, rules: { holdSeconds: 600, maxSeatsPerOrder: 8, accessibleSeats: 'released' } } });
     r.service.takeAsOther(others);
     r.forget();
     r.store.requestBestAvailable('A', 2);

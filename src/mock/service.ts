@@ -55,6 +55,7 @@ import type {
   SeatingAdapter,
   SectionTakenDocument,
 } from '../picker/adapter';
+import { companionsLeftAlone } from '../picker/accessible';
 import { bestAvailable } from './best-available';
 import { sha256 } from './sha256';
 
@@ -95,8 +96,17 @@ export interface MockOptions {
    * says, a hold never holds more than 20 seats and places together: a
    * larger rule shows in the map document, and a hold meets
    * `HOLD_LIMIT_REACHED` with `max: 20`.
+   *
+   * `accessibleSeats` is the rule of the event for the seats its chart flags
+   * `wheelchair` and `companion`. `reserved`, and left out: a request for the
+   * best seats is given none of them unless it asks for wheelchair spaces,
+   * and a companion seat is held only with a wheelchair space of its row or
+   * table. `released`: they are chosen and held like any seat. The map
+   * document carries the rule when it was given here, or set since with
+   * `setAccessibleSeats`, and leaves it out when it was not, as a service
+   * may: a picker reads a map without it as `reserved`.
    */
-  rules?: { holdSeconds: number; maxSeatsPerOrder: number };
+  rules?: { holdSeconds: number; maxSeatsPerOrder: number; accessibleSeats?: 'reserved' | 'released' };
   /**
    * The buyer's limit: the most seats and places one hold of any buyer may
    * have, which `HOLD_LIMIT_REACHED` gives as `max`. A service may hold a
@@ -105,15 +115,6 @@ export interface MockOptions {
    * the rule is the rule. Default: the rule.
    */
   buyerLimit?: number;
-  /**
-   * Whether best available may choose a seat flagged `wheelchair` or
-   * `companion` like any other seat. Default `false`: the mock leaves such
-   * seats out, as `docs/adapter.md` says a service should. `true` makes it
-   * choose them like any seat, as a service that chooses otherwise may, so
-   * that a picker's handling of a flagged seat in a hold it did not choose
-   * seat by seat can be tested.
-   */
-  bestAvailableTakesFlagged?: boolean;
   /**
    * What the mock's ids and orders are made from: a hold's id, and the order
    * of a section's `taken`. They look like a service's, long and in no
@@ -169,6 +170,16 @@ export interface MockService {
    * next built.
    */
   setState(state: MapState): void;
+  /**
+   * Sets the rule of the event for accessible seats, `reserved` or
+   * `released`, as a seller does who releases them, or takes them back. It
+   * holds for every request that arrives from now on, and the map document
+   * shows it when it is next built. A hold made under the other rule is
+   * left as it is.
+   *
+   * @throws {TypeError} for any other value.
+   */
+  setAccessibleSeats(rule: 'reserved' | 'released'): void;
   /**
    * Takes seats for good, as sold to another buyer. Every seat must be a seat
    * of the chart and free: a seat that a buyer holds, that is booked, or that
@@ -355,8 +366,11 @@ interface HoldRecord extends Content {
   endedAt?: number;
 }
 
-/** What a request asks to take. */
-type Ask = { kind: 'seats'; seats: string[] } | { kind: 'places'; areaId: string; quantity: number } | { kind: 'best'; category: string; quantity: number };
+/** What a request asks to take. `wheelchair` is how many wheelchair spaces a request for the best seats asks for, when it asks for any. */
+type Ask =
+  | { kind: 'seats'; seats: string[] }
+  | { kind: 'places'; areaId: string; quantity: number }
+  | { kind: 'best'; category: string; quantity: number; wheelchair?: number };
 
 type Change = { version: number } & ({ kind: 'add'; ask: Ask } | { kind: 'remove-seats'; seats: string[] } | { kind: 'remove-places'; areaId: string; quantity: number });
 
@@ -407,30 +421,53 @@ interface Session {
  * - **Refusals of a take**, in this order: a request that is not one of the
  *   shapes, or names a seat, an area or a category the chart does not have,
  *   or asks for a quantity that is not a whole number from 1, or for a seat
- *   twice: `BAD_REQUEST`. A state other than `on_sale`: `NOT_ON_SALE`. For a
- *   create, a hold of the buyer's that is locked and in time:
- *   `HOLD_IN_PAYMENT`. More seats and places together than the limit:
- *   `HOLD_LIMIT_REACHED` with `max`, the limit, which is the least of
- *   `maxSeatsPerOrder`, `options.buyerLimit` and 20. A seat that is taken:
- *   `SEAT_NOT_AVAILABLE` with `seats`, which names the first taken seat of
- *   the request, in its order, and only that one, though others may be taken
- *   too. More places than are free: `SEAT_NOT_AVAILABLE` with `area`, the id
- *   of the area. A best available that finds no seats (`bestAvailable` of
- *   this module, which by default leaves out a seat flagged `wheelchair` or
- *   `companion`, as a service should, and with
- *   `options.bestAvailableTakesFlagged` chooses them like any seat):
- *   `SEAT_NOT_AVAILABLE` with no `seats`.
+ *   twice, or whose `accessible` is not exactly a `wheelchair` that is a
+ *   whole number from 1 to the quantity: `BAD_REQUEST`. A state other than
+ *   `on_sale`: `NOT_ON_SALE`. For a create, a hold of the buyer's that is
+ *   locked and in time: `HOLD_IN_PAYMENT`. More seats and places together
+ *   than the limit: `HOLD_LIMIT_REACHED` with `max`, the limit, which is the
+ *   least of `maxSeatsPerOrder`, `options.buyerLimit` and 20. Seats that
+ *   would leave a companion seat in the hold without a wheelchair space
+ *   (the companion rule, below): `COMPANION_NEEDS_WHEELCHAIR` with `seats`.
+ *   A seat that is taken: `SEAT_NOT_AVAILABLE` with `seats`, which names the
+ *   first taken seat of the request, in its order, and only that one,
+ *   though others may be taken too. More places than are free:
+ *   `SEAT_NOT_AVAILABLE` with `area`, the id of the area. A best available
+ *   that finds no seats (`bestAvailable` of this module): `SEAT_NOT_AVAILABLE`
+ *   with no `seats`.
  * - **`changeHold`**, in this order: a body that is not one of the shapes,
  *   `BAD_REQUEST`; no such hold, `HOLD_NOT_FOUND`; another buyer's hold,
  *   `HOLD_NOT_YOURS`; a hold that has ended (released, lapsed or booked),
  *   `HOLD_ENDED`; a locked hold, `HOLD_LOCKED`; an add while not `on_sale`,
  *   `NOT_ON_SALE`; another `version`, `HOLD_CHANGED` with the version now;
  *   an add of a seat the hold has, a remove of what it has not, or a remove
- *   that would leave it with no seat and no place, `BAD_REQUEST`; then the
- *   refusals of a take. A refused change leaves the hold's seats, places and
- *   version as they were; an accepted one adds 1 to the version. A hold is
- *   never left empty: to give up the last of what it holds, a picker
- *   releases it.
+ *   that would leave it with no seat and no place, `BAD_REQUEST`; then, for
+ *   an add, the refusals of a take from `HOLD_LIMIT_REACHED` on, and for a
+ *   remove of seats the companion rule, `COMPANION_NEEDS_WHEELCHAIR`. A
+ *   refused change leaves the hold's seats, places and version as they
+ *   were; an accepted one adds 1 to the version. A hold is never left
+ *   empty: to give up the last of what it holds, a picker releases it.
+ * - **Accessible seats.** The rule of the event is `reserved` unless
+ *   `options.rules.accessibleSeats` or `setAccessibleSeats` says `released`,
+ *   and is read when a request arrives. While `reserved`:
+ *   a request for the best seats is given no seat flagged `wheelchair` or
+ *   `companion` unless it carries `accessible`; and the companion rule is
+ *   kept: a hold holds a seat flagged `companion` only while it holds
+ *   another seat of the same row, or at the same table, that is flagged
+ *   `wheelchair`. Seats asked for by id, on a create or an add, and a remove
+ *   of seats are refused with `COMPANION_NEEDS_WHEELCHAIR` when the hold as
+ *   the request would leave it has a companion seat without such a space
+ *   that the hold as it is has not: `seats` names those seats, in the order
+ *   of the chart. So a hold that breaks the rule already, made while the
+ *   rule was `released`, can be changed in every way that leaves no further
+ *   companion seat alone. The rule is of the request and the hold alone, and
+ *   is said before anything is looked up that another buyer can change:
+ *   after the limit, before a taken seat. A request for the best seats is
+ *   never refused with it: what `bestAvailable` answers keeps the rule.
+ *   While `released`, flagged seats are chosen like any seat and the
+ *   companion rule is not kept. A request with `accessible` is answered the
+ *   same under both. A wheelchair space is taken by its id like any seat:
+ *   the mock asks nothing about the buyer and keeps nothing about them.
  * - **`releaseHold`** is answered in every state of the map. An active or
  *   locked hold is released: `{ released: true }`. A hold that had already
  *   ended, released or lapsed, answers `{ released: true }` and stays as it
@@ -523,12 +560,10 @@ export function createMockService(options: MockOptions): MockService {
   if (!isRecord(rules) || !isWhole(rules.holdSeconds, 1) || !isWhole(rules.maxSeatsPerOrder, 1)) {
     throw new RangeError('options.rules holds holdSeconds and maxSeatsPerOrder, each a whole number from 1 up');
   }
+  const isRule = (value: unknown): value is 'reserved' | 'released' => value === 'reserved' || value === 'released';
+  if (rules.accessibleSeats !== undefined && !isRule(rules.accessibleSeats)) throw new RangeError('options.rules.accessibleSeats is reserved or released');
   const holdSeconds = rules.holdSeconds;
   if (options.buyerLimit !== undefined && !isWhole(options.buyerLimit, 1)) throw new RangeError('options.buyerLimit is a whole number from 1 up');
-  if (options.bestAvailableTakesFlagged !== undefined && typeof options.bestAvailableTakesFlagged !== 'boolean') {
-    throw new TypeError('options.bestAvailableTakesFlagged is true or false');
-  }
-  const takesFlagged = options.bestAvailableTakesFlagged === true;
   if (options.seed !== undefined && typeof options.seed !== 'string') throw new TypeError('options.seed is a string');
   const seed = options.seed ?? 'mock';
   // The most seats and places one hold may have: the map's rule, the buyer's limit, and never more than 20.
@@ -597,6 +632,8 @@ export function createMockService(options: MockOptions): MockService {
 
   // What changes.
   let state: string = 'on_sale';
+  /** The rule of the event for accessible seats; `undefined` while nobody has said, which is `reserved`. */
+  let accessibleSeats: 'reserved' | 'released' | undefined = rules.accessibleSeats;
   const otherTaken = new Set<string>();
   const holds = new Map<string, HoldRecord>();
   const failures = new Map<Method, Refusal[]>();
@@ -693,10 +730,14 @@ export function createMockService(options: MockOptions): MockService {
     }
     if (exactly(value, 'bestAvailable')) {
       const best = value.bestAvailable;
-      if (!isRecord(best) || !exactly(best, 'category', 'quantity')) return undefined;
+      if (!isRecord(best) || !(exactly(best, 'category', 'quantity') || exactly(best, 'category', 'quantity', 'accessible'))) return undefined;
       const { category, quantity } = best;
       if (typeof category !== 'string' || !Object.prototype.hasOwnProperty.call(categories, category) || !isWhole(quantity, 1)) return undefined;
-      return { kind: 'best', category, quantity };
+      if (!Object.prototype.hasOwnProperty.call(best, 'accessible')) return { kind: 'best', category, quantity };
+      // How many of them are wheelchair spaces: a whole number from 1 to the quantity, and nothing beside it.
+      const accessible = best.accessible;
+      if (!isRecord(accessible) || !exactly(accessible, 'wheelchair') || !isWhole(accessible.wheelchair, 1) || accessible.wheelchair > quantity) return undefined;
+      return { kind: 'best', category, quantity, wheelchair: accessible.wheelchair };
     }
     return undefined;
   };
@@ -720,6 +761,21 @@ export function createMockService(options: MockOptions): MockService {
     return undefined;
   };
 
+  /**
+   * The companion rule: the refusal of a change that would leave a companion
+   * seat in the hold without a wheelchair space of its row or table, when
+   * the hold as it is has not left it so already; `undefined` when the
+   * change keeps the rule, and always while the event's rule is `released`.
+   */
+  const companionRule = (before: ReadonlySet<string>, after: ReadonlySet<string>): Refusal | undefined => {
+    if (accessibleSeats === 'released') return undefined;
+    const where = (id: string): SeatInfo | undefined => seats.get(id);
+    const already = new Set(companionsLeftAlone(before, where));
+    const alone = companionsLeftAlone(after, where).filter((id) => !already.has(id));
+    if (alone.length === 0) return undefined;
+    return { ok: false, code: 'COMPANION_NEEDS_WHEELCHAIR', seats: alone.sort((a, b) => seatInfo(a).order - seatInfo(b).order) };
+  };
+
   /** What `content` holds once `ask` is added to it, or why not. `taken` holds what is not free to it. */
   const take = (ask: Ask, content: Content, taken: Taken): { ok: true; content: Content } | Refusal => {
     if (ask.kind === 'seats' && ask.seats.some((id) => content.seats.has(id))) return refusal('BAD_REQUEST');
@@ -728,6 +784,9 @@ export function createMockService(options: MockOptions): MockService {
     if (count + (ask.kind === 'seats' ? ask.seats.length : ask.quantity) > limit) return { ok: false, code: 'HOLD_LIMIT_REACHED', max: limit };
     const next: Content = { seats: new Set(content.seats), places: new Map(content.places) };
     if (ask.kind === 'seats') {
+      // The rule of the request and the hold first: it needs no look at what is free.
+      const alone = companionRule(content.seats, new Set([...content.seats, ...ask.seats]));
+      if (alone !== undefined) return alone;
       // The first seat refused, in the order of the request, and only that one: others may be taken too.
       const refused = ask.seats.find((id) => taken.seats.has(id));
       if (refused !== undefined) return { ok: false, code: 'SEAT_NOT_AVAILABLE', seats: [refused] };
@@ -737,8 +796,10 @@ export function createMockService(options: MockOptions): MockService {
       if (ask.quantity > free) return { ok: false, code: 'SEAT_NOT_AVAILABLE', area: ask.areaId };
       next.places.set(ask.areaId, (next.places.get(ask.areaId) ?? 0) + ask.quantity);
     } else {
-      // For an add, `taken` holds the hold's own seats; for a create, `content` is empty.
-      const chosen = bestAvailable(chart, taken.seats, ask.category, ask.quantity, { takesFlagged });
+      // For an add, `taken` holds the hold's own seats; for a create, `content` is empty. What is chosen keeps the
+      // companion rule by the way it is chosen, so the rule is not asked again here.
+      const takesFlagged = accessibleSeats === 'released';
+      const chosen = bestAvailable(chart, taken.seats, ask.category, ask.quantity, ask.wheelchair === undefined ? { takesFlagged } : { takesFlagged, accessible: { wheelchair: ask.wheelchair } });
       if (chosen === null) return { ok: false, code: 'SEAT_NOT_AVAILABLE' };
       for (const id of chosen) next.seats.add(id);
     }
@@ -801,6 +862,11 @@ export function createMockService(options: MockOptions): MockService {
     }
     // A hold is never left empty: to give up the last of what it holds, a picker releases it.
     if (content.seats.size === 0 && content.places.size === 0) return refusal('BAD_REQUEST');
+    if (change.kind === 'remove-seats') {
+      // A wheelchair space is not taken from beside its companion seat: the two go together.
+      const alone = companionRule(hold.seats, content.seats);
+      if (alone !== undefined) return alone;
+    }
     hold.seats = content.seats;
     hold.places = content.places;
     hold.version += 1;
@@ -863,7 +929,9 @@ export function createMockService(options: MockOptions): MockService {
     return { v: versionOf(place.id, takenIn(place, taken).join(',')), free };
   };
   const mapDocument = (): MapDocument => {
-    const map: MapDocument = { state, chartHash, chartPath, categories, rules: { holdSeconds, maxSeatsPerOrder: rules.maxSeatsPerOrder }, pollSeconds };
+    // The rule for accessible seats only when somebody said what it is: a service may leave it out.
+    const shown = accessibleSeats === undefined ? { holdSeconds, maxSeatsPerOrder: rules.maxSeatsPerOrder } : { holdSeconds, maxSeatsPerOrder: rules.maxSeatsPerOrder, accessibleSeats };
+    const map: MapDocument = { state, chartHash, chartPath, categories, rules: shown, pollSeconds };
     if (split) map.chartIndexPath = indexPath;
     return map;
   };
@@ -1020,6 +1088,11 @@ export function createMockService(options: MockOptions): MockService {
       const name: unknown = next;
       if (typeof name !== 'string' || name === '') throw new TypeError('setState takes the name of a state');
       state = name;
+    },
+    setAccessibleSeats: (rule) => {
+      const value: unknown = rule;
+      if (!isRule(value)) throw new TypeError('setAccessibleSeats takes reserved or released');
+      accessibleSeats = value;
     },
     takeAsOther: (seatIds) => {
       if (!Array.isArray(seatIds)) throw new TypeError('takeAsOther takes a list of seat ids');

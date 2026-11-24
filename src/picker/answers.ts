@@ -363,6 +363,15 @@ export function answersPart(core: Core): Pick<Core, 'answered'> {
         core.publish();
         core.notice = { key: 'code.HOLD_LIMIT_REACHED', vars: { max: refusal.max ?? core.state.maxSeats } };
         return 'done';
+      case 'reread-map':
+        // The service keeps a rule the picker did not hold this change to: it knows more of the chart or of the hold
+        // than this window does, or the rule changed since the map was read. Only this change is undone: what waits
+        // behind it is another request, and the service answers that one for itself. The seats are nobody else's, so
+        // none is marked. The map is read again, so that the rule the picker goes by is the one the service has.
+        undo(flying, 'this');
+        core.notice = said;
+        if (core.started && core.state.status === 'ready') core.readMapNow();
+        return 'done';
       case 'freeze': {
         undo(flying, 'all');
         core.notice = said;

@@ -9,6 +9,7 @@ const TABLE: Record<string, string> = {
   NOT_ON_SALE: 'view-only',
   HOLD_IN_PAYMENT: 'show-other-hold',
   HOLD_LIMIT_REACHED: 'revert',
+  COMPANION_NEEDS_WHEELCHAIR: 'reread-map',
   HOLD_LOCKED: 'freeze',
   HOLD_ENDED: 'restart',
   HOLD_CHANGED: 'reread-and-repeat',
@@ -24,12 +25,13 @@ const TABLE: Record<string, string> = {
   NETWORK: 'resend',
 };
 
-/** The sixteen codes a service answers, in the order of the table. */
-const SIXTEEN = [
+/** The seventeen codes a service answers, in the order of the table. */
+const SEVENTEEN = [
   'SEAT_NOT_AVAILABLE',
   'NOT_ON_SALE',
   'HOLD_IN_PAYMENT',
   'HOLD_LIMIT_REACHED',
+  'COMPANION_NEEDS_WHEELCHAIR',
   'HOLD_LOCKED',
   'HOLD_ENDED',
   'HOLD_CHANGED',
@@ -45,15 +47,15 @@ const SIXTEEN = [
 ];
 
 describe('the table of codes', () => {
-  it('PICKER_CODES has exactly seventeen keys with these actions', () => {
-    expect(Object.keys(TABLE)).toHaveLength(17);
-    expect(Object.keys(PICKER_CODES)).toHaveLength(17);
+  it('PICKER_CODES has exactly eighteen keys with these actions', () => {
+    expect(Object.keys(TABLE)).toHaveLength(18);
+    expect(Object.keys(PICKER_CODES)).toHaveLength(18);
     expect({ ...PICKER_CODES }).toStrictEqual(TABLE);
   });
 
   it('SERVICE_CODES is those keys without NETWORK', () => {
-    expect(SIXTEEN).toHaveLength(16);
-    expect([...SERVICE_CODES]).toStrictEqual(SIXTEEN);
+    expect(SEVENTEEN).toHaveLength(17);
+    expect([...SERVICE_CODES]).toStrictEqual(SEVENTEEN);
     expect(SERVICE_CODES).not.toContain('NETWORK');
     expect([...SERVICE_CODES, 'NETWORK'].sort()).toStrictEqual(Object.keys(PICKER_CODES).sort());
   });
@@ -162,6 +164,7 @@ describe('docs/adapter.md', () => {
       SEAT_NOT_AVAILABLE: ['seats', 'area'],
       HOLD_IN_PAYMENT: ['holdId', 'expiresAt', 'now'],
       HOLD_LIMIT_REACHED: ['max'],
+      COMPANION_NEEDS_WHEELCHAIR: ['seats'],
       HOLD_CHANGED: ['version'],
       HOLD_RATE_LIMITED: ['retryAfterSec'],
     });
