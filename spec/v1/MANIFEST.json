@@ -1,7 +1,7 @@
 {
   "spec": "1.0.0",
   "files": {
-    "SPEC.md": "cce8934c271c3873b07057942ea33cf43071ed74154564fea9c2f8681a44ba46",
+    "SPEC.md": "f35f9ecae6c28561b4b9fdda214d3bd7b4e7bbe4d4261a5a2a671f536514454a",
     "ceilings.json": "420a824b4369830a63cf78ca3eb6cd423d3509c66553d79b0a1eb9118f61ab14",
     "chart.schema.json": "9e8efacc34e71f205bd9ce9947a3a13a775f3a854a864d83573de68100cea9be",
     "samples/balcony-2-levels.chart.json": "d9a84574997596de8ccaa7801735df50a91725e70490666281f4f23becb57f8c",

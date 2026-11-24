@@ -32,6 +32,14 @@ A chart is valid when it is read as "Reading a chart" says, matches the schema, 
 | table | `id`, `name`, `defaultCategory`, `seats`; optional `entrance`, `ext` | |
 | shape | `kind`, `points`; optional `label`, `ext` | `kind` is `stage`, `wall` or `decor` |
 
+**The flags of a seat** say what kind of place the seat is.
+
+- `wheelchair`: a space for a wheelchair user, where a wheelchair stands. The rules below call it a wheelchair seat.
+- `companion`: a seat for the person who comes with a wheelchair user. The rules below call it a companion seat.
+- `restricted_view`: a seat from which part of what is shown cannot be seen.
+
+A seat may carry more than one of them. The flags describe the seat, and the one rule of the format that reads them is `companion-needs-wheelchair`.
+
 A name, a label and an entrance are printable text (below). An id matches `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$` as a whole string.
 
 **The strings of a chart.** No string of a valid chart holds a lone surrogate, which is half of a pair with the other half missing. And none holds a noncharacter, which is one of the 66 code points that are set aside for good and stand for no character: U+FDD0 to U+FDEF, and the last two code points of each of the 17 planes, from U+FFFE and U+FFFF to U+10FFFE and U+10FFFF. They are the list `noncharacters` of `text.json`. A name, a label and an entrance are held to both by the text rule; an id and a category by their pattern; the keys of an `ext` by their pattern and its strings by its bounds; and `units`, a `color`, a `kind` and a flag by the schema, which says what each may be, as it says for every other key by knowing each property by its name. That leaves `$schema`, which no rule reads. It may be any string but one that holds a lone surrogate or a noncharacter: such a chart is refused, under the rule `schema`.
