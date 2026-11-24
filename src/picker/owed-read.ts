@@ -165,6 +165,13 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOw
     const ageMs = answerAge();
     const readOwed = core.sync !== undefined && restsOn(core.sync);
     for (const waiter of settlers.splice(0)) waiter.reject(new SettleError(code, { hold, ageMs, readOwed }));
+    // What they were promised goes with them. The read that confirmed for them is from here a check like any that
+    // is owed: a later call asks anew how young the last answer is, and with nobody waiting a try that gets no
+    // answer is not let go.
+    if (core.sync?.confirm !== undefined) {
+      core.sync.confirm = undefined;
+      core.sync.check = true;
+    }
   }
 
   /**
@@ -230,10 +237,10 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOw
       }
       settlers.push({ resolve, reject });
       // A check that is owed, or under way, confirms the hold for this call: how young the last answer is, is asked
-      // now. Not where a read is under way that confirms for an earlier call: what that call was promised stands,
-      // and this one is answered with it.
+      // now. Not where a read already confirms for an earlier call that still waits: what that call was promised
+      // stands, and this one is answered with it.
       const owed = core.sync;
-      if (owed !== undefined && !restsOn(owed) && !(owed.confirm !== undefined && owed.parked === false)) owed.confirm = young();
+      if (owed !== undefined && !restsOn(owed) && owed.confirm === undefined) owed.confirm = young();
       // The hold is handed on as the service has it now, not as it was when it was last heard of.
       core.confirm = core.state.hold !== null;
       // A read that could not be had is tried once more for this.
