@@ -1,5 +1,6 @@
 // The picker: the adapter interface through which it talks to a seating
-// service, the table of codes, and the store a seat picker is drawn from.
+// service, the table of codes, the store a seat picker is drawn from, and the
+// list mode, which draws a store for a keyboard and a screen reader.
 // `docs/adapter.md` is for whoever writes an adapter; `docs/picker.md` says
 // what the store does.
 
@@ -28,4 +29,6 @@ export { STRING_KEYS, defaultStrings, formatString, missingStringKeys } from './
 export type { PickerStrings, StringKey } from './strings';
 export { defaultTheme } from './theme';
 export type { PickerTheme } from './theme';
+export { mountListView } from './list/list-view';
+export { applyTheme } from './list/apply-theme';
 export { newIdempotencyKey } from './ids';

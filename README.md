@@ -11,9 +11,10 @@ Nothing is released: the package is version 0.0.0 and is not on the registry.
 - **Builders**, in `src/build`: functions that make rows, tables, labels and ranks from a few numbers, and refuse what the format would refuse.
 - **A sample arena** of 30,000 seats, in `src/samples`: the most seats the format lets a chart have. `npm run gen:arena -- --out <file>` writes it to a file.
 - **A mock seating service**, in `src/mock`: a service kept in memory behind the adapter interface, for a picker's tests and for a demonstration without a server.
-- **The core of a picker**, in `src/picker`: a store that holds the state a seat picker is drawn from, and talks to a seating service through an adapter that the host application supplies. It draws nothing.
+- **The core of a picker**, in `src/picker`: a store that holds the state a seat picker is drawn from, and talks to a seating service through an adapter that the host application supplies. The store draws nothing.
+- **The list mode of the picker**, in `src/picker/list`: `mountListView` draws a store as a list, for a purchase with a keyboard and a screen reader, best available included. Its styles are `picker.css`, the picker's only styles, and `applyTheme` hands them the host's colours.
 
-Planned, and not in the tree: a picker that draws the map, and an editor for charts. `package.json` names entry points for them (`./picker.css`, `./react`, `./editor`, `./adapter-examples.json`) that have no file behind them. The entry points that are built are `./format`, `./build`, `./mock` and `./picker`, and `./spec/v1/*` is the format's folder.
+Planned, and not in the tree: a picker that draws the map, and an editor for charts. `package.json` names entry points for them (`./react`, `./editor`, `./adapter-examples.json`) that have no file behind them. The entry points that are built are `./format`, `./build`, `./mock` and `./picker`, with the picker's styles at `./picker.css`, and `./spec/v1/*` is the format's folder.
 
 ## What to read, in this order
 

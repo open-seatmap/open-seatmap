@@ -5,18 +5,20 @@
 // only when this file is the one being run.
 
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+// Node's own URL, which a test in a document's environment needs too: the document's URL does not resolve a path
+// against a `file:` address as Node does, and Node reads a file only from a `file:` address.
+import { URL as NodeUrl, fileURLToPath } from 'node:url';
 import { expect, it, vi } from 'vitest';
 import { parseChartBytes, validateChart, type Chart, type Seat, type SeatFlag } from '../format/index';
 import { createMockService, type MockOptions, type MockService } from '../mock/index';
 import type { AdapterResult, CallOptions, Hold, SeatingAdapter } from './adapter';
 import { createPickerStore, type PickerOptions, type PickerState, type PickerStore } from './store';
 
-const SPEC = new URL('../../spec/v1/', import.meta.url);
+const SPEC = new NodeUrl('../../spec/v1/', import.meta.url);
 
 /** A sample chart of the format, read from its bytes as a reader reads a chart. */
 export function sample(name: string): Chart {
-  const read = parseChartBytes(readFileSync(new URL(`samples/${name}.chart.json`, SPEC)));
+  const read = parseChartBytes(readFileSync(new NodeUrl(`samples/${name}.chart.json`, SPEC)));
   if (read.chart === null) throw new Error(`${name} is not a valid chart`);
   return read.chart;
 }

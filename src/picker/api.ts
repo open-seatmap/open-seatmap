@@ -178,7 +178,12 @@ export interface PickerState {
   /** The seconds the hold has left; 0 once its time ran out; `null` with no hold. */
   remainingSeconds: number | null;
   message: PickerMessage | null;
-  /** Free seats the selection would leave on their own. A hint: nothing is refused for it. */
+  /**
+   * Free seats the selection would leave on their own. A hint: nothing is
+   * refused for it. While `accessibleSeats` is `reserved`, a companion seat
+   * with no wheelchair space of its row or table wanted is not one of them:
+   * a tap on it would be refused.
+   */
   stranded: string[];
   /** The most seats and places together the buyer may choose, as far as the store knows: a place in a standing area counts as a seat. */
   maxSeats: number;

@@ -109,6 +109,9 @@ export function answersPart(core: Core): Pick<Core, 'answered'> {
         core.notice = codeMessage('HOLD_LOCKED');
         return 'done';
       }
+      // The buyer's seats were changed in another window, and what they chose here goes into them: they are not told
+      // that their hold ended, beside a hold that has their tap in it. A refusal of the addition says its own text.
+      core.notice = { key: 'hold.joined' };
       return repeat(flying, after, live);
     }
 

@@ -47,15 +47,19 @@ export const STRING_KEYS = [
   'cart.empty',
   'cart.remove',
   'cart.release',
+  'cart.places',
   'countdown.label',
   'countdown.announce',
   'countdown.ended',
   'hold.booked',
+  'hold.joined',
+  'hold.startAgain',
   // Asking for the best seats, and for places in a standing area.
   'best.heading',
   'best.category',
   'best.quantity',
   'best.submit',
+  'best.wheelchair',
   'area.quantity',
   'area.submit',
   // Hints and limits.
@@ -81,6 +85,7 @@ export const STRING_KEYS = [
   'status.loading',
   'status.unavailable',
   'status.viewOnly',
+  'status.retry',
   'state.paused_admissions',
   'state.paused_holds',
   'state.paused_payments',
@@ -99,9 +104,12 @@ export type PickerStrings = Record<StringKey, string | ((vars: Record<string, st
 /**
  * The English texts. The values a text is given: `{max}` in the two limits;
  * `{seconds}` in `code.HOLD_RATE_LIMITED`; `{name}` in the names of a level,
- * a section, a row and a seat; `{count}` in `section.free`, and in
- * `companion.removedWith` how many companion seats went with the wheelchair
- * space; `{time}` in the two texts of the countdown.
+ * a section, a row and a seat; `{count}` in `section.free`, in `cart.places`
+ * how many places of a standing area are held, and in `companion.removedWith`
+ * how many companion seats went with the wheelchair space; `{time}` in the
+ * text of the countdown that is announced, the time left as minutes and
+ * seconds (`4:30`), beside `{seconds}`, the same time in seconds, for a host
+ * whose text is a function.
  */
 export const defaultStrings: PickerStrings = Object.freeze({
   'code.SEAT_NOT_AVAILABLE': 'Not all of that is free any more. Please choose again.',
@@ -142,14 +150,18 @@ export const defaultStrings: PickerStrings = Object.freeze({
   'cart.empty': 'You have not chosen a seat yet.',
   'cart.remove': 'Remove',
   'cart.release': 'Give up all seats',
+  'cart.places': 'Places: {count}',
   'countdown.label': 'Time left',
   'countdown.announce': 'Your seats are held for {time} more.',
   'countdown.ended': 'Your time ran out, and your seats are no longer held.',
   'hold.booked': 'These seats are bought.',
+  'hold.joined': 'Your seats were changed in another window, and what you chose here was added to them. Please check them.',
+  'hold.startAgain': 'Start again',
   'best.heading': 'Best available seats',
   'best.category': 'Category',
   'best.quantity': 'How many seats',
   'best.submit': 'Find seats',
+  'best.wheelchair': 'How many of them are wheelchair spaces',
   'area.quantity': 'How many places',
   'area.submit': 'Hold places',
   'hint.stranded': 'This leaves a single seat on its own.',
@@ -169,6 +181,7 @@ export const defaultStrings: PickerStrings = Object.freeze({
   'status.loading': 'Loading the seat map',
   'status.unavailable': 'This seat map is not available.',
   'status.viewOnly': 'Seats cannot be chosen right now. You can look at the map.',
+  'status.retry': 'Try again',
   'state.paused_admissions': 'The sale is paused. You can look at the map, and choose seats when it goes on.',
   'state.paused_holds': 'Choosing seats is paused. You can look at the map, and choose seats when it goes on.',
   'state.paused_payments': 'Payments are paused, so seats cannot be chosen right now. You can look at the map.',

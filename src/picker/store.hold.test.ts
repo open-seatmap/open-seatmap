@@ -2244,8 +2244,9 @@ describe('two windows of one buyer, and a hold that ended in one of them', () =>
     expect(ids(r.state().hold)).toEqual(['S1-B-4', 'S1-C-1']);
     expect(r.state().busy).toBe(false);
     expect(r.state().pending).toEqual(NONE);
-    // The seat this window held is gone, and the buyer is told so.
-    expect(r.state().message).toEqual({ key: 'code.HOLD_ENDED' });
+    // The seat this window held is gone, and the buyer is told that their seats were changed in another window and
+    // that the tap went into them: not that their hold ended, beside a hold that has their tap in it.
+    expect(r.state().message).toEqual({ key: 'hold.joined' });
     expect(ok(await r.direct(r.window.readHold(theirs.holdId))).state).toBe('active');
   });
 
@@ -2321,6 +2322,17 @@ describe('two windows of one buyer, and a hold that ended in one of them', () =>
     expect(r.state().hold?.holdId).toBe(theirs.holdId);
     expect(ids(r.state().hold)).toEqual(['S1-C-1']);
     expect(r.state().busy).toBe(false);
+    expect(r.state().message).toEqual({ key: 'hold.joined' });
+  });
+
+  it('an addition that is refused when it goes into the hold of the other window says why, and not that it was added', async () => {
+    const { r } = await elsewhere();
+    r.service.failNext('changeHold', { ok: false, code: 'HOLD_ENDED' });
+    r.service.failNext('changeHold', { ok: false, code: 'SEAT_NOT_AVAILABLE', seats: ['S1-B-4'] });
+    r.store.toggleSeat('S1-B-4');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-C-1']);
+    expect(r.state().message).toEqual({ key: 'code.SEAT_NOT_AVAILABLE' });
   });
 
   it('releaseHold() that found nothing to give up is something asked of the hold: a late answer of the look at the start does not bring another window\'s hold after it said true', async () => {

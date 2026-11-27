@@ -685,6 +685,43 @@ describe('a companion seat is taken with a wheelchair space of its row or table'
   });
 });
 
+describe('the hint about a single free seat never points at a companion seat the store would refuse', () => {
+  /** Another buyer has the wheelchair space S1-A-1; this buyer has row A open and holds S1-A-3, beside its companion seat S1-A-2. */
+  async function besideCompanion(options: Parameters<typeof rig>[0] = {}): Promise<Rig> {
+    const r = await rig(options);
+    r.service.takeAsOther(['S1-A-1']);
+    r.store.openSection('S1');
+    await r.settle();
+    r.store.toggleSeat('S1-A-3');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-A-3']);
+    return r;
+  }
+
+  it('while reserved a companion seat with no wheelchair space wanted is no seat left on its own', async () => {
+    const r = await besideCompanion();
+    expect(r.state().stranded).toEqual([]);
+    expect(r.state().message).toBeNull();
+    // A tap on it is refused, which is why the hint does not point at it.
+    r.store.toggleSeat('S1-A-2');
+    expect(r.state().message).toEqual({ key: 'companion.noWheelchairFree' });
+  });
+
+  it('while released the same seat is one, and the hint is given', async () => {
+    const r = await besideCompanion({ mock: { rules: RELEASED } });
+    expect(r.state().stranded).toEqual(['S1-A-2']);
+    expect(r.state().message).toEqual(HINT);
+  });
+
+  it('a companion seat whose wheelchair space the buyer wants is one, and the hint is given', async () => {
+    const r = await holding(['S1-B-4', 'S1-B-6'], { chart: TWO });
+    r.store.openSection('S1');
+    await r.settle();
+    expect(r.state().stranded).toEqual(['S1-B-5']);
+    expect(r.state().message).toEqual(HINT);
+  });
+});
+
 describe('removing a wheelchair space takes its companion seats with it', () => {
   it('in one remove request, with a message that says so', async () => {
     const r = await holding(['S1-A-1', 'S1-A-2', 'S1-B-1']);

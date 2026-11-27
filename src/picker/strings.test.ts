@@ -35,6 +35,10 @@ describe('the strings of the picker', () => {
       'limit.max', 'limit.category', 'other.heading', 'other.release', 'map.zoomIn', 'map.zoomOut', 'map.fit',
       'status.loading', 'status.unavailable', 'status.viewOnly',
       'state.paused_admissions', 'state.paused_holds', 'state.paused_payments', 'state.closed', 'hold.booked',
+      // What the list draws beyond those: a way to try again where the map is unavailable, a way to start again where
+      // a hold to resume cannot be read, the places of a standing area in the cart, how many of the best seats are to
+      // be wheelchair spaces, and what the buyer reads where a tap went into a hold another window made.
+      'status.retry', 'hold.startAgain', 'cart.places', 'best.wheelchair', 'hold.joined',
     ];
     const keys: readonly string[] = STRING_KEYS;
     for (const key of wanted) expect(keys).toContain(key);
@@ -77,6 +81,14 @@ describe('the strings of the picker', () => {
     const strings = { ...defaultStrings, 'view.list': '', 'view.map': 7 } as unknown as Partial<PickerStrings>;
     expect(missingStringKeys(strings)).toEqual(['view.list', 'view.map']);
     expect(missingStringKeys(null as unknown as Partial<PickerStrings>)).toEqual([...STRING_KEYS]);
+  });
+
+  it('a tap that went into a hold of another window is not answered with the text of a hold that ended', () => {
+    // The buyer holds what they chose: the text says what changed, and says nothing of choosing again.
+    const text = defaultStrings['hold.joined'] as string;
+    expect(text).not.toBe(defaultStrings['code.HOLD_ENDED']);
+    expect(text).not.toMatch(/no longer held|choose again|try again/i);
+    expect(formatString(undefined, 'cart.places', { count: 3 })).toMatch(/\b3\b/);
   });
 
   it('every default is a text that is not empty, and the defaults cannot be changed', () => {

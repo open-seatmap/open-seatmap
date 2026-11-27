@@ -10,6 +10,7 @@
 // out from the map, whichever read brought the map.
 
 import { seatCategory, type ChartIndex, type Row, type SeatFlag } from '../format/index';
+import { isCompanion, wheelchairSpacesBeside } from './accessible';
 import type { Hold, MapDocument } from './adapter';
 import type { CategoryText, PickerMessage, PickerState } from './api';
 import type { Core } from './core';
@@ -71,9 +72,17 @@ export function viewPart(core: Core): Pick<Core, 'publish' | 'halt' | 'unavailab
     return categoriesOf.value;
   }
 
-  /** The free seats the selection would leave on their own, over every row that has a seat the buyer wants. */
-  function stranded(taken: Record<string, ReadonlySet<string>>): string[] {
+  /**
+   * The free seats the selection would leave on their own, over every row that has a seat the buyer wants. While
+   * accessible seats are kept, a companion seat with no wheelchair space of its row wanted is left out: a tap on it
+   * would be refused, and the hint is not to point at a seat the buyer cannot choose.
+   */
+  function stranded(taken: Record<string, ReadonlySet<string>>, reserved: boolean): string[] {
     const wanted = wantedOf(queue, core.held).seats;
+    const choosable = (seatId: string): boolean => {
+      const ref = refs.get(seatId);
+      return !reserved || ref === undefined || !isCompanion(ref.seat) || wheelchairSpacesBeside(ref).some((space) => wanted.has(space));
+    };
     const rows = new Map<Row, string>();
     for (const seat of wanted) {
       const ref = refs.get(seat);
@@ -87,7 +96,7 @@ export function viewPart(core: Core): Pick<Core, 'publish' | 'halt' | 'unavailab
         ids = row.seats.map((seat) => seat.id);
         rowIds.set(row, ids);
       }
-      found.push(...strandedSeats(ids, (own(taken, sectionId) ? taken[sectionId] : undefined) ?? NO_SEATS, wanted));
+      found.push(...strandedSeats(ids, (own(taken, sectionId) ? taken[sectionId] : undefined) ?? NO_SEATS, wanted).filter(choosable));
     }
     return found;
   }
@@ -127,7 +136,7 @@ export function viewPart(core: Core): Pick<Core, 'publish' | 'halt' | 'unavailab
     }
     next.holdFlags = sameJson(flags, core.state.holdFlags) ? core.state.holdFlags : flags;
 
-    const alone = next.status === 'ready' ? stranded(next.taken) : [];
+    const alone = next.status === 'ready' ? stranded(next.taken, next.accessibleSeats === 'reserved') : [];
     next.stranded = sameList(alone, core.state.stranded) ? core.state.stranded : alone;
 
     // One text at a time: the answer to what the buyer did; a document or a hold that cannot be read; why there is

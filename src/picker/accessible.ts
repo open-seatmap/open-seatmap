@@ -11,7 +11,7 @@
 // "Accessible seats", says what a service does with these rules, and
 // `docs/picker.md` what the picker does.
 
-import type { ChartIndex, Row, Seat, Section, Table } from '../format/index';
+import type { ChartIndex, Row, Seat, SeatFlag, Section, Table } from '../format/index';
 
 /** Where a seat stands in a chart: in a row of a section, or at a table, which has no row. */
 export interface Standing {
@@ -21,7 +21,7 @@ export interface Standing {
 }
 
 /** Whether a seat is a wheelchair space. A seat with both flags is one. */
-export const isWheelchair = (seat: Seat): boolean => seat.flags.includes('wheelchair');
+export const isWheelchair = (seat: { readonly flags: readonly SeatFlag[] }): boolean => seat.flags.includes('wheelchair');
 
 /**
  * Whether a seat is a companion seat: flagged `companion`, and not
@@ -32,7 +32,7 @@ export const isWheelchair = (seat: Seat): boolean => seat.flags.includes('wheelc
  * table, so that it can serve as the companion seat to that one. That is a
  * rule about the chart, and none about who may hold the seat.
  */
-export const isCompanion = (seat: Seat): boolean => seat.flags.includes('companion') && !isWheelchair(seat);
+export const isCompanion = (seat: { readonly flags: readonly SeatFlag[] }): boolean => seat.flags.includes('companion') && !isWheelchair(seat);
 
 /**
  * Whether a seat has both flags: a wheelchair space that can also serve as
