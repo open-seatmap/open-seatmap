@@ -58,8 +58,7 @@ export function createAreaForm(ctx: ListContext, area: Area, heading: 'h2' | 'h3
       event.preventDefault();
       const quantity = wholeOf(input);
       if (quantity === undefined) return;
-      ctx.later(() => ctx.store.requestPlaces(area.id, quantity));
-      ctx.redraw();
+      ctx.act(() => ctx.store.requestPlaces(area.id, quantity));
     },
     { signal: ctx.signal },
   );
@@ -80,6 +79,8 @@ export function createAreaForm(ctx: ListContext, area: Area, heading: 'h2' | 'h3
       );
     }
     setAttribute(input, 'max', String(Math.max(0, state.maxSeats)));
+    // Nothing can be asked for while seats cannot be chosen: the button says so, and a press on it says why.
+    setAttribute(submit, 'aria-disabled', state.selectable ? null : 'true');
     // The places held, where the buyer is not typing a number of their own.
     const held = state.hold?.places?.find((entry) => entry.areaId === area.id)?.quantity ?? 0;
     if (held !== shown && doc.activeElement !== input) {
@@ -129,8 +130,7 @@ export function createBestForm(ctx: ListContext): BestForm {
       const wheelchair = wholeOf(spaces.input);
       if (wheelchair === undefined) return;
       const category = select.value;
-      ctx.later(() => ctx.store.requestBestAvailable(category, count, wheelchair > 0 ? { wheelchair } : undefined));
-      ctx.redraw();
+      ctx.act(() => ctx.store.requestBestAvailable(category, count, wheelchair > 0 ? { wheelchair } : undefined));
     },
     { signal: ctx.signal },
   );
@@ -138,6 +138,7 @@ export function createBestForm(ctx: ListContext): BestForm {
   function update(state: PickerState): void {
     show(element, state.status === 'ready' && state.map !== null);
     setAttribute(quantity.input, 'max', String(Math.max(1, state.maxSeats)));
+    setAttribute(submit, 'aria-disabled', state.selectable ? null : 'true');
     const from = [state.map, state.categories];
     if (from.every((value, index) => value === optionsFrom[index])) return;
     optionsFrom = from;
@@ -146,7 +147,7 @@ export function createBestForm(ctx: ListContext): BestForm {
     const options = Object.keys(state.map?.categories ?? {}).flatMap((id) => {
       const known = state.categories[id];
       if (known?.name === undefined) return [];
-      const option = label(doc, 'option', 'sp-option', known.price === undefined ? known.name : `${known.name}, ${known.price}`);
+      const option = label(doc, 'option', 'sp-option', ctx.join(known.price === undefined ? [known.name] : [known.name, known.price]));
       option.value = id;
       return [option];
     });
@@ -175,8 +176,8 @@ export function createQuestion(ctx: ListContext): Question {
   const notice = label(doc, 'p', 'sp-question-text', ctx.text('wheelchair.notice'), { id: noticeId });
   const answers = make(doc, 'div', 'sp-answers');
   answers.append(
-    button(ctx, 'sp-answer sp-answer--yes', ctx.text('wheelchair.confirm'), () => ctx.later(() => ctx.store.acceptConfirmation())),
-    button(ctx, 'sp-answer', ctx.text('wheelchair.cancel'), () => ctx.later(() => ctx.store.declineConfirmation())),
+    button(ctx, 'sp-answer sp-answer--yes', ctx.text('wheelchair.confirm'), () => ctx.act(() => ctx.store.acceptConfirmation())),
+    button(ctx, 'sp-answer', ctx.text('wheelchair.cancel'), () => ctx.act(() => ctx.store.declineConfirmation())),
   );
   element.append(notice, answers);
   element.hidden = true;

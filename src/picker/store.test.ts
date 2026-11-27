@@ -1939,11 +1939,26 @@ describe('the flags of the seats of a hold', () => {
     r.store.toggleSeat('SR-A-3');
     await r.settle();
     expect(r.state().holdFlags).toEqual({ 'SL-A-1': ['wheelchair'], 'SL-A-2': ['companion'], 'BL-B-6': ['restricted_view'], 'SR-A-3': [] });
+    // Beside the flags, the section of each seat, by the store's own lookup.
+    expect(r.state().holdSections).toEqual({ 'SL-A-1': 'SL', 'SL-A-2': 'SL', 'BL-B-6': 'BL', 'SR-A-3': 'SR' });
     r.store.toggleSeat('SL-A-2');
     await r.settle();
     expect(Object.keys(r.state().holdFlags).sort()).toEqual(['BL-B-6', 'SL-A-1', 'SR-A-3']);
+    expect(Object.keys(r.state().holdSections).sort()).toEqual(['BL-B-6', 'SL-A-1', 'SR-A-3']);
     await r.store.releaseHold();
     expect(r.state().holdFlags).toEqual({});
+    expect(r.state().holdSections).toEqual({});
+  });
+
+  it('the section of a seat at a table is the table, and a state that did not change keeps the same record', async () => {
+    const r = await rig({ chart: MIXED });
+    r.store.toggleSeat('T1-2');
+    r.store.toggleSeat('S1-2-3');
+    await r.settle();
+    expect(r.state().holdSections).toEqual({ 'T1-2': 'T1', 'S1-2-3': 'S1' });
+    const before = r.state().holdSections;
+    await r.advance(2000);
+    expect(r.state().holdSections).toBe(before);
   });
 
   /** Every seat of S1 but the wheelchair seat and its companion is taken: the best two of A are those two. */
@@ -1968,6 +1983,8 @@ describe('the flags of the seats of a hold', () => {
     // One read, of the section the hold names, and the section is not kept: the buyer did not open it.
     expect(r.calls('readChartSection').map((call) => call.args[1])).toEqual(['S1']);
     expect(r.state().sections).toEqual({});
+    // Where the seats are is known all the same.
+    expect(r.state().holdSections).toEqual({ 'S1-A-1': 'S1', 'S1-A-2': 'S1' });
     // The same hold again asks for nothing.
     r.store.requestBestAvailable('B', 1);
     await r.settle();
@@ -1989,6 +2006,9 @@ describe('the flags of the seats of a hold', () => {
     await r.settle();
     expect(r.calls('readChartSection').map((call) => call.args[1])).toEqual(['S1', 'S2']);
     expect(Object.keys(r.state().holdFlags)).toHaveLength(1);
+    // The section of the seat is the one that has it, whatever the hold prints; the seat no section has has none.
+    const found = r.state().hold?.seats.find((seat) => seat.seatId !== 'ghost')?.seatId ?? '';
+    expect(r.state().holdSections).toEqual({ [found]: 'S2' });
     r.forget();
     r.store.requestBestAvailable('B', 1);
     await r.settle();

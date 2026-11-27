@@ -100,6 +100,8 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
   let builtFrom: ChartIndex | null = null;
   let state: PickerState | undefined;
   let held: ReadonlySet<string> = new Set();
+  /** The seat that had the focus when the chart was drawn again, to have it again once it is drawn. */
+  let returnTo: string | undefined;
 
   function build(index: ChartIndex | null): void {
     builtFrom = index;
@@ -181,7 +183,7 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
       item.append(...words.map((word) => label(doc, 'span', 'sp-free-word', word)));
       return item;
     }));
-    setAttribute(view.toggle, 'aria-label', [view.name, ...parts.flat()].join(', '));
+    setAttribute(view.toggle, 'aria-label', ctx.join([view.name, ...parts.flat()]));
   }
 
   /** The rows of an open place: a section's own, or the one row of a table, which is named by the table. */
@@ -224,7 +226,7 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
     const price = category === undefined ? undefined : current.categories[category]?.price;
     if (price !== undefined) parts.push(price);
     parts.push(...flagWords(ctx, seat.seat.flags), ctx.text(STATUS_KEYS[status]));
-    return parts.join(', ');
+    return ctx.join(parts);
   }
 
   function drawSeats(view: PlaceView, current: PickerState): void {
@@ -276,10 +278,24 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
   function update(current: PickerState, heldNow: ReadonlySet<string>): void {
     state = current;
     held = heldNow;
-    if (current.index !== builtFrom) build(current.index);
+    if (current.index !== builtFrom) {
+      // The chart is drawn again, after the store was started again: the seat that had the focus has it again once
+      // it is drawn, unless the buyer went somewhere else meanwhile.
+      const focused = doc.activeElement?.getAttribute('data-seat') ?? null;
+      if (focused !== null && element.contains(doc.activeElement)) returnTo = focused;
+      build(current.index);
+    }
     show(element, current.index !== null);
     for (const view of views.values()) drawPlace(view, current);
     for (const form of areas.values()) form.update(current);
+    if (returnTo !== undefined) {
+      const button = seats.get(returnTo)?.seat.button;
+      if (!ctx.looseFocus()) returnTo = undefined;
+      else if (button !== undefined) {
+        button.focus();
+        returnTo = undefined;
+      }
+    }
   }
 
   function setOpen(view: PlaceView, open: boolean): void {

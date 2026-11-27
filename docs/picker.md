@@ -345,6 +345,8 @@ Every category id the store reads from a service is the seller's. `categories` h
 
 `holdFlags` has the flags (`wheelchair`, `companion`, `restricted_view`) of every seat of the hold, however the seat came to be in it. What the store does about the first two is "Accessible seats". For a split chart a seat may be in a section the buyer never opened: the store reads that section for it and does not keep it. The printed name of the section says where to look first, and the seat's id decides.
 
+`holdSections` has, beside it, the id of the section or the table each seat of the hold is in. It is the store's own lookup in the chart, by the seat's id: the section of a loaded seat, else the section the seat was found in by the reading above. It is never the printed `section` of the hold, which is text to show and is not looked up. A seat that no section has, and one that is still being looked for, has no entry. A picker that removes a seat of a section the buyer has not opened opens that section first: a tap is sent only for a seat of the loaded chart.
+
 With `oneCategoryPerHold`, a seat's category is the map's `overlay` when it names one, else `seatCategory` of the chart. Where the service answers another category for a seat than the picker would have said, the picker cannot tell what a seat is sold as, and leaves the rule to the service.
 
 ## Messages and hints

@@ -13,14 +13,19 @@
 //
 // The list restricts nothing by itself. Every act asks the store, and what
 // the store refuses it says in its message, which the status region speaks.
+// What the store has no message for, the list says: the outcome of each seat
+// the buyer pressed, once the store has an answer for it; the seats and
+// places a request held or gave up, as the cart names them; that the cart is
+// empty after the hold ended; and, for a press that changed nothing, the
+// reason again.
 
 import type { Hold } from '../adapter';
 import type { PickerOptions, PickerState, PickerStore } from '../api';
 import { formatString } from '../strings';
 import { createAnnouncer } from './announce';
-import { applyTheme, removeTheme } from './apply-theme';
+import { applyTheme, keepTheme } from './apply-theme';
 import { createCart, createOtherHold } from './cart';
-import { button, holdsFocus, label, make, setText, show, type ListContext } from './dom';
+import { button, clockValues, holdsFocus, label, make, setText, show, type ListContext } from './dom';
 import { createBestForm, createQuestion } from './forms';
 import { createPlaces } from './section';
 
@@ -31,41 +36,59 @@ let mounts = 0;
  * Draws the list of a store into `container`, and keeps it drawn as the
  * store changes. `options` are the options the store was made with: the list
  * reads its strings, its theme and its category texts. The store is the
- * host's to start and to stop. The answer unmounts the list: it ends the
- * subscription, removes every listener and every node the list added, and
- * the theme it set on the container.
+ * host's to start and to stop.
+ *
+ * The answer unmounts the list: it ends the subscription, removes every
+ * listener and every node the list added, and gives the container back the
+ * inline values of the theme's properties it had before. Where the focus is
+ * in the list then, it goes back to the element that had it when the list was
+ * mounted, where that is outside the container and still in the document, as
+ * a keyboard user came from there; and else it is left to the host, which
+ * knows what it shows in place of the list and puts the focus there.
  */
 export function mountListView(container: HTMLElement, store: PickerStore, options: PickerOptions): () => void {
   const doc = container.ownerDocument;
   const controller = new AbortController();
   const prefix = `sp${(mounts += 1)}-`;
+  const opener = doc.activeElement instanceof HTMLElement && doc.activeElement !== doc.body && !container.contains(doc.activeElement) ? doc.activeElement : null;
   let serial = 0;
   let drawing = false;
   let again = false;
   let gone = false;
   const acts: (() => void)[] = [];
+  /** The seats the buyer pressed, whose outcome is said once the store has an answer for each, in the order pressed. */
+  const watched = new Set<string>();
+  /** The hold ended while the store was still busy: that the cart is empty is said once the store is done, if it is. */
+  let emptyOwed = false;
 
+  const text: ListContext['text'] = (key, vars) => formatString(options.strings, key, vars);
   const ctx: ListContext = {
     doc,
     store,
     options,
     signal: controller.signal,
-    text: (key, vars) => formatString(options.strings, key, vars),
+    text,
     id: () => `${prefix}${(serial += 1)}`,
     redraw: () => render(),
     later: (act) => {
       if (drawing) acts.push(act);
       else act();
     },
+    act: (run, seatId) => act(run, seatId),
+    say: (texts) => announcer.say(texts),
+    join: (parts) => parts.join(text('text.separator')),
+    clock: (seconds) => text('countdown.time', clockValues(seconds)),
+    looseFocus: () => doc.activeElement === null || doc.activeElement === doc.body || doc.activeElement === cart.heading,
   };
 
+  const restoreTheme = keepTheme(container);
   applyTheme(container, options.theme ?? {});
   const root = make(doc, 'div', 'sp-list');
   const announcer = createAnnouncer(ctx);
   const notice = make(doc, 'div', 'sp-notice', { tabindex: '-1' });
   const noticeText = label(doc, 'p', 'sp-notice-text', '');
-  const retry = button(ctx, 'sp-retry', ctx.text('status.retry'), () =>
-    ctx.later(() => {
+  const retry = button(ctx, 'sp-retry', text('status.retry'), () =>
+    ctx.act(() => {
       store.stop();
       store.start();
     }),
@@ -73,13 +96,7 @@ export function mountListView(container: HTMLElement, store: PickerStore, option
   notice.append(noticeText, retry);
   const question = createQuestion(ctx);
   const other = createOtherHold(ctx);
-  /** The seat the buyer last pressed, whose outcome the status region says once the store has an answer for it. */
-  let watched: string | undefined;
-  const places = createPlaces(ctx, (seatId) => {
-    watched = seatId;
-    ctx.later(() => store.toggleSeat(seatId));
-    render();
-  });
+  const places = createPlaces(ctx, (seatId) => ctx.act(() => store.toggleSeat(seatId), seatId));
   const cart = createCart(ctx, (placeId) => places.open(placeId));
   const best = createBestForm(ctx);
   root.append(announcer.region, notice, question.element, other.element, cart.element, best.element, places.element);
@@ -88,6 +105,28 @@ export function mountListView(container: HTMLElement, store: PickerStore, option
   let lastStatus: PickerState['status'] | undefined;
   let heldOf: { hold: Hold | null; seats: ReadonlySet<string> } = { hold: null, seats: new Set() };
   let locatorOf: { from: unknown[]; seats: Map<string, string> } = { from: [], seats: new Map() };
+
+  /** Why a press changed nothing: the store's message, or that seats cannot be chosen. */
+  function reasonOf(state: PickerState): string | undefined {
+    if (state.message !== null) return text(state.message.key, state.message.vars);
+    if (state.status === 'ready' && !state.selectable) return text('status.viewOnly');
+    return undefined;
+  }
+
+  function act(run: () => void, seatId?: string): void {
+    if (gone) return;
+    const before = store.getState();
+    if (seatId !== undefined) watched.add(seatId);
+    run();
+    if (store.getState() === before) {
+      // Nothing changed, so nothing of the store's is read out again: the list says why, and of which seat.
+      if (seatId !== undefined) watched.delete(seatId);
+      const name = seatId === undefined ? undefined : places.seatName(seatId);
+      const texts = [reasonOf(before), name].filter((line): line is string => line !== undefined);
+      if (texts.length > 0) announcer.say(texts);
+    }
+    render();
+  }
 
   /** Where each seat of the loaded chart is: the sections that are loaded, and the tables. */
   function locator(state: PickerState): (seatId: string) => string | undefined {
@@ -103,38 +142,56 @@ export function mountListView(container: HTMLElement, store: PickerStore, option
   }
 
   function drawNotice(state: PickerState): void {
-    let text = '';
-    if (state.status === 'loading') text = ctx.text('status.loading');
-    else if (state.status === 'unavailable') text = state.message === null ? ctx.text('status.unavailable') : '';
+    let shown = '';
+    if (state.status === 'loading') shown = text('status.loading');
+    else if (state.status === 'unavailable') shown = state.message === null ? text('status.unavailable') : '';
     // Where the store's message says it already, it is not said twice.
-    else if (!state.selectable && state.message?.key !== 'status.viewOnly') text = ctx.text('status.viewOnly');
-    setText(noticeText, text);
-    show(noticeText, text !== '');
+    else if (!state.selectable && state.message?.key !== 'status.viewOnly') shown = text('status.viewOnly');
+    setText(noticeText, shown);
+    show(noticeText, shown !== '');
     // The button to try again goes once the store is started: the focus stays where the buyer can read what follows.
-    if (state.status !== 'unavailable' && retry === doc.activeElement && text !== '') notice.focus();
+    if (state.status !== 'unavailable' && retry === doc.activeElement && shown !== '') notice.focus();
     show(retry, state.status === 'unavailable');
-    show(notice, text !== '' || state.status === 'unavailable');
+    show(notice, shown !== '' || state.status === 'unavailable');
   }
 
   function draw(state: PickerState): void {
     const focused = holdsFocus(root, doc);
     if (heldOf.hold !== state.hold) heldOf = { hold: state.hold, seats: new Set((state.hold?.seats ?? []).map((seat) => seat.seatId)) };
-    announcer.update(state);
+    const lines: string[] = [];
+    const time = announcer.update(state);
+    if (time !== undefined) lines.push(time);
     drawNotice(state);
     other.update(state);
     best.update(state);
     places.update(state, heldOf.seats);
-    cart.update(state, locator(state));
+    const change = cart.update(state, locator(state));
     question.update(state, places.seatButton);
-    // The outcome of the seat the buyer pressed, once it is not on its way; a question about it says it itself.
-    if (watched !== undefined) {
-      if (state.confirmation?.seatId === watched) watched = undefined;
-      else if (!state.pending.add.includes(watched) && !state.pending.remove.includes(watched)) {
-        const name = places.seatName(watched);
-        if (name !== undefined) announcer.say(name);
-        watched = undefined;
+    // The seats the buyer pressed, each once it is answered: not while the question about it is open, not while it
+    // is on its way.
+    const pressed = new Set(watched);
+    for (const seatId of pressed) {
+      if (state.confirmation?.seatId === seatId || state.pending.add.includes(seatId) || state.pending.remove.includes(seatId)) continue;
+      const name = places.seatName(seatId);
+      if (name !== undefined) lines.push(name);
+      watched.delete(seatId);
+    }
+    // What the hold gained or lost that no press of a seat explains: a request for the best seats, places, another
+    // window; and an empty cart once the hold has ended, unless the store is still busy with the next one.
+    if (change.changed && state.hold === null) emptyOwed = true;
+    if (state.hold !== null) emptyOwed = false;
+    else if (emptyOwed && !state.busy) {
+      lines.push(text('cart.empty'));
+      emptyOwed = false;
+    }
+    if (change.changed) {
+      if (state.hold !== null) {
+        for (const outcome of change.added) if (outcome.seatId === undefined || !pressed.has(outcome.seatId)) lines.push(ctx.join([outcome.text, text('seat.yours')]));
+        for (const outcome of change.removed) if (outcome.seatId === undefined || !pressed.has(outcome.seatId)) lines.push(ctx.join([outcome.text, text('seat.free')]));
       }
     }
+    // What was said of a hold that ended or changed is said no more.
+    if (lines.length > 0 || change.changed) announcer.say(lines);
     // The store was started again: what is open in the list is asked for again.
     if (state.status === 'ready' && lastStatus !== 'ready') ctx.later(() => places.reopen());
     lastStatus = state.status;
@@ -161,7 +218,7 @@ export function mountListView(container: HTMLElement, store: PickerStore, option
       drawing = false;
     }
     // What the buyer asked for while the list was drawn: each asks the store, which draws the list again.
-    for (const act of acts.splice(0)) if (!gone) act();
+    for (const later of acts.splice(0)) if (!gone) later();
   }
 
   const end = store.subscribe(render);
@@ -172,7 +229,9 @@ export function mountListView(container: HTMLElement, store: PickerStore, option
     gone = true;
     end();
     controller.abort();
+    const hadFocus = holdsFocus(root, doc);
     root.remove();
-    removeTheme(container);
+    restoreTheme();
+    if (hadFocus && opener !== null && opener.isConnected) opener.focus();
   };
 }

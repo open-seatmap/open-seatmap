@@ -39,6 +39,9 @@ describe('the strings of the picker', () => {
       // a hold to resume cannot be read, the places of a standing area in the cart, how many of the best seats are to
       // be wheelchair spaces, and what the buyer reads where a tap went into a hold another window made.
       'status.retry', 'hold.startAgain', 'cart.places', 'best.wheelchair', 'hold.joined',
+      // The punctuation of a name and the form of the clock, which a language may write otherwise, and what the cart
+      // says of a seat it cannot remove on its own.
+      'text.separator', 'countdown.time', 'cart.notFound',
     ];
     const keys: readonly string[] = STRING_KEYS;
     for (const key of wanted) expect(keys).toContain(key);
@@ -89,6 +92,12 @@ describe('the strings of the picker', () => {
     expect(text).not.toBe(defaultStrings['code.HOLD_ENDED']);
     expect(text).not.toMatch(/no longer held|choose again|try again/i);
     expect(formatString(undefined, 'cart.places', { count: 3 })).toMatch(/\b3\b/);
+  });
+
+  it('a section is named by its own name; the separator and the clock give the English forms', () => {
+    expect(formatString(undefined, 'section.name', { name: 'Section 1' })).toBe('Section 1');
+    expect(defaultStrings['text.separator']).toBe(', ');
+    expect(formatString(undefined, 'countdown.time', { minutes: 4, seconds: '05' })).toBe('4:05');
   });
 
   it('every default is a text that is not empty, and the defaults cannot be changed', () => {

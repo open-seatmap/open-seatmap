@@ -200,6 +200,14 @@ export interface PickerState {
   /** For each seat of the hold, by seat id: the flags the chart gives it. A seat whose section is not read yet has no entry. */
   holdFlags: Record<string, readonly SeatFlag[]>;
   /**
+   * For each seat of the hold, by seat id: the id of the section or table it
+   * is in, by the store's own lookup in the chart, never by the printed name
+   * the hold carries. A seat of a section that is not loaded has an entry
+   * once the store has found it; a seat no section has, none. A picker opens
+   * that section to show or to remove the seat.
+   */
+  holdSections: Record<string, string>;
+  /**
    * The rule of the event for the seats its chart flags `wheelchair` and
    * `companion`, as the map last read says it. `released` only for a map
    * that says exactly that: a map that says nothing of it, or a word the

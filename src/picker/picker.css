@@ -1,5 +1,6 @@
 /*
- * The styles of the picker: the only ones it has. The picker injects no
+ * The styles of the picker: the only ones it has, every one of them under
+ * `.sp-list`, so that no class of the host's page is styled by them. The picker injects no
  * style element, so a strict content security policy lets it be. Every
  * colour and the font come from a custom property that `applyTheme` sets on
  * the element the picker is mounted in, with the default theme as the
@@ -34,7 +35,7 @@
   min-width: 0;
 }
 
-.sp-visually-hidden {
+.sp-list .sp-visually-hidden {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -77,53 +78,53 @@
   outline-offset: 2px;
 }
 
-.sp-status {
+.sp-list .sp-status {
   min-height: 1.4em;
 }
 
-.sp-message {
+.sp-list .sp-message {
   margin: 0;
   font-weight: 600;
 }
 
-.sp-said {
+.sp-list .sp-said {
   margin: 0;
 }
 
-.sp-notice,
-.sp-question,
-.sp-other,
-.sp-cart,
-.sp-best,
-.sp-place {
+.sp-list .sp-notice,
+.sp-list .sp-question,
+.sp-list .sp-other,
+.sp-list .sp-cart,
+.sp-list .sp-best,
+.sp-list .sp-place {
   margin: 0.75rem 0;
 }
 
-.sp-question,
-.sp-other {
+.sp-list .sp-question,
+.sp-list .sp-other {
   padding: 0.75rem;
   border: 2px solid var(--sp-focus-ring, #0969DA);
   border-radius: 8px;
 }
 
-.sp-answers {
+.sp-list .sp-answers {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
 }
 
-.sp-heading,
-.sp-level-name,
-.sp-place-heading {
+.sp-list .sp-heading,
+.sp-list .sp-level-name,
+.sp-list .sp-place-heading {
   font-size: 1.1rem;
   margin: 0.5rem 0;
 }
 
-.sp-level {
+.sp-list .sp-level {
   margin: 1rem 0;
 }
 
-.sp-toggle {
+.sp-list .sp-toggle {
   display: flex;
   flex-wrap: wrap;
   gap: 0.25rem 0.75rem;
@@ -132,11 +133,11 @@
   border-color: var(--sp-section-stroke, #8C959F);
 }
 
-.sp-toggle[aria-expanded="true"] {
+.sp-list .sp-toggle[aria-expanded="true"] {
   border-width: 2px;
 }
 
-.sp-free {
+.sp-list .sp-free {
   display: flex;
   flex-wrap: wrap;
   gap: 0.25rem 0.75rem;
@@ -144,30 +145,30 @@
   min-width: 0;
 }
 
-.sp-free-item {
+.sp-list .sp-free-item {
   display: inline-flex;
   flex-wrap: wrap;
   gap: 0 0.4rem;
   min-width: 0;
 }
 
-.sp-row {
+.sp-list .sp-row {
   margin: 0.5rem 0;
 }
 
-.sp-row-label {
+.sp-list .sp-row-label {
   display: block;
   font-weight: 600;
   margin-bottom: 0.25rem;
 }
 
-.sp-seats {
+.sp-list .sp-seats {
   display: flex;
   flex-wrap: wrap;
   gap: 0.375rem;
 }
 
-.sp-seat {
+.sp-list .sp-seat {
   display: inline-flex;
   flex-direction: column;
   align-items: center;
@@ -176,54 +177,54 @@
   border: 2px solid var(--sp-seat-free, #57606A);
 }
 
-.sp-seat-flag {
+.sp-list .sp-seat-flag {
   font-size: 0.75rem;
 }
 
-.sp-seat--taken {
+.sp-list .sp-seat--taken {
   border-style: dashed;
   border-color: var(--sp-seat-taken, #D0D7DE);
   text-decoration: line-through;
 }
 
-.sp-seat--yours {
+.sp-list .sp-seat--yours {
   border: 4px double var(--sp-seat-yours, #1A7F37);
   font-weight: 700;
 }
 
-.sp-seat--pending {
+.sp-list .sp-seat--pending {
   border: 3px dotted var(--sp-seat-pending, #9A6700);
 }
 
-.sp-area-form,
-.sp-best {
+.sp-list .sp-area-form,
+.sp-list .sp-best {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
   gap: 0.5rem 1rem;
 }
 
-.sp-best .sp-heading {
+.sp-list .sp-best .sp-heading {
   flex-basis: 100%;
 }
 
-.sp-field {
+.sp-list .sp-field {
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
 
-.sp-number {
+.sp-list .sp-number {
   width: 6rem;
 }
 
-.sp-items {
+.sp-list .sp-items {
   list-style: none;
   margin: 0;
   padding: 0;
 }
 
-.sp-item {
+.sp-list .sp-item {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -233,25 +234,25 @@
   border-bottom: 1px solid var(--sp-section-stroke, #8C959F);
 }
 
-.sp-item-text {
+.sp-list .sp-item-text {
   flex: 1 1 12rem;
 }
 
-.sp-countdown {
+.sp-list .sp-countdown {
   font-variant-numeric: tabular-nums;
 }
 
-.sp-timer {
+.sp-list .sp-timer {
   font-weight: 700;
 }
 
 @media (forced-colors: active) {
-  .sp-seat--yours,
-  .sp-seat--pending {
+  .sp-list .sp-seat--yours,
+  .sp-list .sp-seat--pending {
     border-color: Highlight;
   }
 
-  .sp-seat--taken {
+  .sp-list .sp-seat--taken {
     border-color: GrayText;
     color: GrayText;
   }

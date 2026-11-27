@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { formatString, type StringKey } from '../strings';
 import { MIXED, THEATRE, ids } from '../rig.test';
-import { cleanUp, listRig, shortened, type ListRig } from './list-rig.test';
+import { cleanUp, heard, listRig, shortened, type ListRig } from './list-rig.test';
 
 afterEach(cleanUp);
 
@@ -28,7 +28,7 @@ async function into(r: ListRig, name: string): Promise<void> {
 describe('the keyboard', () => {
   it('Space on a seat holds it: aria-pressed is true and the status region says so', async () => {
     const r = await listRig();
-    await into(r, 'Section Stalls');
+    await into(r, 'Stalls');
     expect(focused()).toBe('S1-A-1');
     await r.user.keyboard('{ArrowDown}{ArrowRight}{ArrowRight}');
     expect(focused()).toBe('S1-B-3');
@@ -37,24 +37,25 @@ describe('the keyboard', () => {
     expect(ids(r.state().hold)).toEqual(['S1-B-3']);
     const seat = r.seat('S1-B-3');
     expect(seat.getAttribute('aria-pressed')).toBe('true');
-    expect(seat.getAttribute('aria-label')).toBe('Section Stalls, Row B, Seat 3, Yours');
-    expect(r.status()).toContain('Section Stalls, Row B, Seat 3, Yours');
-    // Enter too: the seat is given up, and the region says so.
+    expect(seat.getAttribute('aria-label')).toBe('Stalls, Row B, Seat 3, Yours');
+    expect(r.status()).toContain('Stalls, Row B, Seat 3, Yours');
+    // Enter too: the seat is given up, and the region says so, and then that the cart is empty.
+    const lines = heard(r);
     await r.user.keyboard('{Enter}');
     await r.settle();
     expect(r.state().hold).toBeNull();
     expect(seat.getAttribute('aria-pressed')).toBe('false');
-    expect(r.status()).toContain('Section Stalls, Row B, Seat 3, Free');
+    expect(lines()).toEqual(['Stalls, Row B, Seat 3, Free', text('cart.empty')]);
     expect(focused()).toBe('S1-B-3');
   });
 
   it('a taken seat is aria-disabled, focusable, and Space sends nothing', async () => {
     const r = await listRig();
     r.service.takeAsOther(['S1-B-3']);
-    await into(r, 'Section Stalls');
+    await into(r, 'Stalls');
     const seat = r.seat('S1-B-3');
     expect(seat.getAttribute('aria-disabled')).toBe('true');
-    expect(seat.getAttribute('aria-label')).toBe('Section Stalls, Row B, Seat 3, Taken');
+    expect(seat.getAttribute('aria-label')).toBe('Stalls, Row B, Seat 3, Taken');
     expect(seat.hasAttribute('disabled')).toBe(false);
     // A free seat is not.
     expect(r.seat('S1-B-2').getAttribute('aria-disabled')).toBeNull();
@@ -69,7 +70,7 @@ describe('the keyboard', () => {
 
   it('Left and Right move within the row and stop at its ends', async () => {
     const r = await listRig();
-    await into(r, 'Section Stalls');
+    await into(r, 'Stalls');
     await r.user.keyboard('{ArrowLeft}');
     expect(focused()).toBe('S1-A-1');
     await r.user.keyboard('{ArrowRight}');
@@ -83,7 +84,7 @@ describe('the keyboard', () => {
   it('Up and Down move to the same position in the next row, clamped to its length', async () => {
     // Row B of four seats between rows A and C of ten.
     const r = await listRig({ chart: shortened(THEATRE, 'S1-B', 4) });
-    await into(r, 'Section Stalls');
+    await into(r, 'Stalls');
     await r.user.keyboard('{ArrowUp}');
     expect(focused()).toBe('S1-A-1');
     await r.user.keyboard('{End}{ArrowLeft}');
@@ -100,7 +101,7 @@ describe('the keyboard', () => {
 
   it('Home and End go to the ends of the row', async () => {
     const r = await listRig();
-    await into(r, 'Section Stalls');
+    await into(r, 'Stalls');
     await r.user.keyboard('{ArrowDown}{ArrowRight}{ArrowRight}{End}');
     expect(focused()).toBe('S1-B-10');
     await r.user.keyboard('{Home}');
@@ -110,7 +111,7 @@ describe('the keyboard', () => {
   it('in a list that runs from right to left, Left and Right go the way the row is seen', async () => {
     const r = await listRig();
     r.container.setAttribute('dir', 'rtl');
-    await into(r, 'Section Stalls');
+    await into(r, 'Stalls');
     await r.user.keyboard('{ArrowLeft}{ArrowLeft}');
     expect(focused()).toBe('S1-A-3');
     await r.user.keyboard('{ArrowRight}');
@@ -132,14 +133,14 @@ describe('the keyboard', () => {
   it('exactly one seat per open section has tabindex 0, and it follows the focus', async () => {
     const r = await listRig();
     expect(tabbable(r)).toEqual([]);
-    await into(r, 'Section Stalls');
+    await into(r, 'Stalls');
     expect(tabbable(r)).toEqual(['S1-A-1']);
     await r.user.keyboard('{ArrowDown}{ArrowRight}');
     expect(tabbable(r)).toEqual(['S1-B-2']);
     for (const seat of r.container.querySelectorAll('button[data-seat]')) {
       if (seat.getAttribute('data-seat') !== 'S1-B-2') expect(seat.getAttribute('tabindex')).toBe('-1');
     }
-    await r.open('Section Circle');
+    await r.open('Circle');
     expect(tabbable(r)).toEqual(['S1-B-2', 'S2-D-1']);
     // A seat that is clicked is the one in the tab order from then.
     await r.user.click(r.seat('S2-E-5'));
@@ -148,7 +149,7 @@ describe('the keyboard', () => {
     // The Tab key leaves the section's seats for the next control, and Shift+Tab comes back to the seat it left.
     r.seat('S1-B-2').focus();
     await r.user.tab();
-    expect(document.activeElement).toBe(r.toggle('Section Circle'));
+    expect(document.activeElement).toBe(r.toggle('Circle'));
     await r.user.tab({ shift: true });
     expect(focused()).toBe('S1-B-2');
     // The state of the seats changes nothing of it.

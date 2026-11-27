@@ -135,6 +135,14 @@ export function viewPart(core: Core): Pick<Core, 'publish' | 'halt' | 'unavailab
       if (known !== undefined) flags[seat.seatId] = known;
     }
     next.holdFlags = sameJson(flags, core.state.holdFlags) ? core.state.holdFlags : flags;
+    // Where each seat of the hold is, by the store's own lookup: a loaded seat's section or table, else the section a
+    // seat was found in when it was looked for. Never the printed name of the hold, which is only shown.
+    const sections = record<string>();
+    for (const seat of next.hold?.seats ?? []) {
+      const known = refs.get(seat.seatId)?.sectionId ?? heldInfo.get(seat.seatId)?.sectionId;
+      if (known !== undefined) sections[seat.seatId] = known;
+    }
+    next.holdSections = sameJson(sections, core.state.holdSections) ? core.state.holdSections : sections;
 
     const alone = next.status === 'ready' ? stranded(next.taken, next.accessibleSeats === 'reserved') : [];
     next.stranded = sameList(alone, core.state.stranded) ? core.state.stranded : alone;

@@ -259,6 +259,7 @@ export function createCore(options: PickerOptions): CoreState & CoreTools {
       busy: false,
       categories: record(),
       holdFlags: record(),
+      holdSections: record(),
       accessibleSeats: 'reserved',
       confirmation: null,
     },

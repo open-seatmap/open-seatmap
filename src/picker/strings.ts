@@ -48,9 +48,11 @@ export const STRING_KEYS = [
   'cart.remove',
   'cart.release',
   'cart.places',
+  'cart.notFound',
   'countdown.label',
   'countdown.announce',
   'countdown.ended',
+  'countdown.time',
   'hold.booked',
   'hold.joined',
   'hold.startAgain',
@@ -90,6 +92,8 @@ export const STRING_KEYS = [
   'state.paused_holds',
   'state.paused_payments',
   'state.closed',
+  // What joins the parts of one name: of a seat, of an item of the cart, of a category with its price.
+  'text.separator',
 ] as const;
 
 export type StringKey = (typeof STRING_KEYS)[number];
@@ -107,9 +111,11 @@ export type PickerStrings = Record<StringKey, string | ((vars: Record<string, st
  * a section, a row and a seat; `{count}` in `section.free`, in `cart.places`
  * how many places of a standing area are held, and in `companion.removedWith`
  * how many companion seats went with the wheelchair space; `{time}` in the
- * text of the countdown that is announced, the time left as minutes and
- * seconds (`4:30`), beside `{seconds}`, the same time in seconds, for a host
- * whose text is a function.
+ * text of the countdown that is announced, the time left in the form of
+ * `countdown.time`, beside `{seconds}`, the same time in seconds, for a host
+ * whose text is a function; in `countdown.time`, `{minutes}` and
+ * `{seconds}`, the seconds always of two digits (`4:05`). A section's name
+ * is the chart's own by default, which names it already: `{name}`.
  */
 export const defaultStrings: PickerStrings = Object.freeze({
   'code.SEAT_NOT_AVAILABLE': 'Not all of that is free any more. Please choose again.',
@@ -135,7 +141,7 @@ export const defaultStrings: PickerStrings = Object.freeze({
   'view.map': 'Map',
   'level.name': 'Level: {name}',
   'level.switch': 'Choose a level',
-  'section.name': 'Section {name}',
+  'section.name': '{name}',
   'section.free': '{count} free',
   'row.name': 'Row {name}',
   'seat.name': 'Seat {name}',
@@ -151,9 +157,11 @@ export const defaultStrings: PickerStrings = Object.freeze({
   'cart.remove': 'Remove',
   'cart.release': 'Give up all seats',
   'cart.places': 'Places: {count}',
+  'cart.notFound': 'This seat is not on the seat map, so it cannot be removed on its own. You can give up all seats.',
   'countdown.label': 'Time left',
   'countdown.announce': 'Your seats are held for {time} more.',
   'countdown.ended': 'Your time ran out, and your seats are no longer held.',
+  'countdown.time': '{minutes}:{seconds}',
   'hold.booked': 'These seats are bought.',
   'hold.joined': 'Your seats were changed in another window, and what you chose here was added to them. Please check them.',
   'hold.startAgain': 'Start again',
@@ -186,6 +194,7 @@ export const defaultStrings: PickerStrings = Object.freeze({
   'state.paused_holds': 'Choosing seats is paused. You can look at the map, and choose seats when it goes on.',
   'state.paused_payments': 'Payments are paused, so seats cannot be chosen right now. You can look at the map.',
   'state.closed': 'The sale is closed. You can look at the map.',
+  'text.separator': ', ',
 });
 
 const usable = (value: unknown): boolean => (typeof value === 'string' && value !== '') || typeof value === 'function';

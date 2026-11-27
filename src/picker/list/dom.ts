@@ -21,6 +21,23 @@ export interface ListContext {
   redraw: () => void;
   /** Runs an act of the buyer once the list is drawn: an act asks the store, and the store's change draws the list again. */
   later: (act: () => void) => void;
+  /**
+   * Something the buyer did, which asks the store: `run` is called, and the
+   * list drawn again. Where the store changed nothing, the status region says
+   * why again (the store's message, or that seats cannot be chosen), and the
+   * seat that was pressed: a screen reader hears an answer to every press.
+   * `seatId`: the seat that was pressed, whose outcome is said once the
+   * store has an answer for it.
+   */
+  act: (run: () => void, seatId?: string) => void;
+  /** Says texts in the status region, beside the store's message, each a line of its own; nothing empties what was said. */
+  say: (texts: readonly string[]) => void;
+  /** The parts of one name, joined by `text.separator`. */
+  join: (parts: readonly string[]) => string;
+  /** The time left, in the form of `countdown.time`. */
+  clock: (seconds: number) => string;
+  /** Whether the focus is nowhere the buyer put it: on the page, or where the list put it when a control went away. */
+  looseFocus: () => boolean;
 }
 
 /** An element with a class and attributes. */
@@ -69,10 +86,10 @@ export function button(ctx: ListContext, className: string, text: string, act: (
   return made;
 }
 
-/** The time left as minutes and seconds: `4:05`. */
-export function clockText(seconds: number): string {
+/** The values of `countdown.time` for a time left: whole minutes, and the seconds beyond them, always of two digits. */
+export function clockValues(seconds: number): { minutes: number; seconds: string } {
   const whole = Math.max(0, Math.floor(seconds));
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
+  return { minutes: Math.floor(whole / 60), seconds: String(whole % 60).padStart(2, '0') };
 }
 
 /** Whether the focus is on this element or inside it. */

@@ -10,7 +10,7 @@ import type { Chart } from '../../format/index';
 import type { MockService } from '../../mock/index';
 import { defaultStrings, formatString, STRING_KEYS } from '../strings';
 import { fresh, ok, sample } from '../rig.test';
-import { bracketed, cleanUp, listRig, type ListRig } from './list-rig.test';
+import { bracketed, cleanUp, listRig, liveRegions, type ListRig } from './list-rig.test';
 
 afterEach(cleanUp);
 
@@ -144,9 +144,45 @@ describe('accessibility', () => {
     expect(within(r.container).getAllByText((content) => content.includes(persian)).length).toBeGreaterThanOrEqual(2);
   });
 
+  it('exactly one live region in every state: the status region, and no other', async () => {
+    const one = (r: ListRig, state: string): void => {
+      const regions = liveRegions(r.container);
+      expect(regions.map((region) => region.className), state).toEqual(['sp-status']);
+    };
+    const waiting = await listRig({ chart: CLUB, start: false });
+    one(waiting, 'not started');
+    waiting.store.start();
+    one(waiting, 'loading');
+    await waiting.settle();
+    await waiting.open('Stalls');
+    one(waiting, 'ready');
+    await waiting.user.click(waiting.seat('S1-B-1'));
+    await waiting.settle();
+    one(waiting, 'holding');
+    await waiting.user.click(waiting.seat('S1-A-1'));
+    one(waiting, 'asking');
+    await waiting.user.click(within(waiting.container).getByRole('button', { name: formatString(undefined, 'wheelchair.cancel') }));
+    waiting.service.setState('closed');
+    await waiting.advance(6 * SECOND);
+    one(waiting, 'view-only');
+    const lost = await listRig({
+      chart: CLUB,
+      setup: (service: MockService) => {
+        service.failNext('readMap', { ok: false, code: 'NOT_FOUND' });
+        return {};
+      },
+    });
+    one(lost, 'unavailable');
+    const paying = await listRig({ chart: CLUB, setup: inPayment });
+    await paying.open('Stalls');
+    await paying.user.click(paying.seat('S1-B-1'));
+    await paying.settle();
+    one(paying, 'other hold');
+  });
+
   it('axe finds no violation in the ready, holding, view-only and other-hold states', async () => {
     const r = await listRig({ chart: CLUB });
-    await r.open('Section Stalls');
+    await r.open('Stalls');
     await r.open('Table 1');
     expect(await violations(r), 'ready').toEqual([]);
     await r.user.click(r.seat('S1-B-1'));
@@ -165,7 +201,7 @@ describe('accessibility', () => {
     expect(await violations(r), 'view-only').toEqual([]);
 
     const paying = await listRig({ chart: CLUB, setup: inPayment });
-    await paying.open('Section Stalls');
+    await paying.open('Stalls');
     await paying.user.click(paying.seat('S1-B-1'));
     await paying.settle();
     expect(paying.state().otherHold).not.toBeNull();

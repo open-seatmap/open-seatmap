@@ -67,6 +67,48 @@ export function shown(element: Element): string {
   return [...element.childNodes].map((node) => (node.nodeType === Node.TEXT_NODE ? (node.textContent ?? '') : node instanceof Element ? shown(node) : '')).join('');
 }
 
+/** What the list itself last said in the status region, beside the store's message: each utterance, in order. */
+export const said = (r: ListRig): string[] => [...r.container.querySelectorAll('[role="status"] .sp-said > *')].map((line) => line.textContent ?? '');
+
+/**
+ * Counts the changes of the status region from now: a screen reader speaks a
+ * live region when its content changes, also when a text is put in again.
+ */
+export function regionChanges(r: ListRig): () => number {
+  const region = r.container.querySelector('[role="status"]');
+  if (region === null) throw new Error('no status region');
+  let count = 0;
+  const observer = new MutationObserver((records) => {
+    count += records.length;
+  });
+  observer.observe(region, { childList: true, characterData: true, subtree: true });
+  return () => {
+    count += observer.takeRecords().length;
+    return count;
+  };
+}
+
+/** Everything the list says beside the store's message from now on, in order, as a screen reader would hear it. */
+export function heard(r: ListRig): () => string[] {
+  const region = r.container.querySelector('[role="status"]');
+  if (region === null) throw new Error('no status region');
+  const lines: string[] = [];
+  const take = (records: MutationRecord[]): void => {
+    for (const record of records) {
+      for (const node of record.addedNodes) if (node instanceof Element && node.parentElement?.classList.contains('sp-said') === true) lines.push(node.textContent ?? '');
+    }
+  };
+  const observer = new MutationObserver(take);
+  observer.observe(region, { childList: true, subtree: true });
+  return () => {
+    take(observer.takeRecords());
+    return [...lines];
+  };
+}
+
+/** The live regions of the list: elements a screen reader speaks of itself. */
+export const liveRegions = (container: Element): Element[] => [...container.querySelectorAll('[role="status"], [role="alert"], [role="log"], [aria-live]:not([aria-live="off"])')];
+
 /** Unmounts every list a test mounted, and empties the document. For `afterEach`. */
 export function cleanUp(): void {
   for (const unmount of mounted.splice(0)) unmount();

@@ -4,15 +4,18 @@
 // asks of the store. The keys and the focus are in `keyboard.test.ts`; the
 // checks of accessibility and of the texts in `a11y.test.ts`.
 
+import { readFileSync } from 'node:fs';
+import { URL as NodeUrl } from 'node:url';
 import { within } from '@testing-library/dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { validateChart, type Chart } from '../../format/index';
+import type { AdapterResult, Hold, SeatingAdapter } from '../adapter';
 import type { MockService } from '../../mock/index';
 import type { PickerStore } from '../store';
 import { formatString, type StringKey } from '../strings';
-import { defaultTheme } from '../theme';
-import { BALCONY, HALL, MIXED, THEATRE, failing, flagged, fresh, ids, ok, rig } from '../rig.test';
+import { BALCONY, HALL, MIXED, THEATRE, failing, flagged, fresh, ids, ok, override, rig } from '../rig.test';
 import { applyTheme } from './apply-theme';
-import { cleanUp, listRig, shown, type ListRig } from './list-rig.test';
+import { cleanUp, listRig, said, shown, type ListRig } from './list-rig.test';
 import { mountListView } from './list-view';
 
 afterEach(cleanUp);
@@ -40,21 +43,67 @@ const under = (heading: HTMLElement): HTMLElement => {
 
 const cart = (r: ListRig): HTMLElement => under(within(r.container).getByRole('heading', { name: text('cart.heading') }));
 
+/** A copy of a chart with some of its names changed: section, table, area and level names, row and seat labels, by id. The copy is valid, or this throws. */
+function renamed(chart: Chart, names: Record<string, string>): Chart {
+  const made = structuredClone(chart);
+  const name = (item: { id: string; name: string }): void => {
+    item.name = names[item.id] ?? item.name;
+  };
+  const labelled = (item: { id: string; label: string }): void => {
+    item.label = names[item.id] ?? item.label;
+  };
+  for (const level of made.levels) {
+    name(level);
+    for (const section of level.sections ?? []) {
+      name(section);
+      for (const row of section.rows) {
+        labelled(row);
+        row.seats.forEach(labelled);
+      }
+    }
+    for (const table of level.tables ?? []) name(table);
+    for (const area of level.areas ?? []) name(area);
+  }
+  const problem = validateChart(made)[0];
+  if (problem !== undefined) throw new Error(`the renamed chart is not valid: ${problem.rule} at ${problem.path}`);
+  return made;
+}
+
+/** An adapter whose holds print other texts than the chart's names, and may hold a seat no section has. */
+const printing = (section: (seat: string) => string, ghost = false) => (inner: SeatingAdapter): SeatingAdapter => {
+  const answer = async (result: Promise<AdapterResult<Hold>>): Promise<AdapterResult<Hold>> => {
+    const made = await result;
+    if (!made.ok) return made;
+    const seats = made.value.seats.map((seat) => ({ ...seat, section: section(seat.section) }));
+    if (ghost) seats.push({ seatId: 'GHOST-1', section: 'Nowhere', row: 'Z', seat: '1', category: 'B' });
+    return { ok: true, value: { ...made.value, seats } };
+  };
+  return override(inner, {
+    createHold: (request, options) => answer(inner.createHold(request, options)),
+    changeHold: (id, request, options) => answer(inner.changeHold(id, request, options)),
+    readHold: (id) => answer(inner.readHold(id)),
+  });
+};
+
 describe('the levels, the sections, the tables and the standing areas', () => {
   it('a section with 0 free can be opened', async () => {
     const r = await listRig();
     r.service.takeAsOther(CIRCLE);
     // The next read of availability.
     await r.advance(2 * SECOND);
-    const circle = r.toggle('Section Circle');
-    expect(circle.getAttribute('aria-label')).toBe('Section Circle, Band B, 0 free');
+    const circle = r.toggle('Circle');
+    expect(circle.getAttribute('aria-label')).toBe('Circle, Band B, 0 free');
     expect(circle.disabled).toBe(false);
     expect(circle.getAttribute('aria-disabled')).toBeNull();
     expect(circle.getAttribute('aria-expanded')).toBe('false');
-    await r.open('Section Circle');
+    await r.open('Circle');
     expect(circle.getAttribute('aria-expanded')).toBe('true');
     expect(r.calls('readSectionTaken').map((call) => call.args[0])).toEqual(['S2']);
-    expect(r.seat('S2-D-1').getAttribute('aria-label')).toBe('Section Circle, Row D, Seat 1, Taken');
+    expect(r.seat('S2-D-1').getAttribute('aria-label')).toBe('Circle, Row D, Seat 1, Taken');
+    // The button names the part of the list it opens, which holds the seats.
+    const body = document.getElementById(circle.getAttribute('aria-controls') ?? '');
+    expect(body?.contains(r.seat('S2-E-10'))).toBe(true);
+    expect(body?.contains(circle)).toBe(false);
     // Closing it asks the store to forget it, and its seats leave the list.
     await r.user.click(circle);
     expect(circle.getAttribute('aria-expanded')).toBe('false');
@@ -68,24 +117,24 @@ describe('the levels, the sections, the tables and the standing areas', () => {
     for (const heading of headings) expect(heading.tagName).toBe('H2');
     const [stalls, balcony] = headings as [HTMLElement, HTMLElement];
     expect(stalls.compareDocumentPosition(balcony) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(placesIn(under(stalls))).toEqual(['Section Stalls Left', 'Section Stalls Right']);
-    expect(placesIn(under(balcony))).toEqual(['Section Balcony Left', 'Section Balcony Right']);
+    expect(placesIn(under(stalls))).toEqual(['Stalls Left', 'Stalls Right']);
+    expect(placesIn(under(balcony))).toEqual(['Balcony Left', 'Balcony Right']);
     // A section's heading is one level below its level's.
-    expect(r.toggle('Section Balcony Left').parentElement?.tagName).toBe('H3');
+    expect(r.toggle('Balcony Left').parentElement?.tagName).toBe('H3');
   });
 
   it('theatre-50, of one level, shows no level heading', async () => {
     const r = await listRig();
     expect(levelHeadings(r, 'Level:')).toEqual([]);
     expect(r.container.textContent).not.toContain('Auditorium');
-    expect(placesIn(r.container)).toEqual(['Section Stalls', 'Section Circle']);
-    expect(r.toggle('Section Stalls').parentElement?.tagName).toBe('H2');
+    expect(placesIn(r.container)).toEqual(['Stalls', 'Circle']);
+    expect(r.toggle('Stalls').parentElement?.tagName).toBe('H2');
   });
 
   it('mixed-floor lists its section, its three tables and its standing area under one level', async () => {
     const r = await listRig({ chart: MIXED });
     expect(levelHeadings(r, 'Level:')).toEqual([]);
-    expect(placesIn(r.container)).toEqual(['Section Front rows', 'Table 1', 'Table 2', 'Table 3']);
+    expect(placesIn(r.container)).toEqual(['Front rows', 'Table 1', 'Table 2', 'Table 3']);
     const standing = under(within(r.container).getByRole('heading', { name: 'Standing floor' }));
     expect(within(standing).getByRole('spinbutton', { name: `Standing floor ${text('area.quantity')}` })).toBeTruthy();
     expect(within(standing).getByRole('button', { name: text('area.submit') })).toBeTruthy();
@@ -107,39 +156,80 @@ describe('the levels, the sections, the tables and the standing areas', () => {
 describe('the name of a seat', () => {
   it('the first seat\'s name is its section, row and seat, its flags and its state, in the default strings, and holds the price text when categoryText gives one', async () => {
     const r = await listRig();
-    await r.open('Section Stalls');
-    expect(r.seat('S1-A-1').getAttribute('aria-label')).toBe('Section Stalls, Row A, Seat 1, Wheelchair space, Free');
-    expect(within(r.container).getByRole('button', { name: 'Section Stalls, Row A, Seat 1, Wheelchair space, Free' })).toBe(r.seat('S1-A-1'));
-    expect(r.seat('S1-A-2').getAttribute('aria-label')).toBe('Section Stalls, Row A, Seat 2, Companion seat, Free');
+    await r.open('Stalls');
+    expect(r.seat('S1-A-1').getAttribute('aria-label')).toBe('Stalls, Row A, Seat 1, Wheelchair space, Free');
+    expect(within(r.container).getByRole('button', { name: 'Stalls, Row A, Seat 1, Wheelchair space, Free' })).toBe(r.seat('S1-A-1'));
+    expect(r.seat('S1-A-2').getAttribute('aria-label')).toBe('Stalls, Row A, Seat 2, Companion seat, Free');
     // Flags are words that are seen too, never a colour alone.
     expect(r.seat('S1-A-1').textContent).toContain(text('seat.wheelchair'));
 
     const priced = await listRig({ picker: { categoryText: { A: { name: 'Front', price: '40.00 EUR' } } } });
-    await priced.open('Section Stalls');
-    expect(priced.seat('S1-A-1').getAttribute('aria-label')).toBe('Section Stalls, Row A, Seat 1, 40.00 EUR, Wheelchair space, Free');
-    expect(priced.toggle('Section Stalls').getAttribute('aria-label')).toBe('Section Stalls, Front, 40.00 EUR, 30 free');
+    await priced.open('Stalls');
+    expect(priced.seat('S1-A-1').getAttribute('aria-label')).toBe('Stalls, Row A, Seat 1, 40.00 EUR, Wheelchair space, Free');
+    expect(priced.toggle('Stalls').getAttribute('aria-label')).toBe('Stalls, Front, 40.00 EUR, 30 free');
   });
 
   it('a seat\'s price is that of its own category, else its row\'s, else the section\'s or the table\'s', async () => {
     const r = await listRig({ chart: MIXED, picker: { categoryText: { A: { price: '10.00' }, B: { price: '20.00' }, P: { price: '30.00' }, R: { price: '5.00' } } } });
-    await r.open('Section Front rows');
+    await r.open('Front rows');
     await r.open('Table 1');
     // Row 1 is of P; its seat 8 is of A, its own.
-    expect(r.seat('S1-1-3').getAttribute('aria-label')).toBe('Section Front rows, Row Row 1, Seat 3, 30.00, Free');
-    expect(r.seat('S1-1-8').getAttribute('aria-label')).toBe('Section Front rows, Row Row 1, Seat 8, 10.00, Free');
+    expect(r.seat('S1-1-3').getAttribute('aria-label')).toBe('Front rows, Row Row 1, Seat 3, 30.00, Free');
+    expect(r.seat('S1-1-8').getAttribute('aria-label')).toBe('Front rows, Row Row 1, Seat 8, 10.00, Free');
     // Row 2 has none: the section's A; its seat 8 is R, with a restricted view.
-    expect(r.seat('S1-2-1').getAttribute('aria-label')).toBe('Section Front rows, Row Row 2, Seat 1, 10.00, Free');
-    expect(r.seat('S1-2-8').getAttribute('aria-label')).toBe('Section Front rows, Row Row 2, Seat 8, 5.00, Restricted view, Free');
+    expect(r.seat('S1-2-1').getAttribute('aria-label')).toBe('Front rows, Row Row 2, Seat 1, 10.00, Free');
+    expect(r.seat('S1-2-8').getAttribute('aria-label')).toBe('Front rows, Row Row 2, Seat 8, 5.00, Restricted view, Free');
     // A table has no row: T1-1 is P of its own, the others the table's B.
     expect(r.seat('T1-1').getAttribute('aria-label')).toBe('Table 1, Seat Seat 1, 30.00, Free');
     expect(r.seat('T1-2').getAttribute('aria-label')).toBe('Table 1, Seat Seat 2, 20.00, Free');
   });
 
+  it('a row is a group named by its row name, and holds its seats', async () => {
+    const r = await listRig();
+    await r.open('Stalls');
+    const row = within(r.container).getByRole('group', { name: text('row.name', { name: 'A' }) });
+    expect([...row.querySelectorAll('button[data-seat]')].map((seat) => seat.getAttribute('data-seat'))).toEqual(Array.from({ length: 10 }, (_, index) => `S1-A-${index + 1}`));
+    expect(within(r.container).getAllByRole('group', { name: /^Row / })).toHaveLength(3);
+  });
+
+  it('a section is named by its own name: hall-50 has no "Section Section 1"', async () => {
+    const r = await listRig({ chart: HALL });
+    expect(placesIn(r.container)).toEqual(['Section 1', 'Section 2']);
+    await r.open('Section 1');
+    expect(r.seat('S1-A-3').getAttribute('aria-label')).toBe('Section 1, Row A, Seat 3, Free');
+  });
+
+  it('the separator of the parts of a name and the form of the clock are texts a host can give', async () => {
+    const r = await listRig({ picker: { strings: { 'text.separator': ' / ', 'countdown.time': '{minutes} min {seconds} s' }, categoryText: { A: { price: '40.00' } } } });
+    await r.open('Stalls');
+    expect(r.seat('S1-A-1').getAttribute('aria-label')).toBe('Stalls / Row A / Seat 1 / 40.00 / Wheelchair space / Free');
+    await r.user.click(r.seat('S1-B-3'));
+    await r.settle();
+    expect(within(cart(r)).getByRole('listitem').querySelector('[data-text]')?.textContent).toBe('Stalls / Row B / Seat 3 / Band A / 40.00');
+    expect(within(r.container).getByRole('option', { name: 'Band A / 40.00' })).toBeTruthy();
+    expect(within(cart(r)).getByRole('timer').textContent).toBe('10 min 00 s');
+  });
+
+  it('text only: a name, a host\'s text and a category text that look like markup make no element, and are shown as they are', async () => {
+    const markup = '<img src=x onerror=alert(1)>';
+    const chart = renamed(THEATRE, { S1: markup, 'S1-A': '<b>A</b>' });
+    const r = await listRig({ chart, picker: { strings: { 'companion.needsWheelchair': '<img src=x onerror=alert(2)>' }, categoryText: { A: { name: '<i>Front</i>', price: '<img src=x onerror=alert(3)>' } } } });
+    await r.open(markup);
+    await r.user.click(r.seat('S1-B-3'));
+    await r.settle();
+    await r.user.click(r.seat('S1-A-2'));
+    expect(r.container.querySelectorAll('img, b, i, script')).toHaveLength(0);
+    expect(r.toggle(markup).textContent).toContain(markup);
+    expect(within(r.container).getByRole('group', { name: 'Row <b>A</b>' })).toBeTruthy();
+    expect(within(cart(r)).getByRole('listitem').querySelector('[data-text]')?.textContent).toBe(`${markup}, Row B, Seat 3, <i>Front</i>, <img src=x onerror=alert(3)>`);
+    expect(r.status()).toContain('<img src=x onerror=alert(2)>');
+  });
+
   it('a seat with both flags is named as the wheelchair space it is', async () => {
     const r = await listRig({ chart: flagged(THEATRE, { 'S1-C-1': ['wheelchair', 'companion'], 'S1-C-2': ['wheelchair', 'companion'], 'S1-C-4': ['companion'] }) });
-    await r.open('Section Stalls');
-    expect(r.seat('S1-C-1').getAttribute('aria-label')).toBe('Section Stalls, Row C, Seat 1, Wheelchair space, Free');
-    expect(r.seat('S1-C-4').getAttribute('aria-label')).toBe('Section Stalls, Row C, Seat 4, Companion seat, Free');
+    await r.open('Stalls');
+    expect(r.seat('S1-C-1').getAttribute('aria-label')).toBe('Stalls, Row C, Seat 1, Wheelchair space, Free');
+    expect(r.seat('S1-C-4').getAttribute('aria-label')).toBe('Stalls, Row C, Seat 4, Companion seat, Free');
   });
 });
 
@@ -157,7 +247,7 @@ describe('what the buyer asks for', () => {
     const held = r.state().hold?.seats ?? [];
     expect(held).toHaveLength(2);
     for (const seat of held) expect(seat.section).toBe('Circle');
-    expect(within(cart(r)).getAllByRole('listitem').map((item) => item.textContent?.startsWith('Section Circle, Row '))).toEqual([true, true]);
+    expect(within(cart(r)).getAllByRole('listitem').map((item) => item.textContent?.startsWith('Circle, Row '))).toEqual([true, true]);
   });
 
   it('the best-available form asks for wheelchair spaces among the seats with a number of its own', async () => {
@@ -195,7 +285,7 @@ describe('what the buyer asks for', () => {
 
   it('a tap on a wheelchair space shows the question with its two answers, takes the focus, and the yes holds the seat', async () => {
     const r = await listRig();
-    await r.open('Section Stalls');
+    await r.open('Stalls');
     await r.user.click(r.seat('S1-A-1'));
     expect(r.state().confirmation).toEqual({ kind: 'wheelchair', seatId: 'S1-A-1' });
     const question = within(r.container).getByRole('group', { name: text('wheelchair.notice') });
@@ -211,7 +301,7 @@ describe('what the buyer asks for', () => {
 
   it('the no to the question sends nothing and gives the focus back to the seat', async () => {
     const r = await listRig();
-    await r.open('Section Stalls');
+    await r.open('Stalls');
     await r.user.click(r.seat('S1-A-1'));
     const question = within(r.container).getByRole('group', { name: text('wheelchair.notice') });
     await r.user.click(within(question).getByRole('button', { name: text('wheelchair.cancel') }));
@@ -223,7 +313,7 @@ describe('what the buyer asks for', () => {
 
   it('a tap the store refuses is answered in the status region with the refusal\'s text', async () => {
     const r = await listRig();
-    await r.open('Section Stalls');
+    await r.open('Stalls');
     await r.user.click(r.seat('S1-A-2'));
     expect(r.status()).toContain(text('companion.needsWheelchair'));
     expect(writes(r)).toEqual([]);
@@ -233,24 +323,24 @@ describe('what the buyer asks for', () => {
 describe('the cart', () => {
   it('the cart\'s remove button changes the hold and Release seats ends it', async () => {
     const r = await listRig();
-    await r.open('Section Stalls');
+    await r.open('Stalls');
     await r.user.click(r.seat('S1-B-3'));
     await r.user.click(r.seat('S1-B-4'));
     await r.settle();
     const items = within(cart(r)).getAllByRole('listitem');
-    expect(items.map((item) => item.querySelector('[data-text]')?.textContent)).toEqual(['Section Stalls, Row B, Seat 3, Band A', 'Section Stalls, Row B, Seat 4, Band A']);
+    expect(items.map((item) => item.querySelector('[data-text]')?.textContent)).toEqual(['Stalls, Row B, Seat 3, Band A', 'Stalls, Row B, Seat 4, Band A']);
     // A hold that is active says nothing of a payment, nor of being empty.
     expect(shown(cart(r))).not.toContain(text('code.HOLD_LOCKED'));
     expect(shown(cart(r))).not.toContain(text('cart.empty'));
     r.forget();
-    const remove = within(cart(r)).getByRole('button', { name: `${text('cart.remove')} Section Stalls, Row B, Seat 3, Band A` });
+    const remove = within(cart(r)).getByRole('button', { name: `${text('cart.remove')} Stalls, Row B, Seat 3, Band A` });
     await r.user.click(remove);
     await r.settle();
     expect(r.calls('changeHold').map((call) => call.args[1])).toEqual([{ version: 1, remove: { seats: ['S1-B-3'] } }]);
     expect(ids(r.state().hold)).toEqual(['S1-B-4']);
     expect(within(cart(r)).getAllByRole('listitem')).toHaveLength(1);
     // The focus does not fall out of the list with the item that went: it goes to the item that is left.
-    expect(document.activeElement).toBe(within(cart(r)).getByRole('button', { name: `${text('cart.remove')} Section Stalls, Row B, Seat 4, Band A` }));
+    expect(document.activeElement).toBe(within(cart(r)).getByRole('button', { name: `${text('cart.remove')} Stalls, Row B, Seat 4, Band A` }));
     await r.user.click(within(cart(r)).getByRole('button', { name: text('cart.release') }));
     await r.settle();
     expect(r.calls('releaseHold')).toHaveLength(1);
@@ -261,7 +351,7 @@ describe('the cart', () => {
 
   it('Release seats is enabled in view-only when a hold exists', async () => {
     const r = await listRig();
-    await r.open('Section Stalls');
+    await r.open('Stalls');
     await r.user.click(r.seat('S1-B-3'));
     await r.settle();
     r.service.setState('paused_holds');
@@ -289,7 +379,7 @@ describe('the cart', () => {
         return {};
       },
     });
-    await r.open('Section Stalls');
+    await r.open('Stalls');
     await r.user.click(r.seat('S1-B-3'));
     await r.settle();
     const panel = under(within(r.container).getByRole('heading', { name: text('other.heading') }));
@@ -317,7 +407,8 @@ describe('the cart', () => {
     expect(within(cart(r)).getAllByRole('listitem')).toHaveLength(2);
     expect(shown(cart(r))).toContain(text('code.HOLD_LOCKED'));
     expect(writes(r)).toEqual([]);
-    await r.user.click(within(cart(r)).getByRole('button', { name: `${text('cart.remove')} Section Stalls, Row B, Seat 3, Band A` }));
+    for (const remove of within(cart(r)).getAllByRole('button', { name: new RegExp(`^${text('cart.remove')} `) })) expect(remove.getAttribute('aria-disabled')).toBe('true');
+    await r.user.click(within(cart(r)).getByRole('button', { name: `${text('cart.remove')} Stalls, Row B, Seat 3, Band A` }));
     await r.settle();
     expect(writes(r)).toEqual([]);
     expect(r.status()).toContain(text('code.HOLD_LOCKED'));
@@ -348,26 +439,78 @@ describe('the cart', () => {
     expect(document.activeElement).toBe(within(r.container).getByRole('heading', { name: text('cart.heading') }));
   });
 
-  it('on a split chart the cart removes a seat of a section that is not open, by opening it', async () => {
+  it('on a split chart the cart removes a seat of a section that is not open, by opening the section the store found it in, whatever the hold prints', async () => {
     const r = await listRig({
       mock: { split: true },
+      wrap: printing((section) => section.toUpperCase()),
       setup: async (service: MockService) => ({ resumeHoldId: ok(await service.adapter('buyer-1').createHold({ seats: ['S2-D-1', 'S2-D-2'] }, fresh())).holdId }),
     });
     await r.settle();
     expect(ids(r.state().hold)).toEqual(['S2-D-1', 'S2-D-2']);
     expect(r.state().sections.S2).toBeUndefined();
+    expect(r.state().holdSections).toEqual({ 'S2-D-1': 'S2', 'S2-D-2': 'S2' });
     r.forget();
-    await r.user.click(within(cart(r)).getByRole('button', { name: `${text('cart.remove')} Section Circle, Row D, Seat 1, Band B` }));
+    await r.user.click(within(cart(r)).getByRole('button', { name: `${text('cart.remove')} CIRCLE, Row D, Seat 1, Band B` }));
     await r.settle();
     expect(r.calls('readChartSection').map((call) => call.args[1])).toEqual(['S2']);
-    expect(r.toggle('Section Circle').getAttribute('aria-expanded')).toBe('true');
+    expect(r.toggle('Circle').getAttribute('aria-expanded')).toBe('true');
     expect(r.calls('changeHold').map((call) => call.args[1])).toEqual([{ version: 0, remove: { seats: ['S2-D-1'] } }]);
     expect(ids(r.state().hold)).toEqual(['S2-D-2']);
   });
 
+  it('a seat of the hold that no section has says so when its remove button is pressed, and nothing is sent', async () => {
+    const r = await listRig({ wrap: printing((section) => section, true) });
+    await r.open('Stalls');
+    await r.user.click(r.seat('S1-B-3'));
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['GHOST-1', 'S1-B-3']);
+    expect(r.state().holdSections['GHOST-1']).toBeUndefined();
+    r.forget();
+    await r.user.click(within(cart(r)).getByRole('button', { name: `${text('cart.remove')} Nowhere, Row Z, Seat 1, Band B` }));
+    await r.settle();
+    expect(writes(r)).toEqual([]);
+    expect(said(r)).toEqual([text('cart.notFound')]);
+  });
+
+  it('in view-only the remove buttons and the two submit buttons are aria-disabled, Release is not, and a press on one says why', async () => {
+    const r = await listRig({ chart: HALL });
+    await r.open('Section 1');
+    await r.user.click(r.seat('S1-B-3'));
+    await r.settle();
+    r.service.setState('paused_holds');
+    await r.advance(6 * SECOND);
+    expect(r.state().selectable).toBe(false);
+    const remove = within(cart(r)).getByRole('button', { name: `${text('cart.remove')} Section 1, Row B, Seat 3, Floor` });
+    expect(remove.getAttribute('aria-disabled')).toBe('true');
+    const form = within(r.container).getByRole('form', { name: text('best.heading') });
+    expect(within(form).getByRole('button', { name: text('best.submit') }).getAttribute('aria-disabled')).toBe('true');
+    const standing = under(within(r.container).getByRole('heading', { name: 'Standing' }));
+    expect(within(standing).getByRole('button', { name: text('area.submit') }).getAttribute('aria-disabled')).toBe('true');
+    expect(within(cart(r)).getByRole('button', { name: text('cart.release') }).getAttribute('aria-disabled')).toBeNull();
+    r.forget();
+    await r.user.click(remove);
+    await r.settle();
+    expect(writes(r)).toEqual([]);
+    expect(said(r)).toEqual([text('state.paused_holds')]);
+    await r.user.click(within(form).getByRole('button', { name: text('best.submit') }));
+    expect(said(r)).toEqual([text('state.paused_holds')]);
+    await r.user.click(within(standing).getByRole('button', { name: text('area.submit') }));
+    expect(said(r)).toEqual([text('state.paused_holds')]);
+    expect(writes(r)).toEqual([]);
+  });
+
+  it('a cart item holds the category\'s name and price, and the remove buttons of an active hold are not disabled', async () => {
+    const r = await listRig({ picker: { categoryText: { A: { price: '40.00' } } } });
+    await r.open('Stalls');
+    await r.user.click(r.seat('S1-B-3'));
+    await r.settle();
+    expect(within(cart(r)).getByRole('listitem').querySelector('[data-text]')?.textContent).toBe('Stalls, Row B, Seat 3, Band A, 40.00');
+    expect(within(cart(r)).getByRole('button', { name: /^Remove / }).getAttribute('aria-disabled')).toBeNull();
+  });
+
   it('between the release and the new hold of a swap the cart shows no empty state, and the focus stays on the seat', async () => {
     const r = await listRig({ mock: { latencyMs: 100 }, picker: { maxSeats: 1 } });
-    await r.user.click(r.toggle('Section Stalls'));
+    await r.user.click(r.toggle('Stalls'));
     await r.advance(300);
     await r.user.click(r.seat('S1-B-3'));
     await r.advance(300);
@@ -396,10 +539,10 @@ describe('the cart', () => {
 describe('the status region and the countdown', () => {
   it('the status region speaks at 300, 120, 60 and 30 seconds, and at the end; the countdown is a timer that is not live', async () => {
     const r = await listRig();
-    await r.open('Section Stalls');
+    await r.open('Stalls');
     await r.user.click(r.seat('S1-B-3'));
     await r.settle();
-    const timer = within(cart(r)).getByRole('timer');
+    const timer = within(cart(r)).getByRole('timer', { name: text('countdown.label') });
     expect(timer.getAttribute('aria-live')).toBe('off');
     expect(timer.closest('[aria-live="polite"], [aria-live="assertive"], [role="status"], [role="alert"]')).toBeNull();
     expect(timer.textContent).toBe('10:00');
@@ -432,35 +575,85 @@ describe('the status region and the countdown', () => {
     });
     expect(r.state().status).toBe('unavailable');
     expect(r.status()).toContain(text('code.NOT_FOUND'));
+    // Nothing can be asked for without a map: the best-available form is not shown.
+    expect(within(r.container).queryByRole('form', { name: text('best.heading') })).toBeNull();
     await r.user.click(within(r.container).getByRole('button', { name: text('status.retry') }));
     await r.settle();
     expect(r.state().status).toBe('ready');
-    expect(placesIn(r.container)).toEqual(['Section Stalls', 'Section Circle']);
+    expect(placesIn(r.container)).toEqual(['Stalls', 'Circle']);
+    expect(within(r.container).getByRole('form', { name: text('best.heading') })).toBeTruthy();
     expect(within(r.container).queryByRole('button', { name: text('status.retry') })).toBeNull();
     expect(document.activeElement).toBe(within(r.container).getByRole('heading', { name: text('cart.heading') }));
   });
 
-  it('a section that was open before the store was started again is open in the store again', async () => {
+  it('a section that was open before the store was started again is open in the store again, and the focus is back on its seat', async () => {
     const r = await listRig();
-    await r.open('Section Stalls');
+    await r.open('Stalls');
+    r.seat('S1-B-3').focus();
     r.store.stop();
     r.forget();
     r.store.start();
     await r.settle();
     expect(r.calls('readSectionTaken').map((call) => call.args[0])).toEqual(['S1']);
-    expect(r.toggle('Section Stalls').getAttribute('aria-expanded')).toBe('true');
+    expect(r.toggle('Stalls').getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(r.seat('S1-B-3'));
+  });
+
+  it('a section that closes with the focus on one of its seats hands the focus to its heading button', async () => {
+    const r = await listRig();
+    await r.open('Stalls');
+    r.seat('S1-B-3').focus();
+    // A click that does not move the focus, as a host's own control may make.
+    r.toggle('Stalls').click();
+    expect(r.toggle('Stalls').getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(r.toggle('Stalls'));
   });
 });
 
 describe('mounting and unmounting', () => {
-  it('applyTheme sets one custom property per theme field on the container, the default where the host gives none', () => {
+  it('applyTheme sets a custom property for each field the host gave, and none for the others, which the stylesheet decides', () => {
     const element = document.createElement('div');
-    applyTheme(element, { text: '#000000' });
+    applyTheme(element, { text: '#000000', seatFree: '#111111', focusRing: '', categoryColors: { A: '#222222' } });
     expect(element.style.getPropertyValue('--sp-text')).toBe('#000000');
-    expect(element.style.getPropertyValue('--sp-seat-free')).toBe(defaultTheme.seatFree);
-    expect(element.style.getPropertyValue('--sp-focus-ring')).toBe(defaultTheme.focusRing);
+    expect(element.style.getPropertyValue('--sp-seat-free')).toBe('#111111');
     const names = [...element.style].filter((name) => name.startsWith('--sp-')).sort();
-    expect(names).toEqual(['--sp-background', '--sp-focus-ring', '--sp-font', '--sp-seat-free', '--sp-seat-pending', '--sp-seat-taken', '--sp-seat-yours', '--sp-section-stroke', '--sp-text']);
+    expect(names).toEqual(['--sp-seat-free', '--sp-text']);
+  });
+
+  it('unmount gives the container back the inline values it had before the list was mounted', async () => {
+    const r = await rig();
+    const container = document.createElement('div');
+    document.body.append(container);
+    container.style.setProperty('--sp-text', 'rgb(1, 2, 3)');
+    const unmount = mountListView(container, r.store, { adapter: r.window, theme: { text: '#000000', background: '#ffffff' } });
+    expect(container.style.getPropertyValue('--sp-text')).toBe('#000000');
+    expect(container.style.getPropertyValue('--sp-background')).toBe('#ffffff');
+    unmount();
+    expect(container.style.getPropertyValue('--sp-text')).toBe('rgb(1, 2, 3)');
+    expect(container.style.getPropertyValue('--sp-background')).toBe('');
+    r.store.stop();
+  });
+
+  it('unmount with the focus in the list gives the focus back to what had it when the list was mounted', async () => {
+    const r = await rig();
+    const opener = document.createElement('button');
+    const container = document.createElement('div');
+    document.body.append(opener, container);
+    opener.focus();
+    const unmount = mountListView(container, r.store, { adapter: r.window });
+    container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click();
+    container.querySelector<HTMLButtonElement>('button[data-seat]')?.focus();
+    expect(container.contains(document.activeElement)).toBe(true);
+    unmount();
+    expect(document.activeElement).toBe(opener);
+    r.store.stop();
+  });
+
+  it('picker.css styles nothing outside the list: every selector is under .sp-list', () => {
+    const css = readFileSync(new NodeUrl('../picker.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const selectors = [...css.matchAll(/([^{};]+)\{/g)].map((match) => (match[1] ?? '').trim()).filter((prelude) => !prelude.startsWith('@') && !/^(?:from|to|\d+%)$/.test(prelude));
+    expect(selectors.length).toBeGreaterThan(20);
+    for (const prelude of selectors) for (const selector of prelude.split(',')) expect(selector.trim(), prelude).toMatch(/^\.sp-list(?![\w-])/);
   });
 
   it('unmount removes every listener and node', async () => {
