@@ -88,6 +88,8 @@ export function mountListView(container: HTMLElement, store: PickerStore, option
    * list finds at its first drawing is not.
    */
   let outstanding = false;
+  /** An act of the buyer is under way: its seat is said when it is done. */
+  let acting = false;
 
   const text: ListContext['text'] = (key, vars) => formatString(options.strings, key, vars);
   const ctx: ListContext = {
@@ -150,8 +152,14 @@ export function mountListView(container: HTMLElement, store: PickerStore, option
     if (gone) return;
     const before = store.getState();
     if (seatId !== undefined) watched.add(seatId);
-    outstanding = true;
-    run();
+    // The seat pressed is said once, when the act is done: not in a drawing of the store's change inside it, and then
+    // again with the reason.
+    acting = true;
+    try {
+      run();
+    } finally {
+      acting = false;
+    }
     const after = store.getState();
     if (unchanged(before, after)) {
       // Nothing changed, so nothing of the store's is read out again: the list says why, and of which seat.
@@ -160,6 +168,8 @@ export function mountListView(container: HTMLElement, store: PickerStore, option
       const texts = [reasonOf(after, onSeat), name].filter((line): line is string => line !== undefined);
       if (texts.length > 0) announcer.say(texts);
     }
+    // Only an act the store took, by more than what it says, asks for a hold: a refusal explains no hold that appears.
+    if (before.pending !== after.pending || before.hold !== after.hold || before.busy !== after.busy) outstanding = true;
     render();
   }
 
@@ -205,7 +215,7 @@ export function mountListView(container: HTMLElement, store: PickerStore, option
     // The seats the buyer pressed, each once it is answered: not while the question about it is open, not while it
     // is on its way.
     const pressed = new Set(watched);
-    for (const seatId of pressed) {
+    for (const seatId of acting ? [] : pressed) {
       if (state.confirmation?.seatId === seatId || state.pending.add.includes(seatId) || state.pending.remove.includes(seatId)) continue;
       const name = places.seatName(seatId);
       if (name !== undefined) lines.push(name);

@@ -26,7 +26,7 @@ import { flightPart } from './flight';
 import { holdPart } from './hold';
 import { loaderPart } from './loader';
 import { owedReadPart } from './owed-read';
-import { STOPPED, isName } from './shared';
+import { SECTION_TROUBLE, STOPPED, isName } from './shared';
 import { viewPart } from './view';
 
 export { CURRENT_HOLD_DEADLINE_MS, HAND_OVER_MAX_AGE_SECONDS, HOLD_POLL_SECONDS, HOLD_POLL_SECONDS_MIN, MAX_WAIT_SECONDS, RATE_WAITS, READ_DEADLINE_MS, RESEND_DELAYS_MS, SettleError, WRITE_DEADLINE_MS } from './api';
@@ -50,7 +50,7 @@ export function createPickerStore(options: PickerOptions): PickerStore {
   Object.assign(core, parts);
   const {
     adapter, cancel, deviceNow, forced, heldInfo, listeners, marks, mode, noDocument, noSection, otherWaiters, places, queue, refs, releaseWaiters,
-    sectionReads, seers, timers, track, troubles, unlocatable, watches,
+    sectionReads, sectionWaits, seers, timers, track, troubles, unlocatable, watches,
   } = core;
 
   function start(): void {
@@ -69,6 +69,7 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     places.clear();
     watches.clear();
     sectionReads.clear();
+    sectionWaits.clear();
     noDocument.clear();
     noSection.clear();
     marks.clear();
@@ -141,6 +142,8 @@ export function createPickerStore(options: PickerOptions): PickerStore {
       else core.unanswered(given);
     }
     if (core.sync !== undefined && core.sync.parked === false) core.sync.parked = 'act';
+    // A section whose seats could not be had is read no more: nothing more is said of it.
+    for (const source of [...troubles.keys()]) if (source.startsWith(SECTION_TROUBLE)) troubles.delete(source);
     core.publish();
     core.resolveAll(releaseWaiters, false);
     core.resolveAll(otherWaiters);

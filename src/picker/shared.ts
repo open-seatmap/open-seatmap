@@ -14,6 +14,9 @@ import type { StringKey } from './strings';
 /** The `code` of a `SettleError` when `stop()` was called while `settle()` waited. No service answers it. */
 export const STOPPED = 'STOPPED';
 
+/** What is said of one section of a split chart whose seats cannot be had for now: a trouble of its own, by its id. */
+export const SECTION_TROUBLE = 'chart-section ';
+
 export type Timer = ReturnType<typeof setTimeout>;
 
 /** Where a seat is in the chart. */

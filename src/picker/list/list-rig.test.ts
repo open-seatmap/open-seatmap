@@ -95,7 +95,9 @@ export function heard(r: ListRig): () => string[] {
   const lines: string[] = [];
   const take = (records: MutationRecord[]): void => {
     for (const record of records) {
-      for (const node of record.addedNodes) if (node instanceof Element && node.parentElement?.classList.contains('sp-said') === true) lines.push(node.textContent ?? '');
+      // By the container the lines were put into: a line replaced at once by the next saying is still one heard.
+      if (!(record.target instanceof Element) || !record.target.classList.contains('sp-said')) continue;
+      for (const node of record.addedNodes) if (node instanceof Element) lines.push(node.textContent ?? '');
     }
   };
   const observer = new MutationObserver(take);

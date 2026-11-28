@@ -1311,7 +1311,129 @@ describe('NOT_FOUND: unavailable', () => {
     expect(r.state().sections.S2?.id).toBe('S2');
   });
 
-  it('NETWORK on one section of a split chart: the section stays open, is read again at the next poll and at once when it is opened again, and is shown once it can be had', async () => {
+});
+
+describe('a section of a split chart that cannot be read for now', () => {
+  /** A rig on a split theatre-50 whose sections answer `refusal` while `down` says so; `reads` has each section read. */
+  async function failing(refusal: (id: string) => Record<string, unknown> | 'hang' | undefined, mock: Record<string, unknown> = {}) {
+    const reads: { id: string; at: number }[] = [];
+    const r = await rig({
+      mock: { split: true, ...mock },
+      wrap: (inner) =>
+        override(inner, {
+          readChartSection: async (map, id) => {
+            reads.push({ id, at: Date.now() });
+            const refused = refusal(id);
+            if (refused === 'hang') return new Promise(() => undefined);
+            if (refused !== undefined) return refused as never;
+            return inner.readChartSection?.(map, id) ?? { ok: false, code: 'NOT_FOUND' };
+          },
+        }),
+    });
+    return { r, reads, count: (id: string, from: number, to: number) => reads.filter((read) => read.id === id && read.at >= from && read.at < to).length };
+  }
+
+  it.each(['NETWORK', 'SEATING_BUSY', 'INTERNAL_ERROR', 'HOLD_RATE_LIMITED'])('%s: three sends at the open, then one send at a time from the poll, less often each time, up to every 30 seconds', async (code) => {
+    const { r, count } = await failing(() => ({ ok: false, code }));
+    const t0 = Date.now();
+    r.store.openSection('S1');
+    await r.advance(60 * SECOND);
+    // 3 at the open (0, 0.4 and 1.6 s); then from the poll after 2, 4, 8 and 16 s: 7 or 8 in the first minute, where
+    // three sends at every poll of two seconds would be 90.
+    const first = count('S1', t0, t0 + 60 * SECOND);
+    expect(first).toBeGreaterThanOrEqual(6);
+    expect(first).toBeLessThanOrEqual(8);
+    expect(count('S1', t0, t0 + 2 * SECOND)).toBe(3);
+    await r.advance(120 * SECOND);
+    // Every 30 seconds from then on.
+    const later = count('S1', t0 + 60 * SECOND, t0 + 180 * SECOND);
+    expect(later).toBeGreaterThanOrEqual(3);
+    expect(later).toBeLessThanOrEqual(5);
+    expect(r.state().sections.S1).toBeUndefined();
+  });
+
+  it('a read past its deadline counts as one that got no answer, and backs off the same way', async () => {
+    const { r, count } = await failing(() => 'hang');
+    const t0 = Date.now();
+    r.store.openSection('S1');
+    await r.advance(180 * SECOND);
+    // Three sends of ten seconds each, then one at a time, never two in flight.
+    expect(count('S1', t0, t0 + 180 * SECOND)).toBeLessThanOrEqual(9);
+    expect(r.state().message).toEqual({ key: 'code.NETWORK' });
+  });
+
+  it('a retryAfterSec is waited for: no resend before it, and no read from the poll before it either', async () => {
+    const { r, reads, count } = await failing(() => ({ ok: false, code: 'HOLD_RATE_LIMITED', retryAfterSec: 25 }));
+    const t0 = Date.now();
+    r.store.openSection('S1');
+    await r.advance(24 * SECOND);
+    expect(count('S1', t0, t0 + 24 * SECOND)).toBe(1);
+    await r.advance(10 * SECOND);
+    expect(reads.filter((read) => read.id === 'S1').length).toBe(2);
+    expect((reads[1]?.at ?? 0) - t0).toBeGreaterThanOrEqual(25 * SECOND);
+  });
+
+  it('two sections that cannot be read each back off on their own, and a section that is had is read no more', async () => {
+    let down = true;
+    const { r, count } = await failing(() => (down ? { ok: false, code: 'SEATING_BUSY' } : undefined), { pollSeconds: 10 });
+    const t0 = Date.now();
+    r.store.openSection('S1');
+    r.store.openSection('S2');
+    await r.advance(120 * SECOND);
+    // Each: 3 at the open, then at the polls after its waits (10, 20, 30, 50, 80 and 110 s): 9 in two minutes, where
+    // three sends at every poll of ten seconds would be 39.
+    for (const id of ['S1', 'S2']) expect(count(id, t0, t0 + 120 * SECOND)).toBeLessThanOrEqual(9);
+    down = false;
+    await r.advance(40 * SECOND);
+    expect(r.state().sections.S1?.id).toBe('S1');
+    expect(r.state().sections.S2?.id).toBe('S2');
+    const had = Date.now();
+    await r.advance(60 * SECOND);
+    expect(count('S1', had, had + 60 * SECOND) + count('S2', had, had + 60 * SECOND)).toBe(0);
+  });
+
+  it('what is said of the section ranks below the answer to what the buyer did, and goes once the section is had', async () => {
+    let down = true;
+    const { r } = await failing((id) => (down && id === 'S1' ? { ok: false, code: 'NETWORK' } : undefined));
+    r.service.takeAsOther(['S2-D-3']);
+    r.store.openSection('S2');
+    await r.settle();
+    r.store.openSection('S1');
+    await r.advance(2 * SECOND);
+    expect(r.state().message).toEqual({ key: 'code.NETWORK' });
+    // The buyer taps a taken seat: the refusal is the message, and stays one poll and more later.
+    r.store.toggleSeat('S2-D-3');
+    expect(r.state().message).toEqual({ key: 'code.SEAT_NOT_AVAILABLE' });
+    await r.advance(20 * SECOND);
+    expect(r.state().message).toEqual({ key: 'code.SEAT_NOT_AVAILABLE' });
+    // The buyer holds a seat: their answer is none, and the section's code shows again, as a document's does.
+    r.store.toggleSeat('S2-E-5');
+    await r.settle();
+    expect(r.state().message).toEqual({ key: 'code.NETWORK' });
+    // The section can be had: once it is, nothing is said of it.
+    down = false;
+    await r.advance(40 * SECOND);
+    expect(r.state().sections.S1?.id).toBe('S1');
+    expect(r.state().message).toBeNull();
+    // And it goes when the section is closed, or the store is stopped.
+    down = true;
+    r.store.openSection('S2');
+    r.store.closeSection('S1');
+    r.store.openSection('S1');
+    await r.advance(2 * SECOND);
+    expect(r.state().message).toEqual({ key: 'code.NETWORK' });
+    r.store.closeSection('S1');
+    expect(r.state().message).toBeNull();
+    r.store.openSection('S1');
+    await r.advance(2 * SECOND);
+    expect(r.state().message).toEqual({ key: 'code.NETWORK' });
+    r.store.stop();
+    expect(r.state().message).toBeNull();
+  });
+});
+
+describe('NOT_FOUND: unavailable, and a section kept open', () => {
+  it('NETWORK on one section of a split chart: the section stays open, is read again by the poll and at once when it is opened again, and is shown once it can be had', async () => {
     let down = true;
     const reads: string[] = [];
     const r = await rig({
@@ -1334,10 +1456,10 @@ describe('NOT_FOUND: unavailable', () => {
     r.store.openSection('S1');
     await r.advance(1700);
     expect(reads).toHaveLength(6);
-    // Then at the next poll, by itself, where it can be had now.
+    // Then by the poll, by itself, where it can be had now: the first wait after the three sends is two seconds, and
+    // the mock's map polls every two seconds.
     down = false;
-    // The mock's map polls every two seconds.
-    await r.advance(2 * SECOND);
+    await r.advance(4 * SECOND);
     expect(reads.length).toBeGreaterThan(6);
     expect(r.state().sections.S1?.id).toBe('S1');
     // Shown, it is read no more.

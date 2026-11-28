@@ -58,6 +58,11 @@ export interface CoreState {
   /** Sections of a split chart that could not be had, until the chart changes. */
   noSection: Set<string>;
   sectionReads: Map<string, number>;
+  /**
+   * Open sections of a split chart whose seats could not be had for a reason that may pass: the last try that failed,
+   * counted as the documents count theirs, and this device's clock before which the poll does not read it again.
+   */
+  sectionWaits: Map<string, { tries: number; at: number }>;
   /** Seats a hold call's answer said are gone: this device's clock at the answer, and the seat's section where it was known. */
   marks: Map<string, { at: number; sectionId: string | undefined }>;
   /** The map as JSON would write it, so that the next one is compared with a text and written once. */
@@ -285,6 +290,7 @@ export function createCore(options: PickerOptions): CoreState & CoreTools {
     noDocument: new Set<string>(),
     noSection: new Set<string>(),
     sectionReads: new Map<string, number>(),
+    sectionWaits: new Map<string, { tries: number; at: number }>(),
     marks: new Map<string, { at: number; sectionId: string | undefined }>(),
     mapText: undefined,
     forced: new Map<string, number>(),

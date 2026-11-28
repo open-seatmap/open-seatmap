@@ -9,7 +9,7 @@ import { within } from '@testing-library/dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MockService } from '../../mock/index';
 import { formatString, type StringKey } from '../strings';
-import { HALL, fresh, ids, ok } from '../rig.test';
+import { HALL, failing, fresh, ids, ok, override } from '../rig.test';
 import { cleanUp, heard, listRig, regionChanges, said, type ListRig } from './list-rig.test';
 
 afterEach(cleanUp);
@@ -152,7 +152,7 @@ describe('a press that changed nothing, where the second of the countdown is lat
     vi.setSystemTime(Date.now() + SECOND);
   };
 
-  it('a repeated press on a taken seat says the reason', async () => {
+  it('a repeated press on a taken seat says the reason, and the seat once, not twice in the same moment', async () => {
     const r = await listRig();
     r.service.takeAsOther(['S1-B-3']);
     await r.open('Stalls');
@@ -160,8 +160,10 @@ describe('a press that changed nothing, where the second of the countdown is lat
     await r.settle();
     await r.user.click(r.seat('S1-B-3'));
     late();
+    const lines = heard(r);
     await r.user.click(r.seat('S1-B-3'));
     expect(said(r)).toEqual([text('code.SEAT_NOT_AVAILABLE'), 'Stalls, Row B, Seat 3, Taken']);
+    expect(lines()).toEqual([text('code.SEAT_NOT_AVAILABLE'), 'Stalls, Row B, Seat 3, Taken']);
   });
 
   /** A hold of S1-B-3 on hall-50, and the map paused for holds since. */
@@ -216,6 +218,126 @@ describe('a press with no message of the store to say', () => {
   });
 });
 
+describe('what a press says, and what it does not', () => {
+  it('four presses three seconds apart, while a section cannot be read, are each answered by their own reason only', async () => {
+    let down = false;
+    const r = await listRig({
+      mock: { split: true },
+      picker: { maxSeats: 1 },
+      wrap: (inner) => override(inner, { readChartSection: async (map, id) => (down && id === 'S1' ? { ok: false, code: 'NETWORK' } : (inner.readChartSection?.(map, id) ?? { ok: false, code: 'NOT_FOUND' })) }),
+    });
+    r.service.takeAsOther(['S2-D-3']);
+    await r.open('Circle');
+    await r.user.click(r.seat('S2-E-1'));
+    await r.settle();
+    down = true;
+    await r.open('Stalls');
+    await r.advance(2 * SECOND);
+    const message = (): string => r.container.querySelector('[role="status"] .sp-message')?.textContent ?? '';
+    expect(message()).toBe(text('code.NETWORK'));
+    const lines = heard(r);
+    for (const [seat, reason] of [['S2-D-3', text('code.SEAT_NOT_AVAILABLE')], ['S2-D-5', text('limit.max', { max: 1 })], ['S2-D-3', text('code.SEAT_NOT_AVAILABLE')], ['S2-D-6', text('limit.max', { max: 1 })]] as const) {
+      await r.user.click(r.seat(seat));
+      for (let second = 0; second < 3; second += 1) {
+        expect(message(), `${seat} after ${second} s`).toBe(reason);
+        await r.advance(SECOND);
+      }
+    }
+    expect(lines().filter((line) => line === text('code.NETWORK'))).toEqual([]);
+  });
+
+  it('a request that is on its way says no reason, though the store\'s message is the same as before', async () => {
+    const r = await listRig({ chart: HALL, mock: { latencyMs: 100 } });
+    await r.user.click(r.toggle('Section 1'));
+    await r.advance(300);
+    await r.user.click(r.seat('S1-A-4'));
+    await r.advance(300);
+    await r.user.click(r.seat('S1-A-6'));
+    await r.advance(300);
+    expect(r.state().message).toEqual({ key: 'hint.stranded' });
+    const lines = heard(r);
+    const standing = within(r.container).getByRole('heading', { name: 'Standing' }).parentElement as HTMLElement;
+    const quantity = within(standing).getByRole('spinbutton');
+    await r.user.clear(quantity);
+    await r.user.type(quantity, '2');
+    await r.user.click(within(standing).getByRole('button', { name: text('area.submit') }));
+    expect(r.state().busy).toBe(true);
+    expect(lines()).toEqual([]);
+    await r.advance(300);
+    expect(lines()).toEqual([`Standing, ${text('cart.places', { count: 2 })}, Floor, Yours`]);
+  });
+
+  it('a request for the number of places already held changes nothing, and says no reason', async () => {
+    const r = await listRig({ chart: HALL });
+    const standing = within(r.container).getByRole('heading', { name: 'Standing' }).parentElement as HTMLElement;
+    const quantity = within(standing).getByRole('spinbutton');
+    await r.user.clear(quantity);
+    await r.user.type(quantity, '3');
+    await r.user.click(within(standing).getByRole('button', { name: text('area.submit') }));
+    await r.settle();
+    const before = said(r);
+    expect(before).toEqual([`Standing, ${text('cart.places', { count: 3 })}, Floor, Yours`]);
+    const lines = heard(r);
+    await r.user.click(within(standing).getByRole('button', { name: text('area.submit') }));
+    await r.settle();
+    expect(lines()).toEqual([]);
+    expect(said(r)).toEqual(before);
+  });
+
+  it('a press the store refused while a resumed hold is being read does not make that hold be read out', async () => {
+    const TWELVE = ['A', 'B'].flatMap((row) => Array.from({ length: 6 }, (_, index) => `S1-${row}-${index + 3}`));
+    const r = await listRig({
+      start: false,
+      mock: { latencyMs: 100, rules: { holdSeconds: 600, maxSeatsPerOrder: 12 } },
+      setup: async (service: MockService) => ({ resumeHoldId: ok(await service.adapter('buyer-1').createHold({ seats: TWELVE }, fresh())).holdId }),
+    });
+    r.store.start();
+    for (let step = 0; step < 10 && r.state().status !== 'ready'; step += 1) await r.advance(50);
+    expect(r.state().status).toBe('ready');
+    expect(r.state().hold).toBeNull();
+    r.toggle('Stalls').click();
+    const lines = heard(r);
+    // The buyer presses a companion seat while the hold is still being read: the store refuses it, and says so, and
+    // takes nothing: no tap waits, and nothing is sent.
+    const before = r.state();
+    r.seat('S1-A-2').click();
+    expect(r.state().message).toEqual({ key: 'companion.needsWheelchair' });
+    expect(r.state().pending).toBe(before.pending);
+    expect(r.state().busy).toBe(before.busy);
+    await r.advance(500);
+    expect(ids(r.state().hold)).toEqual([...TWELVE].sort());
+    expect(lines().filter((line) => line.endsWith(text('seat.yours')))).toEqual([]);
+  });
+});
+
+describe('no empty cart after a text that says the seats are gone', () => {
+  it.each([
+    ['hold.booked', 'booked'],
+    ['code.HOLD_ENDED', 'released elsewhere'],
+    ['code.HOLD_NOT_FOUND', 'not found'],
+    ['code.HOLD_NOT_YOURS', 'not yours'],
+  ] as const)('%s: the store\'s text is said, and the empty cart is not said after it', async (key, how) => {
+    let refuse = false;
+    const code = key === 'code.HOLD_NOT_FOUND' ? 'HOLD_NOT_FOUND' : 'HOLD_NOT_YOURS';
+    const r = await listRig({ wrap: failing('readHold', code, () => refuse) });
+    await r.open('Stalls');
+    await r.user.click(r.seat('S1-B-3'));
+    await r.settle();
+    const holdId = r.state().hold?.holdId ?? '';
+    if (how === 'booked') r.service.book(holdId);
+    else if (how === 'released elsewhere') ok(await r.direct(r.window.releaseHold(holdId, fresh())));
+    else refuse = true;
+    const lines = heard(r);
+    // The store reads the hold on becoming visible again.
+    r.store.setVisible(false);
+    r.store.setVisible(true);
+    await r.advance(5 * SECOND);
+    expect(r.state().hold).toBeNull();
+    expect(r.state().message?.key).toBe(key);
+    expect(lines()).not.toContain(text('cart.empty'));
+  });
+});
+
 describe('a refusal that repeats, and the line that is said', () => {
   it('a Space that repeats on a taken seat changes the status region each time, and says why', async () => {
     const r = await listRig();
@@ -224,6 +346,9 @@ describe('a refusal that repeats, and the line that is said', () => {
     r.seat('S1-B-3').focus();
     await r.user.keyboard(' ');
     await r.settle();
+    // The first refusal is a new message of the store's, which the region speaks: the list says only the seat beside it.
+    expect(r.state().message).toEqual({ key: 'code.SEAT_NOT_AVAILABLE' });
+    expect(said(r)).toEqual(['Stalls, Row B, Seat 3, Taken']);
     const second = regionChanges(r);
     await r.user.keyboard(' ');
     await r.settle();

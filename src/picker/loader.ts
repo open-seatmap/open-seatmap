@@ -10,14 +10,14 @@ import type { AdapterResult, MapDocument } from './adapter';
 import { RESEND_DELAYS_MS, type PickerMessage, type PickerState } from './api';
 import { actionFor } from './codes';
 import type { Core } from './core';
-import { UNREADABLE, readAvailabilityDocument, readChartIndex, readMapDocument, readRefusal, readSectionDocument, readSectionTakenDocument, record, saysIndex } from './documents';
+import { UNREADABLE, readAvailabilityDocument, readChartIndex, readMapDocument, readRefusal, readSectionDocument, readSectionTakenDocument, record, saysIndex, type Refusal } from './documents';
 import { MAP_EVERY, POLL_SECONDS, sameFree, sectionChanged, type SectionSeen } from './polling';
-import { NO_ANSWER, NO_SEATS, codeMessage, jsonOf, own, sameJson, valueOf, verdictOf, type Track, type Watch } from './shared';
+import { NO_ANSWER, NO_SEATS, SECTION_TROUBLE, codeMessage, jsonOf, own, sameJson, valueOf, verdictOf, type Track, type Watch } from './shared';
 
 /** Makes the functions of this module on the core they share, and hands back those that another module calls: `store.ts` adds them to the core. Nothing runs here. */
 export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 'readAvailabilityNow' | 'readMapNow' | 'checkSections' | 'schedule' | 'openSection' | 'closeSection'> {
   const {
-    adapter, cancel, deviceNow, forced, heldInfo, later, marks, noDocument, noSection, pause, places, pollMs, readDeadline, refs, sectionReads, seen,
+    adapter, cancel, deviceNow, forced, heldInfo, later, marks, noDocument, noSection, pause, places, pollMs, readDeadline, refs, sectionReads, sectionWaits, seen,
     track, troubles, unlocatable, watches, within,
   } = core;
 
@@ -110,8 +110,14 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
     });
   }
 
-  /** Reads one section of a split chart, for a section that is open. */
-  function readSection(id: string): void {
+  /**
+   * Reads one section of a split chart, for a section that is open. `asked`: the section was opened, now or again,
+   * and gets the three sends of any call; else the poll reads it again, with one send. A read that cannot be had for
+   * a reason that may pass keeps the section open: its code is said as a document's is, beneath the answer to what
+   * the buyer did, and the poll reads it again after the waits of the documents (2 s, 4 s, 8 s, 16 s, then every
+   * 30 s), never sooner than a `retryAfterSec` the refusal named.
+   */
+  function readSection(id: string, asked = true): void {
     const place = places.get(id);
     const read = adapter.readChartSection;
     const map = core.state.map;
@@ -127,6 +133,8 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
         const answer = got === undefined ? undefined : readSectionDocument(got.value, id, place.levelId);
         if (answer !== undefined) {
           sectionReads.delete(id);
+          sectionWaits.delete(id);
+          troubles.delete(`${SECTION_TROUBLE}${id}`);
           addRefs(answer.section, answer.levelId);
           const sections = record<Section | undefined>();
           Object.assign(sections, core.state.sections);
@@ -135,27 +143,34 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
           rebuildTaken(id);
           return;
         }
-        const code = got === undefined ? readRefusal(result).code : UNREADABLE;
+        const refusal: Refusal = got === undefined ? readRefusal(result) : { code: UNREADABLE };
+        const code = refusal.code;
         const verdict = verdictOf(code);
         if (verdict === 'stop') {
           core.halt(code);
           return;
         }
-        if (verdict === 'later' && sends <= RESEND_DELAYS_MS.length) {
+        const wait = refusal.retryAfterSec === undefined ? undefined : refusal.retryAfterSec * 1000;
+        // The three sends of a section that was opened; none sooner than the wait a refusal named.
+        if (verdict === 'later' && asked && wait === undefined && sends <= RESEND_DELAYS_MS.length) {
           later(RESEND_DELAYS_MS[sends - 1] ?? 0, () => {
             if (mine === core.run && sectionReads.get(id) === number && watches.has(id)) attempt(sends + 1);
           });
           return;
         }
         sectionReads.delete(id);
-        core.notice = codeMessage(code);
         if (verdict === 'later') {
-          // It cannot be had now, for a reason that may pass: the section stays open, and is read again at the next
-          // poll, or at once where it is opened again.
-          core.publish();
+          // It cannot be had now, for a reason that may pass: the section stays open. It is said as a document is that
+          // cannot be read, and read again by the poll, less often each time.
+          const before = sectionWaits.get(id);
+          const tries = asked ? Math.max(before?.tries ?? 0, sends - 1) : (before?.tries ?? 0) + 1;
+          sectionWaits.set(id, { tries, at: deviceNow() + Math.max(retryDelay(tries), wait ?? 0) });
+          core.say(`${SECTION_TROUBLE}${id}`, codeMessage(code));
           return;
         }
-        // It cannot be shown. The buyer may open it again, but for a section the service has no document of.
+        // It cannot be shown, and is closed: that is the answer to opening it. The buyer may open it again, but for a
+        // section the service has no document of.
+        core.notice = codeMessage(code);
         if (verdict === 'unavailable') noSection.add(id);
         closeSection(id);
         core.publish();
@@ -347,8 +362,9 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
     if (!core.started || !core.visible || core.halted) return;
     const now = deviceNow();
     for (const [id, watch] of watches) {
-      // An open section of a split chart whose seats could not be had yet, and that is not being read, is read again.
-      if (unread(id)) readSection(id);
+      // An open section of a split chart whose seats could not be had yet, and that is not being read, is read again
+      // with one send, once its wait is over.
+      if (unread(id) && now >= (sectionWaits.get(id)?.at ?? -Infinity)) readSection(id, false);
       if (now - watch.sentAt < pollMs()) continue;
       const due = forced.get(id);
       if (watch.sentAt === -Infinity || watch.again || (due !== undefined && now >= due) || sectionChanged(watch.seen, entryOf(id))) readTaken(id, watch);
@@ -481,7 +497,12 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
   }
 
   function closeSection(sectionId: string): void {
-    if (!watches.delete(sectionId)) return;
+    sectionWaits.delete(sectionId);
+    const said = troubles.delete(`${SECTION_TROUBLE}${sectionId}`);
+    if (!watches.delete(sectionId)) {
+      if (said) core.publish();
+      return;
+    }
     sectionReads.delete(sectionId);
     const patch: Partial<PickerState> = {};
     if (own(core.state.taken, sectionId)) {
