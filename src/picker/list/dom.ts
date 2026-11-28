@@ -27,9 +27,11 @@ export interface ListContext {
    * why again (the store's message, or that seats cannot be chosen), and the
    * seat that was pressed: a screen reader hears an answer to every press.
    * `seatId`: the seat that was pressed, whose outcome is said once the
-   * store has an answer for it.
+   * store has an answer for it. `onSeat`: the act is a tap on a seat, also
+   * where no seat of the list is watched for it (a remove button of the
+   * cart): a tap the store did not take says that seats cannot be chosen.
    */
-  act: (run: () => void, seatId?: string) => void;
+  act: (run: () => void, seatId?: string, onSeat?: boolean) => void;
   /** Says texts in the status region, beside the store's message, each a line of its own; nothing empties what was said. */
   say: (texts: readonly string[]) => void;
   /** The parts of one name, joined by `text.separator`. */

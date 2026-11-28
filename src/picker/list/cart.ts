@@ -40,6 +40,8 @@ export interface CartChange {
   removed: Outcome[];
   /** Whether the hold's seats or places, or whether there is a hold at all, changed. */
   changed: boolean;
+  /** Whether a hold appeared where there was none. */
+  appeared: boolean;
 }
 
 interface Item {
@@ -91,7 +93,7 @@ export function createCart(ctx: ListContext, open: (placeId: string) => void): C
   function removeSeat(seatId: string): void {
     const current = state;
     if (current === undefined || locate(seatId) !== undefined) {
-      ctx.act(() => ctx.store.toggleSeat(seatId));
+      ctx.act(() => ctx.store.toggleSeat(seatId), undefined, true);
       return;
     }
     const sectionId = current.holdSections[seatId];
@@ -103,10 +105,14 @@ export function createCart(ctx: ListContext, open: (placeId: string) => void): C
     // A seat of a section that is not loaded, of a split chart: its section is opened, and the seat is removed once
     // its seats are there. A press while seats cannot be chosen is answered at once, with the reason.
     if (!current.selectable || current.hold?.state === 'locked') {
-      ctx.act(() => ctx.store.toggleSeat(seatId));
+      ctx.act(() => ctx.store.toggleSeat(seatId), undefined, true);
       return;
     }
+    // The press says that it waits for the section, and why where the store said why: each press asks for the section
+    // again, at once.
     removals.set(seatId, sectionId);
+    const why = current.message !== null && current.message.key.startsWith('code.') ? [ctx.text(current.message.key, current.message.vars)] : [];
+    ctx.say([...why, ctx.text('status.loading')]);
     open(sectionId);
   }
 
@@ -215,8 +221,9 @@ export function createCart(ctx: ListContext, open: (placeId: string) => void): C
     setAttribute(release, 'aria-disabled', hold === null && !current.busy ? 'true' : null);
     const first = hadHold === undefined;
     const changed = !first && (added.length > 0 || removed.length > 0 || hadHold !== (hold !== null));
+    const appeared = hadHold === false && hold !== null;
     hadHold = hold !== null;
-    return first ? { added: [], removed: [], changed: false } : { added, removed, changed };
+    return first ? { added: [], removed: [], changed: false, appeared: false } : { added, removed, changed, appeared };
   }
 
   return { element, heading, update };

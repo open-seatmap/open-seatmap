@@ -6,7 +6,7 @@
 // does the same thing again.
 
 import { within } from '@testing-library/dom';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MockService } from '../../mock/index';
 import { formatString, type StringKey } from '../strings';
 import { HALL, fresh, ids, ok } from '../rig.test';
@@ -104,6 +104,118 @@ describe('outcomes the store has no message for', () => {
   });
 });
 
+describe('a hold that comes by itself', () => {
+  const TWELVE = ['A', 'B'].flatMap((row) => Array.from({ length: 6 }, (_, index) => `S1-${row}-${index + 3}`));
+  const twelve = {
+    mock: { rules: { holdSeconds: 600, maxSeatsPerOrder: 12 } },
+    setup: async (service: MockService) => ({ resumeHoldId: ok(await service.adapter('buyer-1').createHold({ seats: TWELVE }, fresh())).holdId }),
+  };
+
+  it('a resumed hold of twelve seats is not read out where the list was mounted before the store read it', async () => {
+    const r = await listRig({ ...twelve, start: false });
+    // An act of the buyer that the store is done with before it starts: it asks for no hold.
+    await r.user.click(within(r.container).getByRole('button', { name: text('cart.release') }));
+    const lines = heard(r);
+    r.store.start();
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual([...TWELVE].sort());
+    expect(within(r.container).getAllByRole('listitem')).toHaveLength(12);
+    expect(lines()).toEqual([]);
+  });
+
+  it('nor where the list was mounted after the store read it', async () => {
+    const r = await listRig(twelve);
+    expect(ids(r.state().hold)).toEqual([...TWELVE].sort());
+    expect(within(r.container).getAllByRole('listitem')).toHaveLength(12);
+    expect(said(r)).toEqual([]);
+  });
+
+  it('a change another window made to the hold that is shown is said, after a hold that came by itself', async () => {
+    const r = await listRig({ ...twelve, start: false, current: true });
+    r.store.start();
+    await r.settle();
+    const hold = r.state().hold;
+    ok(await r.direct(r.window.changeHold(hold?.holdId ?? '', { version: hold?.version ?? 0, remove: { seats: ['S1-A-3'] } }, fresh())));
+    r.store.setVisible(false);
+    r.store.setVisible(true);
+    await r.settle();
+    expect(said(r)).toEqual(['Stalls, Row A, Seat 3, Band A, Free']);
+  });
+});
+
+describe('a press that changed nothing, where the second of the countdown is late', () => {
+  /**
+   * The clock passes a second whose tick has not run yet, as a browser runs input before timers: the store works the
+   * time left out again in the publish the press makes, though the press changed nothing.
+   */
+  const late = (): void => {
+    vi.setSystemTime(Date.now() + SECOND);
+  };
+
+  it('a repeated press on a taken seat says the reason', async () => {
+    const r = await listRig();
+    r.service.takeAsOther(['S1-B-3']);
+    await r.open('Stalls');
+    await r.user.click(r.seat('S1-B-1'));
+    await r.settle();
+    await r.user.click(r.seat('S1-B-3'));
+    late();
+    await r.user.click(r.seat('S1-B-3'));
+    expect(said(r)).toEqual([text('code.SEAT_NOT_AVAILABLE'), 'Stalls, Row B, Seat 3, Taken']);
+  });
+
+  /** A hold of S1-B-3 on hall-50, and the map paused for holds since. */
+  async function viewOnly(): Promise<ListRig> {
+    const r = await listRig({ chart: HALL });
+    await r.open('Section 1');
+    await r.user.click(r.seat('S1-B-3'));
+    await r.settle();
+    r.service.setState('paused_holds');
+    await r.advance(6 * SECOND);
+    expect(r.state().selectable).toBe(false);
+    return r;
+  }
+
+  it('a free seat in view-only with a hold says why', async () => {
+    const r = await viewOnly();
+    late();
+    await r.user.click(r.seat('S1-A-5'));
+    expect(said(r)).toEqual([text('state.paused_holds'), 'Section 1, Row A, Seat 5, Free']);
+  });
+
+  it('Remove in view-only with a hold says why', async () => {
+    const r = await viewOnly();
+    late();
+    await r.user.click(within(r.container).getByRole('button', { name: `${text('cart.remove')} Section 1, Row B, Seat 3, Floor` }));
+    expect(said(r)).toEqual([text('state.paused_holds')]);
+  });
+
+  it('"Find seats" in view-only with a hold says why', async () => {
+    const r = await viewOnly();
+    late();
+    await r.user.click(within(best(r)).getByRole('button', { name: text('best.submit') }));
+    expect(said(r)).toEqual([text('state.paused_holds')]);
+  });
+});
+
+describe('a press with no message of the store to say', () => {
+  it('a seat pressed in a picker of mode view says that seats cannot be chosen', async () => {
+    const r = await listRig({ picker: { mode: 'view' } });
+    await r.open('Stalls');
+    await r.user.click(r.seat('S1-B-3'));
+    expect(r.state().message).toBeNull();
+    expect(said(r)).toEqual([text('status.viewOnly'), 'Stalls, Row B, Seat 3, Free']);
+  });
+
+  it('a seat pressed after the host stopped the store says that seats cannot be chosen, not only that the seat is free', async () => {
+    const r = await listRig();
+    await r.open('Stalls');
+    r.store.stop();
+    await r.user.click(r.seat('S1-B-3'));
+    expect(said(r)).toEqual([text('code.NOT_ON_SALE'), 'Stalls, Row B, Seat 3, Free']);
+  });
+});
+
 describe('a refusal that repeats, and the line that is said', () => {
   it('a Space that repeats on a taken seat changes the status region each time, and says why', async () => {
     const r = await listRig();
@@ -136,17 +248,20 @@ describe('a refusal that repeats, and the line that is said', () => {
     expect(said(r)).toEqual([text('limit.max', { max: 1 }), 'Stalls, Row B, Seat 6, Free']);
   });
 
-  it('the line the list said is emptied when the hold ends: no time left is said beside a hold that ran out', async () => {
+  it('at the end of the countdown only the store\'s own text is said: no time left beside it, and no empty cart after it', async () => {
     const r = await listRig();
     await r.open('Stalls');
     await r.user.click(r.seat('S1-B-3'));
     await r.settle();
     await r.advance(570 * SECOND);
     expect(said(r)).toEqual([text('countdown.announce', { time: '0:30' })]);
+    const lines = heard(r);
     await r.advance(30 * SECOND);
     expect(r.state().hold).toBeNull();
-    expect(said(r)).toEqual([text('cart.empty')]);
     expect(r.status()).toContain(text('countdown.ended'));
+    expect(said(r)).toEqual([]);
+    await r.advance(5 * SECOND);
+    expect(lines()).not.toContain(text('cart.empty'));
   });
 
   it('what was said of a hold that ended is taken away while the next hold is on its way', async () => {
@@ -178,8 +293,8 @@ describe('a refusal that repeats, and the line that is said', () => {
     r.store.start();
     await r.settle();
     expect(r.state().remainingSeconds).toBe(250);
-    // The seat of the hold is said as it arrives; its time is not.
-    expect(said(r)).toEqual(['Stalls, Row B, Seat 3, Band A, Yours']);
+    // Neither the seat of a hold that came by itself nor its time is said.
+    expect(said(r)).toEqual([]);
     await r.advance(130 * SECOND);
     expect(said(r)).toEqual([text('countdown.announce', { time: '2:00' })]);
   });

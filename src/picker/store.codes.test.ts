@@ -1311,6 +1311,49 @@ describe('NOT_FOUND: unavailable', () => {
     expect(r.state().sections.S2?.id).toBe('S2');
   });
 
+  it('NETWORK on one section of a split chart: the section stays open, is read again at the next poll and at once when it is opened again, and is shown once it can be had', async () => {
+    let down = true;
+    const reads: string[] = [];
+    const r = await rig({
+      mock: { split: true },
+      wrap: (inner) =>
+        override(inner, {
+          readChartSection: async (map, id) => {
+            reads.push(id);
+            return down ? { ok: false, code: 'NETWORK' } : (inner.readChartSection?.(map, id) ?? { ok: false, code: 'NOT_FOUND' });
+          },
+        }),
+    });
+    r.store.openSection('S1');
+    // The three sends of the read.
+    await r.advance(1700);
+    expect(reads).toEqual(['S1', 'S1', 'S1']);
+    expect(r.state().sections.S1).toBeUndefined();
+    expect(r.state().message).toEqual({ key: 'code.NETWORK' });
+    // Opened again while it waits: read again at once.
+    r.store.openSection('S1');
+    await r.advance(1700);
+    expect(reads).toHaveLength(6);
+    // Then at the next poll, by itself, where it can be had now.
+    down = false;
+    // The mock's map polls every two seconds.
+    await r.advance(2 * SECOND);
+    expect(reads.length).toBeGreaterThan(6);
+    expect(r.state().sections.S1?.id).toBe('S1');
+    // Shown, it is read no more.
+    const after = reads.length;
+    await r.advance(10 * SECOND);
+    expect(reads).toHaveLength(after);
+    // A section the buyer closed is not read again.
+    down = true;
+    r.store.openSection('S2');
+    await r.advance(1700);
+    r.store.closeSection('S2');
+    const closed = reads.length;
+    await r.advance(10 * SECOND);
+    expect(reads).toHaveLength(closed);
+  });
+
   it.each(WRITES)('NOT_FOUND on %s is no row of the table: the change is undone, its message is shown, and the map stays', async (_name, method, act, held) => {
     const r = await start(held);
     r.service.failNext(method, refuse('NOT_FOUND'));

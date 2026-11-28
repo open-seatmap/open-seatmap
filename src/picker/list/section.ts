@@ -299,6 +299,11 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
   }
 
   function setOpen(view: PlaceView, open: boolean): void {
+    if (open && opened.has(view.id)) {
+      // Asked again: the store reads a section again at once whose seats it could not have.
+      ctx.store.openSection(view.id);
+      return;
+    }
     if (open === opened.has(view.id)) return;
     if (open) {
       opened.add(view.id);

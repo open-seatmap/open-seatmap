@@ -147,11 +147,17 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
           });
           return;
         }
-        // It cannot be shown. The buyer may open it again, but for a section the service has no document of.
         sectionReads.delete(id);
+        core.notice = codeMessage(code);
+        if (verdict === 'later') {
+          // It cannot be had now, for a reason that may pass: the section stays open, and is read again at the next
+          // poll, or at once where it is opened again.
+          core.publish();
+          return;
+        }
+        // It cannot be shown. The buyer may open it again, but for a section the service has no document of.
         if (verdict === 'unavailable') noSection.add(id);
         closeSection(id);
-        core.notice = codeMessage(code);
         core.publish();
       });
     };
@@ -341,6 +347,8 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
     if (!core.started || !core.visible || core.halted) return;
     const now = deviceNow();
     for (const [id, watch] of watches) {
+      // An open section of a split chart whose seats could not be had yet, and that is not being read, is read again.
+      if (unread(id)) readSection(id);
       if (now - watch.sentAt < pollMs()) continue;
       const due = forced.get(id);
       if (watch.sentAt === -Infinity || watch.again || (due !== undefined && now >= due) || sectionChanged(watch.seen, entryOf(id))) readTaken(id, watch);
@@ -441,8 +449,17 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
     }
   }
 
+  /** Whether a section of a split chart is open, has not been had, and is not being read: its read failed for a reason that may pass. */
+  const unread = (id: string): boolean =>
+    !core.whole && watches.has(id) && places.get(id)?.kind === 'section' && !own(core.state.sections, id) && !sectionReads.has(id) && !noSection.has(id);
+
   function openSection(sectionId: string): void {
-    if (!core.started || core.state.status !== 'ready' || typeof sectionId !== 'string' || watches.has(sectionId)) return;
+    if (!core.started || core.state.status !== 'ready' || typeof sectionId !== 'string') return;
+    if (watches.has(sectionId)) {
+      // Opened again while its seats could not be had: they are asked for again at once.
+      if (unread(sectionId)) readSection(sectionId);
+      return;
+    }
     const place = places.get(sectionId);
     // A standing area has no seats to show and no document of taken seats.
     if (place === undefined || place.kind === 'area') return;

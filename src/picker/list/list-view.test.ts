@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { validateChart, type Chart } from '../../format/index';
 import type { AdapterResult, Hold, SeatingAdapter } from '../adapter';
 import type { MockService } from '../../mock/index';
-import type { PickerStore } from '../store';
+import type { PickerState, PickerStore } from '../store';
 import { formatString, type StringKey } from '../strings';
 import { BALCONY, HALL, MIXED, THEATRE, failing, flagged, fresh, ids, ok, override, rig } from '../rig.test';
 import { applyTheme } from './apply-theme';
@@ -472,6 +472,61 @@ describe('the cart', () => {
     expect(said(r)).toEqual([text('cart.notFound')]);
   });
 
+  it('Remove on a seat of a section that is not loaded, while seats cannot be chosen, says why and opens nothing', async () => {
+    const r = await listRig({
+      mock: { split: true },
+      setup: async (service: MockService) => ({ resumeHoldId: ok(await service.adapter('buyer-1').createHold({ seats: ['S2-D-1', 'S2-D-2'] }, fresh())).holdId }),
+    });
+    await r.settle();
+    r.service.setState('paused_holds');
+    await r.advance(6 * SECOND);
+    expect(r.state().selectable).toBe(false);
+    r.forget();
+    await r.user.click(within(cart(r)).getByRole('button', { name: `${text('cart.remove')} Circle, Row D, Seat 1, Band B` }));
+    await r.settle();
+    expect(said(r)).toEqual([text('state.paused_holds')]);
+    expect(r.calls('readChartSection')).toEqual([]);
+    expect(r.toggle('Circle').getAttribute('aria-expanded')).toBe('false');
+    expect(writes(r)).toEqual([]);
+  });
+
+  it('a removal that waits for a section that cannot be read: a press says it waits and asks again, and the seat is removed once the section can be had', async () => {
+    let down = false;
+    const reads: string[] = [];
+    const r = await listRig({
+      mock: { split: true },
+      wrap: (inner) =>
+        override(inner, {
+          readChartSection: async (map, id) => {
+            reads.push(id);
+            return down ? { ok: false, code: 'NETWORK' } : (inner.readChartSection?.(map, id) ?? { ok: false, code: 'NOT_FOUND' });
+          },
+        }),
+      setup: async (service: MockService) => ({ resumeHoldId: ok(await service.adapter('buyer-1').createHold({ seats: ['S2-D-1', 'S2-D-2'] }, fresh())).holdId }),
+    });
+    await r.settle();
+    expect(r.state().holdSections).toEqual({ 'S2-D-1': 'S2', 'S2-D-2': 'S2' });
+    down = true;
+    reads.length = 0;
+    const remove = (): HTMLElement => within(cart(r)).getByRole('button', { name: `${text('cart.remove')} Circle, Row D, Seat 1, Band B` });
+    await r.user.click(remove());
+    expect(said(r)).toEqual([text('status.loading')]);
+    // The three sends of the read, and the store's message.
+    await r.advance(1700);
+    expect(reads).toEqual(['S2', 'S2', 'S2']);
+    expect(r.state().message).toEqual({ key: 'code.NETWORK' });
+    expect(ids(r.state().hold)).toEqual(['S2-D-1', 'S2-D-2']);
+    // A second press asks again at once, and says why it waits.
+    await r.user.click(remove());
+    expect(reads).toHaveLength(4);
+    expect(said(r)).toEqual([text('code.NETWORK'), text('status.loading')]);
+    // The section can be had again: read at the next poll, and the removal is made.
+    down = false;
+    await r.advance(4 * SECOND);
+    expect(r.state().sections.S2?.id).toBe('S2');
+    expect(ids(r.state().hold)).toEqual(['S2-D-2']);
+  });
+
   it('in view-only the remove buttons and the two submit buttons are aria-disabled, Release is not, and a press on one says why', async () => {
     const r = await listRig({ chart: HALL });
     await r.open('Section 1');
@@ -597,6 +652,50 @@ describe('the status region and the countdown', () => {
     expect(r.calls('readSectionTaken').map((call) => call.args[0])).toEqual(['S1']);
     expect(r.toggle('Stalls').getAttribute('aria-expanded')).toBe('true');
     expect(document.activeElement).toBe(r.seat('S1-B-3'));
+  });
+
+  it('a seat the buyer left before the chart came back does not take the focus back', async () => {
+    const r = await listRig();
+    await r.open('Stalls');
+    r.seat('S1-B-3').focus();
+    r.store.stop();
+    r.store.start();
+    // While the map loads again, the buyer goes on to another control.
+    const release = within(cart(r)).getByRole('button', { name: text('cart.release') });
+    release.focus();
+    await r.settle();
+    expect(r.toggle('Stalls').getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(release);
+  });
+
+  it('a section whose seats the store hands over anew is drawn again, and the focus stays on the same seat', async () => {
+    const r = await rig();
+    const container = document.createElement('div');
+    document.body.append(container);
+    const handed: { state?: PickerState } = {};
+    const listeners: (() => void)[] = [];
+    const store: PickerStore = {
+      ...r.store,
+      getState: () => handed.state ?? r.store.getState(),
+      subscribe: (listener) => {
+        listeners.push(listener);
+        return r.store.subscribe(listener);
+      },
+    };
+    const unmount = mountListView(container, store, { adapter: r.window });
+    container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click();
+    await r.settle();
+    const before = container.querySelector<HTMLButtonElement>('button[data-seat="S1-B-3"]');
+    before?.focus();
+    const now = r.store.getState();
+    handed.state = { ...now, sections: { ...now.sections, S1: structuredClone(now.sections.S1) } };
+    for (const listener of listeners) listener();
+    const after = container.querySelector<HTMLButtonElement>('button[data-seat="S1-B-3"]');
+    expect(after).not.toBeNull();
+    expect(after).not.toBe(before);
+    expect(document.activeElement).toBe(after);
+    unmount();
+    r.store.stop();
   });
 
   it('a section that closes with the focus on one of its seats hands the focus to its heading button', async () => {

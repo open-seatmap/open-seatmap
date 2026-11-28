@@ -32,6 +32,27 @@ import { createPlaces } from './section';
 /** Mounts in one document, counted, so that the ids of two lists never meet. */
 let mounts = 0;
 
+/** The store's texts that say already that the buyer's seats are gone: no empty cart is said after them. */
+const GONE = new Set<string>(['countdown.ended', 'hold.booked', 'code.HOLD_ENDED', 'code.HOLD_NOT_FOUND', 'code.HOLD_NOT_YOURS']);
+
+/**
+ * Whether an act changed nothing a buyer is to be told of: what the store
+ * says, what is on its way, the hold, the question, whether the store is
+ * busy, whether it is ready, and whether there is another hold. The store
+ * keeps each of these the same while it is unchanged, but works the time
+ * left out again at every publish: a press that lands after a second whose
+ * tick has not run yet makes a new state, and is still a press that changed
+ * nothing.
+ */
+const unchanged = (before: PickerState, after: PickerState): boolean =>
+  before.message === after.message &&
+  before.pending === after.pending &&
+  before.hold === after.hold &&
+  before.confirmation === after.confirmation &&
+  before.busy === after.busy &&
+  before.status === after.status &&
+  (before.otherHold === null) === (after.otherHold === null);
+
 /**
  * Draws the list of a store into `container`, and keeps it drawn as the
  * store changes. `options` are the options the store was made with: the list
@@ -60,6 +81,13 @@ export function mountListView(container: HTMLElement, store: PickerStore, option
   const watched = new Set<string>();
   /** The hold ended while the store was still busy: that the cart is empty is said once the store is done, if it is. */
   let emptyOwed = false;
+  /**
+   * The buyer did something that the store is not done with. A hold that
+   * appears where there was none is said only then: one that comes by itself
+   * (read back at the start, after the list was mounted) is not, as one the
+   * list finds at its first drawing is not.
+   */
+  let outstanding = false;
 
   const text: ListContext['text'] = (key, vars) => formatString(options.strings, key, vars);
   const ctx: ListContext = {
@@ -74,7 +102,7 @@ export function mountListView(container: HTMLElement, store: PickerStore, option
       if (drawing) acts.push(act);
       else act();
     },
-    act: (run, seatId) => act(run, seatId),
+    act: (run, seatId, onSeat) => act(run, seatId, onSeat),
     say: (texts) => announcer.say(texts),
     join: (parts) => parts.join(text('text.separator')),
     clock: (seconds) => text('countdown.time', clockValues(seconds)),
@@ -106,23 +134,30 @@ export function mountListView(container: HTMLElement, store: PickerStore, option
   let heldOf: { hold: Hold | null; seats: ReadonlySet<string> } = { hold: null, seats: new Set() };
   let locatorOf: { from: unknown[]; seats: Map<string, string> } = { from: [], seats: new Map() };
 
-  /** Why a press changed nothing: the store's message, or that seats cannot be chosen. */
-  function reasonOf(state: PickerState): string | undefined {
+  /**
+   * Why a press changed nothing: the store's message, or that seats cannot be chosen. A press on a seat that changed
+   * nothing on a map whose seats can be chosen, with nothing said, was not taken: the store is stopped, or not
+   * started. That too is that seats cannot be chosen right now.
+   */
+  function reasonOf(state: PickerState, onSeat: boolean): string | undefined {
     if (state.message !== null) return text(state.message.key, state.message.vars);
     if (state.status === 'ready' && !state.selectable) return text('status.viewOnly');
+    if (onSeat) return text('code.NOT_ON_SALE');
     return undefined;
   }
 
-  function act(run: () => void, seatId?: string): void {
+  function act(run: () => void, seatId?: string, onSeat = seatId !== undefined): void {
     if (gone) return;
     const before = store.getState();
     if (seatId !== undefined) watched.add(seatId);
+    outstanding = true;
     run();
-    if (store.getState() === before) {
+    const after = store.getState();
+    if (unchanged(before, after)) {
       // Nothing changed, so nothing of the store's is read out again: the list says why, and of which seat.
       if (seatId !== undefined) watched.delete(seatId);
       const name = seatId === undefined ? undefined : places.seatName(seatId);
-      const texts = [reasonOf(before), name].filter((line): line is string => line !== undefined);
+      const texts = [reasonOf(after, onSeat), name].filter((line): line is string => line !== undefined);
       if (texts.length > 0) announcer.say(texts);
     }
     render();
@@ -181,10 +216,14 @@ export function mountListView(container: HTMLElement, store: PickerStore, option
     if (change.changed && state.hold === null) emptyOwed = true;
     if (state.hold !== null) emptyOwed = false;
     else if (emptyOwed && !state.busy) {
-      lines.push(text('cart.empty'));
+      // Not after a text of the store's that says the seats are gone already.
+      if (state.message === null || !GONE.has(state.message.key)) lines.push(text('cart.empty'));
       emptyOwed = false;
     }
-    if (change.changed) {
+    // A hold that appears where there was none, and that no act of the buyer asked for, is not read out.
+    if (change.changed && change.appeared && !outstanding) {
+      // Nothing to say of it: the cart shows it.
+    } else if (change.changed) {
       if (state.hold !== null) {
         for (const outcome of change.added) if (outcome.seatId === undefined || !pressed.has(outcome.seatId)) lines.push(ctx.join([outcome.text, text('seat.yours')]));
         for (const outcome of change.removed) if (outcome.seatId === undefined || !pressed.has(outcome.seatId)) lines.push(ctx.join([outcome.text, text('seat.free')]));
@@ -192,6 +231,8 @@ export function mountListView(container: HTMLElement, store: PickerStore, option
     }
     // What was said of a hold that ended or changed is said no more.
     if (lines.length > 0 || change.changed) announcer.say(lines);
+    // The store is done with what the buyer asked.
+    if (!state.busy) outstanding = false;
     // The store was started again: what is open in the list is asked for again.
     if (state.status === 'ready' && lastStatus !== 'ready') ctx.later(() => places.reopen());
     lastStatus = state.status;
