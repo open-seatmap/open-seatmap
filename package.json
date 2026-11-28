@@ -12,6 +12,9 @@
     "dist",
     "spec"
   ],
+  "workspaces": [
+    "site"
+  ],
   "exports": {
     "./format": {
       "types": "./dist/format.d.ts",
@@ -23,8 +26,8 @@
     },
     "./picker.css": "./dist/picker.css",
     "./react": {
-      "types": "./dist/react.d.ts",
-      "default": "./dist/react.js"
+      "types": "./dist/react/index.d.ts",
+      "default": "./dist/react/index.js"
     },
     "./mock": {
       "types": "./dist/mock.d.ts",
@@ -46,6 +49,9 @@
     "lint": "eslint .",
     "test": "vitest run",
     "build": "tsup",
+    "site:dev": "npm run dev --workspace site",
+    "site:build": "npm run build --workspace site",
+    "e2e": "playwright test",
     "build:schema": "node scripts/build-schema.mjs",
     "spec:manifest": "node scripts/build-manifest.mjs",
     "spec:check": "node scripts/build-manifest.mjs --check",
@@ -53,16 +59,35 @@
     "gen:arena": "node scripts/gen-arena.mjs",
     "prepublishOnly": "node -e \"console.error('not published to the registry yet'); process.exit(1)\""
   },
+  "peerDependencies": {
+    "react": "^18.0.0 || ^19.0.0",
+    "react-dom": "^18.0.0 || ^19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    },
+    "react-dom": {
+      "optional": true
+    }
+  },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.0",
     "@eslint/js": "10.0.1",
+    "@playwright/test": "1.65.1",
     "@testing-library/dom": "10.4.2",
+    "@testing-library/react": "16.3.3",
     "@testing-library/user-event": "14.6.13",
     "@types/node": "24.19.2",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
     "ajv": "8.20.0",
     "axe-core": "4.14.1",
     "eslint": "10.14.0",
     "globals": "17.14.0",
     "jsdom": "31.0.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "tsup": "9.0.0",
     "typescript": "6.0.3",
     "typescript-eslint": "8.72.1",

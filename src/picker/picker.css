@@ -183,7 +183,7 @@
 
 .sp-list .sp-seat--taken {
   border-style: dashed;
-  border-color: var(--sp-seat-taken, #D0D7DE);
+  border-color: var(--sp-seat-taken, #818B98);
   text-decoration: line-through;
 }
 

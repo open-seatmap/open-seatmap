@@ -17,7 +17,7 @@ import { seatCategory, type Area, type ChartIndex, type Row, type Seat, type Sea
 import { isCompanion, isWheelchair } from '../accessible';
 import type { PickerState } from '../api';
 import { overlayCategory } from '../documents';
-import { label, make, setAttribute, show, type ListContext } from './dom';
+import { label, make, setAttribute, show, spaced, type ListContext } from './dom';
 import { createAreaForm, type AreaForm } from './forms';
 
 /** A seat as the list shows it. `pending`: chosen, and on its way to the service. */
@@ -139,7 +139,7 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
     const title = make(doc, heading, 'sp-place-heading');
     const toggle = make(doc, 'button', 'sp-toggle', { type: 'button', 'aria-expanded': 'false', 'aria-controls': bodyId, 'data-place': id });
     const free = make(doc, 'span', 'sp-free');
-    toggle.append(label(doc, 'span', 'sp-place-name', name), free);
+    toggle.append(...spaced([label(doc, 'span', 'sp-place-name', name), free]));
     title.append(toggle);
     const body = make(doc, 'div', 'sp-body', { id: bodyId });
     body.hidden = true;
@@ -178,11 +178,11 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
     if (from.every((value, index) => value === view.freeFrom[index])) return;
     view.freeFrom = from;
     const parts = freeParts(counts);
-    view.free.replaceChildren(...parts.map((words) => {
+    view.free.replaceChildren(...spaced(parts.map((words) => {
       const item = make(doc, 'span', 'sp-free-item');
-      item.append(...words.map((word) => label(doc, 'span', 'sp-free-word', word)));
+      item.append(...spaced(words.map((word) => label(doc, 'span', 'sp-free-word', word))));
       return item;
-    }));
+    })));
     setAttribute(view.toggle, 'aria-label', ctx.join([view.name, ...parts.flat()]));
   }
 
@@ -202,7 +202,7 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
       const buttons = make(doc, 'div', 'sp-seats');
       const drawn: SeatView[] = line.seats.map((seat, index) => {
         const button = make(doc, 'button', 'sp-seat', { type: 'button', 'data-seat': seat.id, tabindex: '-1', 'aria-pressed': 'false' });
-        button.append(label(doc, 'span', 'sp-seat-label', seat.label), ...flagWords(ctx, seat.flags).map((word) => label(doc, 'span', 'sp-seat-flag', word)));
+        button.append(...spaced([label(doc, 'span', 'sp-seat-label', seat.label), ...flagWords(ctx, seat.flags).map((word) => label(doc, 'span', 'sp-seat-flag', word))]));
         buttons.append(button);
         const made: SeatView = { seat, row: line.row, button, rowIndex, index };
         seats.set(seat.id, { view, seat: made });

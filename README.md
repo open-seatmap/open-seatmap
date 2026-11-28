@@ -13,20 +13,24 @@ Nothing is released: the package is version 0.0.0 and is not on the registry.
 - **A mock seating service**, in `src/mock`: a service kept in memory behind the adapter interface, for a picker's tests and for a demonstration without a server.
 - **The core of a picker**, in `src/picker`: a store that holds the state a seat picker is drawn from, and talks to a seating service through an adapter that the host application supplies. The store draws nothing.
 - **The list mode of the picker**, in `src/picker/list`: `mountListView` draws a store as a list, for a purchase with a keyboard and a screen reader, best available included. Its styles are `picker.css`, the picker's only styles, and `applyTheme` hands them the host's colours.
+- **A picker on a page**: `createPicker`, in `src/picker`, puts a store and its list in a container and ends both with one call; `SeatPicker`, in `src/react`, is the same as a React component (`open-seatmap/react`, with React as an optional peer dependency).
+- **Demonstration pages**, in `site`: the picker on the mock seating service, which runs in the page. A private workspace, not in the package.
 
-Planned, and not in the tree: a picker that draws the map, and an editor for charts. `package.json` names entry points for them (`./react`, `./editor`, `./adapter-examples.json`) that have no file behind them. The entry points that are built are `./format`, `./build`, `./mock` and `./picker`, with the picker's styles at `./picker.css`, and `./spec/v1/*` is the format's folder.
+Planned, and not in the tree: a picker that draws the map, and an editor for charts. `package.json` names entry points for them (`./editor`, `./adapter-examples.json`) that have no file behind them. The entry points that are built are `./format`, `./build`, `./mock`, `./picker` and `./react`, with the picker's styles at `./picker.css`, and `./spec/v1/*` is the format's folder.
 
 ## What to read, in this order
 
 1. [`spec/v1/SPEC.md`](spec/v1/SPEC.md): the format, and what a validator and a splitter must do.
 2. [`docs/adapter.md`](docs/adapter.md): what a picker asks of a seating service, document by document and call by call, with the table of codes. It is what the writer of an adapter works from.
-3. [`docs/picker.md`](docs/picker.md): what the picker's store does with all of that. It assumes `docs/adapter.md`: the documents, the calls and the codes are explained there, and only used here.
+3. [`docs/picker.md`](docs/picker.md): what the picker's store does with all of that, and how a picker is put on a page, React included. It assumes `docs/adapter.md`: the documents, the calls and the codes are explained there, and only used here.
 
 [`CHANGELOG.md`](CHANGELOG.md) lists what each part has.
 
 ## Working on it
 
-Use the Node.js version that `.node-version` names and run `npm ci`, then `npm run typecheck`, `npm run lint`, `npm test`, `npm run build` and `npm run check:public`.
+Use the Node.js version that `.node-version` names and run `npm ci`, then `npm run typecheck`, `npm run lint`, `npm run build`, `npm test` and `npm run check:public`. The build comes before the tests: a test reads the built react entry.
+
+The demonstration pages import the package by its published names, from what `npm run build` wrote: `npm run build && npm run site:dev` serves them, and `site/shared.ts` lists the switches of their addresses. The browser tests, in `e2e`, run the built site in Chromium and in WebKit: `npx playwright install chromium webkit` once, then `npm run build && npm run site:build && npm run e2e`. The run starts the site's server and stops it.
 
 ## What the checks read
 

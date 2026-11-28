@@ -61,6 +61,18 @@ export function label<K extends keyof HTMLElementTagNameMap>(doc: Document, tag:
   return element;
 }
 
+/**
+ * Nodes with a space between each two. The parts of what a control shows (a
+ * name, its counts, a seat's label and its flags) are elements side by side,
+ * and their text read together must be words, as the eye reads them: a
+ * speech user says the words a button shows, and its accessible name holds
+ * them only so. Between the items of a flex box a space is not drawn, so the
+ * space changes nothing on the screen.
+ */
+export function spaced(nodes: readonly Node[]): (Node | string)[] {
+  return nodes.flatMap((node, index) => (index === 0 ? [node] : [' ', node]));
+}
+
 /** Sets the text of an element where it differs, as one text node. */
 export function setText(element: HTMLElement, text: string): void {
   if (element.textContent !== text) element.textContent = text;

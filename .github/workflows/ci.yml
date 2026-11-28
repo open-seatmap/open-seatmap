@@ -24,8 +24,9 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: npm run lint
-      - run: npm test
+      # Before the tests: a test reads the built react entry.
       - run: npm run build
+      - run: npm test
       # Every file of spec/v1 has the hash its manifest lists, and no file is unlisted.
       - run: npm run spec:check
       # The files, every commit, and the name of the branch or tag. On a pull
@@ -34,3 +35,30 @@ jobs:
       - run: node scripts/check-public.mjs --tree --range "$RANGE" --ref "$GITHUB_REF"
         env:
           RANGE: ${{ github.event_name == 'pull_request' && 'HEAD^2' || 'HEAD' }}
+
+  # The browser tests: the built site in Chromium and in WebKit. Playwright's
+  # report is kept when a test fails.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: npm run site:build
+      - run: npx playwright install --with-deps chromium webkit
+      - run: npm run e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 14

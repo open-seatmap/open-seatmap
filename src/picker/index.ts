@@ -1,8 +1,12 @@
 // The picker: the adapter interface through which it talks to a seating
-// service, the table of codes, the store a seat picker is drawn from, and the
-// list mode, which draws a store for a keyboard and a screen reader.
+// service, the table of codes, the store a seat picker is drawn from, the
+// list mode, which draws a store for a keyboard and a screen reader, and
+// `createPicker`, which puts the two in a container of the page.
 // `docs/adapter.md` is for whoever writes an adapter; `docs/picker.md` says
-// what the store does.
+// what the store does, and how a picker is put on a page.
+
+export { createPicker } from './create';
+export type { Picker } from './create';
 
 export type {
   AdapterResult,

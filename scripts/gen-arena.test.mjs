@@ -58,8 +58,9 @@ describe('gen-arena', () => {
       expect(result.err).toContain('--out needs a file');
       expect(result.err).toMatch(/usage: node scripts\/gen-arena\.mjs --out <file> \[--pin <file>\]/);
     }
-    // The folder a default once named is not made.
-    expect(existsSync(fileURLToPath(new URL('../site', import.meta.url)))).toBe(false);
+    // The folder a default once named, `site/public/samples`, is not made. `site` is the demonstration pages, which
+    // have no `public` folder.
+    expect(existsSync(fileURLToPath(new URL('../site/public', import.meta.url)))).toBe(false);
   });
 
   it('refuses an option it does not know, and writes nothing', () => {

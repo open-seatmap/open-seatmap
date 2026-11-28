@@ -144,6 +144,18 @@ describe('accessibility', () => {
     expect(within(r.container).getAllByText((content) => content.includes(persian)).length).toBeGreaterThanOrEqual(2);
   });
 
+  it('what a heading button and a seat show reads as words, and their names hold those words in the same order', async () => {
+    const r = await listRig();
+    await r.open('Stalls');
+    const words = (value: string): string => value.replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    // A section's name with its free counts; a wheelchair space, whose label and flag are two parts.
+    for (const control of [r.toggle('Stalls'), r.seat('S1-A-1')]) {
+      const shown = words(control.textContent ?? '');
+      expect(shown.split(' ').length, shown).toBeGreaterThan(2);
+      expect(words(control.getAttribute('aria-label') ?? ''), shown).toContain(shown);
+    }
+  });
+
   it('exactly one live region in every state: the status region, and no other', async () => {
     const one = (r: ListRig, state: string): void => {
       const regions = liveRegions(r.container);

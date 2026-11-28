@@ -26,6 +26,65 @@ try {
 
 `getState()` answers the same object until something changes, and every change makes a new one. What did not change keeps its identity: the index, the record of sections, each section, each set of taken seats. A tap copies no seat.
 
+## A picker on a page
+
+`createPicker(container, options)` of `open-seatmap/picker` makes a store, draws its list mode in `container`, and starts it. It is what a host calls when it wants a picker and not the parts of one: `createPickerStore` and `mountListView` stay for a host that draws a store itself.
+
+```ts
+import { createPicker } from 'open-seatmap/picker';
+
+const picker = createPicker(document.getElementById('seats')!, { adapter, onHoldChange: showCart });
+
+// The buyer goes on to payment: with what settle() gives, as "Going on to payment" says.
+const hold = await picker.settle();
+
+// The page is left: nothing more is read, and no timer is left. The hold is not given up.
+picker.destroy();
+```
+
+| Method | What it does |
+|---|---|
+| `getHold()` | the hold as the service last answered it, or `null`: the store's `getState().hold` |
+| `settle()` | the store's `settle()`, what a host goes to payment with |
+| `releaseHold()` | gives up the hold; resolves when the service has answered or could not be reached, and is never rejected |
+| `setOptions(options)` | changes the options that can change while the picker runs, below |
+| `destroy()` | takes the list out of the container, which gets back the inline values it had, and stops the store. It releases nothing: `releaseHold()` and `settle()` still work afterwards, as the store's do after `stop()`. A second call does nothing |
+
+The picker reads nothing while its document is hidden, and reads at once when it is shown again: it hands the document's `visibilitychange` to the store's `setVisible` ("Polling").
+
+**The styles** are `open-seatmap/picker.css`, which the host loads as a file: a `<link rel="stylesheet">`, or the import of a bundler that writes it to a file of its own. The picker injects no `<style>` and sets no `style` attribute: the theme's colours are custom properties set through the style object, which a content security policy does not refuse. A page under `style-src 'self'`, with no `'unsafe-inline'`, shows the picker as it is. (A bundler's development server that injects imported styles as a `<style>` element is refused by such a policy; that is the server's doing, not the picker's.)
+
+**What can change after the picker is made.** `setOptions` takes four options. A key that is there with `undefined` takes the option away; a key that is not there leaves it as it is.
+
+| Option | Taken from |
+|---|---|
+| `onHoldChange`, `onError` | the next call |
+| `newIdempotencyKey` | the next write |
+| `oneCategoryPerHold` | the next tap |
+
+Every other option is read once, when the picker is made, and `setOptions` leaves it as it was: neither the list nor the store is made again for it, so a host that hands the same options anew each time, as a React component does, changes nothing. To change one of them, a host destroys the picker and makes another; in React, it gives the component a new `key`. They are `adapter`, `mode`, `strings`, `theme`, `categoryText`, `maxSeats`, `resumeHoldId`, `now`, `holdPollSeconds`, `currentHoldDeadlineMs`, `readDeadlineMs`, `writeDeadlineMs` and `initialView`. The list draws its texts and its theme when it is mounted; the store works out its limit, its deadlines, its intervals and its clock when it is made, reads `resumeHoldId` at its first start, and keeps the names, prices and colours of the categories with the map it read. `initialView` is read by nothing yet: the list is the one view there is.
+
+### In React
+
+```tsx
+'use client';
+import { useRef } from 'react';
+import type { SeatingAdapter } from 'open-seatmap/picker';
+import { SeatPicker, type SeatPickerHandle } from 'open-seatmap/react';
+
+// The page loads open-seatmap/picker.css as a stylesheet, as above.
+export function Seats({ adapter }: { adapter: SeatingAdapter }) {
+  const picker = useRef<SeatPickerHandle>(null);
+  const pay = async () => {
+    const hold = await picker.current?.settle();
+    // ...
+  };
+  return <SeatPicker ref={picker} adapter={adapter} onHoldChange={showCart} className="seats" />;
+}
+```
+
+`SeatPicker` of `open-seatmap/react` makes one picker with `createPicker` when it is mounted, and destroys it when it is unmounted, so strict mode's mount, unmount and mount leaves one picker and no timer of the first. Later props go to `setOptions`: a new function, or a new object for an option, never mounts the picker again; an option that is read once is changed with a new `key`. React draws a `div` with the host's `className` and nothing in it: the list in it is the picker's. The `div` is a block, as wide as its container and as tall as the list; a host that wants it in a box of its own gives it a height and `overflow: auto` through `className`. A ref holds `releaseHold()`, `getHold()` and `settle()`. The built file begins with `'use client'`, takes React from the host, and takes the picker from `open-seatmap/picker`, so that a page that uses both has one picker. React is an optional peer dependency: a host of `open-seatmap/picker` alone needs none.
+
 ## Going on to payment
 
 **A host goes to payment with what `settle()` resolves, and with nothing else.** Not with `getState().hold`, not with what `onHoldChange` last gave, and not after `stop()` alone.
@@ -336,6 +395,8 @@ An adapter that throws, or whose promise is rejected, is answered as an answer t
 | anything else | keeps what it had; the read stays owed | nothing | the code's |
 
 `onHoldChange` is called when something a host can show has changed: the hold's id, its `state`, its `version`, its `expiresAt`, its seats or its places. A read that only moved the service's `now` calls nothing. `getState().hold` is the hold as it was last answered, `now` and all, and so is what `settle()` gives.
+
+**Between a release and a new hold.** Where every seat of the hold is swapped for seats that do not fit beside it ("These in place of those"), the hold is released before the new one is made, and for that one round trip the buyer has no hold: `onHoldChange` is called with `null` and then with the new hold, and `getState().hold`, which is `getHold()` of a picker, is `null` meanwhile, while `busy` is true. A host that empties its own cart on `null` empties it for that moment too, and fills it again at the next call. A host of the store that says the cart is empty waits for `busy` to be false first, as the list does; the list of `createPicker` says so only then.
 
 **At the start.** With `resumeHoldId` the store reads that hold. Where it is gone, and the adapter has `readCurrentHold`, the buyer's live hold is looked for: another window may have made one since. With no `resumeHoldId`, the live hold is looked for where the adapter can say what it is: a second window, or a page that was loaded again by a host that kept no id, then takes the hold the buyer has, and its first tap changes that hold in place of ending it. That look is worth one try, and says nothing when it finds none. A tap made while it is under way waits for its answer, but no longer than `currentHoldDeadlineMs` (3 s unless the host says otherwise): then the tap is sent and makes a hold. An answer of the look that comes later still is taken when nothing was asked of the hold meanwhile, and dropped otherwise; a `releaseHold()` that found nothing to give up is something asked. In `view` mode no hold is read.
 

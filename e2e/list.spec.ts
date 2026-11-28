@@ -1,0 +1,518 @@
+// The list mode in real browsers, Chromium and WebKit, on the pages of the
+// built site: what the tests of the list in a document of jsdom cannot see.
+// A purchase by keyboard alone; what axe finds; the content security policy
+// of the embed page; the width of a phone and of a long name; two windows of
+// one buyer; other buyers; the levels of a chart; and what a screen reader
+// and the eye are given: the one live region, a line said twice, the
+// browser's own message for a number out of range, the size of every
+// control, the focus ring, forced colours and the contrast of a taken seat.
+//
+// Every word a test expects is a text of the strings, as the list says it
+// with the defaults, or a name of the chart the page shows. (The arena is not
+// imported here: the format's code reads its JSON in a way Node's loader of
+// the tests refuses. Its one name a test needs is read from the page.)
+//
+// The keys: WebKit on macOS leaves buttons out of the order of Tab, as the
+// system's setting does for Safari, unless Option is held. There the tests
+// press Option and Tab, which a keyboard user of Safari presses; elsewhere
+// Tab.
+
+import { readFileSync } from 'node:fs';
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import type { Chart } from '../src/format/index';
+import { formatString, type StringKey } from '../src/picker/strings';
+
+declare global {
+  interface Window {
+    /** What the page's content security policy refused, as a test heard it. */
+    violations?: string[];
+    /** Each time the list put lines into its status region: the nodes put in, and their texts. */
+    sayings?: { nodes: Node[]; text: string }[];
+    /** How many times an input was found invalid. */
+    invalids?: number;
+  }
+}
+
+const text = (key: StringKey, vars: Record<string, string | number> = {}): string => formatString(undefined, key, vars);
+const join = (...parts: string[]): string => parts.join(text('text.separator'));
+const escaped = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** A seat's name as the list says it: section, row, seat, then what follows (flags, state). */
+const seatName = (section: string, row: string, seat: string, ...rest: string[]): string =>
+  join(text('section.name', { name: section }), text('row.name', { name: row }), text('seat.name', { name: seat }), ...rest);
+
+// The arena's seats: `S101-R2-1` is section 101, its second row (labelled B), seat 1. The last row, R15, has the
+// wheelchair spaces (seats 1 and 2) and their companion seats (3 and 4); the other rows have no flagged seat.
+const BALCONY = JSON.parse(readFileSync(new URL('../spec/v1/samples/balcony-2-levels.chart.json', import.meta.url), 'utf8')) as Chart;
+
+/** The keys that move the focus forward and back, for this browser on this system. */
+function keysOf(browserName: string): { forward: string; back: string } {
+  const option = browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+' : '';
+  return { forward: `${option}Tab`, back: `${option}Shift+Tab` };
+}
+
+/** Presses `key` until the focus is on an element that matches `selector`. */
+async function pressUntil(page: Page, key: string, selector: string, most = 60): Promise<void> {
+  for (let presses = 0; presses < most; presses += 1) {
+    await page.keyboard.press(key);
+    if (await page.evaluate((wanted) => document.activeElement?.matches(wanted) === true, selector)) return;
+  }
+  throw new Error(`${most} presses of ${key} did not reach ${selector}`);
+}
+
+const message = (list: Locator): Locator => list.locator('[role="status"] .sp-message');
+/** What the list itself said last in its status region, beside the store's message: a line each. */
+const said = (list: Locator): Locator => list.locator('[role="status"] .sp-said > *');
+const seat = (list: Locator, seatId: string): Locator => list.locator(`button[data-seat="${seatId}"]`);
+const toggle = (list: Locator, placeId: string): Locator => list.locator(`button[data-place="${placeId}"]`);
+
+/** Goes to a page of the site and waits for its picker to show the places of the chart. */
+async function visit(page: Page, address: string, picker = '#picker'): Promise<Locator> {
+  await page.goto(address);
+  const list = page.locator(picker);
+  await expect(list.locator('button[data-place]').first()).toBeVisible({ timeout: 20_000 });
+  return list;
+}
+
+/** Opens a section with a click on its heading button, and waits for its first seat. */
+async function open(list: Locator, placeId: string, first: string): Promise<void> {
+  await toggle(list, placeId).click();
+  await expect(seat(list, first)).toBeVisible();
+}
+
+/** Holds a seat with a click, and waits for it to be the buyer's. */
+async function hold(list: Locator, seatId: string): Promise<void> {
+  await seat(list, seatId).click();
+  await expect(seat(list, seatId)).toHaveClass(/sp-seat--yours/);
+}
+
+/** The hold calls the page's mock was sent, by method. */
+const writes = (page: Page): Promise<string[]> =>
+  page.evaluate(() => (window.demo?.service.calls ?? []).map((call) => call.method).filter((method) => ['createHold', 'changeHold', 'releaseHold'].includes(method)));
+
+/** Seconds from a text of `countdown.time` with the defaults, `9:58`. */
+const secondsOf = (clock: string): number => {
+  const [minutes, seconds] = clock.split(':').map(Number);
+  return (minutes ?? NaN) * 60 + (seconds ?? NaN);
+};
+
+/** The contrast ratio of two colours in the form `rgb(r, g, b)`, as WCAG 2.1 defines it. */
+function contrast(one: string, other: string): number {
+  const luminance = (color: string): number => {
+    const channels = (color.match(/\d+(?:\.\d+)?/g) ?? []).slice(0, 3).map(Number);
+    if (channels.length !== 3) throw new Error(`not a colour: ${color}`);
+    const [r, g, b] = channels.map((value) => {
+      const unit = value / 255;
+      return unit <= 0.03928 ? unit / 12.92 : ((unit + 0.055) / 1.055) ** 2.4;
+    }) as [number, number, number];
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const [light, dark] = [luminance(one), luminance(other)].sort((a, b) => b - a) as [number, number];
+  return (light + 0.05) / (dark + 0.05);
+}
+
+test('a purchase by keyboard alone', async ({ page, browserName }) => {
+  const { forward, back } = keysOf(browserName);
+  const list = await visit(page, '/demo/');
+  // The name of the arena's category UPPER, as the form offers it: the chart's own name, with no price.
+  const upper = (await list.locator('select.sp-select option[value="UPPER"]').textContent()) ?? '';
+  expect(upper).not.toBe('');
+
+  // To the heading button of section 101, which opens it.
+  await pressUntil(page, forward, 'button[data-place="S101"]');
+  await page.keyboard.press('Enter');
+  await expect(toggle(list, 'S101')).toHaveAttribute('aria-expanded', 'true');
+  await expect(message(list)).toHaveText('');
+  await expect(said(list)).toHaveCount(0);
+
+  // The first seat of the section is the one of it in the order of Tab; the arrows go from seat to seat.
+  await page.keyboard.press(forward);
+  await expect(seat(list, 'S101-R1-1')).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(seat(list, 'S101-R2-1')).toBeFocused();
+  await expect(said(list)).toHaveCount(0);
+
+  // Two seats held with Space: each is said once it is the buyer's, and the time left is shown.
+  await page.keyboard.press('Space');
+  await expect(said(list)).toHaveText([seatName('101', 'B', '1', text('seat.yours'))]);
+  await expect(message(list)).toHaveText('');
+  const timer = list.getByRole('timer', { name: text('countdown.label') });
+  await expect(timer).toHaveText(/^\d+:\d\d$/);
+  await page.keyboard.press('ArrowUp');
+  await expect(seat(list, 'S101-R1-1')).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(said(list)).toHaveText([seatName('101', 'A', '1', text('seat.yours'))]);
+  await expect(message(list)).toHaveText('');
+  await expect(list.locator('.sp-cart li')).toHaveCount(2);
+
+  // The best two of the upper tier: the category by its name's first letter, the number with the arrow, Enter.
+  await pressUntil(page, back, 'select.sp-select');
+  await page.keyboard.type(upper.slice(0, 1));
+  await expect(list.locator('select.sp-select')).toHaveValue('UPPER');
+  await page.keyboard.press(forward);
+  const quantity = list.getByLabel(text('best.quantity'), { exact: true });
+  await expect(quantity).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(quantity).toHaveValue('2');
+  await page.keyboard.press('Enter');
+  const best = new RegExp(`${escaped(join(upper, text('seat.yours')))}$`);
+  await expect(said(list)).toHaveText([best, best]);
+  await expect(list.locator('.sp-cart li')).toHaveCount(4);
+
+  // Everything given up from the cart.
+  await pressUntil(page, back, 'button.sp-release');
+  await expect(page.locator('button.sp-release')).toHaveText(text('cart.release'));
+  await page.keyboard.press('Enter');
+  await expect(said(list)).toHaveText([text('cart.empty')]);
+  await expect(message(list)).toHaveText('');
+  await expect(list.locator('.sp-cart li')).toHaveCount(0);
+  await expect(timer).toBeHidden();
+  expect(await writes(page)).toEqual(['createHold', 'changeHold', 'changeHold', 'releaseHold']);
+});
+
+test('axe finds no WCAG 2.1 A or AA violation on the demo in list mode', async ({ page }) => {
+  const list = await visit(page, '/demo/');
+  await open(list, 'S101', 'S101-R1-1');
+  await hold(list, 'S101-R1-1');
+  const scan = async (): Promise<{ id: string; targets: string[] }[]> => {
+    const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+    return results.violations.map((violation) => ({ id: violation.id, targets: violation.nodes.map((node) => node.target.join(' ')) }));
+  };
+  // A section open, a seat held and its countdown shown.
+  expect(await scan()).toEqual([]);
+  // The question before a wheelchair space is held, open.
+  await seat(list, 'S101-R15-1').click();
+  await expect(list.locator('.sp-question')).toBeVisible();
+  expect(await scan()).toEqual([]);
+});
+
+test('the embed page raises no securitypolicyviolation event while a seat is held and released', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.violations = [];
+    document.addEventListener('securitypolicyviolation', (event) => window.violations?.push(`${event.violatedDirective} ${event.blockedURI}`));
+  });
+  const list = await visit(page, '/embed/');
+  // The picker's styles are loaded: a seat has the border picker.css gives it.
+  await open(list, 'S101', 'S101-R1-1');
+  expect(await seat(list, 'S101-R1-1').evaluate((element) => getComputedStyle(element).borderTopWidth)).toBe('2px');
+  await hold(list, 'S101-R1-1');
+  await expect(list.locator('.sp-cart li')).toHaveCount(1);
+  await list.locator('button.sp-release').click();
+  await expect(list.locator('.sp-cart li')).toHaveCount(0);
+  await expect(said(list)).toHaveText([text('cart.empty')]);
+  expect(await page.evaluate(() => window.violations)).toEqual([]);
+  // The policy is in force, and the listener hears it: a style element of the page's own is refused.
+  await page.evaluate(() => {
+    const style = document.createElement('style');
+    style.textContent = 'main { outline: 1px solid; }';
+    document.head.append(style);
+  });
+  await expect.poll(() => page.evaluate(() => window.violations?.length)).toBe(1);
+});
+
+test('at 320 CSS pixels the list has no horizontal scroll with the Persian sample club-12-fa, nor with a section renamed to a label of 100 code points', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  const long = 'W'.repeat(100);
+  expect([...long]).toHaveLength(100);
+  // The Persian name of the first section, and the long one in its place; with each, the Latin name of the second.
+  for (const [address, names, rightToLeft] of [
+    ['/demo/?chart=club-12-fa', ['نیم‌طبقه', 'Circle'], true],
+    [`/demo/?chart=club-12-fa&rename=${encodeURIComponent(long)}`, [long, 'Circle'], false],
+  ] as const) {
+    const list = await visit(page, address);
+    // Every section and table open, and a seat held, so that every kind of label is drawn.
+    for (const button of await list.locator('button[data-place]').all()) await button.click();
+    await hold(list, 'S1-B-1');
+    for (const name of names) await expect(list.locator('.sp-place-name', { hasText: name })).toHaveCount(1);
+    const widths = await page.evaluate(() => {
+      const root = document.scrollingElement as Element;
+      return { scroll: root.scrollWidth, client: root.clientWidth };
+    });
+    expect(widths.scroll, address).toBeLessThanOrEqual(widths.client);
+    // Every label takes its direction from its own text: from the first letter of it, where it has one.
+    const labels = await list.evaluate((root) =>
+      [...root.querySelectorAll('[dir="auto"]')]
+        .filter((element) => element.getClientRects().length > 0)
+        .map((element) => ({ text: element.textContent ?? '', direction: getComputedStyle(element).direction, right: element.getBoundingClientRect().right })),
+    );
+    const lettered = labels.filter((label) => /\p{L}/u.test(label.text));
+    expect(lettered.length).toBeGreaterThan(10);
+    for (const label of lettered) {
+      const first = label.text.match(/\p{L}/u)?.[0] ?? '';
+      expect(label.direction, label.text).toBe(/[\p{Script=Arabic}\p{Script=Hebrew}]/u.test(first) ? 'rtl' : 'ltr');
+      expect(label.right, label.text).toBeLessThanOrEqual(widths.client);
+    }
+    // With the Persian name, the labels that begin with it read from right to left: the heading, the cart. A row is
+    // named by `row.name`, `Row …`, which begins in English with the defaults, so it reads from left to right.
+    expect(lettered.some((label) => label.direction === 'rtl')).toBe(rightToLeft);
+  }
+});
+
+test("on the two-picker page, after Pay in the first, a tap in the second shows the countdown of the first's hold and its release button, and after the release the second can hold", async ({ page }) => {
+  await page.goto('/two/');
+  const first = page.locator('#first');
+  const second = page.locator('#second');
+  await expect(toggle(first, 'S101')).toBeVisible({ timeout: 20_000 });
+  await expect(toggle(second, 'S101')).toBeVisible({ timeout: 20_000 });
+  await open(first, 'S101', 'S101-R1-1');
+  await hold(first, 'S101-R1-1');
+  await page.locator('#first-pay').click();
+  await expect(page.locator('#first-note')).not.toHaveText('');
+  const payment = await page.evaluate(async () => {
+    const held = window.demo?.pickers[0]?.getHold();
+    const read = held === undefined || held === null ? undefined : await window.demo?.service.adapter('buyer').readHold(held.holdId);
+    return read?.ok === true ? { state: read.value.state, left: read.value.expiresAt - read.value.now } : null;
+  });
+  expect(payment?.state).toBe('locked');
+
+  await open(second, 'S101', 'S101-R1-1');
+  await seat(second, 'S101-R1-5').click();
+  await expect(message(second)).toHaveText(text('code.HOLD_IN_PAYMENT'));
+  const other = second.getByRole('group', { name: text('other.heading') });
+  await expect(other).toBeVisible();
+  const clock = other.getByRole('timer', { name: text('countdown.label') });
+  await expect(clock).toHaveText(/^\d+:\d\d$/);
+  // The time of the first window's hold, as the service gave it when the payment began, less the seconds since.
+  const shown = secondsOf((await clock.textContent()) ?? '');
+  expect(shown).toBeLessThanOrEqual(payment?.left ?? -1);
+  expect(shown).toBeGreaterThan((payment?.left ?? 0) - 15);
+  const release = other.getByRole('button', { name: text('other.release') });
+  await expect(release).toBeVisible();
+  expect(await second.locator('.sp-cart li').count()).toBe(0);
+
+  await release.click();
+  await expect(other).toBeHidden();
+  await seat(second, 'S101-R1-5').click();
+  await expect(seat(second, 'S101-R1-5')).toHaveClass(/sp-seat--yours/);
+  await expect(said(second)).toHaveText([seatName('101', 'A', '5', text('seat.yours'))]);
+  await expect(second.locator('.sp-cart li')).toHaveCount(1);
+});
+
+test('with ?others=on a refused seat is announced and shown taken', async ({ page }) => {
+  const list = await visit(page, '/demo/?others=on');
+  await open(list, 'S101', 'S101-R1-1');
+  // A seat of section 101 that another buyer took, and that the list still shows as free.
+  const found = await page.waitForFunction(
+    () => {
+      for (const seatId of [...(window.demo?.othersTook ?? [])].reverse()) {
+        if (!seatId.startsWith('S101-')) continue;
+        const button = document.querySelector(`#picker button[data-seat="${seatId}"]`);
+        if (button?.classList.contains('sp-seat--free') === true && !/-R15-[1-4]$/.test(seatId)) return seatId;
+      }
+      return null;
+    },
+    undefined,
+    { timeout: 30_000 },
+  );
+  const seatId = (await found.jsonValue()) as string;
+  // By the keys: should the list have learned of it meanwhile, the seat is aria-disabled, and a press still reaches it.
+  await seat(list, seatId).focus();
+  await page.keyboard.press('Space');
+  await expect(message(list)).toHaveText(text('code.SEAT_NOT_AVAILABLE'));
+  await expect(seat(list, seatId)).toHaveClass(/sp-seat--taken/);
+  const taken = new RegExp(`${escaped(join(text('seat.taken')))}$`);
+  await expect(seat(list, seatId)).toHaveAttribute('aria-label', taken);
+  await expect(said(list).last()).toHaveText(taken);
+  await expect(list.locator('.sp-cart li')).toHaveCount(0);
+  // The press reached the service, which refused it: the list had not learned yet that the seat was gone.
+  const sent = await page.evaluate((id) => (window.demo?.service.calls ?? []).filter((call) => call.method === 'createHold' && JSON.stringify(call.args[0]).includes(id)), seatId);
+  expect(sent).toHaveLength(1);
+});
+
+test('with ?chart=balcony-2-levels the list has the two level headings and a seat of the balcony can be held by keyboard', async ({ page, browserName }) => {
+  const { forward } = keysOf(browserName);
+  const list = await visit(page, '/demo/?chart=balcony-2-levels');
+  const levels = BALCONY.levels.map((level) => text('level.name', { name: level.name }));
+  expect(levels).toHaveLength(2);
+  for (const name of levels) await expect(list.getByRole('heading', { level: 2, name, exact: true })).toBeVisible();
+  const balcony = BALCONY.levels[1]?.sections?.[0];
+  if (balcony === undefined) throw new Error('the sample has no section on its second level');
+  const first = balcony.rows[0]?.seats[0];
+  if (first === undefined) throw new Error('the section has no seat');
+  await pressUntil(page, forward, `button[data-place="${balcony.id}"]`);
+  await page.keyboard.press('Enter');
+  await page.keyboard.press(forward);
+  await expect(seat(list, first.id)).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(said(list)).toHaveText([seatName(balcony.name, balcony.rows[0]?.label ?? '', first.label, text('seat.yours'))]);
+  await expect(list.locator('.sp-cart li')).toHaveCount(1);
+});
+
+test('the countdown is not a live region, and the status region is the only one', async ({ page, browserName }) => {
+  const list = await visit(page, '/demo/');
+  await open(list, 'S101', 'S101-R1-1');
+  await hold(list, 'S101-R1-1');
+  const timer = list.getByRole('timer', { name: text('countdown.label') });
+  await expect(timer).toHaveText(/^\d+:\d\d$/);
+  const live = await page.evaluate(() => [...document.querySelectorAll('[aria-live]:not([aria-live="off"]), [role="status"], [role="alert"], [role="log"]')].map((element) => element.className));
+  expect(live).toEqual(['sp-status']);
+  await expect(timer).toHaveAttribute('aria-live', 'off');
+  expect(await timer.evaluate((element) => element.closest('[aria-live]:not([aria-live="off"]), [role="status"]') === null)).toBe(true);
+  if (browserName === 'chromium') {
+    // What the browser hands a screen reader: one node that is live, the status region.
+    const cdp = await page.context().newCDPSession(page);
+    const tree = (await cdp.send('Accessibility.getFullAXTree')) as { nodes: { role?: { value?: string }; properties?: { name: string; value: { value?: unknown } }[] }[] };
+    const livelyNodes = tree.nodes.filter((node) => node.properties?.some((property) => property.name === 'live' && property.value.value !== 'off'));
+    expect(livelyNodes.map((node) => node.role?.value)).toEqual(['status']);
+    expect(tree.nodes.some((node) => node.role?.value === 'timer')).toBe(true);
+  }
+});
+
+test('a line said twice in a row reaches the status region as a new node both times', async ({ page }) => {
+  const list = await visit(page, '/demo/');
+  await page.evaluate(() => window.demo?.service.takeAsOther(['S101-R1-1']));
+  await open(list, 'S101', 'S101-R1-1');
+  await expect(seat(list, 'S101-R1-1')).toHaveClass(/sp-seat--taken/);
+  await list.locator('[role="status"] .sp-said').evaluate((region) => {
+    window.sayings = [];
+    new MutationObserver((records) => {
+      for (const record of records) if (record.addedNodes.length > 0) window.sayings?.push({ nodes: [...record.addedNodes], text: [...record.addedNodes].map((node) => node.textContent).join('\n') });
+    }).observe(region, { childList: true });
+  });
+  // A press on a seat that is taken changes nothing: each press is answered, the second and the third alike. The seat
+  // is aria-disabled, which a click of Playwright's waits on for ever, so it is pressed as a keyboard user does.
+  await seat(list, 'S101-R1-1').focus();
+  for (let presses = 1; presses <= 3; presses += 1) {
+    await page.keyboard.press('Space');
+    await expect.poll(() => page.evaluate(() => window.sayings?.length)).toBe(presses);
+  }
+  const outcome = await page.evaluate(() => {
+    const [, second, third] = window.sayings ?? [];
+    return {
+      texts: [second?.text, third?.text],
+      fresh: second !== undefined && third !== undefined && third.nodes.every((node) => !second.nodes.includes(node)),
+      inRegion: third?.nodes.every((node) => node.isConnected && node.parentElement?.closest('[role="status"]') !== null),
+    };
+  });
+  const name = seatName('101', 'A', '1', text('seat.taken'));
+  expect(outcome.texts[0]).toBe(outcome.texts[1]);
+  const lines = outcome.texts[1]?.split('\n') ?? [];
+  expect(lines[lines.length - 1]).toBe(name);
+  expect(outcome.fresh).toBe(true);
+  expect(outcome.inRegion).toBe(true);
+});
+
+test("a number out of range in the best-available form shows the browser's own message, and nothing is sent", async ({ page }) => {
+  const list = await visit(page, '/demo/');
+  const quantity = list.getByLabel(text('best.quantity'), { exact: true });
+  await quantity.evaluate((input) => {
+    window.invalids = 0;
+    input.addEventListener('invalid', () => {
+      window.invalids = (window.invalids ?? 0) + 1;
+    });
+  });
+  const most = Number(await quantity.getAttribute('max'));
+  expect(most).toBeGreaterThan(0);
+  await quantity.fill(String(most + 91));
+  await quantity.press('Enter');
+  await expect.poll(() => page.evaluate(() => window.invalids)).toBeGreaterThan(0);
+  const validity = await quantity.evaluate((input: HTMLInputElement) => ({ overflow: input.validity.rangeOverflow, message: input.validationMessage }));
+  expect(validity.overflow).toBe(true);
+  expect(validity.message).not.toBe('');
+  // The button too.
+  await list.getByRole('button', { name: text('best.submit') }).click();
+  // Nothing is sent, now or a moment later; nothing is held, and the list says nothing.
+  await page.waitForTimeout(500);
+  expect(await writes(page)).toEqual([]);
+  await expect(list.locator('.sp-cart li')).toHaveCount(0);
+  await expect(message(list)).toHaveText('');
+  await expect(said(list)).toHaveCount(0);
+});
+
+test('at a phone width every seat button and control is at least 44 by 44 CSS pixels', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const list = await visit(page, '/demo/');
+  await open(list, 'S101', 'S101-R1-1');
+  await hold(list, 'S101-R1-1');
+  // The question before a wheelchair space, open, so that its two answers are measured too.
+  await seat(list, 'S101-R15-1').click();
+  await expect(list.locator('.sp-question')).toBeVisible();
+  const measured = await list.evaluate((root) =>
+    [...root.querySelectorAll('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])')]
+      .filter((element) => element.getClientRects().length > 0)
+      .map((element) => {
+        const box = element.getBoundingClientRect();
+        return { what: `${element.tagName.toLowerCase()}.${element.className} ${element.getAttribute('aria-label') ?? element.textContent ?? ''}`.slice(0, 80), width: box.width, height: box.height };
+      }),
+  );
+  expect(measured.length).toBeGreaterThan(300);
+  expect(measured.filter((control) => control.width < 44 || control.height < 44)).toEqual([]);
+});
+
+test('the focused seat has a visible focus ring', async ({ page, browserName }) => {
+  const { forward, back } = keysOf(browserName);
+  const list = await visit(page, '/demo/');
+  await toggle(list, 'S101').focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press(forward);
+  const first = seat(list, 'S101-R1-1');
+  await expect(first).toBeFocused();
+  const ring = await first.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { visible: element.matches(':focus-visible'), style: style.outlineStyle, width: style.outlineWidth, color: style.outlineColor, background: getComputedStyle(element).backgroundColor };
+  });
+  expect(ring).toMatchObject({ visible: true, style: 'solid', width: '3px' });
+  expect(contrast(ring.color, ring.background)).toBeGreaterThanOrEqual(3);
+  // And on the screen: the seat and its surroundings look otherwise with the focus than without it.
+  const box = await first.boundingBox();
+  if (box === null) throw new Error('the seat has no box');
+  const clip = { x: Math.max(0, box.x - 6), y: Math.max(0, box.y - 6), width: box.width + 12, height: box.height + 12 };
+  const focused = await page.screenshot({ clip });
+  await page.keyboard.press(back);
+  await expect(first).not.toBeFocused();
+  const unfocused = await page.screenshot({ clip });
+  expect(focused.equals(unfocused)).toBe(false);
+});
+
+test("under forced colours the taken seat and the buyer's seat are told apart", async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Playwright emulates forced colours in Chromium only');
+  await page.emulateMedia({ forcedColors: 'active' });
+  const list = await visit(page, '/demo/');
+  expect(await page.evaluate(() => matchMedia('(forced-colors: active)').matches)).toBe(true);
+  await page.evaluate(() => window.demo?.service.takeAsOther(['S101-R1-3']));
+  await open(list, 'S101', 'S101-R1-1');
+  await hold(list, 'S101-R2-1');
+  await expect(seat(list, 'S101-R1-3')).toHaveClass(/sp-seat--taken/);
+  const look = (seatId: string) =>
+    seat(list, seatId).evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { border: style.borderTopStyle, color: style.borderTopColor, line: style.textDecorationLine, weight: style.fontWeight };
+    });
+  const [free, taken, yours] = [await look('S101-R2-2'), await look('S101-R1-3'), await look('S101-R2-1')];
+  expect(free.border).toBe('solid');
+  expect(taken).toMatchObject({ border: 'dashed', line: 'line-through' });
+  expect(yours).toMatchObject({ border: 'double', weight: '700' });
+  // The colours the system gives each: the buyer's seat in the colour of a selection, the taken one greyed.
+  expect(yours.color).not.toBe(free.color);
+  expect(taken.color).not.toBe(free.color);
+  expect(taken.color).not.toBe(yours.color);
+});
+
+test('the border of a taken seat has a contrast of at least 3:1 against its background', async ({ page }) => {
+  const list = await visit(page, '/demo/');
+  await page.evaluate(() => window.demo?.service.takeAsOther(['S101-R1-3']));
+  await open(list, 'S101', 'S101-R1-1');
+  await expect(seat(list, 'S101-R1-3')).toHaveClass(/sp-seat--taken/);
+  const colours = await seat(list, 'S101-R1-3').evaluate((element) => ({
+    border: getComputedStyle(element).borderTopColor,
+    seat: getComputedStyle(element).backgroundColor,
+    list: getComputedStyle(element.closest('.sp-list') as Element).backgroundColor,
+  }));
+  expect(contrast(colours.border, colours.seat), JSON.stringify(colours)).toBeGreaterThanOrEqual(3);
+  expect(contrast(colours.border, colours.list), JSON.stringify(colours)).toBeGreaterThanOrEqual(3);
+});
+
+test('with ?split=on a section whose read gets no answer stays open, says so, and shows its seats once a read is answered', async ({ page }) => {
+  const list = await visit(page, '/demo/?split=on&section-failures=3');
+  await toggle(list, 'S101').click();
+  await expect(list.locator('.sp-loading')).toHaveText(text('status.loading'));
+  // The three sends of the open got no answer: the code's text is said, and the section stays open.
+  await expect(message(list)).toHaveText(text('code.NETWORK'));
+  await expect(toggle(list, 'S101')).toHaveAttribute('aria-expanded', 'true');
+  // The poll reads it again, a while later, and is answered.
+  await expect(seat(list, 'S101-R1-1')).toBeVisible({ timeout: 20_000 });
+  await expect(message(list)).toHaveText('');
+  const reads = await page.evaluate(() => (window.demo?.service.calls ?? []).filter((call) => call.method === 'readChartSection').map((call) => call.args[1]));
+  expect(reads.length).toBeGreaterThanOrEqual(4);
+  expect(new Set(reads)).toEqual(new Set(['S101']));
+});

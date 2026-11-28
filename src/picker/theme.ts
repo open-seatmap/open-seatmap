@@ -28,7 +28,8 @@ export const defaultTheme: PickerTheme = Object.freeze({
   background: '#FFFFFF',
   text: '#1F2328',
   seatFree: '#57606A',
-  seatTaken: '#D0D7DE',
+  // At least 3:1 against the background, as a border that tells a state must be: 3.45:1 on white.
+  seatTaken: '#818B98',
   seatYours: '#1A7F37',
   seatPending: '#9A6700',
   sectionStroke: '#8C959F',

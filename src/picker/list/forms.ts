@@ -7,7 +7,7 @@
 
 import type { Area } from '../../format/index';
 import type { PickerState } from '../api';
-import { button, label, make, setAttribute, setText, show, type ListContext } from './dom';
+import { button, label, make, setAttribute, setText, show, spaced, type ListContext } from './dom';
 
 /** A number input with a label of its own: `<label for>` beside it, so that the label holds its text and nothing else. */
 function numberField(ctx: ListContext, text: string, attributes: Record<string, string>): { field: HTMLElement; input: HTMLInputElement; labelId: string } {
@@ -69,13 +69,15 @@ export function createAreaForm(ctx: ListContext, area: Area, heading: 'h2' | 'h3
       freeFrom = from;
       const counts = state.free[area.id] ?? {};
       free.replaceChildren(
-        ...Object.keys(counts).map((category) => {
-          const known = state.categories[category];
-          const words = [known?.name, known?.price, ctx.text('section.free', { count: counts[category] ?? 0 })].filter((word): word is string => word !== undefined);
-          const item = make(doc, 'span', 'sp-free-item');
-          item.append(...words.map((word) => label(doc, 'span', 'sp-free-word', word)));
-          return item;
-        }),
+        ...spaced(
+          Object.keys(counts).map((category) => {
+            const known = state.categories[category];
+            const words = [known?.name, known?.price, ctx.text('section.free', { count: counts[category] ?? 0 })].filter((word): word is string => word !== undefined);
+            const item = make(doc, 'span', 'sp-free-item');
+            item.append(...spaced(words.map((word) => label(doc, 'span', 'sp-free-word', word))));
+            return item;
+          }),
+        ),
       );
     }
     setAttribute(input, 'max', String(Math.max(0, state.maxSeats)));
