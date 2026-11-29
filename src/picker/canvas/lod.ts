@@ -9,6 +9,11 @@
 // whole at every scale, so that a seat that is sold is never shown free, and
 // `seatAt` answers none of its seats. A caller opens a section, and has its
 // taken seats, before its seats are shown.
+//
+// A caller that draws frame after frame hands over the level of detail each
+// place was drawn at before (`lodAfter`): a place goes to the next level only
+// once its pitch is `LOD_HYSTERESIS` past the threshold, so that a pinch that
+// rests on a threshold does not flip the place at every frame.
 
 import type { ModelSection } from './model';
 
@@ -36,6 +41,29 @@ export function lodFor(seatPitchPx: number): Lod {
   return 'seats';
 }
 
+/** How far past a threshold, as a share of it, a place's pitch goes before the place is drawn at the next level of detail: a tenth. */
+export const LOD_HYSTERESIS = 0.1;
+
+/**
+ * The level of detail for a pitch, for a place drawn at `before` in the
+ * frame before: as `lodFor`, but a step to the next level, up or down, is
+ * taken only once the pitch is a tenth past its threshold (up from
+ * `sections` at 4.4, back below 3.6; up from `dots` at 11, back below 9). A
+ * jump past both thresholds is taken at once, and with no `before` this is
+ * `lodFor`.
+ */
+export function lodAfter(seatPitchPx: number, before: Lod | undefined): Lod {
+  const plain = lodFor(seatPitchPx);
+  if (before === undefined || plain === before) return plain;
+  const up = 1 + LOD_HYSTERESIS;
+  const down = 1 - LOD_HYSTERESIS;
+  if (before === 'sections' && plain === 'dots' && seatPitchPx < DOTS_FROM_PX * up) return 'sections';
+  if (before === 'dots' && plain === 'seats' && seatPitchPx < SEATS_FROM_PX * up) return 'dots';
+  if (before === 'dots' && plain === 'sections' && seatPitchPx >= DOTS_FROM_PX * down) return 'dots';
+  if (before === 'seats' && plain === 'dots' && seatPitchPx >= SEATS_FROM_PX * down) return 'seats';
+  return plain;
+}
+
 /** The side of a dot at the `dots` level, in CSS pixels, for a pitch on the screen: half of it, from 2 to 5. */
 export const dotSide = (pitchPx: number): number => Math.max(2, Math.min(5, pitchPx / 2));
 
@@ -50,13 +78,16 @@ export interface PlaceDetail {
 /**
  * How a place is drawn at a scale, with the taken seats a draw is handed: at
  * the level of detail of its pitch where its seats were added and its taken
- * seats are known (an entry of its own in `taken`), and else whole. Both the
- * renderer and `seatAt` go by this, so that what is hit is what is drawn.
+ * seats are known (an entry of its own in `taken`), and else whole. `before`
+ * is the level each place was drawn at in the frame before, by id, where the
+ * caller keeps one (`lodAfter`). Both the renderer and `seatAt` go by this,
+ * so that what is hit is what is drawn.
  */
-export function detailOf(place: ModelSection, scale: number, taken: Readonly<Record<string, ReadonlySet<string>>>): PlaceDetail {
+export function detailOf(place: ModelSection, scale: number, taken: Readonly<Record<string, ReadonlySet<string>>>, before?: Readonly<Record<string, Lod>>): PlaceDetail {
   const pitchPx = place.pitch * scale;
   const known = place.seats !== null && place.seats.count > 0 && Object.prototype.hasOwnProperty.call(taken, place.id);
-  const lod = known ? lodFor(pitchPx) : 'sections';
+  const drawn = before !== undefined && Object.prototype.hasOwnProperty.call(before, place.id) ? before[place.id] : undefined;
+  const lod = known ? lodAfter(pitchPx, drawn) : 'sections';
   const radius = lod === 'seats' ? SEAT_RADIUS * pitchPx : lod === 'dots' ? dotSide(pitchPx) / 2 : 0;
   return { lod, pitchPx, radius };
 }

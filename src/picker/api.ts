@@ -78,7 +78,11 @@ export interface PickerOptions {
   theme?: Partial<PickerTheme>;
   /** `view` shows the map and makes no hold call of any kind. Default `select`. */
   mode?: 'select' | 'view';
-  /** Which of its two views a picker shows first. The store does not read it: it is for whatever draws the picker. */
+  /**
+   * Which of its two views a picker shows first. `createPicker` shows the map
+   * unless this is `list`, where the page has a 2D context, and the list
+   * alone where it has none. The store does not read it.
+   */
   initialView?: 'list' | 'map';
   /** The most seats and places together the buyer may choose. The map's `rules.maxSeatsPerOrder` applies as well, and the smaller wins. */
   maxSeats?: number;

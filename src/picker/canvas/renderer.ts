@@ -86,7 +86,7 @@
 //     an English one.
 
 import { defaultTheme, type PickerTheme } from '../theme';
-import { SEAT_RADIUS, detailOf } from './lod';
+import { SEAT_RADIUS, detailOf, type Lod } from './lod';
 import { NAME_PX, type ModelLevel, type ModelSection } from './model';
 import { COMPANION, RESTRICTED_VIEW, WHEELCHAIR, querySeats, type SeatBlock } from './seat-index';
 import { usable, viewRect, type Viewport } from './viewport';
@@ -113,6 +113,8 @@ export interface DrawState {
   theme: PickerTheme;
   /** The device pixel ratio: CSS pixels to the canvas's pixels. One that is no number above zero is 1. */
   dpr: number;
+  /** The level of detail each place was drawn at in the frame before, by id, for a caller that draws frame after frame (`lodAfter`). */
+  lods?: Readonly<Record<string, Lod>>;
 }
 
 /** The part of a 2D context a draw uses: what a canvas of the page, a worker's canvas and a test's stand-in all have. */
@@ -909,7 +911,7 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
     const block = place.seats !== null && place.seats.count > 0 ? place.seats : null;
     if (!meets(place.bounds, 0) || (place.outline.length < 6 && block === null)) continue;
     // Whole where its seats or their state are not known: `detailOf` says when.
-    const { lod, pitchPx, radius } = detailOf(place, scale, state.taken);
+    const { lod, pitchPx, radius } = detailOf(place, scale, state.taken, state.lods);
     const outline = pixels(place.outline);
     const placeCategory = soldAs(place.id, undefined) ?? place.category;
     if (outline.length >= 6) {
@@ -984,7 +986,7 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
       if (boxesMeet(boxOfLabel(label), [0, 0, viewport.width, viewport.height])) labels.push(label);
     }
     const tightest = level.nameClasses[index]?.tightest;
-    if (every && tightest !== undefined && !members.some((member) => member.place === tightest) && detailOf(tightest, scale, state.taken).lod === 'sections') {
+    if (every && tightest !== undefined && !members.some((member) => member.place === tightest) && detailOf(tightest, scale, state.taken, state.lods).lod === 'sections') {
       every = tightest.name !== '' && fits(tightest, pixels(tightest.outline)) !== undefined;
     }
     if (every && labels.length > 0) groups.push({ kind: 'place', labels });

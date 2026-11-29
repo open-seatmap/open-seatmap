@@ -23,7 +23,8 @@ import { createAreaForm, type AreaForm } from './forms';
 /** A seat as the list shows it. `pending`: chosen, and on its way to the service. */
 export type SeatStatus = 'free' | 'taken' | 'yours' | 'pending';
 
-const STATUS_KEYS = { free: 'seat.free', taken: 'seat.taken', yours: 'seat.yours', pending: 'seat.pending' } as const;
+/** The text of each state of a seat. */
+export const STATUS_KEYS = { free: 'seat.free', taken: 'seat.taken', yours: 'seat.yours', pending: 'seat.pending' } as const;
 
 /**
  * What a seat is to the buyer, from the store's state: chosen and on its way;

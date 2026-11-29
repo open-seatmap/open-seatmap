@@ -1,17 +1,20 @@
 /*
  * The styles of the picker: the only ones it has, every one of them under
- * `.sp-list`, so that no class of the host's page is styled by them, but the
- * one rule of the React component's own box, `.sp-picker`, at the end. The picker injects no
- * style element, so a strict content security policy lets it be. Every
- * colour and the font come from a custom property that `applyTheme` sets on
- * the element the picker is mounted in, with the default theme as the
- * fallback here.
+ * `.sp-list` (the list mode; the map mode, `.sp-list.sp-map-view`; and the
+ * buttons that switch between the two, `.sp-list.sp-views`), so that no class
+ * of the host's page is styled by them, but the one rule of the React
+ * component's own box, `.sp-picker`, at the end. The picker injects no style
+ * element, so a strict content security policy lets it be. Every colour and
+ * the font come from a custom property that `applyTheme` sets on the element
+ * the picker is mounted in, with the default theme as the fallback here.
  *
  * A seat's state is never told by its colour alone: a taken seat is struck
  * through and dashed, a seat of the buyer's has a double border and bold
  * text, a seat on its way has a dotted border, and a seat's flags are words.
- * Every label wraps anywhere, so that a long name never makes the list scroll
- * sideways, and takes its direction from its own text.
+ * The legend of the map draws each mark of the canvas by its shape. Every
+ * label wraps anywhere, so that a long name never makes the list scroll
+ * sideways, and takes its direction from its own text. A button that is
+ * pressed (a view, a level) has a thicker border and bold text.
  */
 
 .sp-list {
@@ -252,6 +255,208 @@
   font-weight: 700;
 }
 
+/* The buttons that switch between the list and the map, and the map's level switch beside them. */
+.sp-list.sp-views {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.5rem;
+}
+
+.sp-list .sp-views-levels,
+.sp-list .sp-levels,
+.sp-list .sp-zoom {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.sp-list .sp-view-button[aria-pressed="true"],
+.sp-list .sp-level-button[aria-pressed="true"] {
+  border-width: 2px;
+  border-color: var(--sp-text, #1F2328);
+  font-weight: 700;
+}
+
+/* The map. The canvas fills a stage of its own height; it takes every touch, so the page is scrolled beside it. */
+.sp-list .sp-map {
+  margin: 0.5rem 0;
+}
+
+.sp-list .sp-map-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.sp-list .sp-map-stage {
+  position: relative;
+  height: 24rem;
+  height: min(65vh, 36rem);
+  min-height: 14rem;
+  margin: 0.5rem 0;
+  overflow: hidden;
+  border: 1px solid var(--sp-section-stroke, #8C959F);
+  border-radius: 6px;
+  background: var(--sp-background, #FFFFFF);
+}
+
+.sp-list .sp-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/*
+ * The words of the map: what was tapped, or what is in its middle. They lie over the top edge of the canvas, so
+ * that they are seen with the map and never move it under a finger; a tap goes through them to the canvas.
+ */
+.sp-list .sp-map-line {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  margin: 0;
+  padding: 0.25rem 0.5rem;
+  font-weight: 600;
+  background: var(--sp-background, #FFFFFF);
+  border-bottom: 1px solid var(--sp-section-stroke, #8C959F);
+  pointer-events: none;
+}
+
+.sp-list .sp-map-line:empty {
+  display: none;
+}
+
+.sp-list .sp-map-area:empty {
+  display: none;
+}
+
+.sp-list .sp-probe {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+/* The legend: each category with its colour, and each mark of the canvas, drawn by its shape. */
+.sp-list .sp-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  margin: 0.5rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sp-list .sp-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.sp-list .sp-mark {
+  position: relative;
+  flex: none;
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+}
+
+.sp-list .sp-mark--category {
+  background: var(--sp-swatch, var(--sp-seat-free, #57606A));
+}
+
+.sp-list .sp-mark--free {
+  background: var(--sp-seat-free, #57606A);
+}
+
+.sp-list .sp-mark--taken {
+  border: 1.5px solid var(--sp-seat-taken, #818B98);
+}
+
+.sp-list .sp-mark--taken::after {
+  content: "";
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  left: 50%;
+  width: 1.5px;
+  margin-left: -0.75px;
+  background: var(--sp-seat-taken, #818B98);
+  transform: rotate(45deg);
+}
+
+.sp-list .sp-mark--yours {
+  background: var(--sp-seat-yours, #1A7F37);
+}
+
+.sp-list .sp-mark--yours::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 5px;
+  width: 4px;
+  height: 7px;
+  border: solid var(--sp-background, #FFFFFF);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.sp-list .sp-mark--pending {
+  border: 2px dotted var(--sp-seat-pending, #9A6700);
+}
+
+.sp-list .sp-mark--pending::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 4px;
+  margin: -2px 0 0 -2px;
+  border-radius: 50%;
+  background: var(--sp-seat-pending, #9A6700);
+}
+
+.sp-list .sp-mark--wheelchair,
+.sp-list .sp-mark--companion {
+  border-radius: 0;
+  border: 1.5px solid var(--sp-text, #1F2328);
+}
+
+.sp-list .sp-mark--companion {
+  transform: rotate(45deg) scale(0.75);
+}
+
+.sp-list .sp-mark--restricted {
+  border: 1.5px solid var(--sp-text, #1F2328);
+}
+
+.sp-list .sp-mark--restricted::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  right: 1px;
+  left: 1px;
+  height: 1.5px;
+  background: var(--sp-text, #1F2328);
+}
+
 /*
  * The box of the React component, the `div` the list is drawn in: it fills
  * its container, as tall as a container that has a height, the list
@@ -284,5 +489,38 @@
   .sp-list .sp-seat--taken {
     border-color: GrayText;
     color: GrayText;
+  }
+
+  .sp-list .sp-view-button[aria-pressed="true"],
+  .sp-list .sp-level-button[aria-pressed="true"] {
+    border-color: Highlight;
+  }
+
+  /* The marks of the legend that are filled keep their fill, in the system's colours the canvas draws them in. */
+  .sp-list .sp-mark--free,
+  .sp-list .sp-mark--yours,
+  .sp-list .sp-mark--yours::after,
+  .sp-list .sp-mark--pending::after,
+  .sp-list .sp-mark--taken::after,
+  .sp-list .sp-mark--restricted::before {
+    forced-color-adjust: none;
+  }
+
+  .sp-list .sp-mark--free,
+  .sp-list .sp-mark--restricted::before {
+    background: CanvasText;
+  }
+
+  .sp-list .sp-mark--yours,
+  .sp-list .sp-mark--pending::after {
+    background: Highlight;
+  }
+
+  .sp-list .sp-mark--yours::after {
+    border-color: Canvas;
+  }
+
+  .sp-list .sp-mark--taken::after {
+    background: GrayText;
   }
 }

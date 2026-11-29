@@ -3,10 +3,10 @@ import { URL as NodeUrl } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { splitChart, type SectionDocument, type Table } from '../../format/index';
 import { generateArena } from '../../samples/arena';
-import { around, arena, built, chartOf, drawState, drawn, hit, onScreen, expectFiniteViewport, expectSound, fitPhone, levelOf, row, sample, seat, sectionLevel, validSampleNames } from './canvas-rig.test';
-import { lodFor } from './lod';
+import { around, arena, built, chartOf, drawState, drawn, hit, knownTaken, onScreen, expectFiniteViewport, expectSound, fitPhone, levelOf, row, sample, seat, sectionLevel, validSampleNames } from './canvas-rig.test';
+import { detailOf, lodAfter, lodFor, type Lod } from './lod';
 import { DEFAULT_PITCH, MARK_CAP, NAME_CLASS_RATIO, addSection, buildModel, hull, type ModelSection } from './model';
-import { inConvex } from './seat-index';
+import { inConvex, seatAt } from './seat-index';
 import { fit } from './viewport';
 
 describe('the level of detail', () => {
@@ -16,6 +16,45 @@ describe('the level of detail', () => {
 
   it('a pitch that is no number, or none, is drawn as sections', () => {
     expect([lodFor(Number.NaN), lodFor(-1), lodFor(0), lodFor(Infinity)]).toEqual(['sections', 'sections', 'sections', 'seats']);
+  });
+
+  it('a place drawn at one level of detail goes to the next only once its pitch is a tenth past the threshold, either way', () => {
+    // Up from sections at 4.4, back down below 3.6; up from dots at 11, back down below 9.
+    expect([lodAfter(4.39, 'sections'), lodAfter(4.41, 'sections'), lodAfter(3.61, 'dots'), lodAfter(3.59, 'dots')]).toEqual(['sections', 'dots', 'dots', 'sections']);
+    expect([lodAfter(10.99, 'dots'), lodAfter(11.01, 'dots'), lodAfter(9.01, 'seats'), lodAfter(8.99, 'seats')]).toEqual(['dots', 'seats', 'seats', 'dots']);
+    // Nothing drawn before: as lodFor. A jump past both thresholds is taken at once.
+    expect([3.9, 4, 9.9, 10].map((pitch) => lodAfter(pitch, undefined))).toEqual(['sections', 'dots', 'dots', 'seats']);
+    expect([lodAfter(30, 'sections'), lodAfter(1, 'seats'), lodAfter(Number.NaN, 'seats')]).toEqual(['seats', 'sections', 'sections']);
+    // A pinch resting on a threshold, the pitch going back and forth over it by less than a tenth, flips nothing.
+    let lod: Lod = lodFor(9.8);
+    for (const pitch of [9.8, 10.2, 9.7, 10.4, 9.95, 10.6, 9.3]) {
+      lod = lodAfter(pitch, lod);
+      expect(lod, String(pitch)).toBe('dots');
+    }
+    lod = lodFor(4.2);
+    for (const pitch of [4.2, 3.9, 4.1, 3.7, 4.3]) {
+      lod = lodAfter(pitch, lod);
+      expect(lod, String(pitch)).toBe('dots');
+    }
+  });
+
+  it('a draw and seatAt take the level of detail each place was drawn at before', () => {
+    const { model } = built(chartOf([sectionLevel([row('S-A', 'A', [seat('S-A-1', 0, 0), seat('S-A-2', 50, 0), seat('S-A-3', 100, 0)])])]));
+    const level = levelOf(model, 'L');
+    // 10.5 CSS pixels from seat to seat: seats, unless the place was drawn as dots and has not gone past 11.
+    const viewport = around(50, 0, 10.5 / 50, 300, 200);
+    const [x, y] = onScreen(viewport, 50, 0);
+    const fresh = drawn(level, viewport).context;
+    const held = drawn(level, viewport, { lods: { S: 'dots' } }).context;
+    expect(fresh.of('arc').length).toBeGreaterThan(0);
+    expect(held.of('arc')).toHaveLength(0);
+    expect(held.of('rect')).toHaveLength(3);
+    const taken = knownTaken(level);
+    expect(seatAt(level, viewport, x, y, { taken })).toBe('S-A-2');
+    expect(seatAt(level, viewport, x, y, { taken, lods: { S: 'dots' } })).toBeNull();
+    // An inherited key is no record of a place.
+    expect(seatAt(level, viewport, x, y, { taken, lods: Object.create({ S: 'dots' }) as Record<string, Lod> })).toBe('S-A-2');
+    expect(detailOf(level.places[0] as ModelSection, viewport.scale, taken, { S: 'dots' }).lod).toBe('dots');
   });
 });
 

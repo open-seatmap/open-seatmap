@@ -4,7 +4,7 @@
 // the first. Later props are handed to `setOptions`: the component is never
 // mounted again for a new callback or a new object of the same options, and
 // what `setOptions` does not take is read once (`docs/picker.md`, "A picker
-// on a page"). React draws the `div` and nothing in it: the list in it is the
+// on a page"). React draws the `div` and nothing in it: the views in it are the
 // picker's. The `div` has the class `sp-picker`, by which `picker.css` gives
 // it the height of its container: no inline style, which a content security
 // policy refuses where a server wrote it.
@@ -31,10 +31,10 @@ export type SeatPickerProps = PickerOptions & {
 };
 
 /**
- * The seat picker: the list mode, drawn from a store on `adapter`, which is
+ * The seat picker: the map and the list, drawn from a store on `adapter`, which is
  * started when the component is mounted and stopped when it is unmounted.
  * The `div` fills its container: as wide as it, and as tall as it where the
- * container has a height, the list scrolling inside. The host gives the
+ * container has a height, the picker scrolling inside. The host gives the
  * container its size. The styles are `open-seatmap/picker.css`, which the
  * host loads as a stylesheet: the component injects none.
  */

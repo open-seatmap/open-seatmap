@@ -6,7 +6,8 @@
 // The switches, all of them optional:
 //
 //   ?chart=balcony-2-levels   a sample of the format in place of the arena:
-//                             balcony-2-levels, mixed-floor or club-12-fa
+//                             theatre-50, balcony-2-levels, mixed-floor or
+//                             club-12-fa
 //   ?rename=<text>            the first section of the chart is called this
 //   ?split=on                 the chart is served as an index and one document
 //                             for each section
@@ -14,6 +15,8 @@
 //                             document get no answer
 //   ?others=on                other buyers take seats now and then, of the
 //                             sections the picker read lately
+//   ?view=list                the view a picker shows first: list or map (by
+//                             default the map, where the browser can draw it)
 //
 // The mock is `demo.service` in the browser's console, with the seats other
 // buyers took in `demo.othersTook`.
@@ -25,6 +28,7 @@ import { generateArena } from '../src/samples/arena';
 import balcony from '../spec/v1/samples/balcony-2-levels.chart.json';
 import club from '../spec/v1/samples/club-12-fa.chart.json';
 import mixed from '../spec/v1/samples/mixed-floor.chart.json';
+import theatre from '../spec/v1/samples/theatre-50.chart.json';
 
 declare global {
   interface Window {
@@ -34,7 +38,7 @@ declare global {
 }
 
 /** The samples a page can show by name. The JSON of a file is a chart for the mock to validate. */
-const SAMPLES: Record<string, unknown> = { 'balcony-2-levels': balcony, 'mixed-floor': mixed, 'club-12-fa': club };
+const SAMPLES: Record<string, unknown> = { 'theatre-50': theatre, 'balcony-2-levels': balcony, 'mixed-floor': mixed, 'club-12-fa': club };
 
 export const params = new URLSearchParams(window.location.search);
 
@@ -46,6 +50,12 @@ export function chartOfPage(): Chart {
   const first = chart.levels[0]?.sections?.[0];
   if (rename !== null && first !== undefined) first.name = rename;
   return chart;
+}
+
+/** The view `?view=` names, for a picker's `initialView`; nothing where it names none, and the picker chooses. */
+export function viewOfPage(): { initialView?: 'list' | 'map' } {
+  const view = params.get('view');
+  return view === 'list' || view === 'map' ? { initialView: view } : {};
 }
 
 /** The ids of the seats of each section and table of a chart. */

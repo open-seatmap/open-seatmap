@@ -16,6 +16,9 @@
 // system's setting does for Safari, unless Option is held. There the tests
 // press Option and Tab, which a keyboard user of Safari presses; elsewhere
 // Tab.
+//
+// Every page is opened in its list mode, `?view=list`; a page opens on the
+// map otherwise, and the map has tests of its own (`map.spec.ts`).
 
 import { readFileSync } from 'node:fs';
 import AxeBuilder from '@axe-core/playwright';
@@ -77,9 +80,12 @@ async function settled(list: Locator): Promise<void> {
   await expect(list.getByText(text('cart.empty'), { exact: true })).toBeVisible();
 }
 
-/** Goes to a page of the site and waits for its picker to be settled. */
+/** A page of the site in its list mode. */
+const listed = (address: string): string => `${address}${address.includes('?') ? '&' : '?'}view=list`;
+
+/** Goes to a page of the site in its list mode and waits for its picker to be settled. */
 async function visit(page: Page, address: string, picker = '#picker'): Promise<Locator> {
-  await page.goto(address);
+  await page.goto(listed(address));
   const list = page.locator(picker);
   await settled(list);
   return list;
@@ -395,7 +401,7 @@ test('at 320 CSS pixels the list has no horizontal scroll with the Persian sampl
 });
 
 test("on the two-picker page, after Pay in the first, a tap in the second shows the countdown of the first's hold and its release button, and after the release the second can hold", async ({ page }) => {
-  await page.goto('/two/');
+  await page.goto(listed('/two/'));
   const first = page.locator('#first');
   const second = page.locator('#second');
   await settled(first);
@@ -435,7 +441,7 @@ test("on the two-picker page, after Pay in the first, a tap in the second shows 
 });
 
 test('on the two-picker page, a section drawn in the first leaves the focus on the seat of the second that has it', async ({ page }) => {
-  await page.goto('/two/');
+  await page.goto(listed('/two/'));
   const first = page.locator('#first');
   const second = page.locator('#second');
   await settled(first);

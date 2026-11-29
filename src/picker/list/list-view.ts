@@ -27,10 +27,17 @@ import { applyTheme, keepTheme } from './apply-theme';
 import { createCart, createOtherHold } from './cart';
 import { button, clockValues, holdsFocus, label, make, setText, show, type ListContext } from './dom';
 import { createBestForm, createQuestion } from './forms';
-import { createPlaces } from './section';
+import { createPlaces, type Places } from './section';
 
 /** Mounts in one document, counted, so that the ids of two lists never meet. */
 let mounts = 0;
+
+/**
+ * What draws the places of the chart in a view, and is handed a press of a
+ * seat to pass on: the list's sections and tables (`createPlaces`), or the
+ * drawn map. Everything else of a view is the list's own.
+ */
+export type PlacesMaker = (ctx: ListContext, tap: (seatId: string) => void) => Places;
 
 /** The store's texts that say already that the buyer's seats are gone: no empty cart is said after them. */
 const GONE = new Set<string>(['countdown.ended', 'hold.booked', 'code.HOLD_ENDED', 'code.HOLD_NOT_FOUND', 'code.HOLD_NOT_YOURS']);
@@ -68,6 +75,17 @@ const unchanged = (before: PickerState, after: PickerState): boolean =>
  * knows what it shows in place of the list and puts the focus there.
  */
 export function mountListView(container: HTMLElement, store: PickerStore, options: PickerOptions): () => void {
+  return mountView(container, store, options, createPlaces, 'list');
+}
+
+/**
+ * A view of a store: the list's status region, its notices, the question
+ * about a wheelchair space, the other hold, the cart and the best-available
+ * form, with the places `makePlaces` draws. `list`: the places last, and the
+ * root `.sp-list`. `map`: the places before the cart, and the root
+ * `.sp-list.sp-map-view`. The answer unmounts it, as `mountListView`'s does.
+ */
+export function mountView(container: HTMLElement, store: PickerStore, options: PickerOptions, makePlaces: PlacesMaker, kind: 'list' | 'map'): () => void {
   const doc = container.ownerDocument;
   const controller = new AbortController();
   const prefix = `sp${(mounts += 1)}-`;
@@ -113,7 +131,7 @@ export function mountListView(container: HTMLElement, store: PickerStore, option
 
   const restoreTheme = keepTheme(container);
   applyTheme(container, options.theme ?? {});
-  const root = make(doc, 'div', 'sp-list');
+  const root = make(doc, 'div', kind === 'map' ? 'sp-list sp-map-view' : 'sp-list');
   const announcer = createAnnouncer(ctx);
   const notice = make(doc, 'div', 'sp-notice', { tabindex: '-1' });
   const noticeText = label(doc, 'p', 'sp-notice-text', '');
@@ -126,10 +144,11 @@ export function mountListView(container: HTMLElement, store: PickerStore, option
   notice.append(noticeText, retry);
   const question = createQuestion(ctx);
   const other = createOtherHold(ctx);
-  const places = createPlaces(ctx, (seatId) => ctx.act(() => store.toggleSeat(seatId), seatId));
+  const places = makePlaces(ctx, (seatId) => ctx.act(() => store.toggleSeat(seatId), seatId));
   const cart = createCart(ctx, (placeId) => places.open(placeId));
   const best = createBestForm(ctx);
-  root.append(announcer.region, notice, question.element, other.element, cart.element, best.element, places.element);
+  const parts = kind === 'map' ? [places.element, cart.element, best.element] : [cart.element, best.element, places.element];
+  root.append(announcer.region, notice, question.element, other.element, ...parts);
   container.append(root);
 
   let lastStatus: PickerState['status'] | undefined;

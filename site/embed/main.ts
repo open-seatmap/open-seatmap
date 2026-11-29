@@ -4,8 +4,8 @@
 // nothing to refuse.
 
 import { createPicker } from 'open-seatmap/picker';
-import { chartOfPage, saleOf } from '../shared';
+import { chartOfPage, saleOf, viewOfPage } from '../shared';
 
 const sale = saleOf(chartOfPage());
-const picker = createPicker(document.getElementById('picker') as HTMLElement, { adapter: sale.adapter() });
+const picker = createPicker(document.getElementById('picker') as HTMLElement, { adapter: sale.adapter(), ...viewOfPage() });
 window.demo = { service: sale.service, pickers: [picker], othersTook: sale.othersTook };

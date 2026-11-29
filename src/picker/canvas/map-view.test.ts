@@ -1,0 +1,964 @@
+// @vitest-environment jsdom
+// The map view, in a document of jsdom: drawn onto a recording context in
+// place of a canvas's, with stand-ins for the observer of its size and for
+// the media queries, its frames run by the test's clock. What the view hands
+// `draw` is read from a mock of the renderer that draws as the renderer does.
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Chart, Seat } from '../../format/index';
+import { createMockService } from '../../mock/index';
+import { generateArena } from '../../samples/arena';
+import type { PickerStore } from '../api';
+import { createPicker, type Picker } from '../create';
+import { formatString, type StringKey } from '../strings';
+import { BALCONY, FRESH, HALL, HOLD_READS_OFF, T0, THEATRE, ids, rig, type Rig, type RigOptions } from '../rig.test';
+import { DOTS_FROM_PX, detailOf, lodFor, type Lod } from './lod';
+import { TAP_ZOOM_PITCH_PX, mountMapView } from './map-view';
+import type { ModelLevel, ModelSection } from './model';
+import { RecordingContext } from './recording-context';
+import { draw, type DrawState } from './renderer';
+import { fit, viewRect, type Viewport } from './viewport';
+
+vi.mock('./renderer', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./renderer')>();
+  return { ...actual, draw: vi.fn(actual.draw) };
+});
+
+const drawMock = vi.mocked(draw);
+const ARENA = generateArena();
+const text = (key: StringKey, vars: Record<string, string | number> = {}): string => formatString(undefined, key, vars);
+const join = (...parts: string[]): string => parts.join(text('text.separator'));
+const own = (object: object, key: string): boolean => Object.prototype.hasOwnProperty.call(object, key);
+
+// The browser's parts that jsdom has not: a 2D context (the recording one), the observer of a size, the media queries.
+
+const contexts = new WeakMap<HTMLCanvasElement, RecordingContext>();
+const realGetContext = HTMLCanvasElement.prototype.getContext;
+
+class StandInObserver {
+  static made: StandInObserver[] = [];
+  readonly targets = new Set<Element>();
+  disconnected = false;
+  private readonly callback: ResizeObserverCallback;
+
+  constructor(callback: ResizeObserverCallback) {
+    this.callback = callback;
+    StandInObserver.made.push(this);
+  }
+
+  observe(target: Element): void {
+    this.targets.add(target);
+  }
+
+  unobserve(target: Element): void {
+    this.targets.delete(target);
+  }
+
+  disconnect(): void {
+    this.targets.clear();
+    this.disconnected = true;
+  }
+
+  /** Tells of a new size of what it watches: the CSS box, and the device pixels of it where a browser says. */
+  size(width: number, height: number, device?: [number, number]): void {
+    for (const target of [...this.targets]) {
+      const entry = {
+        target,
+        contentRect: { width, height, top: 0, left: 0, right: width, bottom: height, x: 0, y: 0 },
+        contentBoxSize: [{ inlineSize: width, blockSize: height }],
+        devicePixelContentBoxSize: device === undefined ? undefined : [{ inlineSize: device[0], blockSize: device[1] }],
+      };
+      this.callback([entry as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
+    }
+  }
+}
+
+interface Query {
+  matches: boolean;
+  listeners: Set<(event: { matches: boolean; media: string }) => void>;
+}
+const queries = new Map<string, Query>();
+const queryOf = (media: string): Query => {
+  let query = queries.get(media);
+  if (query === undefined) {
+    query = { matches: false, listeners: new Set() };
+    queries.set(media, query);
+  }
+  return query;
+};
+/** A media query's answer changes, and its listeners hear it. */
+function setMedia(media: string, matches: boolean): void {
+  const query = queryOf(media);
+  query.matches = matches;
+  for (const listener of [...query.listeners]) listener({ matches, media });
+}
+function matchMedia(media: string): MediaQueryList {
+  const query = queryOf(media);
+  const add = (type: string, listener: (event: { matches: boolean; media: string }) => void, options?: AddEventListenerOptions | boolean): void => {
+    if (type !== 'change') return;
+    query.listeners.add(listener);
+    const signal = typeof options === 'object' ? options.signal : undefined;
+    signal?.addEventListener('abort', () => query.listeners.delete(listener));
+  };
+  return {
+    get matches() {
+      return query.matches;
+    },
+    media,
+    onchange: null,
+    addEventListener: add,
+    removeEventListener: (_type: string, listener: (event: { matches: boolean; media: string }) => void) => query.listeners.delete(listener),
+    addListener: (listener: (event: { matches: boolean; media: string }) => void) => query.listeners.add(listener),
+    removeListener: (listener: (event: { matches: boolean; media: string }) => void) => query.listeners.delete(listener),
+    dispatchEvent: () => true,
+  } as unknown as MediaQueryList;
+}
+
+const FORCED = '(forced-colors: active)';
+const REDUCED = '(prefers-reduced-motion: reduce)';
+
+interface Browser {
+  dpr?: number;
+  forced?: boolean;
+  reduced?: boolean;
+  /** No 2D context: `getContext` answers `null`, and the page has no CanvasRenderingContext2D. */
+  noCanvas?: boolean;
+}
+
+function install(browser: Browser = {}): void {
+  if (browser.noCanvas !== true) {
+    HTMLCanvasElement.prototype.getContext = function getContext(this: HTMLCanvasElement, kind: string) {
+      if (kind !== '2d') return null;
+      let context = contexts.get(this);
+      if (context === undefined) {
+        context = new RecordingContext();
+        contexts.set(this, context);
+      }
+      return context;
+    } as unknown as typeof realGetContext;
+    vi.stubGlobal('CanvasRenderingContext2D', function CanvasRenderingContext2D() {});
+  }
+  vi.stubGlobal('ResizeObserver', StandInObserver);
+  vi.stubGlobal('matchMedia', matchMedia);
+  vi.stubGlobal('devicePixelRatio', browser.dpr ?? 1);
+  queryOf(FORCED).matches = browser.forced === true;
+  queryOf(REDUCED).matches = browser.reduced !== false;
+}
+
+const ended: (() => void)[] = [];
+
+afterEach(() => {
+  for (const end of ended.splice(0)) end();
+  document.body.replaceChildren();
+  HTMLCanvasElement.prototype.getContext = realGetContext;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  queries.clear();
+  StandInObserver.made = [];
+  drawMock.mockClear();
+  vi.useRealTimers();
+});
+
+// What a draw was handed.
+
+interface Drawn {
+  context: RecordingContext;
+  level: ModelLevel;
+  viewport: Viewport;
+  state: DrawState;
+}
+
+const drawnOf = (call: Parameters<typeof draw>): Drawn => ({ context: call[0] as unknown as RecordingContext, level: call[1], viewport: call[2], state: call[3] });
+
+function placeOf(level: ModelLevel, id: string): ModelSection {
+  const place = level.places.find((candidate) => candidate.id === id);
+  if (place === undefined) throw new Error(`no place ${id} on ${level.id}`);
+  return place;
+}
+
+/** The middle of a place's wedge: the mean of its corners, inside the convex wedge. */
+function middleOf(place: ModelSection): [number, number] {
+  let x = 0;
+  let y = 0;
+  const corners = place.outline.length / 2;
+  for (let at = 0; at < corners; at += 1) {
+    x += place.outline[2 * at] as number;
+    y += place.outline[2 * at + 1] as number;
+  }
+  return [x / corners, y / corners];
+}
+
+/** A seat of a chart, by its id. */
+function seatOf(chart: Chart, seatId: string): Seat {
+  for (const level of chart.levels) {
+    for (const section of level.sections ?? []) for (const row of section.rows) for (const seat of row.seats) if (seat.id === seatId) return seat;
+    for (const table of level.tables ?? []) for (const seat of table.seats) if (seat.id === seatId) return seat;
+  }
+  throw new Error(`no seat ${seatId}`);
+}
+
+const meets = (bounds: readonly number[], viewport: Viewport): boolean => {
+  const [x0, y0, x1, y1] = viewRect(viewport);
+  return !((bounds[2] as number) < x0 || (bounds[0] as number) > x1 || (bounds[3] as number) < y0 || (bounds[1] as number) > y1);
+};
+
+function pointer(target: Element, type: string, id: number, x: number, y: number): void {
+  target.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', isPrimary: id === 1, button: 0, buttons: 1, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+}
+
+interface MapRig extends Rig {
+  container: HTMLElement;
+  canvas: HTMLCanvasElement;
+  unmount: () => void;
+  /** Runs frames of the page, a frame each 16 ms of the clock. */
+  frames: (count?: number) => Promise<void>;
+  draws: () => Drawn[];
+  last: () => Drawn;
+  /** Where a point of the chart is on the canvas, by the last draw. */
+  screen: (x: number, y: number) => [number, number];
+  tap: (x: number, y: number) => Promise<void>;
+  /** A drag of one finger by (dx, dy). */
+  drag: (dx: number, dy: number) => Promise<void>;
+  /** A pinch about (x, y) by `factor`. */
+  pinch: (x: number, y: number, factor: number) => Promise<void>;
+  observer: () => StandInObserver;
+  /** What the view said last in its status region: a line each. */
+  said: () => string[];
+  /** The map's own line under the canvas. */
+  line: () => string;
+  button: (name: string) => HTMLButtonElement;
+  cart: () => string[];
+}
+
+type MapRigOptions = RigOptions &
+  Browser & {
+    width?: number;
+    height?: number;
+    device?: [number, number];
+    /** Mounts something other than the map view alone in the container. */
+    mount?: (container: HTMLElement, store: PickerStore, r: Rig) => () => void;
+  };
+
+async function mapRig(options: MapRigOptions = {}): Promise<MapRig> {
+  install(options);
+  const r = await rig(options);
+  const container = document.createElement('div');
+  document.body.append(container);
+  const mount = options.mount ?? ((into, store) => mountMapView(into, store, { adapter: r.window, ...options.picker }));
+  const unmount = mount(container, r.store, r);
+  ended.push(unmount);
+  const canvas = container.querySelector('canvas');
+  if (canvas === null) throw new Error('the map view has no canvas');
+  const frames = async (count = 1): Promise<void> => {
+    for (let at = 0; at < count; at += 1) await r.advance(16);
+  };
+  const draws = (): Drawn[] => drawMock.mock.calls.map(drawnOf);
+  const last = (): Drawn => {
+    const all = draws();
+    const found = all[all.length - 1];
+    if (found === undefined) throw new Error('nothing was drawn');
+    return found;
+  };
+  const observer = (): StandInObserver => {
+    const found = StandInObserver.made.find((made) => made.targets.has(canvas));
+    if (found === undefined) throw new Error('nothing observes the canvas');
+    return found;
+  };
+  observer().size(options.width ?? 412, options.height ?? 915, options.device);
+  await frames(3);
+  await r.settle();
+  await frames(2);
+  const made: MapRig = {
+    ...r,
+    container,
+    canvas,
+    unmount,
+    frames,
+    draws,
+    last,
+    screen: (x, y) => {
+      const { viewport } = last();
+      return [(x - viewport.x) * viewport.scale, (y - viewport.y) * viewport.scale];
+    },
+    tap: async (x, y) => {
+      pointer(canvas, 'pointerdown', 1, x, y);
+      pointer(canvas, 'pointerup', 1, x, y);
+      await r.settle();
+      await frames(2);
+      await r.settle();
+      await frames(1);
+    },
+    drag: async (dx, dy) => {
+      pointer(canvas, 'pointerdown', 1, 200, 200);
+      pointer(canvas, 'pointermove', 1, 200 + dx, 200 + dy);
+      pointer(canvas, 'pointerup', 1, 200 + dx, 200 + dy);
+      await frames(2);
+      await r.settle();
+      await frames(1);
+    },
+    pinch: async (x, y, factor) => {
+      // In small steps, the two fingers moving in turn, as a pinch on a screen comes.
+      pointer(canvas, 'pointerdown', 1, x - 50, y);
+      pointer(canvas, 'pointerdown', 2, x + 50, y);
+      const steps = 24;
+      for (let at = 1; at <= steps; at += 1) {
+        const half = 50 * factor ** (at / steps);
+        pointer(canvas, 'pointermove', 1, x - half, y);
+        pointer(canvas, 'pointermove', 2, x + half, y);
+      }
+      pointer(canvas, 'pointerup', 1, x - 50 * factor, y);
+      pointer(canvas, 'pointerup', 2, x + 50 * factor, y);
+      await frames(2);
+      await r.settle();
+      await frames(2);
+    },
+    observer,
+    said: () => [...container.querySelectorAll('[role="status"] .sp-said > *')].map((line) => line.textContent ?? ''),
+    line: () => container.querySelector('.sp-map-line')?.textContent ?? '',
+    button: (name) => {
+      const found = [...container.querySelectorAll('button')].find((candidate) => candidate.textContent === name);
+      if (found === undefined) throw new Error(`no button ${name}`);
+      return found;
+    },
+    cart: () => [...container.querySelectorAll('.sp-cart li [data-text]')].map((item) => item.textContent ?? ''),
+  };
+  return made;
+}
+
+const levelButton = (r: MapRig, name: string): HTMLButtonElement => r.button(text('level.name', { name }));
+
+/** The level of detail a draw drew a place at, from what it was handed: as the renderer works it out. */
+const lodOf = (drawn: Drawn, placeId: string): Lod => detailOf(placeOf(drawn.level, placeId), drawn.viewport.scale, drawn.state.taken, drawn.state.lods).lod;
+
+describe('drawing', () => {
+  it('the map view draws nothing when nothing changed between two frames', async () => {
+    const r = await mapRig();
+    const first = r.draws().length;
+    expect(first).toBeGreaterThan(0);
+    await r.frames(3);
+    expect(r.draws().length).toBe(first);
+    // A seat held is drawn, and so are the free counts the next poll brings and the taken seats it reads again; then
+    // the countdown ticks every second, and the polls bring nothing new, which changes nothing that is drawn.
+    r.store.toggleSeat('S1-B-3');
+    await r.settle();
+    await r.frames(2);
+    expect(r.draws().length).toBeGreaterThan(first);
+    await r.advance(5_000);
+    const held = r.draws().length;
+    expect(r.state().remainingSeconds).not.toBeNull();
+    const ticks = r.notified();
+    await r.advance(3_000);
+    expect(r.notified()).toBeGreaterThan(ticks);
+    expect(r.draws().length).toBe(held);
+  });
+
+  it('one draw a frame at most, however much changed in it', async () => {
+    const r = await mapRig();
+    const before = r.draws().length;
+    // Three moves of a finger and a change of the store, all before the next frame.
+    pointer(r.canvas, 'pointerdown', 1, 100, 100);
+    pointer(r.canvas, 'pointermove', 1, 120, 100);
+    pointer(r.canvas, 'pointermove', 1, 140, 110);
+    pointer(r.canvas, 'pointermove', 1, 160, 120);
+    r.store.toggleSeat('S1-B-3');
+    await r.settle();
+    expect(r.draws().length).toBe(before);
+    await r.frames(1);
+    expect(r.draws().length).toBe(before + 1);
+    pointer(r.canvas, 'pointerup', 1, 160, 120);
+  });
+
+  it('the state a draw needs is made when the store changes, not at each frame', async () => {
+    const r = await mapRig();
+    const a = r.last();
+    await r.drag(30, 0);
+    const b = r.last();
+    expect(b).not.toBe(a);
+    expect(b.viewport.x).not.toBe(a.viewport.x);
+    for (const key of ['free', 'taken', 'yours', 'pending', 'releasing', 'categoryColors', 'theme'] as const) expect(b.state[key], key).toBe(a.state[key]);
+    r.store.toggleSeat('S1-B-3');
+    await r.settle();
+    await r.frames(1);
+    const c = r.last();
+    expect(c.state.pending === b.state.pending && c.state.yours === b.state.yours).toBe(false);
+  });
+
+  it("the canvas's backing store is the size of its box at the ratio the device has, and draw is handed that ratio", async () => {
+    const r = await mapRig({ dpr: 2 });
+    expect([r.canvas.width, r.canvas.height]).toEqual([824, 1830]);
+    expect(r.last().state.dpr).toBe(2);
+    expect([r.last().viewport.width, r.last().viewport.height]).toEqual([412, 915]);
+    // Where the browser says how many device pixels the box has, the store is that, and the ratio is the one it has.
+    r.observer().size(411.6, 915, [823, 1830]);
+    await r.frames(1);
+    expect([r.canvas.width, r.canvas.height]).toEqual([823, 1830]);
+    expect(r.last().state.dpr).toBe(823 / 411.6);
+    expect(r.last().viewport.width).toBe(411.6);
+    // A device box that is not of this ratio (a browser's emulation of another screen reports CSS pixels there) is
+    // not taken: the box at the ratio is.
+    r.observer().size(400, 900, [400, 900]);
+    await r.frames(1);
+    expect([r.canvas.width, r.canvas.height]).toEqual([800, 1800]);
+    expect(r.last().state.dpr).toBe(2);
+  });
+
+  it('under forced colours the map is drawn without the colours of categories', async () => {
+    const r = await mapRig({ forced: true });
+    expect(r.last().state.theme.noCategoryColors).toBe(true);
+    setMedia(FORCED, false);
+    await r.frames(1);
+    expect(r.last().state.theme.noCategoryColors).not.toBe(true);
+    // A host's own switch holds without forced colours too.
+    const hosted = await mapRig({ picker: { theme: { noCategoryColors: true } } });
+    expect(hosted.last().state.theme.noCategoryColors).toBe(true);
+  });
+
+  it('a zoom stops at half the fit and at a seat pitch of 64 CSS pixels', async () => {
+    const r = await mapRig();
+    const { level } = r.last();
+    const fitted = fit(level, 412, 915);
+    for (let turns = 0; turns < 30; turns += 1) r.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: 200, clientX: 206, clientY: 400, bubbles: true, cancelable: true }));
+    await r.frames(1);
+    expect(Math.abs(r.last().viewport.scale - fitted.scale / 2)).toBeLessThan(1e-9);
+    for (let turns = 0; turns < 60; turns += 1) r.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -200, clientX: 206, clientY: 400, bubbles: true, cancelable: true }));
+    await r.frames(1);
+    expect(Math.abs(r.last().viewport.scale - 64 / level.pitch)).toBeLessThan(1e-9);
+  });
+
+  it('a pinch resting on a threshold does not flip the level of detail at every frame', async () => {
+    const r = await mapRig({ chart: ARENA });
+    const section = placeOf(r.last().level, 'S101');
+    const [mx, my] = middleOf(section);
+    const drawnAt = async (pitch: number): Promise<Lod> => {
+      await r.pinch(...r.screen(mx, my), pitch / (section.pitch * r.last().viewport.scale));
+      expect(Math.abs(section.pitch * r.last().viewport.scale - pitch)).toBeLessThan(1e-6);
+      return lodOf(r.last(), 'S101');
+    };
+    expect(await drawnAt(12)).toBe('seats');
+    // Down past 10 and back: seats until below 9; then dots until 11.
+    const seen: Lod[] = [];
+    for (const pitch of [10.4, 9.6, 10.3, 9.2, 8.8, 10.2, 10.8, 9.9, 11.4]) seen.push(await drawnAt(pitch));
+    expect(seen).toEqual(['seats', 'seats', 'seats', 'seats', 'dots', 'dots', 'dots', 'dots', 'seats']);
+  });
+
+  it('a zoom button moves the map at once under reduced motion, and in steps otherwise', async () => {
+    const jump = await mapRig({ chart: ARENA, reduced: true });
+    const from = jump.last().viewport.scale;
+    const before = jump.draws().length;
+    jump.button(text('map.zoomIn')).click();
+    await jump.frames(1);
+    expect(jump.draws().length).toBe(before + 1);
+    expect(Math.abs(jump.last().viewport.scale - 2 * from)).toBeLessThan(1e-9);
+    const steps = await mapRig({ chart: ARENA, reduced: false });
+    const start = steps.last().viewport.scale;
+    steps.button(text('map.zoomIn')).click();
+    await steps.frames(2);
+    const between = steps.last().viewport.scale;
+    expect(between).toBeGreaterThan(start);
+    expect(between).toBeLessThan(2 * start);
+    await steps.frames(30);
+    expect(Math.abs(steps.last().viewport.scale - 2 * start)).toBeLessThan(1e-9);
+    // Fit takes the whole level back.
+    steps.button(text('map.fit')).click();
+    await steps.frames(30);
+    expect(Math.abs(steps.last().viewport.scale - start)).toBeLessThan(1e-9);
+  });
+});
+
+describe('a tap', () => {
+  it('a tap on a seat at the seats level calls toggleSeat with its id', async () => {
+    const r = await mapRig();
+    const toggle = vi.spyOn(r.store, 'toggleSeat');
+    const { level, viewport, state } = r.last();
+    expect(lodFor(placeOf(level, 'S1').pitch * viewport.scale)).toBe('seats');
+    expect(own(state.taken, 'S1')).toBe(true);
+    const seat = seatOf(THEATRE, 'S1-B-3');
+    await r.tap(...r.screen(seat.x, seat.y));
+    expect(toggle.mock.calls).toEqual([['S1-B-3']]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+  });
+
+  it('a tap on a section at fit zoom opens it', async () => {
+    const r = await mapRig({ chart: ARENA });
+    const { level, viewport, state } = r.last();
+    expect(Math.abs(viewport.scale - fit(level, 412, 915).scale)).toBeLessThan(1e-12);
+    const section = placeOf(level, 'S101');
+    expect(lodFor(section.pitch * viewport.scale)).toBe('sections');
+    // Nothing is opened at the fit of the arena.
+    expect(Object.keys(state.taken)).toEqual([]);
+    const open = vi.spyOn(r.store, 'openSection');
+    const [x, y] = r.screen(...middleOf(section));
+    pointer(r.canvas, 'pointerdown', 1, x, y);
+    pointer(r.canvas, 'pointerup', 1, x, y);
+    // Opened by the tap itself, before the next frame draws the zoom.
+    expect(open.mock.calls).toEqual([['S101']]);
+    await r.settle();
+    await r.frames(2);
+    expect(own(r.state().taken, 'S101')).toBe(true);
+    // And the map is zoomed to it: in view, at the dots level or finer.
+    const after = r.last().viewport;
+    expect(meets(section.bounds, after)).toBe(true);
+    expect(section.pitch * after.scale).toBeGreaterThanOrEqual(DOTS_FROM_PX);
+  });
+
+  it('a tap on a wedge says its name and how many seats are free in it, in the status region and on the line over the map', async () => {
+    const r = await mapRig({ chart: ARENA });
+    const section = placeOf(r.last().level, 'S101');
+    await r.tap(...r.screen(...middleOf(section)));
+    const counts = r.state().free.S101 ?? {};
+    const free = Object.keys(counts).flatMap((category) => [r.state().categories[category]?.name ?? '', text('section.free', { count: counts[category] ?? 0 })]);
+    const words = join(text('section.name', { name: '101' }), ...free);
+    expect(free.length).toBeGreaterThan(0);
+    expect(r.said()).toEqual([words]);
+    expect(r.line()).toBe(words);
+    expect(words).not.toContain('S101');
+  });
+
+  it('a tapped seat is said by its section, row and seat in words, held, given up and refused', async () => {
+    const r = await mapRig();
+    const at = (seatId: string): [number, number] => {
+      const seat = seatOf(THEATRE, seatId);
+      return r.screen(seat.x, seat.y);
+    };
+    const name = (seat: string, ...rest: string[]): string => join(text('section.name', { name: 'Stalls' }), text('row.name', { name: 'B' }), text('seat.name', { name: seat }), ...rest);
+    await r.tap(...at('S1-B-3'));
+    expect(r.said()).toEqual([name('3', text('seat.yours'))]);
+    expect(r.line()).toBe(name('3', text('seat.yours')));
+    await r.tap(...at('S1-B-6'));
+    expect(r.said()).toEqual([name('6', text('seat.yours'))]);
+    await r.tap(...at('S1-B-3'));
+    expect(r.said()).toEqual([name('3', text('seat.free'))]);
+    expect(r.line()).toBe(name('3', text('seat.free')));
+    // Another buyer takes a seat the map still shows free: the service refuses it, and the seat is said taken.
+    r.service.takeAsOther(['S1-B-4']);
+    await r.tap(...at('S1-B-4'));
+    expect(r.container.querySelector('[role="status"] .sp-message')?.textContent).toBe(text('code.SEAT_NOT_AVAILABLE'));
+    expect(r.said()).toEqual([name('4', text('seat.taken'))]);
+    expect(r.line()).toBe(name('4', text('seat.taken')));
+    expect(ids(r.state().hold)).toEqual(['S1-B-6']);
+    expect(r.said().join(' ')).not.toMatch(/S1-|\bS1\b/);
+  });
+
+  it('at the dots level a tap zooms in to the seats level about the tap, and holds nothing', async () => {
+    const r = await mapRig({ chart: ARENA });
+    const section = placeOf(r.last().level, 'S101');
+    const [mx, my] = middleOf(section);
+    await r.pinch(...r.screen(mx, my), 6 / (section.pitch * r.last().viewport.scale));
+    expect(lodOf(r.last(), 'S101')).toBe('dots');
+    const toggle = vi.spyOn(r.store, 'toggleSeat');
+    const [x, y] = r.screen(mx, my);
+    const before = r.last().viewport;
+    const under = [before.x + x / before.scale, before.y + y / before.scale];
+    await r.tap(x, y);
+    const after = r.last().viewport;
+    expect(Math.abs(section.pitch * after.scale - TAP_ZOOM_PITCH_PX)).toBeLessThan(1e-9);
+    expect(Math.abs(after.x + x / after.scale - (under[0] as number))).toBeLessThan(1e-6);
+    expect(Math.abs(after.y + y / after.scale - (under[1] as number))).toBeLessThan(1e-6);
+    expect(toggle).not.toHaveBeenCalled();
+    expect(r.state().hold).toBeNull();
+  });
+
+  it('at the seats level a tap that hits no seat does nothing', async () => {
+    const r = await mapRig();
+    const toggle = vi.spyOn(r.store, 'toggleSeat');
+    const before = r.last().viewport;
+    const draws = r.draws().length;
+    // The aisle between the stalls and the circle; and inside the stalls' wedge, beyond the end of row B.
+    for (const [x, y] of [[375, 310], [642, 160]] as const) {
+      await r.tap(...r.screen(x, y));
+      expect(toggle).not.toHaveBeenCalled();
+      expect(r.draws().length).toBe(draws);
+      expect(r.last().viewport).toEqual(before);
+      expect(r.said()).toEqual([]);
+    }
+    expect(r.last().level.places.find((place) => place.id === 'S1')?.outline.length).toBeGreaterThan(0);
+  });
+
+  it("a tap on a standing area says its name and what is free, and shows the list's form for its places", async () => {
+    const r = await mapRig({ chart: HALL });
+    const area = HALL.levels[0]?.areas?.[0];
+    if (area === undefined) throw new Error('hall-50 has no standing area');
+    const mx = area.shape.reduce((sum, point) => sum + point[0], 0) / area.shape.length;
+    const my = area.shape.reduce((sum, point) => sum + point[1], 0) / area.shape.length;
+    await r.tap(...r.screen(mx, my));
+    const words = join(area.name, r.state().categories.A?.name ?? '', text('section.free', { count: 10 }));
+    expect(r.said()).toEqual([words]);
+    expect(r.line()).toBe(words);
+    const form = r.container.querySelector<HTMLFormElement>('.sp-map .sp-area-form');
+    const input = form?.querySelector<HTMLInputElement>('input[type="number"]');
+    if (form === null || form === undefined || input === null || input === undefined) throw new Error('no form for the places of the area');
+    input.value = '2';
+    form.requestSubmit();
+    await r.settle();
+    await r.frames(1);
+    expect(r.state().hold?.places).toEqual([expect.objectContaining({ areaId: area.id, quantity: 2 })]);
+    expect(r.cart()).toEqual([join(area.name, text('cart.places', { count: 2 }), r.state().categories.A?.name ?? '')]);
+  });
+});
+
+describe('sections on demand', () => {
+  it('a section that meets the viewport at the dots level is opened, kept while it is near, closed when it is far, and drawn whole on its way back until it is read again', async () => {
+    const r = await mapRig({ chart: ARENA, mock: { latencyMs: 40 } });
+    const section = placeOf(r.last().level, 'S101');
+    const [mx, my] = middleOf(section);
+    await r.pinch(...r.screen(mx, my), 6 / (section.pitch * r.last().viewport.scale));
+    await r.advance(200);
+    await r.frames(2);
+    expect(own(r.state().taken, 'S101')).toBe(true);
+    expect(own(r.last().state.taken, 'S101')).toBe(true);
+    // Off the canvas by 10 pixels to the left: near, and kept open.
+    const { viewport } = r.last();
+    const out = (section.bounds[2] - viewport.x) * viewport.scale + 10;
+    await r.drag(-out, 0);
+    expect(meets(section.bounds, r.last().viewport)).toBe(false);
+    expect(own(r.state().taken, 'S101')).toBe(true);
+    // Far: closed, and its taken seats are no longer the store's.
+    await r.drag(-300, 0);
+    expect(own(r.state().taken, 'S101')).toBe(false);
+    // Back in view: drawn whole until its taken seats are read again.
+    pointer(r.canvas, 'pointerdown', 1, 50, 200);
+    pointer(r.canvas, 'pointermove', 1, 50 + out + 300, 200);
+    pointer(r.canvas, 'pointerup', 1, 50 + out + 300, 200);
+    await r.frames(1);
+    const back = r.last();
+    expect(meets(section.bounds, back.viewport)).toBe(true);
+    expect(own(back.state.taken, 'S101')).toBe(false);
+    await r.advance(200);
+    await r.frames(2);
+    expect(own(r.last().state.taken, 'S101')).toBe(true);
+  });
+
+  it('a level is fitted once, and its viewport kept when a section read later widens it', async () => {
+    // A row whose second seat stands far from the three the index gives of it: the section's seats widen the level.
+    const chart: Chart = {
+      schemaVersion: 1,
+      name: 'Wide',
+      units: 'cm',
+      categories: [{ id: 'A', name: 'A', color: '#1F6FEB' }],
+      levels: [
+        {
+          id: 'L',
+          name: 'Level',
+          sections: [
+            {
+              id: 'S',
+              name: 'Hall',
+              defaultCategory: 'A',
+              rows: [
+                {
+                  id: 'S-A',
+                  label: 'A',
+                  seats: [0, 50, 100, 150, 200].map((x, at) => ({ id: `S-A-${at + 1}`, label: String(at + 1), x, y: at === 1 ? 900 : 0, rank: 1, flags: [] })),
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const r = await mapRig({ chart, mock: { split: true } });
+    const first = r.draws()[0];
+    if (first === undefined) throw new Error('nothing was drawn');
+    expect(Object.keys(r.state().sections)).toEqual(['S']);
+    const { level } = r.last();
+    expect(level.bounds[3]).toBeGreaterThanOrEqual(900);
+    // Fitted to what the index said, and not again.
+    expect(r.last().viewport).toEqual(first.viewport);
+    r.button(text('map.fit')).click();
+    await r.frames(1);
+    expect(r.last().viewport).toEqual(fit(level, 412, 915));
+  });
+
+  it('each level keeps its viewport when the buyer goes to another and back', async () => {
+    const r = await mapRig({ chart: BALCONY });
+    await r.pinch(150, 300, 1.7);
+    await r.drag(40, -20);
+    const stalls = r.last().viewport;
+    levelButton(r, 'Balcony').click();
+    await r.frames(1);
+    expect(r.last().level.id).toBe('balcony');
+    await r.drag(-30, 15);
+    const balcony = r.last().viewport;
+    expect(balcony).not.toEqual(stalls);
+    levelButton(r, 'Stalls').click();
+    await r.frames(1);
+    expect(r.last().level.id).toBe('stalls');
+    expect(r.last().viewport).toEqual(stalls);
+    levelButton(r, 'Balcony').click();
+    await r.frames(1);
+    expect(r.last().viewport).toEqual(balcony);
+  });
+});
+
+describe('levels', () => {
+  it('balcony-2-levels shows a group named by level.switch with two buttons, "Stalls" pressed', async () => {
+    const r = await mapRig({ chart: BALCONY });
+    const group = r.container.querySelector(`[role="group"][aria-label="${text('level.switch')}"]`);
+    if (group === null) throw new Error('no level switch');
+    const buttons = [...group.querySelectorAll('button')];
+    expect(buttons.map((button) => button.textContent)).toEqual([text('level.name', { name: 'Stalls' }), text('level.name', { name: 'Balcony' })]);
+    expect(buttons.map((button) => button.getAttribute('aria-pressed'))).toEqual(['true', 'false']);
+    expect(r.last().level.id).toBe('stalls');
+  });
+
+  it('pressing "Balcony" calls setLevel, fits that level, and the next draw is of the balcony alone', async () => {
+    const r = await mapRig({ chart: BALCONY });
+    const setLevel = vi.spyOn(r.store, 'setLevel');
+    const before = r.draws().length;
+    levelButton(r, 'Balcony').click();
+    expect(setLevel.mock.calls).toEqual([['balcony']]);
+    await r.frames(1);
+    const next = r.draws()[before];
+    if (next === undefined) throw new Error('nothing was drawn');
+    expect(next.level.id).toBe('balcony');
+    expect(next.level.places.map((place) => place.id)).toEqual(['BL', 'BR']);
+    const fitted = fit(next.level, 412, 915);
+    expect(Math.abs(next.viewport.scale - fitted.scale)).toBeLessThan(1e-9);
+    expect(Math.abs(next.viewport.x - fitted.x)).toBeLessThan(1e-9);
+    expect(Math.abs(next.viewport.y - fitted.y)).toBeLessThan(1e-9);
+    expect([levelButton(r, 'Stalls'), levelButton(r, 'Balcony')].map((button) => button.getAttribute('aria-pressed'))).toEqual(['false', 'true']);
+    // The balcony's sections are opened as they come into view; those of the stalls are closed.
+    await r.settle();
+    await r.frames(2);
+    expect(Object.keys(r.state().taken).sort()).toEqual(['BL', 'BR']);
+  });
+
+  it('theatre-50 shows no level switch', async () => {
+    const r = await mapRig();
+    const shown = (element: Element): boolean => element.closest('[hidden]') === null;
+    expect([...r.container.querySelectorAll(`[aria-label="${text('level.switch')}"]`)].filter(shown)).toEqual([]);
+    const prefix = text('level.name', { name: '' });
+    expect([...r.container.querySelectorAll('button')].filter((button) => shown(button) && (button.textContent ?? '').startsWith(prefix))).toEqual([]);
+  });
+
+  it('a seat held on the stalls stays in the cart while the balcony is shown', async () => {
+    const r = await mapRig({ chart: BALCONY });
+    const stalls = seatOf(BALCONY, 'SL-B-3');
+    await r.tap(...r.screen(stalls.x, stalls.y));
+    expect(ids(r.state().hold)).toEqual(['SL-B-3']);
+    const held = r.cart();
+    expect(held).toHaveLength(1);
+    expect(held[0]).toContain('Stalls Left');
+    levelButton(r, 'Balcony').click();
+    await r.settle();
+    await r.frames(2);
+    expect(r.last().level.id).toBe('balcony');
+    expect(r.cart()).toEqual(held);
+    // The sections of the stalls are closed for polling.
+    expect(Object.keys(r.state().taken).filter((id) => id.startsWith('S'))).toEqual([]);
+    const balcony = seatOf(BALCONY, 'BR-A-2');
+    await r.tap(...r.screen(balcony.x, balcony.y));
+    expect(ids(r.state().hold)).toEqual(['BR-A-2', 'SL-B-3']);
+    expect(r.cart()).toHaveLength(2);
+  });
+});
+
+describe('what the canvas does not draw', () => {
+  it('a legend shows each category with its colour, and the marks of the seats in the words of the list', async () => {
+    const r = await mapRig();
+    const items = [...r.container.querySelectorAll('.sp-legend li')];
+    const words = items.map((item) => item.textContent?.trim() ?? '');
+    expect(words).toEqual(['Band A', 'Band B', ...(['seat.taken', 'seat.yours', 'seat.pending', 'seat.wheelchair', 'seat.companion', 'seat.restrictedView'] as const).map((key) => text(key))]);
+    const swatches = items.slice(0, 2).map((item) => item.querySelector<HTMLElement>('.sp-mark')?.style.getPropertyValue('--sp-swatch'));
+    expect(swatches).toEqual(['#1F6FEB', '#D29922']);
+    for (const item of items) expect(item.querySelector('.sp-mark')?.getAttribute('aria-hidden')).toBe('true');
+    // Without the colours of categories, a free seat is a mark of its own.
+    const plain = await mapRig({ picker: { theme: { noCategoryColors: true } } });
+    expect([...plain.container.querySelectorAll('.sp-legend li')].map((item) => item.textContent?.trim())[0]).toBe(text('seat.free'));
+  });
+
+  it('with the map shown, a wheelchair space asks the question first, and the answer holds it', async () => {
+    const r = await mapRig();
+    const space = seatOf(THEATRE, 'S1-A-1');
+    await r.tap(...r.screen(space.x, space.y));
+    const question = r.container.querySelector<HTMLElement>('.sp-question');
+    expect(question?.hidden).toBe(false);
+    expect(document.activeElement).toBe(question);
+    expect(r.state().hold).toBeNull();
+    r.button(text('wheelchair.confirm')).click();
+    await r.settle();
+    await r.frames(1);
+    expect(ids(r.state().hold)).toEqual(['S1-A-1']);
+  });
+
+  it('with the map shown, a sale that is paused says why at a tap, and a hold in payment is shown with its button', async () => {
+    const r = await mapRig();
+    const seat = seatOf(THEATRE, 'S1-B-3');
+    const at = r.screen(seat.x, seat.y);
+    r.service.setState('paused_holds');
+    await r.advance(7_000);
+    await r.frames(1);
+    await r.tap(...at);
+    expect(r.state().hold).toBeNull();
+    expect(r.container.querySelector('[role="status"] .sp-message')?.textContent).toBe(text('state.paused_holds'));
+    r.service.setState('on_sale');
+    await r.advance(7_000);
+    await r.frames(1);
+    // Another window of the buyer holds a seat, and its payment begins.
+    const twin = r.twin();
+    twin.store.start();
+    await r.advance(10);
+    twin.store.toggleSeat('S1-C-5');
+    await r.advance(10);
+    const other = twin.state().hold;
+    if (other === null) throw new Error('the other window holds nothing');
+    r.service.lock(other.holdId);
+    await r.tap(...at);
+    const group = r.container.querySelector<HTMLElement>(`.sp-other`);
+    expect(group?.hidden).toBe(false);
+    expect(r.button(text('other.release'))).toBeDefined();
+    twin.store.stop();
+  });
+});
+
+describe('the picker on a page', () => {
+  /** A picker in a container, on a mock of the theatre, loaded. */
+  async function picker(options: { initialView?: 'list' | 'map'; chart?: Chart } & Browser = {}): Promise<{ container: HTMLElement; made: Picker; advance: (ms: number) => Promise<void> }> {
+    install(options);
+    vi.useFakeTimers({ now: T0 });
+    const service = createMockService({ chart: options.chart ?? THEATRE, now: () => Date.now(), lifetimesMs: FRESH });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const made = createPicker(container, { adapter: service.adapter('buyer-1'), holdPollSeconds: HOLD_READS_OFF, ...(options.initialView === undefined ? {} : { initialView: options.initialView }) });
+    ended.push(() => made.destroy());
+    const advance = async (ms: number): Promise<void> => {
+      await vi.advanceTimersByTimeAsync(ms);
+    };
+    await advance(50);
+    for (const observer of StandInObserver.made) observer.size(412, 915);
+    await advance(50);
+    return { container, made, advance };
+  }
+
+  const viewButton = (container: HTMLElement, key: StringKey): HTMLButtonElement => {
+    const found = [...container.querySelectorAll('button')].find((button) => button.textContent === text(key));
+    if (found === undefined) throw new Error(`no button ${text(key)}`);
+    return found;
+  };
+
+  it('the view buttons precede the canvas in the document and the canvas is aria-hidden', async () => {
+    const { container } = await picker();
+    const canvas = container.querySelector('canvas');
+    if (canvas === null) throw new Error('no canvas');
+    const list = viewButton(container, 'view.list');
+    const map = viewButton(container, 'view.map');
+    for (const button of [list, map]) expect(button.compareDocumentPosition(canvas) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(canvas.getAttribute('aria-hidden')).toBe('true');
+    expect(canvas.hasAttribute('tabindex')).toBe(false);
+    // The first two stops of Tab: nothing has a tabindex above 0, and nothing that takes the focus comes before them.
+    expect([...container.querySelectorAll('[tabindex]')].every((element) => Number(element.getAttribute('tabindex')) <= 0)).toBe(true);
+    const stops = [...container.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href], [tabindex]')].filter((element) => element.getAttribute('tabindex') !== '-1' && element.closest('[hidden]') === null);
+    expect(stops.slice(0, 2)).toEqual([list, map]);
+    expect([list.getAttribute('aria-pressed'), map.getAttribute('aria-pressed')]).toEqual(['false', 'true']);
+    // The zoom buttons are buttons, named by their texts.
+    for (const key of ['map.zoomIn', 'map.zoomOut', 'map.fit'] as const) expect(viewButton(container, key).type).toBe('button');
+    // The list is one press away.
+    list.click();
+    expect(container.querySelector('canvas')).toBeNull();
+    expect(container.querySelector('button[data-place="S1"]')).not.toBeNull();
+    expect([list.getAttribute('aria-pressed'), map.getAttribute('aria-pressed')]).toEqual(['true', 'false']);
+  });
+
+  it('the map is shown first where a 2D context exists, and the list where none does or where initialView says so', async () => {
+    const drawable = await picker();
+    expect(drawable.container.querySelector('.sp-map-view canvas')).not.toBeNull();
+    expect(drawable.container.querySelector('button[data-place]')).toBeNull();
+    document.body.replaceChildren();
+    const asked = await picker({ initialView: 'list' });
+    expect(asked.container.querySelector('canvas')).toBeNull();
+    expect(asked.container.querySelector('button[data-place="S1"]')).not.toBeNull();
+    expect(viewButton(asked.container, 'view.list').getAttribute('aria-pressed')).toBe('true');
+    for (const end of ended.splice(0)) end();
+    HTMLCanvasElement.prototype.getContext = realGetContext;
+    vi.unstubAllGlobals();
+    document.body.replaceChildren();
+    const none = await picker({ noCanvas: true, initialView: 'map' });
+    expect(none.container.querySelector('canvas')).toBeNull();
+    expect(none.container.querySelector('button[data-place="S1"]')).not.toBeNull();
+    expect([...none.container.querySelectorAll('button')].some((button) => button.textContent === text('view.map'))).toBe(false);
+  });
+
+  it("while the list is shown the map's sections are closed, and opened again when the map is shown", async () => {
+    const { container, advance, made } = await picker();
+    void made;
+    const taken = (): string[] => {
+      const last = drawMock.mock.calls[drawMock.mock.calls.length - 1] as Parameters<typeof draw>;
+      return Object.keys(last[3].taken).sort();
+    };
+    expect(taken()).toEqual(['S1', 'S2']);
+    viewButton(container, 'view.list').click();
+    await advance(50);
+    viewButton(container, 'view.map').click();
+    for (const observer of StandInObserver.made) observer.size(412, 915);
+    // The first frame back draws them whole: the store had closed them while the list was shown.
+    await advance(16);
+    expect(taken()).toEqual([]);
+    await advance(50);
+    expect(taken()).toEqual(['S1', 'S2']);
+  });
+
+  it('a section the list has open stays open in the store while the map opens and closes its own', async () => {
+    const { container, advance } = await picker({ chart: ARENA, initialView: 'list' });
+    container.querySelector<HTMLButtonElement>('button[data-place="S101"]')?.click();
+    await advance(50);
+    viewButton(container, 'view.map').click();
+    for (const observer of StandInObserver.made) observer.size(412, 915);
+    await advance(50);
+    const canvas = container.querySelector('canvas');
+    if (canvas === null) throw new Error('no canvas');
+    const at = drawnOf(drawMock.mock.calls[drawMock.mock.calls.length - 1] as Parameters<typeof draw>);
+    const section = placeOf(at.level, 'S101');
+    expect(own(at.state.taken, 'S101')).toBe(true);
+    // The map zooms into the section, which it opens, and out again, which closes what it opened.
+    const [mx, my] = middleOf(section);
+    const x = (mx - at.viewport.x) * at.viewport.scale;
+    const y = (my - at.viewport.y) * at.viewport.scale;
+    for (let turns = 0; turns < 20; turns += 1) canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -200, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+    await advance(100);
+    viewButton(container, 'map.fit').click();
+    await advance(100);
+    const after = drawnOf(drawMock.mock.calls[drawMock.mock.calls.length - 1] as Parameters<typeof draw>);
+    expect(lodFor(section.pitch * after.viewport.scale)).toBe('sections');
+    expect(own(after.state.taken, 'S101')).toBe(true);
+    // And the list shows its seats with what is taken of them.
+    viewButton(container, 'view.list').click();
+    expect(container.querySelector('button[data-seat="S101-R1-1"]')).not.toBeNull();
+  });
+});
+
+describe('unmounting', () => {
+  it('unmount removes the observers and listeners', async () => {
+    const r = await mapRig();
+    const observer = r.observer();
+    expect(queryOf(FORCED).listeners.size).toBeGreaterThan(0);
+    expect(Object.keys(r.state().taken).sort()).toEqual(['S1', 'S2']);
+    const cancel = vi.spyOn(globalThis, 'cancelAnimationFrame');
+    // A frame is asked for, and not run yet, when it goes.
+    pointer(r.canvas, 'pointerdown', 1, 100, 100);
+    pointer(r.canvas, 'pointermove', 1, 140, 100);
+    r.unmount();
+    expect(observer.disconnected).toBe(true);
+    expect(cancel).toHaveBeenCalled();
+    expect(queryOf(FORCED).listeners.size).toBe(0);
+    expect(r.container.childElementCount).toBe(0);
+    // What the map opened, it closed.
+    expect(Object.keys(r.state().taken)).toEqual([]);
+    const count = r.draws().length;
+    const toggle = vi.spyOn(r.store, 'toggleSeat');
+    await r.frames(2);
+    pointer(r.canvas, 'pointerup', 1, 140, 100);
+    pointer(r.canvas, 'pointerdown', 1, 100, 100);
+    pointer(r.canvas, 'pointerup', 1, 100, 100);
+    const wheel = new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true });
+    r.canvas.dispatchEvent(wheel);
+    // Nothing listens for the wheel any more: it is left to the page.
+    expect(wheel.defaultPrevented).toBe(false);
+    setMedia(FORCED, true);
+    observer.size(300, 300);
+    r.store.toggleSeat('S1-B-3');
+    await r.settle();
+    await r.frames(2);
+    expect(r.draws().length).toBe(count);
+    expect(toggle.mock.calls).toEqual([['S1-B-3']]);
+  });
+});

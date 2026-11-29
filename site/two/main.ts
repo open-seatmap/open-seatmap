@@ -3,12 +3,12 @@
 // button that goes on to payment.
 
 import { createPicker, type Picker } from 'open-seatmap/picker';
-import { chartOfPage, noteOf, payWith, saleOf } from '../shared';
+import { chartOfPage, noteOf, payWith, saleOf, viewOfPage } from '../shared';
 
 const sale = saleOf(chartOfPage());
 const pickers: Picker[] = [];
 for (const name of ['first', 'second']) {
-  const picker = createPicker(document.getElementById(name) as HTMLElement, { adapter: sale.adapter(), holdPollSeconds: 5 });
+  const picker = createPicker(document.getElementById(name) as HTMLElement, { adapter: sale.adapter(), holdPollSeconds: 5, ...viewOfPage() });
   pickers.push(picker);
   payWith(document.getElementById(`${name}-pay`) as HTMLButtonElement, () => picker, sale.service, noteOf(document.getElementById(`${name}-note`) as HTMLElement));
 }
