@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { URL as NodeUrl } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { splitChart, type SectionDocument } from '../../format/index';
+import { splitChart, type SectionDocument, type Table } from '../../format/index';
 import { generateArena } from '../../samples/arena';
 import { around, arena, built, chartOf, drawState, drawn, hit, onScreen, expectFiniteViewport, expectSound, fitPhone, levelOf, row, sample, seat, sectionLevel, validSampleNames } from './canvas-rig.test';
 import { lodFor } from './lod';
@@ -260,6 +260,34 @@ describe('a place sparser than its level', () => {
     const [px, py] = onScreen(viewport, 600, 0);
     expect(hit(level, viewport, px - 12, py)).toBe('B-0-0');
     expect(hit(level, viewport, px + 23, py)).toBeNull();
+  });
+});
+
+describe('the cap of a pitch', () => {
+  it("a table is held to the cap as a section is", () => {
+    const rows = Array.from({ length: 4 }, (_, r) => row(`A-${r}`, String(r + 1), Array.from({ length: 10 }, (_, s) => seat(`A-${r}-${s}`, s * 50, r * 80))));
+    const table: Table = { id: 'T', name: 'Table', defaultCategory: 'A', seats: [0, 1, 2, 3].map((k) => seat(`T-${k + 1}`, 1500 + 400 * Math.cos((k * Math.PI) / 2), 400 * Math.sin((k * Math.PI) / 2))) };
+    const level = levelOf(built(chartOf([{ ...sectionLevel(rows), tables: [table] }])).model, 'L');
+    expect(level.pitch).toBe(50);
+    expect(level.places.find((place) => place.id === 'T')?.pitch).toBe(MARK_CAP * 50);
+  });
+
+  it("the cap is the level's own pitch, not the chart's", () => {
+    // Level one: many rows 50 cm apart. Level two: rows 200 cm apart and a platform of seats 1000 cm apart. The chart's
+    // pitch is 50; level two's is 200, so its rows keep 200 and its platform is held to 300.
+    const many = Array.from({ length: 9 }, (_, r) => row(`A-${r}`, String(r + 1), Array.from({ length: 6 }, (_, s) => seat(`A-${r}-${s}`, s * 50, r * 80))));
+    const wide = Array.from({ length: 3 }, (_, r) => row(`B-${r}`, String(r + 1), Array.from({ length: 4 }, (_, s) => seat(`B-${r}-${s}`, s * 200, r * 300))));
+    const platform = [row('P-0', 'P', [seat('P-0-1', 2000, 0), seat('P-0-2', 3000, 0)])];
+    const { model } = built({
+      ...chartOf([
+        { id: 'one', name: 'One', sections: [{ id: 'A', name: 'A', defaultCategory: 'A', rows: many }] },
+        { id: 'two', name: 'Two', sections: [{ id: 'B', name: 'B', defaultCategory: 'A', rows: wide }, { id: 'P', name: 'P', defaultCategory: 'A', rows: platform }] },
+      ]),
+    });
+    const two = levelOf(model, 'two');
+    expect(levelOf(model, 'one').pitch).toBe(50);
+    expect(two.pitch).toBe(200);
+    expect(two.sections.map((section) => section.pitch)).toEqual([200, MARK_CAP * 200]);
   });
 });
 

@@ -8,7 +8,7 @@ import { around, arena, built, chartOf, drawState, drawn, expectSound, fitPhone,
 import { detailOf, lodFor } from './lod';
 import { addSection, buildModel, type ModelLevel, type ModelSection } from './model';
 import { ADVANCE, RecordingContext as RecordingContextClass, type Recorded, type RecordingContext } from './recording-context';
-import { NAME_PX, TICK_WIDTH, draw, overlayOf, textDirection, type DrawState } from './renderer';
+import { NAME_PX, TICK_WIDTH, colourOn, draw, overlayOf, parseColour, textDirection, type DrawState } from './renderer';
 import { inConvex, seatAt, sectionAt } from './seat-index';
 import { fit, type Viewport } from './viewport';
 
@@ -444,6 +444,36 @@ describe('what each mark is drawn with', () => {
     expect(shapesIn(context, (call) => call.op === 'stroke' && call.strokeStyle === defaultTheme.text).lines).toBe(15);
   });
 
+  it('the bar of a restricted view stays clear of the seat in the row before, where rows are one pitch apart', () => {
+    // Row A: a plain seat, a wheelchair space and a companion seat; row B, one pitch behind, a seat with a restricted
+    // view under each, of each shape.
+    const above = row('S-A', 'A', [seat('S-A-1', 0, 0), seat('S-A-2', 50, 0, ['wheelchair']), seat('S-A-3', 100, 0, ['companion'])]);
+    const below = row('S-B', 'B', [seat('S-B-1', 0, 50, ['restricted_view']), seat('S-B-2', 50, 50, ['wheelchair', 'restricted_view']), seat('S-B-3', 100, 50, ['companion', 'restricted_view'])]);
+    const level = levelOf(built(chartOf([sectionLevel([above, below])])).model, 'L');
+    // How far each seat of row A reaches below its middle, as a share of its radius: a circle, a square, a diamond.
+    const reach = [1, 0.86, 1.2];
+    for (const pitchPx of [10, 12, 16, 20, 24, 32, 40]) {
+      const viewport = around(50, 25, pitchPx / 50, 400, 300);
+      const { context } = drawn(level, viewport);
+      const r = 0.38 * pitchPx;
+      const paths = strokedPaths(context, defaultTheme.text);
+      const bars = paths.flatMap((path) => path.filter((one) => one.op === 'lineTo'));
+      expect(bars).toHaveLength(3);
+      const width = context.of('stroke').find((one) => one.strokeStyle === defaultTheme.text)?.lineWidth as number;
+      for (const call of bars) {
+        const top = (call.args[1] as number) - width / 2;
+        const x = call.args[0] as number;
+        const column = [0, 50, 100].findIndex((cx) => Math.abs(onScreen(viewport, cx, 0)[0] - x) < r * 1.5);
+        const bottomAbove = onScreen(viewport, 0, 0)[1] + (reach[column] as number) * r;
+        expect(top, `${pitchPx} px, column ${column}`).toBeGreaterThan(bottomAbove);
+        // Shorter than the seat, so that it reads as a mark of this seat and not as a line between seats.
+        const flat = paths.flatMap((path) => path);
+        const start = flat[flat.indexOf(call) - 1] as Recorded;
+        expect((call.args[0] as number) - (start.args[0] as number)).toBeLessThan(1.5 * r);
+      }
+    }
+  });
+
   it('at the dots level the buyer\'s seat, a pending one and one being given up each have their mark', () => {
     const { level, state } = statesLevel();
     const { context } = drawn(level, around(225, 220, 6 / 50, 600, 500), state);
@@ -624,8 +654,54 @@ const expectApart = (context: RecordingContext, what: string): void => {
   }
 };
 
+/** A chart outline as flat CSS-pixel pairs on a viewport. */
+const toPixels = (points: readonly (readonly number[])[], viewport: Viewport): number[] => points.flatMap(([x, y]) => [((x as number) - viewport.x) * viewport.scale, ((y as number) - viewport.y) * viewport.scale]);
+
+/** Whether a segment meets a box, by clipping it to the box. */
+const segmentMeets = (ax: number, ay: number, bx: number, by: number, [x0, y0, x1, y1]: number[]): boolean => {
+  let from = 0;
+  let to = 1;
+  for (const [p, q] of [
+    [ax - bx, ax - (x0 as number)],
+    [bx - ax, (x1 as number) - ax],
+    [ay - by, ay - (y0 as number)],
+    [by - ay, (y1 as number) - ay],
+  ] as [number, number][]) {
+    if (p === 0) {
+      if (q < 0) return false;
+    } else if (p < 0) from = Math.max(from, q / p);
+    else to = Math.min(to, q / p);
+    if (from > to) return false;
+  }
+  return true;
+};
+
+/** Whether a point is inside a polygon of flat pairs, by the even-odd rule. */
+const insidePolygon = (points: number[], px: number, py: number): boolean => {
+  let within = false;
+  for (let i = 0, j = points.length / 2 - 1; i < points.length / 2; j = i, i += 1) {
+    const [ax, ay, bx, by] = [points[2 * i] as number, points[2 * i + 1] as number, points[2 * j] as number, points[2 * j + 1] as number];
+    if (ay > py !== by > py && px < ((bx - ax) * (py - ay)) / (by - ay) + ax) within = !within;
+  }
+  return within;
+};
+
+/** Whether a box meets a polygon: one of its edges crosses the box, or, for a filled one, the box is in it. */
+const boxMeetsPolygon = (box: number[], points: number[], filled: boolean): boolean => {
+  const corners = points.length / 2;
+  for (let i = 0; i < corners; i += 1) {
+    const j = (i + 1) % corners;
+    if (segmentMeets(points[2 * i] as number, points[2 * i + 1] as number, points[2 * j] as number, points[2 * j + 1] as number, box)) return true;
+  }
+  return filled && insidePolygon(points, ((box[0] as number) + (box[2] as number)) / 2, ((box[1] as number) + (box[3] as number)) / 2);
+};
+
+/** Whether a box lies wholly in a polygon: its corners in it, and no edge of it across the box. */
+const boxInPolygon = (box: number[], points: number[]): boolean =>
+  [[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]].every(([x, y]) => insidePolygon(points, x as number, y as number)) && !boxMeetsPolygon(box, points, false);
+
 describe('what is drawn over what', () => {
-  it('a stage inside a standing area is drawn over the area, and the two labels on one spot are one label, the area\'s', () => {
+  it('a stage inside a standing area is drawn over the area', () => {
     const level = levelOf(arena().model, 'arena');
     for (const [width, height] of [[412, 915], [1200, 900]] as const) {
       const { context } = drawn(level, fit(level, width, height));
@@ -635,10 +711,112 @@ describe('what is drawn over what', () => {
       expect(floor && stage && stage.at > floor.at, `${width} by ${height}`).toBe(true);
       expectApart(context, `${width} by ${height}`);
     }
-    // At 1200 by 900 both fit their outlines, at the same middle: the standing area's name goes before a shape's.
-    const texts = drawn(level, fit(level, 1200, 900)).context.of('fillText').map((call) => call.args[0]);
-    expect(texts).toContain('Floor');
-    expect(texts).not.toContain('Stage');
+  });
+
+  it("the stage is named inside it and the floor's name lies on the floor beside the stage, at a desktop's size and at a phone's", () => {
+    const level = levelOf(arena().model, 'arena');
+    const floor = level.areas[0]!;
+    const stage = level.shapes[0]!;
+    for (const [width, height, stageNamed] of [[1200, 900, true], [412, 915, false]] as const) {
+      const viewport = fit(level, width, height);
+      const texts = drawn(level, viewport).context.of('fillText');
+      const stagePoints = toPixels(stage.points, viewport);
+      const floorPoints = toPixels(floor.shape, viewport);
+      const named = texts.find((call) => call.args[0] === 'Floor');
+      expect(named, `${width}`).toBeDefined();
+      expect(boxInPolygon(boxOf(named as Recorded), floorPoints), `${width}: Floor on the floor`).toBe(true);
+      expect(boxMeetsPolygon(boxOf(named as Recorded), stagePoints, true), `${width}: Floor off the stage`).toBe(false);
+      const stageLabel = texts.find((call) => call.args[0] === 'Stage');
+      // At a phone's size the stage is about 23 pixels across, and "Stage" does not fit inside it.
+      expect(stageLabel !== undefined, `${width}`).toBe(stageNamed);
+      if (stageLabel !== undefined) expect(boxInPolygon(boxOf(stageLabel), stagePoints)).toBe(true);
+    }
+  });
+
+  it('no label is drawn over a shape that is not its own', () => {
+    // A standing area with a stage, a wall and a piece of decor in it, each labelled, beside the samples.
+    const { model } = built({
+      ...chartOf([
+        {
+          id: 'L',
+          name: 'Level',
+          areas: [{ id: 'GA', name: 'Standing', capacity: 100, defaultCategory: 'A', shape: [[0, 0], [2000, 0], [2000, 1200], [0, 1200]] }],
+          shapes: [
+            { kind: 'stage', label: 'Stage', points: [[700, 400], [1300, 400], [1300, 800], [700, 800]] },
+            { kind: 'wall', label: 'Wall', points: [[100, 100], [1900, 100], [1900, 160], [100, 160]] },
+            { kind: 'decor', label: 'Bar', points: [[1500, 900], [1900, 900], [1900, 1100], [1500, 1100]] },
+          ],
+        },
+      ]),
+    });
+    const scenes: [ModelLevel, Viewport][] = [];
+    const made = levelOf(model, 'L');
+    for (const scale of [0.1, 0.3, 0.6, 1.2]) scenes.push([made, around(1000, 600, scale, 1200, 900)]);
+    // Decor whose line runs through a standing area's centroid; a wall across the margin at one end of a section's
+    // rows; and decor, a table top, in the middle of a table.
+    const rows = ['A', 'B', 'C'].map((label, r) => row(`S-${label}`, label, Array.from({ length: 8 }, (_, k) => seat(`S-${label}-${k + 1}`, 3000 + k * 50, r * 80))));
+    const tableSeats = [0, 1, 2, 3, 4, 5].map((k) => seat(`T-${k + 1}`, 6000 + 150 * Math.cos((k * Math.PI) / 3), 150 * Math.sin((k * Math.PI) / 3)));
+    const { model: crossed } = built({
+      ...chartOf([
+        {
+          id: 'X',
+          name: 'Crossed',
+          sections: [{ id: 'S', name: 'Rows', defaultCategory: 'A', rows }],
+          tables: [{ id: 'T', name: 'Table 7', defaultCategory: 'A', seats: tableSeats }],
+          areas: [{ id: 'GB', name: 'Standing', capacity: 100, defaultCategory: 'A', shape: [[0, 0], [1000, 0], [1000, 600], [0, 600]] }],
+          shapes: [
+            { kind: 'decor', label: 'Bar', points: [[500, 100], [900, 100], [900, 500], [500, 500]] },
+            { kind: 'wall', points: [[3368, -100], [3392, -100], [3392, 260], [3368, 260]] },
+            { kind: 'decor', points: [[5980, -20], [6020, -20], [6020, 20], [5980, 20]] },
+          ],
+        },
+      ]),
+    });
+    const crossedLevel = levelOf(crossed, 'X');
+    const area = around(500, 300, 0.8, 900, 600);
+    const areaTexts = drawn(crossedLevel, area).context.of('fillText').map((call) => call.args[0]);
+    expect(areaTexts).toContain('Standing');
+    const rowsView = around(3175, 80, 1.2, 900, 500);
+    const rowTexts = drawn(crossedLevel, rowsView).context.of('fillText');
+    // The wall stands in the margin beyond the rows' last seats: the labels at that end are not drawn, the others are.
+    expect(rowTexts.filter((call) => (call.args[1] as number) < onScreen(rowsView, 3000, 0)[0]).map((call) => call.args[0])).toEqual(['A', 'B', 'C']);
+    expect(rowTexts.filter((call) => (call.args[1] as number) > onScreen(rowsView, 3350, 0)[0])).toEqual([]);
+    const tableView = around(6000, 0, 1, 600, 600);
+    expect(drawn(crossedLevel, tableView).context.of('fillText').map((call) => call.args[0])).not.toContain('Table 7');
+    scenes.push([crossedLevel, area], [crossedLevel, rowsView], [crossedLevel, tableView]);
+    const arenaLevel = levelOf(arena().model, 'arena');
+    scenes.push([arenaLevel, fit(arenaLevel, 1200, 900)], [arenaLevel, fitPhone(arenaLevel)]);
+    for (const name of ['mixed-floor', 'balcony-2-levels', 'club-12', 'hall-50']) for (const level of built(sample(name)).model.levels) scenes.push([level, fit(level, 1200, 900)], [level, fitPhone(level)]);
+    let checked = 0;
+    for (const [level, viewport] of scenes) {
+      for (const call of drawn(level, viewport).context.of('fillText')) {
+        for (const shape of level.shapes) {
+          if (shape.label === call.args[0]) continue;
+          checked += 1;
+          // A stage and a wall are filled: no label of another's on them. Decor is an outline: none across its line.
+          expect(boxMeetsPolygon(boxOf(call), toPixels(shape.points, viewport), shape.kind !== 'decor'), `${String(call.args[0])} on ${shape.label ?? shape.kind}`).toBe(false);
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(20);
+  });
+
+  it("a wall's or a piece of decor's label gives way to a standing area's name where the two would meet", () => {
+    // The decor fills the middle of the area, so the area's name, at its centroid, is inside the decor's outline, where
+    // the decor's own label is too.
+    const { model } = built({
+      ...chartOf([
+        {
+          id: 'L',
+          name: 'Level',
+          areas: [{ id: 'GA', name: 'Standing', capacity: 100, defaultCategory: 'A', shape: [[0, 0], [1000, 0], [1000, 600], [0, 600]] }],
+          shapes: [{ kind: 'decor', label: 'Bar', points: [[200, 100], [800, 100], [800, 500], [200, 500]] }],
+        },
+      ]),
+    });
+    const level = levelOf(model, 'L');
+    const texts = drawn(level, around(500, 300, 0.5, 800, 600)).context.of('fillText').map((call) => call.args[0]);
+    expect(texts).toEqual(['Standing']);
   });
 
   it('no two labels of a draw meet, on every sample and at every level of detail', () => {
@@ -722,6 +900,87 @@ const groundsOf = (context: RecordingContext): { call: Recorded; ground: number[
   });
 };
 
+describe('the colours a theme may hold', () => {
+  it('reads a colour written as #RGB, #RGBA, #RRGGBB, #RRGGBBAA, rgb() or rgba() with commas or spaces, numbers or percentages, and hsl() or hsla()', () => {
+    const white = [255, 255, 255, 1];
+    for (const form of ['#FFF', '#FFFF', '#FFFFFF', '#FFFFFFFF', 'rgb(255, 255, 255)', 'rgb(255 255 255)', 'rgb(100% 100% 100%)', 'rgba(255,255,255,1)', 'rgb(255 255 255 / 1)', 'hsl(0 0% 100%)', 'hsl(0, 0%, 100%)', 'hsla(0deg 0% 100% / 1)', ' #ffffff ']) {
+      expect(parseColour(form), form).toEqual(white);
+    }
+    expect(parseColour('#1F6FEB')).toEqual([31, 111, 235, 1]);
+    expect(parseColour('hsl(120 100% 25%)')).toEqual([0, 128, 0, 1]);
+    expect(parseColour('hsl(0.5turn 100% 50%)')).toEqual([0, 255, 255, 1]);
+    expect(parseColour('rgba(0, 0, 0, 0.5)')).toEqual([0, 0, 0, 0.5]);
+    expect(parseColour('#00000080')?.[3]).toBeCloseTo(128 / 255, 9);
+    // Out of range, clamped as CSS clamps it.
+    expect(parseColour('rgb(300 -5 0)')).toEqual([255, 0, 0, 1]);
+    // A word, a system colour and the newer functions are the context's to read.
+    for (const form of ['white', 'Canvas', '#GGG', '', 'color-mix(in srgb, red, blue)', 'rgb(1 2)', 'rgb(1 2 3 / 4 / 5)']) expect(parseColour(form), form).toBeUndefined();
+  });
+
+  it('a colour the parser cannot read is read by the context, which keeps its fill style, and one the context refuses is no colour', () => {
+    // A stand-in that, like a browser's context, answers a named colour in hex and keeps its value for a colour it refuses.
+    class Browserlike extends RecordingContextClass {
+      private style = '#000000';
+      override get fillStyle(): string {
+        return this.style;
+      }
+      override set fillStyle(value: string | CanvasGradient | CanvasPattern) {
+        const named: Record<string, string> = { white: '#ffffff', canvas: '#ffffff', canvastext: '#000000' };
+        const text = String(value).toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(named, text)) this.style = named[text] as string;
+        else if (parseColour(text) !== undefined) this.style = text;
+      }
+    }
+    const context = new Browserlike();
+    context.fillStyle = '#123456';
+    expect(colourOn(context, 'white')).toEqual([255, 255, 255, 1]);
+    expect(colourOn(context, 'Canvas')).toEqual([255, 255, 255, 1]);
+    expect(colourOn(context, 'nonsense')).toBeUndefined();
+    expect(colourOn(context, 'hsl(0 0% 0%)')).toEqual([0, 0, 0, 1]);
+    expect(context.fillStyle).toBe('#123456');
+  });
+
+  it('where what is under a label cannot be read but the fill it is on can, the label is black or white, never the theme\'s text alone', () => {
+    // The stand-in cannot read a word: the background "white" is unknown to it, and every wedge, translucent, is on it.
+    const level = levelOf(arena().model, 'arena');
+    const free: Record<string, Record<string, number>> = {};
+    level.places.forEach((place, at) => {
+      free[place.id] = { X: Math.round(place.seatCount * (0.2 + 0.6 * ((at % 4) / 3))) };
+    });
+    const [minX, minY, maxX, maxY] = level.sections[0]!.bounds;
+    const viewport = around((minX + maxX) / 2, (minY + maxY) / 2, 3.9 / 50, 1600, 1200);
+    // The sections' names: on a translucent wedge each. (The stage's label is on the floor, opaque, whose colour is read.)
+    const names = drawn(level, viewport, { free, theme: { ...defaultTheme, background: 'white' } }).context.of('fillText').filter((call) => /^\d+$/.test(String(call.args[0])));
+    expect(names.length).toBeGreaterThan(3);
+    for (const call of names) expect(['#000000', '#FFFFFF'], String(call.args[0])).toContain(call.fillStyle);
+  });
+
+  it('a label stands out from a full-strength wedge, whatever form the theme writes its background in, a word or a system colour among them', () => {
+    const level = levelOf(arena().model, 'arena');
+    const [minX, minY, maxX, maxY] = level.sections[0]!.bounds;
+    const viewport = around((minX + maxX) / 2, (minY + maxY) / 2, 3.9 / 50, 1600, 1200);
+    for (const background of ['#FFFFFF', 'white', 'hsl(0 0% 100%)', 'rgb(255 255 255)', '#FFFFFFFF', 'Canvas']) {
+      const { context } = drawn(level, viewport, { theme: { ...defaultTheme, background } });
+      const names = context.of('fillText').filter((call) => /^\d+$/.test(String(call.args[0])));
+      expect(names.length, background).toBeGreaterThan(3);
+      // Every section is all free: its wedge is its category's colour at full strength, which is what is under its name.
+      for (const call of names) {
+        const place = level.places.find((one) => one.name === call.args[0]) as ModelSection;
+        const fill = channels(level.chartColors[place.category] as string) as number[];
+        // The ink may be the theme's own background, in the form the theme wrote it.
+        const ink = parseColour(call.fillStyle)?.slice(0, 3) as number[];
+        expect(contrast(ink, fill), `${background}: ${String(call.args[0])} in ${call.fillStyle}`).toBeGreaterThanOrEqual(4.5);
+      }
+      // The stage on the floor, both opaque enough to read: the stage's tint over the floor at full strength.
+      const stage = drawn(level, fit(level, 1200, 900), { theme: { ...defaultTheme, background } }).context.of('fillText').find((call) => call.args[0] === 'Stage');
+      const floor = channels('#D29922') as number[];
+      const tint = channels(defaultTheme.text) as number[];
+      const under = floor.map((value, at) => 0.12 * (tint[at] as number) + 0.88 * value);
+      expect(contrast(parseColour(stage?.fillStyle as string)?.slice(0, 3) as number[], under), `${background}: Stage`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+});
+
 describe('the colour of a label', () => {
   /** Scenes with labels on wedges of every strength, on standing areas and on a stage. */
   const scenes = (): [string, ModelLevel, Viewport, Partial<DrawState>][] => {
@@ -736,6 +995,9 @@ describe('the colour of a label', () => {
       ['arena near', arenaLevel, around((minX + maxX) / 2, (minY + maxY) / 2, 3.9 / 50, 1600, 1200), { free }],
       ['arena near, all free', arenaLevel, around((minX + maxX) / 2, (minY + maxY) / 2, 3.9 / 50, 1600, 1200), {}],
     ];
+    // A text colour of 4.54 to 1 on white, which the stage's tint of it takes under 4.5: the tint is part of the ground.
+    const mixed = built(sample('mixed-floor')).model.levels[0] as ModelLevel;
+    out.push(['mixed-floor, a grey text', mixed, fit(mixed, 1200, 900), { theme: { ...defaultTheme, text: '#767676' } }]);
     for (const name of ['mixed-floor', 'club-12', 'hall-50']) {
       const level = built(sample(name)).model.levels[0] as ModelLevel;
       out.push([`${name} fit`, level, fit(level, 1200, 900), {}], [`${name} far`, level, around((level.bounds[0] + level.bounds[2]) / 2, (level.bounds[1] + level.bounds[3]) / 2, 3.9 / level.pitch, 1600, 1200), {}]);
@@ -891,6 +1153,34 @@ describe('labels', () => {
     }
   });
 
+  it("at the sections level a level's places are named all together or none of them, by whether every name fits", () => {
+    const level = levelOf(arena().model, 'arena');
+    const names = new Set(level.places.map((place) => place.name));
+    // At a phone's fit "111" alone would fit its wedge, its digits being the narrowest: no section is named.
+    const phone = drawn(level, fitPhone(level)).context.of('fillText').map((call) => call.args[0] as string);
+    expect(phone.filter((text) => names.has(text))).toEqual([]);
+    // Near enough for every name to fit: every section on the canvas is named.
+    const [minX, minY, maxX, maxY] = level.sections[0]!.bounds;
+    const viewport = around((minX + maxX) / 2, (minY + maxY) / 2, 3.9 / 50, 1600, 1200);
+    const near = drawn(level, viewport).context.of('fillText').map((call) => call.args[0] as string).filter((text) => names.has(text));
+    const onCanvas = level.places.filter((place) => {
+      const [x0, y0, x1, y1] = place.bounds;
+      const [px0, py0] = onScreen(viewport, x0, y0);
+      const [px1, py1] = onScreen(viewport, x1, y1);
+      return px0 >= 0 && py0 >= 0 && px1 <= viewport.width && py1 <= viewport.height;
+    });
+    expect(onCanvas.length).toBeGreaterThan(3);
+    for (const place of onCanvas) expect(near).toContain(place.name);
+    // One name that does not fit its wedge, wherever its section is, and no section is named.
+    const { index, sections } = splitChart(generateArena());
+    const renamed: ChartIndex = JSON.parse(JSON.stringify(index)) as ChartIndex;
+    renamed.levels[0]!.sections![59]!.name = 'W'.repeat(40);
+    const model = buildModel(renamed);
+    for (const part of sections) addSection(model, part);
+    const other = levelOf(model, 'arena');
+    expect(drawn(other, viewport).context.of('fillText').map((call) => call.args[0] as string).filter((text) => names.has(text))).toEqual([]);
+  });
+
   it("a place's rows are all labelled at an end or none of them, by its widest label, at every zoom", () => {
     // Six rows of twelve seats, 50 cm apart, rows 80 cm apart, labels of one to six letters.
     const labels = ['A', 'BBBBBB', 'CC', 'DDDD', 'E', 'FFF'];
@@ -914,6 +1204,49 @@ describe('labels', () => {
     // Both happen in the range: none near, all of them far enough in.
     expect(both).toBeGreaterThan(0);
     expect(none).toBeGreaterThan(0);
+  });
+
+  it("a place's rows are labelled by every row of it, those off the canvas too, so that panning changes nothing", () => {
+    // The last row's label is too wide for the wedge; the others fit. Whether that row is on the canvas or not, no row
+    // of the place is labelled.
+    const labels = ['A', 'B', 'C', 'D', 'E', 'WWWWWWWWWWWW'];
+    const rows = labels.map((label, r) => row(`S-${r}`, label, Array.from({ length: 12 }, (_, k) => seat(`S-${r}-${k + 1}`, k * 50, r * 80))));
+    const level = levelOf(built(chartOf([sectionLevel(rows)])).model, 'L');
+    for (const y of [0, 400]) {
+      const viewport = around(275, y, 60 / 50, 1600, 200);
+      const texts = drawn(level, viewport).context.of('fillText').map((call) => call.args[0]);
+      expect(texts.filter((text) => labels.includes(text as string)), `${y}`).toEqual([]);
+    }
+    // Ten rows of one letter, only the middle four on the canvas. At 12 pixels the first and last rows, off the canvas,
+    // stand where the wedge's corners are cut, and their labels do not fit: so none is drawn, those on the canvas
+    // neither. At 14 all fit, and the twelve labels of the rows near the canvas are drawn.
+    const ten = 'ABCDEFGHIJ'.split('').map((label, r) => row(`T-${r}`, label, Array.from({ length: 12 }, (_, k) => seat(`T-${r}-${k + 1}`, k * 50, r * 80))));
+    const tall = levelOf(built(chartOf([sectionLevel(ten)])).model, 'L');
+    const middle = (pitchPx: number): number => drawn(tall, around(275, 360, pitchPx / 50, 2000, Math.round((300 * pitchPx) / 50))).context.of('fillText').length;
+    expect(middle(12)).toBe(0);
+    expect(middle(14)).toBe(12);
+    // Without the wide label every row is labelled at both ends.
+    const short = labels.slice(0, 5).map((label, r) => row(`S-${r}`, label, Array.from({ length: 12 }, (_, k) => seat(`S-${r}-${k + 1}`, k * 50, r * 80))));
+    const fine = levelOf(built(chartOf([sectionLevel(short)])).model, 'L');
+    // The two rows on the canvas and the one just below it, within two pitches of its edge: three rows, both ends.
+    expect(drawn(fine, around(275, 0, 60 / 50, 1600, 200)).context.of('fillText').length).toBe(6);
+  });
+
+  it("a place's row labels at one end are dropped together where one of them meets a label placed before", () => {
+    const rows = ['A', 'B', 'C', 'D'].map((label, r) => row(`S-${label}`, label, Array.from({ length: 8 }, (_, k) => seat(`S-${label}-${k + 1}`, k * 50, r * 80))));
+    const viewport = around(175, 120, 1, 900, 500);
+    const alone = levelOf(built(chartOf([sectionLevel(rows)])).model, 'L');
+    const right = drawn(alone, viewport).context.of('fillText').filter((call) => (call.args[1] as number) > onScreen(viewport, 350, 0)[0]);
+    expect(right.map((call) => call.args[0])).toEqual(['A', 'B', 'C', 'D']);
+    // A standing area, named "Z", just where row B's label stands at the right end: its name is placed before the rows'.
+    const [bx, by] = [viewport.x + (right[1]!.args[1] as number) / viewport.scale, viewport.y + (right[1]!.args[2] as number) / viewport.scale];
+    const area = { id: 'GA', name: 'Z', capacity: 1, defaultCategory: 'A', shape: [[bx - 15, by - 15], [bx + 15, by - 15], [bx + 15, by + 15], [bx - 15, by + 15]] as [number, number][] };
+    const level = levelOf(built(chartOf([{ ...sectionLevel(rows), areas: [area] }])).model, 'L');
+    const texts = drawn(level, viewport).context.of('fillText');
+    expect(texts.map((call) => call.args[0])).toContain('Z');
+    // None of the right end's labels, not only B's; the left end's all.
+    expect(texts.filter((call) => call.args[0] !== 'Z' && (call.args[1] as number) > onScreen(viewport, 350, 0)[0])).toEqual([]);
+    expect(texts.filter((call) => (call.args[1] as number) < onScreen(viewport, 0, 0)[0]).map((call) => call.args[0])).toEqual(['A', 'B', 'C', 'D']);
   });
 
   it('rows closer together than a label is tall have smaller labels, all of them drawn and none on another', () => {
@@ -968,7 +1301,7 @@ describe('labels', () => {
     const long = 'W'.repeat(100);
     // A section of 10 rows of 200 seats, 50 cm apart: about 200 pitches wide.
     const rows = Array.from({ length: 10 }, (_, r) => row(`S-${r}`, String(r + 1), Array.from({ length: 200 }, (_, s) => seat(`S-${r}-${s + 1}`, s * 50, r * 80))));
-    const { model } = built(chartOf([{ id: 'L', name: 'Level', sections: [{ id: 'S', name: long, defaultCategory: 'A', rows }, { id: 'T', name: 'Next', defaultCategory: 'A', rows: [row('T-A', 'A', [seat('T-A-1', 11000, 0), seat('T-A-2', 11050, 0)])] }] }]));
+    const { model } = built(chartOf([{ id: 'L', name: 'Level', sections: [{ id: 'S', name: long, defaultCategory: 'A', rows }] }]));
     const level = levelOf(model, 'L');
     const section = sectionOf(level, 'S');
     expect([...long]).toHaveLength(100);
