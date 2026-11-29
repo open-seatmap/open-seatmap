@@ -232,6 +232,90 @@ test("the React component's box takes the height of its container, the list scro
   expect(sizes).toEqual({ height: 300, overflow: 'auto', scrolls: true, hosted: 120 });
 });
 
+test("in the React component's box no control's focus ring is cut on any side, a control flush with the box's left edge included", async ({ page, browserName }) => {
+  const { forward } = keysOf(browserName);
+  const list = await visit(page, '/react/?chart=balcony-2-levels', '#seats');
+  // Every section open and a seat held: every kind of control is drawn.
+  for (const button of await list.locator('button[data-place]').all()) await button.click();
+  await hold(list, 'SL-B-3');
+  // The ring of a control that has the focus of the keyboard: how far it reaches outside the control.
+  await page.locator('h1').click();
+  await pressUntil(page, forward, '#seats button[data-place="SL"]');
+  const ring = await page.evaluate(() => {
+    const active = document.activeElement as Element;
+    const style = getComputedStyle(active);
+    return { visible: active.matches(':focus-visible'), reach: parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset) };
+  });
+  expect(ring.visible).toBe(true);
+  expect(ring.reach).toBeGreaterThan(0);
+  /** The sides on which a control's ring would be cut by the box, which clips at the edge of its padding. */
+  const cutOf = (reach: number, only: 'all' | 'active') =>
+    list.evaluate(
+      (root, [far, which]) => {
+        const box = root.querySelector('.sp-picker') as HTMLElement;
+        const outer = box.getBoundingClientRect();
+        const port = { left: outer.left + box.clientLeft, top: outer.top + box.clientTop, right: outer.left + box.clientLeft + box.clientWidth, bottom: outer.top + box.clientTop + box.clientHeight };
+        const content = port.left + parseFloat(getComputedStyle(box).paddingLeft);
+        // The controls, and what the list may put the focus on itself (the cart's heading, the question).
+        const controls = which === 'active' ? [document.activeElement as Element] : [...box.querySelectorAll('button, input, select, [tabindex]')];
+        const cut: string[] = [];
+        let flush = 0;
+        let measured = 0;
+        for (const control of controls.filter((element) => element.getClientRects().length > 0)) {
+          measured += 1;
+          const edge = control.getBoundingClientRect();
+          if (Math.abs(edge.left - content) < 0.5) flush += 1;
+          // Above and below, only for a control in view: one that is scrolled away is not seen at all.
+          const seen = edge.top >= port.top && edge.bottom <= port.bottom;
+          const sides = [
+            edge.left - (far as number) < port.left - 0.01 ? 'left' : '',
+            edge.right + (far as number) > port.right + 0.01 ? 'right' : '',
+            seen && edge.top - (far as number) < port.top - 0.01 ? 'top' : '',
+            seen && edge.bottom + (far as number) > port.bottom + 0.01 ? 'bottom' : '',
+          ].filter((side) => side !== '');
+          if (sides.length > 0) cut.push(`${control.tagName.toLowerCase()} ${(control.getAttribute('aria-label') ?? control.textContent ?? '').slice(0, 40)}: ${sides.join(' ')}`);
+        }
+        return { measured, flush, cut };
+      },
+      [reach, only] as const,
+    );
+  // At rest, every control there is.
+  const still = await cutOf(ring.reach, 'all');
+  expect(still.measured).toBeGreaterThan(50);
+  expect(still.flush).toBeGreaterThan(0);
+  expect(still.cut).toEqual([]);
+  // With the keyboard: each stop of the box in turn, scrolled into view by the browser, shows the whole of its ring.
+  const cut: string[] = [];
+  let stops = 0;
+  let scrolled = 0;
+  for (; stops < 40; stops += 1) {
+    if (!(await page.evaluate(() => document.querySelector('#seats .sp-picker')?.contains(document.activeElement) === true))) break;
+    cut.push(...(await cutOf(ring.reach, 'active')).cut);
+    scrolled = Math.max(scrolled, await list.locator('.sp-picker').evaluate((box) => box.scrollTop));
+    await page.keyboard.press(forward);
+  }
+  // The stops of the box from its first heading button on, and far enough down that the box scrolled to show them.
+  expect(stops).toBeGreaterThan(5);
+  expect(scrolled).toBeGreaterThan(0);
+  expect(cut).toEqual([]);
+  // Scrolled to the nearest edge of the box, as a browser may scroll the focus into view: from the top to the last
+  // control, and from the bottom to the first. The room is kept at the edge too.
+  for (const end of ['last', 'first'] as const) {
+    const moved = await list.evaluate((root, which) => {
+      const box = root.querySelector('.sp-picker') as HTMLElement;
+      const controls = [...box.querySelectorAll<HTMLElement>('button, input, select')].filter((element) => element.getClientRects().length > 0);
+      const control = which === 'last' ? controls[controls.length - 1] : controls[0];
+      box.scrollTop = which === 'last' ? 0 : box.scrollHeight;
+      const before = box.scrollTop;
+      control?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      control?.focus({ preventScroll: true });
+      return box.scrollTop !== before;
+    }, end);
+    expect(moved, end).toBe(true);
+    expect((await cutOf(ring.reach, 'active')).cut, end).toEqual([]);
+  }
+});
+
 test('axe finds no WCAG 2.1 A or AA violation on the demo in list mode', async ({ page }) => {
   const list = await visit(page, '/demo/');
   await open(list, 'S101', 'S101-R1-1');

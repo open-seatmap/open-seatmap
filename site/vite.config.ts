@@ -37,6 +37,7 @@ export default defineConfig({
     alias: {
       'open-seatmap/picker': here('../dist/picker.js'),
       'open-seatmap/mock': here('../dist/mock.js'),
+      'open-seatmap/react': here('../dist/react/index.js'),
     },
   },
   build: {
@@ -48,6 +49,7 @@ export default defineConfig({
         demo: here('demo/index.html'),
         embed: here('embed/index.html'),
         two: here('two/index.html'),
+        react: here('react/index.html'),
       },
     },
   },

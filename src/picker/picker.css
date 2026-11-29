@@ -256,11 +256,23 @@
  * The box of the React component, the `div` the list is drawn in: it fills
  * its container, as tall as a container that has a height, the list
  * scrolling inside. Of no weight (`:where`), so that a class of the host's on
- * the same `div` wins over it.
+ * the same `div` wins over it. A box that scrolls cuts what is drawn beyond
+ * the edge of its padding, and the focus ring reaches 5px outside a control
+ * (3px wide, 2px off it, in `.sp-list :focus-visible` above, which the theme
+ * gives a colour and nothing else): the padding is that room, inside the
+ * height the box takes. `scroll-padding` keeps the room where the browser
+ * scrolls a control into view to the nearest edge, with one pixel more: a
+ * scroll position is a whole number of pixels, and the control's edge may fall
+ * a fraction short of where it was asked to be. A browser without `:where()`
+ * (before Chrome 88, Safari 14 and Firefox 78) drops the rule: the box is then
+ * as tall as the list, and nothing else changes.
  */
 :where(.sp-picker) {
+  box-sizing: border-box;
   height: 100%;
   overflow: auto;
+  padding: 5px;
+  scroll-padding: 6px;
 }
 
 @media (forced-colors: active) {

@@ -24,7 +24,8 @@
     "noEmit": true,
     "paths": {
       "open-seatmap/picker": ["./src/picker/index.ts"],
-      "open-seatmap/mock": ["./src/mock/index.ts"]
+      "open-seatmap/mock": ["./src/mock/index.ts"],
+      "open-seatmap/react": ["./src/react/index.ts"]
     }
   },
   "include": ["src", "site", "e2e", "*.config.ts"]

@@ -70,3 +70,9 @@ h1 {
 .pages a {
   color: #0969DA;
 }
+
+/* The container of the React component: a box of a fixed height, which the component fills. */
+.seats {
+  height: 32rem;
+  border: 1px solid #8C959F;
+}

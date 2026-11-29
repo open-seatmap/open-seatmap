@@ -1,4 +1,4 @@
-// What the three pages of the site share: the chart a page shows, the mock
+// What the pages of the site share: the chart a page shows, the mock
 // seating service that sells it, and the switches of the page's address.
 // Every page imports the package by its published names, as a host does
 // (`vite.config.ts` points them at what `npm run build` wrote).
