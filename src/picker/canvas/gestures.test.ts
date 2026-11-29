@@ -44,6 +44,16 @@ const zooms = (heard: Heard[]) => heard.filter((entry): entry is Extract<Heard, 
 const taps = (heard: Heard[]) => heard.filter((entry): entry is Extract<Heard, { kind: 'tap' }> => entry.kind === 'tap');
 
 describe('zoomAbout', () => {
+  it('a step outward never raises the scale, and a step inward from below the least is a step, not a jump to it', () => {
+    const below: Viewport = { x: 0, y: 0, scale: 1, width: 400, height: 300 };
+    const limits = { min: 2, max: 10 };
+    expect(zoomAbout(below, 0.5, 200, 150, limits).scale).toBe(1);
+    expect(zoomAbout(below, 1.5, 200, 150, limits).scale).toBe(1.5);
+    // At or above the least, the least holds as before.
+    expect(zoomAbout({ ...below, scale: 4 }, 0.25, 200, 150, limits).scale).toBe(2);
+    expect(zoomAbout({ ...below, scale: 2 }, 0.5, 200, 150, limits).scale).toBe(2);
+  });
+
   it('zoomAbout keeps the point under the pointer', () => {
     const before: Viewport = { x: 100, y: 50, scale: 2, width: 400, height: 300 };
     const after = zoomAbout(before, 1.5, 120, 80, { min: 0.5, max: 10 });

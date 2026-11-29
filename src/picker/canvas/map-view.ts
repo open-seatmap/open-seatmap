@@ -338,10 +338,13 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     return fitBelowLine(level, width, height, bands.top, bands.bottom);
   };
 
-  /** How far a level zooms: out to half its fit, in to a seat pitch of `MAX_PITCH_PX`. */
+  /**
+   * How far a level zooms: out to half its fit, in to a seat pitch of `MAX_PITCH_PX`. The fit here is of the whole
+   * canvas, without the bands of the line and the foot: what lies over the canvas comes and goes, and the least zoom
+   * does not move with it.
+   */
   function limitsOf(level: ModelLevel): { min: number; max: number } {
-    const bands = bandsNow();
-    const min = fitBelowLine(level, size.width, size.height, bands.top, bands.bottom).scale / 2;
+    const min = fit(level, size.width, size.height).scale / 2;
     return { min, max: Math.max(min, MAX_PITCH_PX / level.pitch) };
   }
 

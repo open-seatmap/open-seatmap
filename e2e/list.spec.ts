@@ -164,9 +164,9 @@ test('a purchase by keyboard alone', async ({ page, browserName }) => {
   await expect(message(list)).toHaveText('');
   await expect(list.locator('.sp-cart li')).toHaveCount(2);
 
-  // The best two of the upper tier, after the places and the cart: the category by its name's first letter, the
+  // The best two of the upper tier, from the form before the places: the category by its name's first letter, the
   // number with the arrow, Enter.
-  await pressUntil(page, forward, 'select.sp-select', 200);
+  await pressUntil(page, back, 'select.sp-select');
   await page.keyboard.type(upper.slice(0, 1));
   await expect(list.locator('select.sp-select')).toHaveValue('UPPER');
   await page.keyboard.press(forward);
@@ -179,8 +179,8 @@ test('a purchase by keyboard alone', async ({ page, browserName }) => {
   await expect(said(list)).toHaveText([best, best]);
   await expect(list.locator('.sp-cart li')).toHaveCount(4);
 
-  // Everything given up from the cart, just before the form.
-  await pressUntil(page, back, 'button.sp-release');
+  // Everything given up from the cart, after the places.
+  await pressUntil(page, forward, 'button.sp-release', 200);
   await expect(page.locator('button.sp-release')).toHaveText(text('cart.release'));
   await page.keyboard.press('Enter');
   await expect(said(list)).toHaveText([text('cart.empty')]);
@@ -314,7 +314,8 @@ test("in the React component's box no control's focus ring is cut on any side, a
   for (const end of ['last', 'first'] as const) {
     const moved = await list.evaluate((root, which) => {
       const box = root.querySelector('.sp-picker') as HTMLElement;
-      const controls = [...box.querySelectorAll<HTMLElement>('button, input, select')].filter((element) => element.getClientRects().length > 0);
+      // Not the foot's: it stays in sight at the bottom of the box, so that no scroll ever brings its controls to it.
+      const controls = [...box.querySelectorAll<HTMLElement>('button, input, select')].filter((element) => element.getClientRects().length > 0 && element.closest('.sp-foot') === null);
       const control = which === 'last' ? controls[controls.length - 1] : controls[0];
       box.scrollTop = which === 'last' ? 0 : box.scrollHeight;
       const before = box.scrollTop;
@@ -723,14 +724,77 @@ test("at a phone's width a hold moves none of the list's rows of seats", async (
   await page.setViewportSize({ width: 412, height: 915 });
   const list = await visit(page, '/demo/?chart=theatre-50');
   await open(list, 'S1', 'S1-A-1');
-  const firstRow = list.locator('.sp-row').first();
-  const top = await topOf(firstRow);
+  // Rows A, B and C of the stalls: the form above them, the cart, which grows, and the foot's line of the hold below.
+  const rows = [0, 1, 2].map((index) => list.locator('.sp-row').nth(index));
+  const tops = await Promise.all(rows.map(topOf));
   for (const [count, seatId] of ['S1-B-3', 'S1-B-4', 'S1-B-5'].entries()) {
     await seat(list, seatId).click();
     await expect(seat(list, seatId)).toHaveClass(/sp-seat--yours/);
     await expect(list.locator('.sp-cart li')).toHaveCount(count + 1);
-    expect(await topOf(firstRow), seatId).toBe(top);
+    await expect(list.locator('.sp-foot .sp-summary-count')).toHaveText(text('cart.count', { count: count + 1 }));
+    expect(await Promise.all(rows.map(topOf)), seatId).toEqual(tops);
   }
+});
+
+test('from the List button, the first control of the best-seats form is at most three presses of Tab away, on the arena', async ({ page, browserName }) => {
+  const { forward } = keysOf(browserName);
+  const list = await visit(page, '/demo/');
+  const select = list.locator('select.sp-select');
+  await expect(select).toBeVisible();
+  await list.getByRole('button', { name: text('view.list'), exact: true }).focus();
+  let presses = 0;
+  while (presses < 3 && !(await select.evaluate((element) => element === document.activeElement))) {
+    await page.keyboard.press(forward);
+    presses += 1;
+  }
+  await expect(select).toBeFocused();
+  expect(presses).toBeLessThanOrEqual(3);
+});
+
+test('while seats are held, a line in the foot shows how many and the time left, its button takes the focus to the cart, and a control with the focus stays clear of the foot', async ({ page, browserName }) => {
+  const { forward } = keysOf(browserName);
+  await page.setViewportSize({ width: 412, height: 915 });
+  const list = await visit(page, '/demo/?chart=theatre-50');
+  await open(list, 'S1', 'S1-A-1');
+  await open(list, 'S2', 'S2-D-1');
+  const summary = list.locator('.sp-foot .sp-summary');
+  await expect(summary).toBeHidden();
+  await seat(list, 'S1-B-3').click();
+  await expect(summary).toBeVisible();
+  await expect(summary.locator('.sp-summary-count')).toHaveText(text('cart.count', { count: 1 }));
+  // The time left, as the cart shows it, in one moment.
+  const times = await list.evaluate((picker) => [...picker.querySelectorAll('.sp-cart [role="timer"], .sp-summary .sp-timer')].map((timer) => timer.textContent));
+  expect(times).toHaveLength(2);
+  expect(times[0]).toMatch(/^\d+:\d\d$/);
+  expect(times[1]).toBe(times[0]);
+  // One line: no taller than its button and its padding.
+  expect((await summary.boundingBox())?.height ?? 0).toBeLessThan(70);
+  // Tab from the Circle's heading to its first seat, just below the view: it lands clear of the foot and its line.
+  await toggle(list, 'S2').focus();
+  await page.evaluate(() => {
+    const row = document.querySelector('#picker button[data-seat="S2-D-1"]') as HTMLElement;
+    window.scrollTo(0, row.getBoundingClientRect().top + window.scrollY - window.innerHeight + 4);
+  });
+  await page.keyboard.press(forward);
+  await expect(seat(list, 'S2-D-1')).toBeFocused();
+  const focused = await seat(list, 'S2-D-1').boundingBox();
+  const foot = await list.locator('.sp-foot').boundingBox();
+  if (focused === null || foot === null) throw new Error('no box');
+  expect(foot.height).toBeGreaterThan(40);
+  expect(focused.y + focused.height).toBeLessThanOrEqual(foot.y + 0.5);
+  // The button, pressed with the keyboard: the cart's heading has the focus, in sight above the foot. The button is in
+  // the foot, always in sight: taking the focus scrolls nothing.
+  const scrolled = await page.evaluate(() => window.scrollY);
+  await summary.getByRole('button', { name: text('cart.heading') }).focus();
+  expect(await page.evaluate(() => window.scrollY)).toBe(scrolled);
+  await page.keyboard.press('Enter');
+  const heading = list.locator('.sp-cart .sp-heading');
+  await expect(heading).toBeFocused();
+  const at = await heading.boundingBox();
+  const under = await list.locator('.sp-foot').boundingBox();
+  if (at === null || under === null) throw new Error('no box');
+  expect(at.y).toBeGreaterThanOrEqual(0);
+  expect(at.y + at.height).toBeLessThanOrEqual(under.y + 0.5);
 });
 
 test('a control that takes the keyboard focus is never under the foot: with nothing in it, with a refusal, and with the question', async ({ page, browserName }) => {

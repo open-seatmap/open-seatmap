@@ -115,6 +115,28 @@
   background: var(--sp-background, #FFFFFF);
 }
 
+/*
+ * At the very bottom of the foot, while the hold has seats: one line of how many, the time left and a button that
+ * takes the focus to the cart, in sight while the buyer goes through the places. It wraps, rather than cut the time
+ * off, only where the text is larger than a line holds.
+ */
+.sp-list .sp-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 1rem;
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--sp-section-stroke, #8C959F);
+}
+
+.sp-list .sp-summary .sp-countdown {
+  margin: 0;
+}
+
+.sp-list .sp-to-cart {
+  margin-inline-start: auto;
+}
+
 .sp-list .sp-message {
   margin: 0;
   font-weight: 600;

@@ -13,9 +13,9 @@ import type { AdapterResult, Hold, SeatingAdapter } from '../adapter';
 import type { MockService } from '../../mock/index';
 import type { PickerState, PickerStore } from '../store';
 import { formatString, type StringKey } from '../strings';
-import { BALCONY, HALL, MIXED, THEATRE, failing, flagged, fresh, ids, ok, override, rig } from '../rig.test';
+import { BALCONY, HALL, MIXED, THEATRE, failing, flagged, fresh, ids, ok, override, rig, sample } from '../rig.test';
 import { applyTheme } from './apply-theme';
-import { cleanUp, heard, listRig, said, shown, type ListRig } from './list-rig.test';
+import { cleanUp, heard, listRig, liveRegions, regionChanges, said, shown, type ListRig } from './list-rig.test';
 import { mountListView } from './list-view';
 
 afterEach(cleanUp);
@@ -371,6 +371,80 @@ describe('what the buyer asks for', () => {
     expect(r.state().confirmation).toBeNull();
     expect(writes(r)).toEqual([]);
     expect(document.activeElement).toBe(r.seat('S1-A-1'));
+  });
+
+  it('while a hold has seats the foot shows one line of it: how many, the time left as the cart shows it, and a button to the cart', async () => {
+    const r = await listRig();
+    await r.open('Stalls');
+    const summary = r.container.querySelector<HTMLElement>('.sp-foot > .sp-summary');
+    if (summary === null) throw new Error('no line of the hold in the foot');
+    const cartTime = (): string => r.container.querySelector('.sp-cart [role="timer"]')?.textContent ?? '';
+    const time = (): string => summary.querySelector('.sp-timer')?.textContent ?? '';
+    const count = (): string => summary.querySelector('.sp-summary-count')?.textContent ?? '';
+    expect(summary.hidden).toBe(true);
+    await r.user.click(r.seat('S1-B-3'));
+    await r.settle();
+    expect(summary.hidden).toBe(false);
+    expect(count()).toBe(text('cart.count', { count: 1 }));
+    expect(time()).toBe(cartTime());
+    expect(time()).toMatch(/^\d+:\d\d$/);
+    // The cart's is the timer: the line's time is its text, no second timer of the same name.
+    expect(summary.querySelector('[role="timer"]')).toBeNull();
+    // It ticks with the cart's countdown, and the status region says nothing of the ticks.
+    const before = time();
+    const changes = regionChanges(r);
+    await r.advance(3 * SECOND);
+    expect(time()).not.toBe(before);
+    expect(time()).toBe(cartTime());
+    expect(changes()).toBe(0);
+    expect(liveRegions(r.container).some((region) => region.contains(summary))).toBe(false);
+    expect(liveRegions(summary)).toEqual([]);
+    await r.user.click(r.seat('S1-B-4'));
+    await r.settle();
+    expect(count()).toBe(text('cart.count', { count: 2 }));
+    // Its button takes the focus to the cart.
+    const go = within(summary).getByRole('button', { name: text('cart.heading') });
+    await r.user.click(go);
+    expect(document.activeElement).toBe(r.container.querySelector('.sp-cart .sp-heading'));
+    // Gone with the hold.
+    await r.user.click(within(r.container).getByRole('button', { name: text('cart.release') }));
+    await r.settle();
+    expect(r.state().hold).toBeNull();
+    expect(summary.hidden).toBe(true);
+  });
+
+  it("the line of the hold is in the foot's height from the draw that shows it", async () => {
+    const r = await listRig();
+    await r.open('Stalls');
+    const root = r.container.querySelector<HTMLElement>('.sp-list');
+    const foot = r.container.querySelector<HTMLElement>('.sp-foot');
+    const summary = foot?.querySelector<HTMLElement>('.sp-summary');
+    if (root === null || foot === null || summary === null || summary === undefined) throw new Error('no view');
+    foot.getBoundingClientRect = () => {
+      const height = summary.hidden ? 0 : 60;
+      return { top: 700, bottom: 700 + height, left: 0, right: 400, width: 400, height, x: 0, y: 700, toJSON: () => ({}) } as DOMRect;
+    };
+    // After each draw of the view, which is the store's first listener: the margin with the line, wherever it shows.
+    const seen: string[] = [];
+    const stop = r.store.subscribe(() => {
+      if (!summary.hidden) seen.push(root.style.getPropertyValue('--sp-foot-height'));
+    });
+    await r.user.click(r.seat('S1-B-3'));
+    await r.settle();
+    stop();
+    expect(summary.hidden).toBe(false);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.filter((height) => height !== '60px')).toEqual([]);
+  });
+
+  it('the line of the hold counts the places of a standing area with the seats', async () => {
+    const r = await listRig({ chart: sample('club-12') });
+    r.store.requestPlaces('GA1', 2);
+    await r.settle();
+    expect(r.state().hold?.places?.[0]?.quantity).toBe(2);
+    const summary = r.container.querySelector<HTMLElement>('.sp-foot > .sp-summary');
+    expect(summary?.hidden).toBe(false);
+    expect(summary?.querySelector('.sp-summary-count')?.textContent).toBe(text('cart.count', { count: 2 }));
   });
 
   it("the foot's new height is the controls' scroll margin as soon as the view draws it, before any observer says so", async () => {

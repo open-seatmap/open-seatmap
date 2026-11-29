@@ -48,6 +48,7 @@ export const STRING_KEYS = [
   'cart.remove',
   'cart.release',
   'cart.places',
+  'cart.count',
   'cart.notFound',
   'countdown.label',
   'countdown.announce',
@@ -109,7 +110,8 @@ export type PickerStrings = Record<StringKey, string | ((vars: Record<string, st
  * The English texts. The values a text is given: `{max}` in the two limits;
  * `{seconds}` in `code.HOLD_RATE_LIMITED`; `{name}` in the names of a level,
  * a section, a row and a seat; `{count}` in `section.free`, in `cart.places`
- * how many places of a standing area are held, and in `companion.removedWith`
+ * how many places of a standing area are held, in `cart.count` how many
+ * seats and places the hold has, and in `companion.removedWith`
  * how many companion seats went with the wheelchair space; `{time}` in the
  * text of the countdown that is announced, the time left in the form of
  * `countdown.time`, beside `{seconds}`, the same time in seconds, for a host
@@ -157,6 +159,7 @@ export const defaultStrings: PickerStrings = Object.freeze({
   'cart.remove': 'Remove',
   'cart.release': 'Give up all seats',
   'cart.places': 'Places: {count}',
+  'cart.count': 'Seats held: {count}',
   'cart.notFound': 'This seat is not on the seat map, so it cannot be removed on its own. You can give up all seats.',
   'countdown.label': 'Time left',
   'countdown.announce': 'Your seats are held for {time} more.',

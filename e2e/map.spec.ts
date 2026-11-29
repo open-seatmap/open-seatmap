@@ -509,3 +509,77 @@ test('while a message lies over the canvas, a fit keeps the map clear of it', as
   await page.waitForTimeout(800);
   expect(await rowsClear(page, box.height - over, box.height)).toEqual({ clear: true, painted: 0 });
 });
+
+/** How wide the drawn map is across the canvas, in its own pixels: from the first to the last column with a dark mark. */
+function paintedWidth(page: Page): Promise<number> {
+  return canvasOf(page).evaluate((canvas: HTMLCanvasElement) => {
+    const context = canvas.getContext('2d');
+    if (context === null) return -1;
+    const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    let least = Infinity;
+    let most = -Infinity;
+    for (let y = 0; y < canvas.height; y += 2) {
+      for (let x = 0; x < canvas.width; x += 1) {
+        const at = (y * canvas.width + x) * 4;
+        if ((data[at] as number) < 200 && (data[at + 1] as number) < 200) {
+          least = Math.min(least, x);
+          most = Math.max(most, x);
+        }
+      }
+    }
+    return most - least;
+  });
+}
+
+test('at the least zoom, a message that goes and a turn of the wheel outward do not make the map larger', async ({ page }) => {
+  // On a desktop, where the theatre's fit is held by the canvas's height.
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.goto('/demo/?chart=theatre-50');
+  await ready(page);
+  await settledReads(page);
+  await canvasOf(page).scrollIntoViewIfNeeded();
+  const companion = await companionOf(page);
+  if (companion === undefined) throw new Error('no companion seat found');
+  await tapRaw(page, companion);
+  const message = page.locator('#picker [role="status"] .sp-message');
+  await expect(message).toHaveText(text('companion.needsWheelchair'));
+  // The canvas's bottom at the screen's, under the message.
+  await canvasOf(page).evaluate((canvas) => canvas.scrollIntoView({ block: 'end' }));
+  await page.waitForTimeout(200);
+  const box = await canvasOf(page).boundingBox();
+  if (box === null) throw new Error('the canvas has no box');
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  for (let turns = 0; turns < 30; turns += 1) await page.mouse.wheel(0, 200);
+  await page.waitForTimeout(400);
+  const least = await paintedWidth(page);
+  expect(least).toBeGreaterThan(50);
+  await page.evaluate(() => window.demo?.pickers[0]?.releaseHold());
+  await expect(message).toHaveText('');
+  await page.waitForTimeout(300);
+  await page.mouse.wheel(0, 100);
+  await page.waitForTimeout(400);
+  expect(await paintedWidth(page)).toBeLessThanOrEqual(least + 1);
+});
+
+test("with the map shown, the line of the hold in the foot shows how many seats, and its button takes the focus to the map's cart", async ({ page }) => {
+  await page.setViewportSize({ width: 412, height: 915 });
+  await page.goto('/demo/?chart=theatre-50');
+  await ready(page);
+  await settledReads(page);
+  await canvasOf(page).scrollIntoViewIfNeeded();
+  const summary = page.locator('#picker .sp-map-view .sp-foot .sp-summary');
+  await expect(summary).toBeHidden();
+  const box = await canvasOf(page).boundingBox();
+  if (box === null) throw new Error('the canvas has no box');
+  await holdNear(page, LOWER, { x: box.width / 2, y: box.height / 2 });
+  await expect(summary).toBeVisible();
+  await expect(summary.locator('.sp-summary-count')).toHaveText(text('cart.count', { count: 1 }));
+  await summary.getByRole('button', { name: text('cart.heading') }).click();
+  const heading = page.locator('#picker .sp-map-view .sp-cart .sp-heading');
+  await expect(heading).toBeFocused();
+  const at = await heading.boundingBox();
+  const foot = await page.locator('#picker .sp-map-view .sp-foot').boundingBox();
+  if (at === null || foot === null) throw new Error('no box');
+  expect(at.y).toBeGreaterThanOrEqual(0);
+  expect(at.y + at.height).toBeLessThanOrEqual(foot.y + 0.5);
+});

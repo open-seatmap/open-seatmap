@@ -37,14 +37,16 @@ export interface GestureHandlers {
 /**
  * The viewport zoomed by `factor` about the point (cx, cy) of the canvas, in
  * CSS pixels: the point of the chart under it stays under it. The scale is
- * held between `limits.min` and `limits.max`. A factor that is no number
- * above zero changes nothing.
+ * held between `limits.min` and `limits.max`, except that a viewport already
+ * below `limits.min` (a fit that the bands over the canvas made smaller) is
+ * not raised to it: a step outward leaves its scale, and a step inward is a
+ * step. A factor that is no number above zero changes nothing.
  */
 export function zoomAbout(viewport: Viewport, factor: number, cx: number, cy: number, limits: { min: number; max: number }): Viewport {
   if (!(factor > 0) || !Number.isFinite(factor) || !Number.isFinite(cx) || !Number.isFinite(cy)) return viewport;
   const least = Number.isFinite(limits.min) && limits.min > 0 ? limits.min : 0;
   const most = Number.isFinite(limits.max) && limits.max >= least ? limits.max : Infinity;
-  const scale = Math.min(Math.max(viewport.scale * factor, least), most);
+  const scale = Math.min(Math.max(viewport.scale * factor, Math.min(least, viewport.scale)), most);
   if (!(scale > 0) || !Number.isFinite(scale)) return viewport;
   // The chart's point under (cx, cy), then the corner that keeps it there.
   const px = viewport.x + cx / viewport.scale;

@@ -4,14 +4,15 @@
 // `strings.ts`, the host's where it gave one, or a name of the chart, a price
 // of the host, a printed name of the hold, each shown as given.
 //
-// From the top: the places of the chart (`section.ts`); the cart
-// (`cart.ts`); the best-available form (`forms.ts`); and, at the foot, what
-// the store's answers bring and take away: what is shown while the map
-// loads, is unavailable, or cannot be chosen from; the question about a
-// wheelchair space (`forms.ts`); the buyer's other hold in payment
-// (`cart.ts`); and the status region (`announce.ts`). Nothing above the
-// places changes its height when the store answers (a hold that grows the
-// cart among them), so that a seat does not move under the buyer's finger
+// From the top: the best-available form (`forms.ts`); the places of the
+// chart (`section.ts`); the cart (`cart.ts`); and, at the foot, what the
+// store's answers bring and take away: what is shown while the map loads, is
+// unavailable, or cannot be chosen from; the question about a wheelchair
+// space (`forms.ts`); the buyer's other hold in payment (`cart.ts`); the
+// status region (`announce.ts`); and one line of the hold, with its time
+// left (`cart.ts`). Nothing above the places changes its height when the
+// store answers (the form does not, and the cart, which grows with a hold,
+// is below them), so that a seat does not move under the buyer's finger
 // between two presses. The foot stays in sight at the bottom of the view
 // (`picker.css`), and the controls keep a scroll margin of its height, so
 // that it never covers the one that has the keyboard's focus. The styles are
@@ -30,7 +31,7 @@ import type { PickerOptions, PickerState, PickerStore } from '../api';
 import { formatString } from '../strings';
 import { createAnnouncer } from './announce';
 import { applyTheme, keepTheme } from './apply-theme';
-import { createCart, createOtherHold } from './cart';
+import { createCart, createHoldSummary, createOtherHold } from './cart';
 import { button, clockValues, holdsFocus, label, make, setText, show, type ListContext } from './dom';
 import { createBestForm, createQuestion } from './forms';
 import { createPlaces, type Places } from './section';
@@ -87,9 +88,9 @@ export function mountListView(container: HTMLElement, store: PickerStore, option
 /**
  * A view of a store: the list's status region, its notices, the question
  * about a wheelchair space, the other hold, the cart and the best-available
- * form, with the places `makePlaces` draws: the places first, then the cart
- * and the form, and the notices, the question, the other hold and the status
- * region at the foot. The root is `.sp-list`, and `.sp-list.sp-map-view` for
+ * form, with the places `makePlaces` draws: the form first, then the places
+ * and the cart, and the notices, the question, the other hold, the status
+ * region and a line of the hold at the foot. The root is `.sp-list`, and `.sp-list.sp-map-view` for
  * the map. The answer unmounts it, as `mountListView`'s does.
  */
 export function mountView(container: HTMLElement, store: PickerStore, options: PickerOptions, makePlaces: PlacesMaker, kind: 'list' | 'map'): () => void {
@@ -154,11 +155,13 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
   const places = makePlaces(ctx, (seatId) => ctx.act(() => store.toggleSeat(seatId), seatId));
   const cart = createCart(ctx, (placeId) => places.open(placeId));
   const best = createBestForm(ctx);
-  // The places first, in both modes: the cart, which grows and shrinks with the hold, comes after them, and what a
-  // store's answer brings or takes away is at the foot, below everything a buyer presses in a row.
+  const summary = createHoldSummary(ctx, () => cart.heading.focus());
+  // In both modes: the best-seats form first, whose height no answer of the store changes, a few presses of Tab from
+  // the top; then the places; then the cart, which grows and shrinks with the hold; and at the foot, below everything
+  // a buyer presses in a row, what a store's answer brings or takes away, and one line of the hold.
   const foot = make(doc, 'div', 'sp-foot');
-  foot.append(notice, question.element, other.element, announcer.region);
-  root.append(places.element, cart.element, best.element, foot);
+  foot.append(notice, question.element, other.element, announcer.region, summary.element);
+  root.append(best.element, places.element, cart.element, foot);
   container.append(root);
   // The foot stays in sight at the bottom of the view, over what is below it: the picker's controls keep a scroll
   // margin of its height (`picker.css`), so that a control the browser scrolls to for the keyboard is never under it.
@@ -261,6 +264,7 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
     // What the places have to say of themselves: that a place's seats are on their way, once.
     lines.push(...(places.takeSaid?.() ?? []));
     question.update(state, places.seatButton);
+    summary.update(state);
     // All that is in the foot is drawn: its height is the margin of a control the focus moves to from now on.
     footHeight(foot.getBoundingClientRect().height);
     // The seats the buyer pressed, each once it is answered: not while the question about it is open, not while it

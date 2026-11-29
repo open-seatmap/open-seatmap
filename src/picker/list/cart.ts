@@ -238,6 +238,38 @@ export function createCart(ctx: ListContext, open: (placeId: string) => void): C
   return { element, heading, update };
 }
 
+export interface HoldSummary {
+  element: HTMLElement;
+  update: (state: PickerState) => void;
+}
+
+/**
+ * One line of the hold, for the foot, which stays in sight: how many seats and places it has, the time left as the
+ * cart shows it (the same field of the store, drawn in the same draw), and a button that takes the focus to the cart.
+ * It is there while the hold has seats or places. Its time is text, not a second timer: the cart's is the timer of the
+ * page, and neither is live, so the status region says what it said before.
+ */
+export function createHoldSummary(ctx: ListContext, toCart: () => void): HoldSummary {
+  const { doc } = ctx;
+  const element = make(doc, 'div', 'sp-summary');
+  const count = label(doc, 'span', 'sp-summary-count', '');
+  const time = { element: make(doc, 'span', 'sp-countdown'), timer: label(doc, 'span', 'sp-timer', '') };
+  time.element.append(label(doc, 'span', 'sp-countdown-label', ctx.text('countdown.label')), ' ', time.timer);
+  element.append(count, time.element, button(ctx, 'sp-to-cart', ctx.text('cart.heading'), toCart));
+  element.hidden = true;
+
+  function update(state: PickerState): void {
+    const hold = state.hold;
+    const held = (hold?.seats.length ?? 0) + (hold?.places ?? []).reduce((sum, entry) => sum + entry.quantity, 0);
+    show(element, held > 0);
+    setText(count, held > 0 ? ctx.text('cart.count', { count: held }) : '');
+    show(time.element, held > 0 && state.remainingSeconds !== null);
+    setText(time.timer, held > 0 && state.remainingSeconds !== null ? ctx.clock(state.remainingSeconds) : '');
+  }
+
+  return { element, update };
+}
+
 export interface OtherHold {
   element: HTMLElement;
   update: (state: PickerState) => void;

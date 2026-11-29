@@ -19,7 +19,7 @@ import { LINE_BAND_PX, TAP_ZOOM_PITCH_PX, fitBelowLine, mountMapView } from './m
 import type { ModelLevel, ModelSection } from './model';
 import { RecordingContext } from './recording-context';
 import { draw, type DrawState } from './renderer';
-import { viewRect, type Viewport } from './viewport';
+import { fit, viewRect, type Viewport } from './viewport';
 import { zoomAbout } from './gestures';
 import { defaultTheme } from '../theme';
 
@@ -420,7 +420,7 @@ describe('drawing', () => {
   it('a zoom stops at half the fit and at a seat pitch of 64 CSS pixels', async () => {
     const r = await mapRig();
     const { level } = r.last();
-    const fitted = fitBelowLine(level, 412, 915);
+    const fitted = fit(level, 412, 915);
     for (let turns = 0; turns < 30; turns += 1) r.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: 200, clientX: 206, clientY: 400, bubbles: true, cancelable: true }));
     await r.frames(1);
     expect(Math.abs(r.last().viewport.scale - fitted.scale / 2)).toBeLessThan(1e-9);
@@ -936,11 +936,13 @@ describe('the picker on a page', () => {
       if (root === null) throw new Error('no view');
       return [...root.children].map((child) => child.className.split(' ')[0] ?? '');
     };
-    expect(order()).toEqual(['sp-map', 'sp-cart', 'sp-best', 'sp-foot']);
+    // The best-seats form first, in both: its height changes with no answer of the store, and it is two presses of Tab
+    // from the buttons of the views, not behind every place.
+    expect(order()).toEqual(['sp-best', 'sp-map', 'sp-cart', 'sp-foot']);
     viewButton(container, 'view.list').click();
-    expect(order()).toEqual(['sp-places', 'sp-cart', 'sp-best', 'sp-foot']);
+    expect(order()).toEqual(['sp-best', 'sp-places', 'sp-cart', 'sp-foot']);
     const foot = container.querySelector('.sp-foot');
-    expect([...(foot?.children ?? [])].map((child) => child.className.split(' ')[0])).toEqual(['sp-notice', 'sp-question', 'sp-other', 'sp-status']);
+    expect([...(foot?.children ?? [])].map((child) => child.className.split(' ')[0])).toEqual(['sp-notice', 'sp-question', 'sp-other', 'sp-status', 'sp-summary']);
   });
 
   it("each view's root carries its foot's height, which the picker's controls keep clear of as a scroll margin", async () => {
@@ -964,7 +966,9 @@ describe('the picker on a page', () => {
     // The stylesheet takes the margin from it, and gives the foot's own controls none.
     const css = readFileSync(new NodeUrl('../picker.css', import.meta.url), 'utf8');
     expect(css).toMatch(/scroll-margin-bottom: calc\(var\(--sp-foot-height, 0px\) \+ 8px\)/);
-    expect(css).toMatch(/\.sp-list \.sp-foot \[tabindex\][^{]*\{\s*scroll-margin-bottom: 0;/);
+    const none = [...css.matchAll(/([^{}]+)\{\s*scroll-margin-bottom: 0;\s*\}/g)].map((rule) => (rule[1] ?? '').split(',').map((selector) => selector.trim()));
+    expect(none).toHaveLength(1);
+    expect(none[0]).toEqual(['.sp-list .sp-foot', '.sp-list .sp-foot button', '.sp-list .sp-foot input', '.sp-list .sp-foot select', '.sp-list .sp-foot [tabindex]']);
   });
 
   it('the level switch is hidden while the list is shown, and shown with the map', async () => {
@@ -1132,6 +1136,80 @@ describe('the window after a zooming tap', () => {
 
 /** A box of the page, for an element whose layout jsdom does not do. */
 const box = (top: number, height: number, width = 1200): DOMRect => ({ top, bottom: top + height, left: 0, right: width, width, height, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+
+describe('the line of the hold in the foot', () => {
+  it('the map view shows it as the list does, ticking with the cart, and it goes with the hold', async () => {
+    const r = await mapRig({ chart: ARENA });
+    const summary = r.container.querySelector<HTMLElement>('.sp-map-view > .sp-foot > .sp-summary');
+    if (summary === null) throw new Error('no line of the hold in the foot');
+    const cartTime = (): string | null | undefined => r.container.querySelector('.sp-cart [role="timer"]')?.textContent;
+    expect(summary.hidden).toBe(true);
+    r.store.toggleSeat('S101-R8-10');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S101-R8-10']);
+    expect(summary.hidden).toBe(false);
+    expect(summary.querySelector('.sp-summary-count')?.textContent).toBe(text('cart.count', { count: 1 }));
+    await r.advance(2000);
+    expect(summary.querySelector('.sp-timer')?.textContent).toBe(cartTime());
+    r.store.releaseHold();
+    await r.settle();
+    expect(r.state().hold).toBeNull();
+    expect(summary.hidden).toBe(true);
+  });
+});
+
+describe('the least zoom', () => {
+  /** The wheel turned at the middle of a canvas whose box begins 100 px down the page. */
+  const turn = (r: MapRig, deltaY: number, times = 1): void => {
+    for (let turns = 0; turns < times; turns += 1) r.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY, clientX: 600, clientY: 300, bubbles: true, cancelable: true }));
+  };
+  /** The line and the foot made to cover the canvas: `line` px at its top, `foot` px at its bottom. */
+  const cover = (r: MapRig, line: number, foot: number): void => {
+    const lineElement = r.container.querySelector<HTMLElement>('.sp-map-line');
+    const footElement = r.container.querySelector<HTMLElement>('.sp-foot');
+    if (lineElement === null || footElement === null) throw new Error('no line or no foot');
+    r.canvas.getBoundingClientRect = () => box(100, 400);
+    lineElement.getBoundingClientRect = () => box(100, line);
+    footElement.getBoundingClientRect = () => box(500 - foot, foot);
+  };
+
+  it('is half of the fit without the bands: what lies over the canvas does not move it', async () => {
+    const r = await mapRig({ chart: ARENA, width: 1200, height: 400 });
+    const { level } = r.last();
+    // Held by the height, where bands would change the fit.
+    const least = fit(level, 1200, 400).scale / 2;
+    expect(fitBelowLine(level, 1200, 400).scale / 2).toBeLessThan(least * 0.95);
+    cover(r, 62, 60);
+    turn(r, 200, 30);
+    await r.frames(1);
+    expect(Math.abs(r.last().viewport.scale - least)).toBeLessThan(1e-9);
+    // The message goes and the line is one line again: one step outward leaves the map as it is.
+    cover(r, LINE_BAND_PX, 0);
+    turn(r, 100);
+    await r.frames(1);
+    expect(Math.abs(r.last().viewport.scale - least)).toBeLessThan(1e-9);
+  });
+
+  it('a step outward never makes the map larger: from a fit that the bands made smaller than the least zoom, it stays', async () => {
+    const r = await mapRig({ chart: ARENA, width: 1200, height: 400 });
+    const { level } = r.last();
+    const least = fit(level, 1200, 400).scale / 2;
+    cover(r, 200, 100);
+    r.button(text('map.fit')).click();
+    await r.frames(40);
+    await r.settle();
+    const fitted = r.last().viewport.scale;
+    expect(fitted).toBeLessThan(least);
+    turn(r, 100);
+    await r.frames(1);
+    expect(Math.abs(r.last().viewport.scale - fitted)).toBeLessThan(1e-12);
+    // And a step inward from there is a step, not a jump to the least zoom.
+    turn(r, -100);
+    await r.frames(1);
+    expect(r.last().viewport.scale).toBeGreaterThan(fitted);
+    expect(r.last().viewport.scale).toBeLessThan(least);
+  });
+});
 
 describe('the bands of the line and of the foot', () => {
   it("the band a fit keeps clear at the top follows the line's measured height", async () => {
