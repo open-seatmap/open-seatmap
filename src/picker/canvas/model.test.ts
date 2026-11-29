@@ -1,0 +1,239 @@
+import { readFileSync } from 'node:fs';
+import { URL as NodeUrl } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { splitChart, type SectionDocument } from '../../format/index';
+import { generateArena } from '../../samples/arena';
+import { arena, built, chartOf, drawState, drawn, expectFiniteViewport, expectSound, fitPhone, levelOf, row, sample, seat, sectionLevel, validSampleNames } from './canvas-rig.test';
+import { lodFor } from './lod';
+import { DEFAULT_PITCH, addSection, buildModel, hull } from './model';
+import { inConvex } from './seat-index';
+import { fit } from './viewport';
+
+describe('the level of detail', () => {
+  it('lodFor(3.9), lodFor(4), lodFor(9.9), lodFor(10) are sections, dots, dots, seats', () => {
+    expect([lodFor(3.9), lodFor(4), lodFor(9.9), lodFor(10)]).toEqual(['sections', 'dots', 'dots', 'seats']);
+  });
+
+  it('a pitch that is no number, or none, is drawn as sections', () => {
+    expect([lodFor(Number.NaN), lodFor(-1), lodFor(0), lodFor(Infinity)]).toEqual(['sections', 'sections', 'sections', 'seats']);
+  });
+});
+
+describe('the model', () => {
+  it('has one level for each level of the chart, in its order, each with its sections, tables, areas and shapes', () => {
+    const { model, index } = built(sample('mixed-floor'), false);
+    expect(model.levels.map((level) => level.id)).toEqual(index.levels.map((level) => level.id));
+    const floor = levelOf(model, 'floor');
+    expect(floor.sections.map((section) => section.id)).toEqual(['S1']);
+    expect(floor.tables.map((table) => table.id)).toEqual(['T1', 'T2', 'T3']);
+    expect(floor.places.map((place) => `${place.kind}:${place.id}`)).toEqual(['section:S1', 'table:T1', 'table:T2', 'table:T3']);
+    expect(floor.areas.map((area) => area.id)).toEqual(['GA1']);
+    expect(floor.shapes.map((shape) => shape.kind)).toEqual(['stage']);
+    // A section has no seats until its part is added; a table has its seats from the index.
+    expect(floor.sections[0]?.seats).toBeNull();
+    expect(floor.places.filter((place) => place.kind === 'table').map((place) => place.seats?.count)).toEqual([6, 6, 6]);
+  });
+
+  it("a section's wedge and its seat pitch come from its rows' spans, and the wedge holds every seat", () => {
+    const { model, index } = built(generateArena());
+    const level = levelOf(model, 'arena');
+    for (const section of level.sections) {
+      // 20 seats 50 cm apart along a gently curved row.
+      expect(section.pitch).toBeGreaterThan(49);
+      expect(section.pitch).toBeLessThan(51);
+      const block = section.seats;
+      expect(block?.count).toBe(300);
+      for (let at = 0; at < (block?.count ?? 0); at += 1) expect(inConvex(section.outline, block?.x[at] as number, block?.y[at] as number)).toBe(true);
+    }
+    // Made from the index alone: the same before any seat is added.
+    const bare = buildModel(index);
+    expect(Array.from(bare.levels[0]?.sections[7]?.outline ?? [])).toEqual(Array.from(level.sections[7]?.outline ?? []));
+  });
+
+  it('addSection puts the seats of a section into the level its part names, and nothing for a part the model has not', () => {
+    const { model, sections } = built(sample('balcony-2-levels'), false);
+    const [first] = sections as [SectionDocument];
+    addSection(model, { ...first, levelId: 'balcony' });
+    expect(model.levels.flatMap((level) => level.sections).every((section) => section.seats === null)).toBe(true);
+    addSection(model, { ...first, section: { ...first.section, id: 'NOPE' } });
+    expect(model.levels.flatMap((level) => level.sections).every((section) => section.seats === null)).toBe(true);
+    addSection(model, first);
+    expect(levelOf(model, 'stalls').sections[0]?.seats?.ids).toEqual(first.section.rows.flatMap((one) => one.seats.map((s) => s.id)));
+    expect(levelOf(model, 'balcony').sections.every((section) => section.seats === null)).toBe(true);
+  });
+
+  it('a seat keeps its own category, else its row\'s, else its section\'s', () => {
+    const { model } = built(sample('mixed-floor'));
+    const block = levelOf(model, 'floor').sections[0]?.seats;
+    const categoryOf = (id: string): string | undefined => {
+      const at = block?.ids.indexOf(id) ?? -1;
+      return block?.categories[block.category[at] as number];
+    };
+    // Row 1 is P of its own, and its last seat A of its own; Row 2 is the section's A, and its last seat R of its own.
+    expect(categoryOf('S1-1-1')).toBe('P');
+    expect(categoryOf('S1-1-8')).toBe('A');
+    expect(categoryOf('S1-2-1')).toBe('A');
+    expect(categoryOf('S1-2-8')).toBe('R');
+  });
+
+  it('buildModel on the arena\'s index takes under 200 ms and addSection for all 100 documents under 1,500 ms', () => {
+    const { index, sections } = splitChart(generateArena());
+    // Once to warm the code up, then measured: a regression fence, not the benchmark.
+    buildModel(index);
+    const began = performance.now();
+    const model = buildModel(index);
+    const builtIn = performance.now() - began;
+    const added = performance.now();
+    for (const part of sections) addSection(model, part);
+    const addedIn = performance.now() - added;
+    expect(sections).toHaveLength(100);
+    expect(builtIn).toBeLessThan(200);
+    expect(addedIn).toBeLessThan(1500);
+  });
+});
+
+describe('levels', () => {
+  it('balcony-2-levels gives two model levels with their own bounds, and a draw of balcony draws no seat and no section of stalls', () => {
+    const { model } = built(sample('balcony-2-levels'));
+    expect(model.levels.map((level) => level.id)).toEqual(['stalls', 'balcony']);
+    const stalls = levelOf(model, 'stalls');
+    const balcony = levelOf(model, 'balcony');
+    // The seats of the two lie on the same points; the stage is the stalls', the rail the balcony's.
+    expect(stalls.bounds).not.toEqual(balcony.bounds);
+    expect(stalls.bounds[1]).toBe(-200);
+    expect(balcony.bounds[1]).toBe(40);
+    // Every seat of the stalls is taken: a seat of the stalls drawn on the balcony would draw a taken mark.
+    const takenStalls = { SL: new Set(stalls.sections[0]?.seats?.ids), SR: new Set(stalls.sections[1]?.seats?.ids) };
+    const { counts, context } = drawn(balcony, fit(balcony, 412, 915), drawState({ taken: takenStalls }));
+    expect(counts).toEqual({ sections: 2, seats: 24 });
+    expect(context.of('stroke').filter((call) => call.strokeStyle === '#818B98')).toEqual([]);
+    expect(balcony.places.map((place) => place.id)).toEqual(['BL', 'BR']);
+    const { counts: under } = drawn(stalls, fit(stalls, 412, 915));
+    expect(under).toEqual({ sections: 2, seats: 24 });
+  });
+});
+
+describe('the samples', () => {
+  const SEVEN = ['hall-50', 'club-12', 'club-12-fa', 'theatre-50', 'club-12-emoji', 'balcony-2-levels', 'mixed-floor'];
+  const OTHERS = ['edges', 'number-forms', 'duplicate-keys'];
+
+  it('the seven and the three others are every valid sample of the format', () => {
+    expect([...SEVEN, ...OTHERS].sort()).toEqual(validSampleNames().sort());
+  });
+
+  const drawsEveryLevel = (names: string[]): { rows: number; tables: number; areas: number; levels: number } => {
+    const seen = { rows: 0, tables: 0, areas: 0, levels: 0 };
+    for (const name of names) {
+      const { model } = built(sample(name));
+      for (const level of model.levels) {
+        const viewport = fitPhone(level);
+        expectFiniteViewport(viewport);
+        const { counts, context } = drawn(level, viewport);
+        expectSound(context, 20 * level.places.reduce((sum, place) => sum + (place.seats?.count ?? 0), 0) + 40 * (level.places.length + level.areas.length + level.shapes.length) + 20);
+        expect(counts.sections, `${name} ${level.id}`).toBe(level.places.length);
+        seen.levels += 1;
+        if (level.sections.length > 0) seen.rows += 1;
+        if (level.tables.length > 0) seen.tables += 1;
+        // A standing area is drawn as its outline, filled.
+        if (level.areas.length > 0) {
+          expect(context.of('fill').length).toBeGreaterThan(level.places.length);
+          seen.areas += 1;
+        }
+      }
+    }
+    return seen;
+  };
+
+  it('each of the seven valid samples builds a model and every one of its levels draws at fit zoom', () => {
+    const seen = drawsEveryLevel(SEVEN);
+    // Rows, tables, standing, the mixed floor and two levels, each drawn at least once.
+    expect(seen.rows).toBeGreaterThan(0);
+    expect(seen.tables).toBeGreaterThan(0);
+    expect(seen.areas).toBeGreaterThan(0);
+    expect(seen.levels).toBe(8);
+    const mixed = levelOf(built(sample('mixed-floor')).model, 'floor');
+    expect(drawn(mixed, fitPhone(mixed)).counts.seats).toBe(16 + 18);
+  });
+
+  it('the three other valid samples, which hold the edges of the format, build a model and every one of their levels draws at fit zoom', () => {
+    const seen = drawsEveryLevel(OTHERS);
+    // edges has three levels: one with a section, one of a table alone, one of an area alone.
+    expect(seen.levels).toBe(5);
+  });
+});
+
+describe('fit', () => {
+  it('shows the whole level, centred, with the padding at the tighter edge', () => {
+    const level = levelOf(arena().model, 'arena');
+    const viewport = fit(level, 412, 915);
+    const [minX, minY, maxX, maxY] = level.bounds;
+    expect((minX - viewport.x) * viewport.scale).toBeCloseTo(24, 6);
+    expect((maxX - viewport.x) * viewport.scale).toBeCloseTo(412 - 24, 6);
+    expect(((minY + maxY) / 2 - viewport.y) * viewport.scale).toBeCloseTo(915 / 2, 6);
+    expect(fit(level, 412, 915, 0).scale).toBeCloseTo(412 / (maxX - minX), 9);
+  });
+
+  it('bounds of no width or no height answer scale 1, centred on them, and a size that is no number answers finite numbers', () => {
+    const level = { ...levelOf(built(sample('club-12')).model, 'ground') };
+    level.bounds = [5, 7, 5, 7];
+    expect(fit(level, 400, 200)).toEqual({ x: 5 - 200, y: 7 - 100, scale: 1, width: 400, height: 200 });
+    level.bounds = [0, 7, 50, 7];
+    expect(fit(level, 400, 200)).toEqual({ x: 25 - 200, y: 7 - 100, scale: 1, width: 400, height: 200 });
+    level.bounds = [3, 0, 3, 90];
+    expect(fit(level, 400, 200).scale).toBe(1);
+    level.bounds = [0, 0, 10, 10];
+    for (const [width, height, padding] of [
+      [Number.NaN, 100, 24],
+      [100, Infinity, 24],
+      [0, 0, 24],
+      [-5, 30, 24],
+      [100, 100, Number.NaN],
+      [100, 100, 1000],
+    ] as const) {
+      const viewport = fit(level, width, height, padding);
+      for (const value of Object.values(viewport)) expect(Number.isFinite(value), `${width} ${height} ${padding}`).toBe(true);
+      expect(viewport.scale).toBeGreaterThan(0);
+    }
+    level.bounds = [Number.NaN, 0, 1, 1];
+    expectFiniteViewport(fit(level, 100, 100));
+  });
+});
+
+describe('the hull and the pitch', () => {
+  it('a hull of one point, of two, of points on one line and of a square is what it is', () => {
+    expect(hull([3, 4, 3, 4, 3, 4])).toEqual([3, 4]);
+    expect(hull([0, 0, 2, 0, 2, 0])).toEqual([0, 0, 2, 0]);
+    expect(hull([0, 0, 1, 0, 2, 0])).toEqual([0, 0, 2, 0]);
+    expect(hull([0, 0, 1, 1, 0, 1, 1, 0, 0.5, 0.5])).toEqual([0, 0, 1, 0, 1, 1, 0, 1]);
+  });
+
+  it("a section whose seats tell no pitch takes the chart's, and a chart whose seats tell none takes the default of its unit", () => {
+    const together = chartOf([
+      {
+        id: 'L',
+        name: 'Level',
+        sections: [
+          { id: 'S', name: 'Spread', defaultCategory: 'A', rows: [row('S-A', 'A', [seat('S-A-1', 0, 0), seat('S-A-2', 80, 0), seat('S-A-3', 160, 0)])] },
+          { id: 'P', name: 'Point', defaultCategory: 'A', rows: [row('P-A', 'A', [seat('P-A-1', 500, 500), seat('P-A-2', 500, 500)])] },
+        ],
+      },
+    ]);
+    expect(built(together).model.levels[0]?.sections.map((section) => section.pitch)).toEqual([80, 80]);
+    const alone = built(chartOf([sectionLevel([row('S-A', 'A', [seat('S-A-1', 3, 3)])])], 'm')).model.levels[0]?.sections[0];
+    expect(alone?.pitch).toBe(DEFAULT_PITCH.m);
+  });
+});
+
+describe('what the canvas is made of', () => {
+  it('the five files of the canvas name no document, no window and no timer', () => {
+    const forbidden = /\b(?:document|window|globalThis|self|navigator|setTimeout|setInterval|clearTimeout|clearInterval|requestAnimationFrame|cancelAnimationFrame|requestIdleCallback|queueMicrotask|Date|performance|HTMLCanvasElement|OffscreenCanvas)\b/;
+    for (const file of ['model', 'seat-index', 'viewport', 'lod', 'renderer']) {
+      const text = readFileSync(new NodeUrl(`./${file}.ts`, import.meta.url), 'utf8');
+      // Comments are prose; the code is what runs.
+      const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+      expect(forbidden.exec(code)?.[0], file).toBeUndefined();
+      // Nothing but the package's own modules: no canvas package, no page.
+      expect(code, file).not.toMatch(/\bfrom '(?!\.)/);
+    }
+  });
+});
