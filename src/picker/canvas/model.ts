@@ -10,12 +10,36 @@
 // each row, widened by one seat pitch on every side so that it holds the
 // seats and the room for a row's label at each end. The pitch is the distance
 // from seat to seat along a row, from the same three seats.
+//
+// Where two places stand closer than two pitches, as tables of a floor may,
+// their wedges overlap; the one later in `places` is drawn over the other,
+// and `sectionAt` answers it.
+//
+// The model is made from an index of the shape the store reads. An item of a
+// list that is `null` or no object, and a coordinate that is no number, is
+// left out, so that nothing is thrown and nothing drawn is no number.
+//
+// A place's pitch sizes everything that is drawn of it: its level of detail,
+// its seats' marks, its wedge's margin, its rows' labels, and the reach of a
+// tap. It is the place's own, but never more than `MARK_CAP` times the
+// level's seat pitch (the middle of the pitches of the level's rows and
+// tables), so that a place of a few seats far apart, a platform of wheelchair
+// spaces, is not drawn with marks many times its neighbours' and a margin that
+// lies over them.
 
 import { seatCategory, type Area, type ChartIndex, type IndexLevel, type IndexSection, type Point, type SectionDocument, type Shape, type Table } from '../../format/index';
 import { blockOf, flagBits, type BlockSeat, type SeatBlock } from './seat-index';
 
 /** The seat pitch a place is given where its seats tell none (one seat, or every seat on one point), and no other place of the chart does either. */
 export const DEFAULT_PITCH = { cm: 50, m: 0.5 } as const;
+
+/**
+ * The most a place's pitch may be, as a multiple of its level's seat pitch.
+ * Half again as large leaves the tables of a floor of rows, which stand a
+ * little wider, as they are, and keeps a sparse place from dwarfing its
+ * neighbours.
+ */
+export const MARK_CAP = 1.5;
 
 /** A row of a section, as the index gives it: its label, and three of its seats. */
 export interface ModelRow {
@@ -42,7 +66,9 @@ export interface ModelSection {
   seatsByCategory: Record<string, number>;
   /** The rows, as the index gives them: none for a table. */
   rows: ModelRow[];
-  /** The distance from seat to seat, in chart units: above zero and finite. */
+  /** The distance from row to row, in chart units: the middle of the distances between the middle seats of rows next to each other, else the pitch. */
+  rowGap: number;
+  /** The distance from seat to seat, in chart units: the place's own, at most `MARK_CAP` times its level's; above zero and finite. */
   pitch: number;
   /** The wedge: a convex outline, as flat x, y pairs in chart units. Empty where nothing tells where the place is. */
   outline: Float64Array;
@@ -67,6 +93,8 @@ export interface ModelLevel {
   name: string;
   /** `[minX, minY, maxX, maxY]` of everything the level draws. */
   bounds: [number, number, number, number];
+  /** The level's seat pitch, in chart units: the middle of the pitches its rows and tables tell, else the chart's. */
+  pitch: number;
   sections: ModelSection[];
   areas: ModelArea[];
   /** The tables, as the index holds them. Each is also a place, in `places`. */
@@ -168,6 +196,15 @@ function union(a: Bounds | undefined, b: Bounds | undefined): Bounds | undefined
 
 const finite = (...values: number[]): boolean => values.every((value) => typeof value === 'number' && Number.isFinite(value));
 
+/**
+ * The objects of a list: none where it is no list, and never an item that is
+ * `null` or no object. The store hands over an index of its own reading's
+ * shape; this keeps a model of one that is not from throwing.
+ */
+function items<T>(list: readonly T[] | undefined | null): T[] {
+  return Array.isArray(list) ? list.filter((item: T): item is T => typeof item === 'object' && item !== null) : [];
+}
+
 /** The flat points of an outline of the format, those of them that are numbers. */
 function flatPoints(points: readonly Point[]): number[] {
   const flat: number[] = [];
@@ -222,10 +259,40 @@ function spanOf(span: unknown): ModelRow['span'] {
   return Array.isArray(span) && span.length === 6 ? (span as ModelRow['span']) : [NaN, NaN, NaN, NaN, NaN, NaN];
 }
 
-function sectionPlace(section: IndexSection, fallback: number): ModelSection {
-  const rows: ModelRow[] = (Array.isArray(section.rows) ? section.rows : []).map((row) => ({ label: row.label, seatCount: row.seatCount, span: spanOf(row.span) }));
-  const pitches = rows.map(rowPitch).filter((pitch): pitch is number => pitch !== undefined);
-  const pitch = median(pitches) ?? fallback;
+/** The rows of a section, as the model keeps them. */
+const modelRows = (section: IndexSection): ModelRow[] =>
+  items(section.rows).map((row) => ({ label: row.label, seatCount: row.seatCount, span: spanOf(row.span) }));
+
+/** The pitches a section's rows tell. */
+const rowPitches = (section: IndexSection): number[] => modelRows(section).map(rowPitch).filter((pitch): pitch is number => pitch !== undefined);
+
+/** The seats of a table that have a place. */
+const placedSeats = (table: Table): Table['seats'] => items(table.seats).filter((seat) => finite(seat.x, seat.y));
+
+/** The pitches a level's rows and tables tell, one for each row and one for each table. */
+function levelPitches(level: IndexLevel): number[] {
+  const pitches = items(level.sections).flatMap(rowPitches);
+  for (const table of items(level.tables)) {
+    const pitch = tablePitch(placedSeats(table));
+    if (pitch !== undefined) pitches.push(pitch);
+  }
+  return pitches;
+}
+
+/** The middle of the distances from the middle seat of each row to that of the next. */
+function rowGapOf(rows: ModelRow[]): number | undefined {
+  const gaps: number[] = [];
+  for (let index = 1; index < rows.length; index += 1) {
+    const [, , ax, ay] = (rows[index - 1] as ModelRow).span;
+    const [, , bx, by] = (rows[index] as ModelRow).span;
+    const gap = Math.hypot(bx - ax, by - ay);
+    if (gap > 0 && Number.isFinite(gap)) gaps.push(gap);
+  }
+  return median(gaps);
+}
+
+function sectionPlace(section: IndexSection, pitch: number): ModelSection {
+  const rows = modelRows(section);
   const points: number[] = [];
   for (const row of rows) {
     for (let index = 0; index + 1 < 6; index += 2) {
@@ -251,6 +318,7 @@ function sectionPlace(section: IndexSection, fallback: number): ModelSection {
     seatCount: section.seatCount,
     seatsByCategory: counts,
     rows,
+    rowGap: rowGapOf(rows) ?? pitch,
     pitch,
     outline,
     bounds: boundsOf(outline) ?? [0, 0, 0, 0],
@@ -258,9 +326,8 @@ function sectionPlace(section: IndexSection, fallback: number): ModelSection {
   };
 }
 
-function tablePlace(table: Table, fallback: number): ModelSection {
-  const seats = (Array.isArray(table.seats) ? table.seats : []).filter((seat) => finite(seat.x, seat.y));
-  const pitch = tablePitch(seats) ?? fallback;
+function tablePlace(table: Table, pitch: number): ModelSection {
+  const seats = placedSeats(table);
   const outline = widen(hull(seats.flatMap((seat) => [seat.x, seat.y])), pitch);
   const counts = record<number>();
   const block: BlockSeat[] = seats.map((seat) => {
@@ -278,6 +345,7 @@ function tablePlace(table: Table, fallback: number): ModelSection {
     seatCount: made.count,
     seatsByCategory: counts,
     rows: [],
+    rowGap: pitch,
     pitch,
     outline,
     bounds: union(boundsOf(outline), made.count > 0 ? made.bounds : undefined) ?? [0, 0, 0, 0],
@@ -285,35 +353,25 @@ function tablePlace(table: Table, fallback: number): ModelSection {
   };
 }
 
-/** The pitch every place of the chart falls back to: the middle of the pitches its rows and tables give, else the default of its unit. */
+/** The pitch a level of the chart falls back to: the middle of the pitches every row and table of the chart tells, else the default of its unit. */
 function chartPitch(index: ChartIndex): number {
-  const pitches: number[] = [];
-  for (const level of index.levels) {
-    for (const section of level.sections ?? []) {
-      for (const row of Array.isArray(section.rows) ? section.rows : []) {
-        const pitch = rowPitch({ seatCount: row.seatCount, span: spanOf(row.span) });
-        if (pitch !== undefined) pitches.push(pitch);
-      }
-    }
-    for (const table of level.tables ?? []) {
-      const pitch = tablePitch((Array.isArray(table.seats) ? table.seats : []).filter((seat) => finite(seat.x, seat.y)));
-      if (pitch !== undefined) pitches.push(pitch);
-    }
-  }
-  return median(pitches) ?? (index.units === 'm' ? DEFAULT_PITCH.m : DEFAULT_PITCH.cm);
+  return median(items(index.levels).flatMap(levelPitches)) ?? (index.units === 'm' ? DEFAULT_PITCH.m : DEFAULT_PITCH.cm);
 }
 
 function modelLevel(level: IndexLevel, fallback: number, chartColors: Record<string, string>): ModelLevel {
-  const sections = (level.sections ?? []).map((section) => sectionPlace(section, fallback));
-  const tables = level.tables ?? [];
-  const tablePlaces = tables.map((table) => tablePlace(table, fallback));
-  const areas: ModelArea[] = (level.areas ?? []).map((area) => ({ ...area, bounds: boundsOf(flatPoints(area.shape)) ?? [0, 0, 0, 0] }));
-  const shapes: ModelShape[] = (level.shapes ?? []).map((shape) => ({ ...shape, bounds: boundsOf(flatPoints(shape.points)) ?? [0, 0, 0, 0] }));
+  // The level's own pitch first: what a place that tells none is given, and what every place is held to.
+  const pitch = median(levelPitches(level)) ?? fallback;
+  const pitchOf = (own: number | undefined): number => Math.min(own ?? pitch, MARK_CAP * pitch);
+  const sections = items(level.sections).map((section) => sectionPlace(section, pitchOf(median(rowPitches(section)))));
+  const tables = items(level.tables);
+  const tablePlaces = tables.map((table) => tablePlace(table, pitchOf(tablePitch(placedSeats(table)))));
+  const areas: ModelArea[] = items(level.areas).map((area) => ({ ...area, bounds: boundsOf(flatPoints(area.shape)) ?? [0, 0, 0, 0] }));
+  const shapes: ModelShape[] = items(level.shapes).map((shape) => ({ ...shape, bounds: boundsOf(flatPoints(shape.points)) ?? [0, 0, 0, 0] }));
   let bounds: Bounds | undefined;
   for (const place of [...sections, ...tablePlaces]) if (place.outline.length > 0 || (place.seats?.count ?? 0) > 0) bounds = union(bounds, place.bounds);
-  for (const area of level.areas ?? []) bounds = union(bounds, boundsOf(flatPoints(area.shape)));
-  for (const shape of level.shapes ?? []) bounds = union(bounds, boundsOf(flatPoints(shape.points)));
-  return { id: level.id, name: level.name, bounds: bounds ?? [0, 0, 0, 0], sections, areas, tables, shapes, places: [...sections, ...tablePlaces], chartColors };
+  for (const area of areas) bounds = union(bounds, boundsOf(flatPoints(area.shape)));
+  for (const shape of shapes) bounds = union(bounds, boundsOf(flatPoints(shape.points)));
+  return { id: level.id, name: level.name, bounds: bounds ?? [0, 0, 0, 0], pitch, sections, areas, tables, shapes, places: [...sections, ...tablePlaces], chartColors };
 }
 
 /**
@@ -326,8 +384,8 @@ function modelLevel(level: IndexLevel, fallback: number, chartColors: Record<str
 export function buildModel(index: ChartIndex): CanvasModel {
   const fallback = chartPitch(index);
   const chartColors = record<string>();
-  for (const category of index.categories ?? []) chartColors[category.id] = category.color;
-  return { levels: index.levels.map((level) => modelLevel(level, fallback, chartColors)) };
+  for (const category of items(index.categories)) chartColors[category.id] = category.color;
+  return { levels: items(index.levels).map((level) => modelLevel(level, fallback, chartColors)) };
 }
 
 /**
@@ -342,8 +400,8 @@ export function addSection(model: CanvasModel, part: SectionDocument): void {
   if (level === undefined || place === undefined) return;
   const section = part.section;
   const seats: BlockSeat[] = [];
-  for (const row of Array.isArray(section.rows) ? section.rows : []) {
-    for (const seat of Array.isArray(row.seats) ? row.seats : []) {
+  for (const row of items(section.rows)) {
+    for (const seat of items(row.seats)) {
       if (!finite(seat.x, seat.y)) continue;
       seats.push({ id: seat.id, x: seat.x, y: seat.y, flags: flagBits(Array.isArray(seat.flags) ? seat.flags : []), category: seatCategory(seat, row, section) });
     }

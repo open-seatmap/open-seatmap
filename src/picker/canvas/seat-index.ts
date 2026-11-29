@@ -6,13 +6,14 @@
 // the grids that meet that part: never every seat.
 //
 // A grid and not a tree: the seats of a section stand in rows at a steady
-// pitch, so cells about as wide as the pitch hold a seat or two each, and a
-// cell is found by a division. The number of cells is held to four for each
+// pitch, so cells as wide as the pitch hold a seat or none each, and a cell
+// is found by a division. The number of cells is held to four for each
 // seat and sixteen more, so a section spread across the format's whole range
 // of coordinates costs no more memory than one that is not; its cells are
 // then larger, and a question reads more seats of it.
 
 import type { SeatFlag } from '../../format/index';
+import { MARK_REACH, detailOf } from './lod';
 import type { ModelLevel, ModelSection } from './model';
 import { usable, type Viewport } from './viewport';
 
@@ -115,8 +116,9 @@ function gridOf(x: Float64Array, y: Float64Array, bounds: [number, number, numbe
   const count = x.length;
   const spanX = bounds[2] - bounds[0];
   const spanY = bounds[3] - bounds[1];
-  // About one seat to a cell where the seats are spread evenly, and never cells smaller than the pitch.
-  let cell = Math.max(Number.isFinite(pitch) ? pitch : 0, Math.sqrt((spanX * spanY) / Math.max(count, 1)));
+  // Cells as wide as the pitch, so that a question reads no seat farther than a pitch from its box; larger only where
+  // the cells would be too many.
+  let cell = pitch;
   if (!(cell > 0) || !Number.isFinite(cell)) cell = Math.max(spanX, spanY, 1);
   const across = (span: number): number => Math.max(1, Math.ceil(span / cell));
   const most = 4 * count + 16;
@@ -204,23 +206,28 @@ function chartPoint(viewport: Viewport, px: number, py: number): [number, number
 
 /**
  * The id of the seat of the level nearest to the point (px, py) of the
- * canvas, in CSS pixels, when it is within `reachPx` of it; else `null`. Only
- * the seats of a place whose seats were added are found, and only those of
- * this level. It reads the seats of the cells that meet a square of
- * `reachPx` about the point, and no other.
+ * canvas, in CSS pixels, when it is within reach of it; else `null`. The
+ * reach is `reachPx`, or the size of the seat's mark where that is larger, so
+ * that a seat is hit anywhere on its mark. `state` is what the draw was
+ * handed, or its `taken` at least: a seat is found only where it is drawn as a
+ * mark, at the `seats` level (`detailOf`), so never a seat of another level, of
+ * a place drawn whole or of one drawn as dots. It reads the seats of the cells
+ * that meet a square of the reach about the point, and no other.
  */
-export function seatAt(level: ModelLevel, viewport: Viewport, px: number, py: number, reachPx = 22): string | null {
+export function seatAt(level: ModelLevel, viewport: Viewport, px: number, py: number, state: { taken: Readonly<Record<string, ReadonlySet<string>>> }, reachPx = 22): string | null {
   const point = chartPoint(viewport, px, py);
   if (point === undefined) return null;
   const [cx, cy] = point;
   const scale = viewport.scale;
-  const reach = Number.isFinite(reachPx) && reachPx > 0 ? reachPx : 0;
-  const around = reach / scale;
+  const given = Number.isFinite(reachPx) && reachPx > 0 ? reachPx : 0;
   let best: string | null = null;
   let nearest = Infinity;
   for (const place of level.places) {
     const block = place.seats;
-    if (block === null) continue;
+    const detail = detailOf(place, scale, state.taken);
+    if (block === null || detail.lod !== 'seats') continue;
+    const reach = Math.max(given, MARK_REACH * detail.radius);
+    const around = reach / scale;
     const [minX, minY, maxX, maxY] = block.bounds;
     if (cx < minX - around || cx > maxX + around || cy < minY - around || cy > maxY + around) continue;
     querySeats(block, cx - around, cy - around, cx + around, cy + around, (index) => {
@@ -228,13 +235,13 @@ export function seatAt(level: ModelLevel, viewport: Viewport, px: number, py: nu
       const dx = ((block.x[index] as number) - cx) * scale;
       const dy = ((block.y[index] as number) - cy) * scale;
       const distance = dx * dx + dy * dy;
-      if (distance < nearest) {
+      if (distance <= reach * reach && distance < nearest) {
         nearest = distance;
         best = block.ids[index] as string;
       }
     });
   }
-  return nearest <= reach * reach ? best : null;
+  return best;
 }
 
 /**

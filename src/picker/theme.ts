@@ -20,6 +20,14 @@ export interface PickerTheme {
    * none here is drawn in the colour the chart gives the category of that id.
    */
   categoryColors?: Record<string, string>;
+  /**
+   * Whether the drawn map leaves the colours of categories out: places and
+   * standing areas are filled with `background`, a free seat with `seatFree`,
+   * and every state is told by its shape alone. For a theme of system colours,
+   * as under forced colours, where a category's colour would sit under text
+   * of a colour nobody can know. Off unless it is `true`.
+   */
+  noCategoryColors?: boolean;
 }
 
 /** The theme of a picker whose host gives none. Light, and legible without the colours of the categories. */

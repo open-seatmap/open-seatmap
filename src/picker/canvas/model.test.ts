@@ -3,9 +3,9 @@ import { URL as NodeUrl } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { splitChart, type SectionDocument } from '../../format/index';
 import { generateArena } from '../../samples/arena';
-import { arena, built, chartOf, drawState, drawn, expectFiniteViewport, expectSound, fitPhone, levelOf, row, sample, seat, sectionLevel, validSampleNames } from './canvas-rig.test';
+import { around, arena, built, chartOf, drawState, drawn, hit, onScreen, expectFiniteViewport, expectSound, fitPhone, levelOf, row, sample, seat, sectionLevel, validSampleNames } from './canvas-rig.test';
 import { lodFor } from './lod';
-import { DEFAULT_PITCH, addSection, buildModel, hull } from './model';
+import { DEFAULT_PITCH, MARK_CAP, addSection, buildModel, hull, type ModelSection } from './model';
 import { inConvex } from './seat-index';
 import { fit } from './viewport';
 
@@ -221,6 +221,45 @@ describe('the hull and the pitch', () => {
     expect(built(together).model.levels[0]?.sections.map((section) => section.pitch)).toEqual([80, 80]);
     const alone = built(chartOf([sectionLevel([row('S-A', 'A', [seat('S-A-1', 3, 3)])])], 'm')).model.levels[0]?.sections[0];
     expect(alone?.pitch).toBe(DEFAULT_PITCH.m);
+  });
+});
+
+describe('a place sparser than its level', () => {
+  /** Six rows of ten seats 50 cm apart, and beside them a platform of two rows of two wheelchair spaces 4 m apart. */
+  const sparse = (): ReturnType<typeof built> =>
+    built({
+      ...chartOf([
+        {
+          id: 'L',
+          name: 'Level',
+          sections: [
+            { id: 'A', name: 'Tight', defaultCategory: 'A', rows: Array.from({ length: 6 }, (_, r) => row(`A-${r}`, String(r + 1), Array.from({ length: 10 }, (_, s) => seat(`A-${r}-${s}`, s * 50, r * 80)))) },
+            { id: 'B', name: 'Platform', defaultCategory: 'A', rows: ['X', 'Y'].map((label, r) => row(`B-${r}`, label, [0, 1].map((s) => seat(`B-${r}-${s}`, 600 + 400 * s, 80 * r, ['wheelchair'])))) },
+          ],
+        },
+      ]),
+    });
+
+  it(`a place's pitch is its own up to ${MARK_CAP} times its level's, so its marks, its wedge and the reach of a tap are sized by no more`, () => {
+    const level = levelOf(sparse().model, 'L');
+    expect(level.pitch).toBe(50);
+    const [tight, platform] = level.sections as [ModelSection, ModelSection];
+    expect(tight.pitch).toBe(50);
+    expect(platform.pitch).toBe(MARK_CAP * 50);
+    // The platform's wedge stays clear of the tight section's.
+    expect(platform.bounds[0]).toBeGreaterThan(tight.bounds[2]);
+    // Drawn at 10 CSS pixels from seat to seat in the tight section: the platform's marks are 1.5 times as large, no more.
+    const viewport = around(500, 200, 10 / 50, 1200, 400);
+    const { context } = drawn(level, viewport);
+    const arcs = context.of('arc').map((call) => call.args[2] as number);
+    const squares = context.of('rect').map((call) => (call.args[2] as number) / 2 / 0.86);
+    expect(arcs.length).toBe(60);
+    expect(squares.length).toBe(4);
+    expect(Math.max(...squares) / Math.max(...arcs)).toBeCloseTo(MARK_CAP, 6);
+    // A tap 12 pixels from a platform seat, beyond its mark, is not its seat but within 22 of it, and the neighbour is farther.
+    const [px, py] = onScreen(viewport, 600, 0);
+    expect(hit(level, viewport, px - 12, py)).toBe('B-0-0');
+    expect(hit(level, viewport, px + 23, py)).toBeNull();
   });
 });
 

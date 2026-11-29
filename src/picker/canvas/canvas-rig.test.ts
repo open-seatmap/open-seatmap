@@ -13,6 +13,7 @@ import { defaultTheme } from '../theme';
 import { addSection, buildModel, type CanvasModel, type ModelLevel } from './model';
 import { RecordingContext } from './recording-context';
 import { draw, type DrawCounts, type DrawState } from './renderer';
+import { seatAt } from './seat-index';
 import { fit, type Viewport } from './viewport';
 
 const SPEC = new NodeUrl('../../../spec/v1/', import.meta.url);
@@ -63,12 +64,26 @@ export function drawState(change: Partial<DrawState> = {}): DrawState {
   return { free: {}, taken: {}, yours: new Set(), pending: new Set(), releasing: new Set(), categoryColors: {}, theme: defaultTheme, dpr: 1, ...change };
 }
 
-/** A draw onto a recording context: what it answered, and what it recorded. */
-export function drawn(level: ModelLevel, viewport: Viewport, state: DrawState = drawState()): { counts: DrawCounts; context: RecordingContext } {
+/** The taken seats of every place of a level known, and none of them taken: what the store has once every place is open. */
+export function knownTaken(level: ModelLevel): Record<string, ReadonlySet<string>> {
+  return Object.fromEntries(level.places.map((place) => [place.id, new Set<string>()]));
+}
+
+/**
+ * A draw onto a recording context: what it answered, and what it recorded. The state is `drawState` with `change`
+ * over it, and every place of the level has its taken seats known (none, unless `change.taken` names some), unless
+ * `known` is false: then `change.taken` is all that is known.
+ */
+export function drawn(level: ModelLevel, viewport: Viewport, change: Partial<DrawState> = {}, known = true): { counts: DrawCounts; context: RecordingContext } {
   const context = new RecordingContext();
-  const counts = draw(context, level, viewport, state);
+  const taken = known ? { ...knownTaken(level), ...change.taken } : (change.taken ?? {});
+  const counts = draw(context, level, viewport, drawState({ ...change, taken }));
   return { counts, context };
 }
+
+/** `seatAt` with every place of the level known, as `drawn` draws it. */
+export const hit = (level: ModelLevel, viewport: Viewport, px: number, py: number, reachPx?: number): string | null =>
+  seatAt(level, viewport, px, py, { taken: knownTaken(level) }, reachPx);
 
 /** The viewport at a scale, its middle on a point of the chart. */
 export function around(x: number, y: number, scale: number, width = 412, height = 915): Viewport {

@@ -5,10 +5,10 @@
 
 import { describe, expect, it } from 'vitest';
 import { splitChart, type Chart, type ChartIndex, type Level } from '../../format/index';
-import { around, arena, built, chartOf, drawn, expectFiniteViewport, expectSound, fitPhone, levelOf, onScreen, row, sample, seat, sectionLevel } from './canvas-rig.test';
+import { around, arena, built, chartOf, drawn, expectFiniteViewport, expectSound, fitPhone, hit, levelOf, onScreen, row, sample, seat, sectionLevel } from './canvas-rig.test';
 import { lodFor } from './lod';
 import { addSection, buildModel, type ModelLevel } from './model';
-import { seatAt, sectionAt } from './seat-index';
+import { sectionAt } from './seat-index';
 import { fit, type Viewport } from './viewport';
 
 /** A draw of a level at three scales, one for each level of detail, each held to finite numbers and `most` calls. */
@@ -28,23 +28,22 @@ describe('hostile and degenerate charts', () => {
     expectFiniteViewport(viewport);
     expectSound(drawn(level, viewport).context, 100);
     drawsAtEveryLevel(level, 0, 0, level.sections[0]?.pitch as number, 100);
-    expect(seatAt(level, viewport, ...onScreen(viewport, 0, 0))).toBe('S-A-1');
+    expect(hit(level, viewport, ...onScreen(viewport, 0, 0))).toBe('S-A-1');
   });
 
-  it('a section whose every seat is on one point draws at every level of detail in finite numbers, its rows labelled', () => {
+  it('a section whose every seat is on one point draws at every level of detail in finite numbers, its labels never on each other', () => {
     const rows = ['A', 'B', 'C'].map((label) => row(`S-${label}`, label, [1, 2, 3, 4].map((n) => seat(`S-${label}-${n}`, 100, 100))));
     const level = levelOf(built(chartOf([sectionLevel(rows)])).model, 'L');
     const pitch = level.sections[0]?.pitch as number;
     expect(pitch).toBe(50);
     drawsAtEveryLevel(level, 100, 100, pitch, 200);
-    // Near: the twelve marks on one point, and each row's label on both sides of it.
+    // Near: the twelve marks on one point. The three rows' labels would stand on one spot at each end, so they are
+    // not drawn there: no two labels of a draw meet.
     const viewport = around(100, 100, 1);
     const { counts, context } = drawn(level, viewport);
     expect(counts.seats).toBe(12);
-    const labels = context.of('fillText');
-    expect(labels.map((call) => call.args[0]).sort()).toEqual(['A', 'A', 'B', 'B', 'C', 'C']);
-    const [px] = onScreen(viewport, 100, 100);
-    expect(labels.filter((call) => (call.args[1] as number) < px)).toHaveLength(3);
+    const spots = context.of('fillText').map((call) => `${String(call.args[1])},${String(call.args[2])}`);
+    expect(new Set(spots).size).toBe(spots.length);
     expectSound(context, 200);
   });
 
@@ -68,7 +67,7 @@ describe('hostile and degenerate charts', () => {
     expect(counts).toEqual({ sections: 1, seats: 0 });
     expectSound(context, 200);
     drawsAtEveryLevel(level, 375, 130, 50, 200);
-    expect(seatAt(level, viewport, ...onScreen(viewport, 150, 100))).toBeNull();
+    expect(hit(level, viewport, ...onScreen(viewport, 150, 100))).toBeNull();
     expect(sectionAt(level, viewport, ...onScreen(viewport, 375, 130))).toBe('S1');
   });
 
@@ -83,7 +82,7 @@ describe('hostile and degenerate charts', () => {
     }
     const tableOnly = levelOf(model, 'L3');
     const viewport = fitPhone(tableOnly);
-    expect(seatAt(tableOnly, viewport, ...onScreen(viewport, 3, 3))).toBe('T2-1');
+    expect(hit(tableOnly, viewport, ...onScreen(viewport, 3, 3))).toBe('T2-1');
     const areaOnly: Level = { id: 'L', name: 'Level', areas: [{ id: 'GA', name: 'Standing', capacity: 10, defaultCategory: 'A', shape: [[0, 0], [400, 0], [400, 300], [0, 300]] }] };
     const level = levelOf(built(chartOf([areaOnly])).model, 'L');
     const fitted = fitPhone(level);
@@ -91,7 +90,7 @@ describe('hostile and degenerate charts', () => {
     expect(counts).toEqual({ sections: 0, seats: 0 });
     expect(context.of('fillText').map((call) => call.args[0])).toEqual(['Standing']);
     expectSound(context, 100);
-    expect(seatAt(level, fitted, 206, 457)).toBeNull();
+    expect(hit(level, fitted, 206, 457)).toBeNull();
   });
 
   it('a row of one seat is labelled at both of its ends and draws in finite numbers', () => {
@@ -141,7 +140,7 @@ describe('hostile and degenerate charts', () => {
     expectSound(drawn(edge, far).context, 200);
     const corner = edge.sections[0]?.seats;
     const at = Array.from(corner?.x ?? []).findIndex((x, index) => x === 9999999 && corner?.y[index] === -10000000);
-    expect(seatAt(edge, far, 206, 457.5)).toBe(corner?.ids[at]);
+    expect(hit(edge, far, 206, 457.5)).toBe(corner?.ids[at]);
     // A section from one corner of the range to the other, and a row of 50 seats a centimetre apart at its edge.
     const spread = row('S-A', 'A', [seat('S-A-1', -10000000, -10000000), seat('S-A-2', 10000000, 10000000)]);
     const tight = row('S-B', 'B', Array.from({ length: 50 }, (_, at) => seat(`S-B-${at + 1}`, 9999950 + at, 9999999)));
@@ -156,7 +155,7 @@ describe('hostile and degenerate charts', () => {
     const { counts, context } = drawn(level, near);
     expect(counts.seats).toBeGreaterThan(0);
     expectSound(context, 20 * counts.seats + 200);
-    for (const at of [0, 17, 49]) expect(seatAt(level, near, ...onScreen(near, 9999950 + at, 9999999))).toBe(`S-B-${at + 1}`);
+    for (const at of [0, 17, 49]) expect(hit(level, near, ...onScreen(near, 9999950 + at, 9999999))).toBe(`S-B-${at + 1}`);
     // Every seat on one line across the whole range: a grid of the pitch would be twenty million cells long.
     const line = row('S-L', 'L', [seat('S-L-1', -10000000, 0), seat('S-L-2', 10000000, 0)]);
     const dense = row('S-D', 'D', Array.from({ length: 50 }, (_, at) => seat(`S-D-${at + 1}`, at, 0)));
@@ -166,7 +165,7 @@ describe('hostile and degenerate charts', () => {
     expect((grid?.cols ?? 0) * (grid?.rows ?? 0)).toBeLessThanOrEqual(4 * 52 + 16);
     const onLine = around(25, 0, 20);
     expectSound(drawn(flat, onLine).context, 2000);
-    expect(seatAt(flat, onLine, ...onScreen(onLine, 25, 0))).toBe('S-D-26');
+    expect(hit(flat, onLine, ...onScreen(onLine, 25, 0))).toBe('S-D-26');
   });
 
   it('the 30,000 seats of the arena draw at every level of detail in finite numbers and a bounded number of calls', () => {
@@ -198,10 +197,10 @@ describe('hostile and degenerate charts', () => {
       const { counts, context } = drawn(level, viewport);
       expect(counts).toEqual({ sections: 0, seats: 0 });
       expect(context.ops()).toEqual(['setTransform']);
-      expect(seatAt(level, viewport, 100, 100)).toBeNull();
+      expect(hit(level, viewport, 100, 100)).toBeNull();
       expect(sectionAt(level, viewport, 100, 100)).toBeNull();
     }
-    expect(seatAt(level, good, Number.NaN, 100)).toBeNull();
+    expect(hit(level, good, Number.NaN, 100)).toBeNull();
     expect(sectionAt(level, good, 100, Infinity)).toBeNull();
   });
 

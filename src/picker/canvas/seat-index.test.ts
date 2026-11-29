@@ -30,9 +30,19 @@ vi.mock('./seat-index', async (original) => {
   };
 });
 
-const { around, arena, drawn, fitPhone, levelOf, onScreen } = await import('./canvas-rig.test');
-const { seatAt } = await import('./seat-index');
-const { viewRect } = await import('./viewport');
+const { around, arena, drawn, fitPhone, hit, levelOf, onScreen } = await import('./canvas-rig.test');
+const { fit, viewRect } = await import('./viewport');
+
+/** The seats of a block that lie in a box grown by `by` on every side. */
+const withinOf = (block: SeatBlock, [x0, y0, x1, y1]: [number, number, number, number], by: number): number => {
+  let count = 0;
+  for (let at = 0; at < block.count; at += 1) {
+    const x = block.x[at] as number;
+    const y = block.y[at] as number;
+    if (x >= x0 - by && x <= x1 + by && y >= y0 - by && y <= y1 + by) count += 1;
+  }
+  return count;
+};
 
 /** The seats of a block that lie in a box grown by one cell of its grid: all that a question about the box may read. */
 const withinACell = (block: SeatBlock, [x0, y0, x1, y1]: [number, number, number, number]): number => {
@@ -97,8 +107,8 @@ describe('what the index reads', () => {
       const margin = 20 / overOne.scale;
       expect(x0 <= vx0 && y0 <= vy0 && x1 >= vx1 && y1 >= vy1).toBe(true);
       expect(x0 >= vx0 - margin && y0 >= vy0 - margin && x1 <= vx1 + margin && y1 <= vy1 + margin).toBe(true);
-      // No more than the seats of the cells that meet that box.
-      expect(entry.read).toBeLessThanOrEqual(withinACell(entry.block, entry.box));
+      // No more than the seats within one pitch of that box: what a grid of cells a pitch wide reads.
+      expect(entry.read).toBeLessThanOrEqual(withinOf(entry.block, entry.box, level.sections[0]!.pitch));
     }
     const read = total(asked);
     expect(read).toBeGreaterThanOrEqual(counts.seats);
@@ -125,7 +135,7 @@ describe('what the index reads', () => {
     const block = level.sections[0]!.seats as SeatBlock;
     const [x, y] = [block.x[150] as number, block.y[150] as number];
     reads = 0;
-    expect(seatAt(level, overOne, ...onScreen(overOne, x, y))).toBe(block.ids[150]);
+    expect(hit(level, overOne, ...onScreen(overOne, x, y))).toBe(block.ids[150]);
     const near = reads;
     expect(near).toBeGreaterThan(0);
     // The seats of the cells that meet a square of 22 CSS pixels about the point, in the one section there.
@@ -135,12 +145,38 @@ describe('what the index reads', () => {
     // At fit, 22 CSS pixels reach across sections: more candidates, still those of the reach alone.
     const whole = fitPhone(level);
     reads = 0;
-    seatAt(level, whole, ...onScreen(whole, x, y));
+    hit(level, whole, ...onScreen(whole, x, y));
     const far = reads;
     const wide = 22 / whole.scale;
     const bound = level.places.reduce((sum, place) => sum + withinACell(place.seats as SeatBlock, [x - wide, y - wide, x + wide, y + wide]), 0);
     expect(far).toBeLessThanOrEqual(bound);
     expect(far).toBeLessThan(30000 / 10);
-    // On the arena: 22 at the seats level, 821 at fit.
+    // On the arena: 22 at the seats level, and none at fit, where no seat is drawn as a mark.
+  });
+
+  it('seatAt reads a bounded number of seats at every scale, the fits into small canvases among them', () => {
+    const block = level.sections[0]!.seats as SeatBlock;
+    const views = [
+      fitPhone(level),
+      fit(level, 200, 200),
+      fit(level, 100, 100),
+      fit(level, 60, 60),
+      ...[10.5, 14, 24, 40, 80].map((pitchPx) => around(block.x[150] as number, block.y[150] as number, pitchPx / 50)),
+    ];
+    const worst: number[] = [];
+    for (const viewport of views) {
+      let most = 0;
+      for (let py = 0; py <= viewport.height; py += 7) {
+        for (let px = 0; px <= viewport.width; px += 7) {
+          reads = 0;
+          hit(level, viewport, px, py);
+          if (reads > most) most = reads;
+        }
+      }
+      worst.push(most);
+    }
+    // At the four fits every place is drawn whole and no seat is read; nearer, a tap reads a few rows of a few seats.
+    expect(worst.slice(0, 4)).toEqual([0, 0, 0, 0]);
+    expect(Math.max(...worst)).toBeLessThanOrEqual(150);
   });
 });
