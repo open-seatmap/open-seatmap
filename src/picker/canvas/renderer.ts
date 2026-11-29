@@ -56,12 +56,18 @@
 //   - A name is never put over a shape that is not its own: not on a stage or
 //     a wall, and not across the line of decor. A shape's label stays inside
 //     its shape. A standing area's name stands at the area's centroid, or,
-//     where that is on a shape, in the middle of the largest strip of the
-//     area beside the shapes over it; else it is not drawn.
-//   - Some are decided together: the names of a level's places drawn whole
-//     are all drawn or none, by whether every one of them fits, on the canvas
-//     or off it; and the rows of a place are labelled at an end all together
-//     or not at all, by the box of the widest of their labels.
+//     where that is on a shape, in the middle of the largest part of the
+//     area clear of every shape over it; else it is not drawn.
+//
+// A colour of the theme that the context refuses is drawn as the default
+// theme's (`themeOn`): a canvas keeps whatever fill it held for a colour it
+// refuses, black on a new one.
+//   - Some are decided together. The names of places drawn whole are drawn
+//     a class at a time (`NameClass`, places of like size): all of a class
+//     or none, by whether every one of it on the canvas fits, and its
+//     tightest place, wherever it is. The rows of a place are labelled at an
+//     end all together or not at all, by the box of the widest of their
+//     labels.
 //   - No two labels of a draw meet. They are placed in the order of
 //     `LABEL_ORDER`: the names of sections and tables, then the label of a
 //     stage, then the names of standing areas, then the labels of rows, then
@@ -79,9 +85,9 @@
 //     which would order a Persian name with digits or Latin letters in it as
 //     an English one.
 
-import type { PickerTheme } from '../theme';
+import { defaultTheme, type PickerTheme } from '../theme';
 import { SEAT_RADIUS, detailOf } from './lod';
-import type { ModelLevel, ModelSection } from './model';
+import { NAME_PX, type ModelLevel, type ModelSection } from './model';
 import { COMPANION, RESTRICTED_VIEW, WHEELCHAIR, querySeats, type SeatBlock } from './seat-index';
 import { usable, viewRect, type Viewport } from './viewport';
 
@@ -144,8 +150,8 @@ export interface DrawCounts {
   seats: number;
 }
 
-/** The size of a label of a section, an area or a shape, in CSS pixels. */
-export const NAME_PX = 12;
+/** The size of a label of a section, an area or a shape, in CSS pixels (`model.ts`, which sizes the classes of names by it). */
+export { NAME_PX };
 export { SEAT_RADIUS };
 /** The least and the most size of a row's label, in CSS pixels; between them it is 45% of the pitch. */
 export const ROW_LABEL_PX = [8, 12] as const;
@@ -155,6 +161,8 @@ const LINE = 1.5;
 const BAR_WIDTH = 1;
 /** The width of the tick on the buyer's seat, in CSS pixels: the same on every seat. */
 export const TICK_WIDTH = 2;
+/** The most parts of a standing area clear of its shapes that are kept, the largest, while they are worked out. */
+const FREE_PARTS = 64;
 /** The dash of the outline of a place or a standing area that has nothing free, in CSS pixels. */
 const SOLD_OUT_DASH = [4, 3];
 /** How far the ring of a seat being given up stands off it, and the bar of a restricted view above it, in CSS pixels. */
@@ -441,23 +449,57 @@ export function parseColour(colour: string): [number, number, number, number] | 
 }
 
 /**
+ * What the context answers for a colour set as its fill style, or `undefined`
+ * where it refuses it. A colour it refuses leaves the fill style as it was,
+ * so a mark is set first, and a second where the answer is the first mark
+ * itself. It leaves the fill style as it sets it.
+ */
+function answerOf(context: Pick<CanvasRenderingContext2D, 'fillStyle'>, colour: string): string | undefined {
+  for (const mark of ['#010203', '#030201']) {
+    context.fillStyle = mark;
+    context.fillStyle = colour;
+    const answer = context.fillStyle;
+    if (answer !== mark) return typeof answer === 'string' ? answer : undefined;
+  }
+  return undefined;
+}
+
+/**
  * A colour read as written (`parseColour`), or else as the context reads it,
  * which knows every form CSS has, a named colour and a system colour among
  * them: set as its fill style, the context answers it in a form
- * `parseColour` reads. A colour the context refuses leaves the fill style as
- * it was, so a mark is set first to tell the two apart; the fill style is
- * put back afterwards. `undefined` for a colour neither can read.
+ * `parseColour` reads (`answerOf`). The fill style is put back afterwards.
+ * `undefined` for a colour neither can read.
  */
 export function colourOn(context: Pick<CanvasRenderingContext2D, 'fillStyle'>, colour: string): [number, number, number, number] | undefined {
   const written = parseColour(colour);
   if (written !== undefined || typeof colour !== 'string') return written;
   const before = context.fillStyle;
-  const mark = '#010203';
-  context.fillStyle = mark;
-  context.fillStyle = colour;
-  const after = context.fillStyle;
+  const answer = answerOf(context, colour);
   context.fillStyle = before;
-  return typeof after === 'string' && after !== mark ? parseColour(after) : undefined;
+  return answer === undefined ? undefined : parseColour(answer);
+}
+
+/** The colours of a theme. */
+const THEME_COLOURS = ['background', 'text', 'seatFree', 'seatTaken', 'seatYours', 'seatPending', 'sectionStroke', 'focusRing'] as const;
+
+/** Whether the context takes a colour (`answerOf`). It leaves the fill style as it sets it: it is asked before a draw sets any value. */
+const takes = (context: Pick<CanvasRenderingContext2D, 'fillStyle'>, colour: string): boolean => parseColour(colour) !== undefined || answerOf(context, colour) !== undefined;
+
+/**
+ * The theme a draw draws with: the one handed over, but for a colour of it
+ * that the context refuses, which is the default theme's instead. A canvas
+ * keeps whatever fill it held for a colour it refuses (black, on a new one),
+ * so a background written wrongly would otherwise be painted black.
+ */
+function themeOn(context: Pick<CanvasRenderingContext2D, 'fillStyle'>, theme: PickerTheme): PickerTheme {
+  let mended: PickerTheme | undefined;
+  for (const key of THEME_COLOURS) {
+    if (typeof theme[key] === 'string' && takes(context, theme[key])) continue;
+    mended ??= { ...theme };
+    mended[key] = defaultTheme[key];
+  }
+  return mended ?? theme;
 }
 
 /** The relative luminance of a colour, as WCAG 2 defines it. */
@@ -683,7 +725,7 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
   // Whatever dash the context was left with is not this draw's: the pen takes the context to be without one.
   context.setLineDash([]);
 
-  const { theme } = state;
+  const theme = themeOn(context, state.theme);
   const pen = new Pen(context);
   const { scale } = viewport;
   const [vx0, vy0, vx1, vy1] = viewRect(viewport);
@@ -745,23 +787,34 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
   /** Whether a box is clear of every shape but `own`: not on a stage or a wall, and not across the line of decor. */
   const clearOfShapes = (box: Box, own?: object): boolean => inks.every((ink) => ink.shape === own || !boxMeetsInk(box, ink));
   /**
-   * Where a standing area's name may stand beside the shapes painted over it: the middles of the strips of the area's
-   * box above, below, left and right of the box of those shapes, the largest strip first.
+   * Where a standing area's name may stand beside the shapes painted over it: the middles of the parts of the area's
+   * box clear of every one of them, largest first. The parts are taken shape by shape: each part that a shape's box
+   * reaches into gives way to the four parts of it above, below, left and right of that box. At most `FREE_PARTS`
+   * parts are kept, the largest; a part inside another stays, as one more place to try.
    */
   const besideShapes = (outline: number[]): [number, number][] => {
     const area = boundsOfPoints(outline);
     if (area === undefined) return [];
     const over = inks.filter((ink) => boxesMeet(ink.box, area));
     if (over.length === 0) return [];
-    const u: Box = [Math.min(...over.map((ink) => ink.box[0])), Math.min(...over.map((ink) => ink.box[1])), Math.max(...over.map((ink) => ink.box[2])), Math.max(...over.map((ink) => ink.box[3]))];
-    const [x0, y0, x1, y1] = area;
-    const strips: [number, number, number][] = [
-      [(x0 + x1) / 2, (y0 + u[1]) / 2, (x1 - x0) * (u[1] - y0)],
-      [(x0 + x1) / 2, (u[3] + y1) / 2, (x1 - x0) * (y1 - u[3])],
-      [(x0 + u[0]) / 2, (y0 + y1) / 2, (u[0] - x0) * (y1 - y0)],
-      [(u[2] + x1) / 2, (y0 + y1) / 2, (x1 - u[2]) * (y1 - y0)],
-    ];
-    return strips.filter((strip) => strip[2] > 0).sort((a, b) => b[2] - a[2]).map(([x, y]) => [x, y]);
+    const size = (box: Box): number => (box[2] - box[0]) * (box[3] - box[1]);
+    let free: Box[] = [area];
+    for (const { box: [s0, t0, s1, t1] } of over) {
+      const next: Box[] = [];
+      for (const part of free) {
+        const [x0, y0, x1, y1] = part;
+        if (s1 <= x0 || s0 >= x1 || t1 <= y0 || t0 >= y1) {
+          next.push(part);
+          continue;
+        }
+        if (t0 > y0) next.push([x0, y0, x1, t0]);
+        if (t1 < y1) next.push([x0, t1, x1, y1]);
+        if (s0 > x0) next.push([x0, y0, s0, y1]);
+        if (s1 < x1) next.push([s1, y0, x1, y1]);
+      }
+      free = next.sort((a, b) => size(b) - size(a)).slice(0, FREE_PARTS);
+    }
+    return free.map((part) => [(part[0] + part[2]) / 2, (part[1] + part[3]) / 2]);
   };
   /**
    * A name inside the outline it names, where it fits whole and is clear of every shape but its own: at the outline's
@@ -850,9 +903,11 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
   }
 
   const seats = new SeatMarks(dpr);
+  // The places drawn whole on the canvas, by their class of names.
+  const whole = new Map<number, { place: ModelSection; outline: number[] }[]>();
   for (const place of level.places) {
     const block = place.seats !== null && place.seats.count > 0 ? place.seats : null;
-    if ((place.outline.length < 6 && block === null) || !meets(place.bounds, 0)) continue;
+    if (!meets(place.bounds, 0) || (place.outline.length < 6 && block === null)) continue;
     // Whole where its seats or their state are not known: `detailOf` says when.
     const { lod, pitchPx, radius } = detailOf(place, scale, state.taken);
     const outline = pixels(place.outline);
@@ -878,7 +933,15 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
       pen.lineDash([]);
       counts.sections += 1;
     }
-    if (lod === 'sections' || block === null) continue;
+    if (lod === 'sections' || block === null) {
+      // Its name, with those of its class: below.
+      if (outline.length >= 6 && place.nameClass >= 0) {
+        const members = whole.get(place.nameClass) ?? [];
+        members.push({ place, outline });
+        whole.set(place.nameClass, members);
+      }
+      continue;
+    }
     // As far beyond the edge as a mark reaches: its ring, or the bar over it.
     const margin = (radius * 1.2 + OFFSET + LINE) / scale;
     const taken = own(state.taken, place.id) ? state.taken[place.id] : undefined;
@@ -898,24 +961,34 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
   }
   seats.draw(context, pen, theme);
 
-  // The names of the places drawn whole, the level's all together or none: every one of them, on the canvas or off it,
-  // must fit its wedge clear of every shape, so that one name alone, the narrowest, is never all that is named, and a
-  // name does not come and go as the map is moved.
-  const names: Label[] = [];
-  let everyName = true;
-  for (const place of level.places) {
-    if (place.outline.length < 6 || place.name === '' || detailOf(place, scale, state.taken).lod !== 'sections') continue;
-    const outline = pixels(place.outline);
+  // The names of the places drawn whole, a class of like size all together or none: every place of the class on the
+  // canvas, and the class's tightest place wherever it is, must have its name fit its wedge clear of every shape. So a
+  // name never stands alone among its like, does not come and go as the map is moved, and a small place does not keep
+  // the names off large ones. Only the places on the canvas, and one more for each class, are read.
+  const fits = (place: ModelSection, outline: number[]): Label | undefined => {
     const [x, y] = centroidOf(outline);
     const width = nameWidth(place.name);
     const box: Box = [x - width / 2, y - NAME_PX / 2, x + width / 2, y + NAME_PX / 2];
-    if (!boxInside(outline, true, x, y, width / 2, NAME_PX / 2) || !clearOfShapes(box)) {
-      everyName = false;
-      break;
+    if (!boxInside(outline, true, x, y, width / 2, NAME_PX / 2) || !clearOfShapes(box)) return undefined;
+    return { text: place.name, x, y, size: NAME_PX, width, clip: outline };
+  };
+  for (const [index, members] of whole) {
+    const labels: Label[] = [];
+    let every = true;
+    for (const { place, outline } of members) {
+      const label = place.name === '' ? undefined : fits(place, outline);
+      if (label === undefined) {
+        every = false;
+        break;
+      }
+      if (boxesMeet(boxOfLabel(label), [0, 0, viewport.width, viewport.height])) labels.push(label);
     }
-    if (boxesMeet(box, [0, 0, viewport.width, viewport.height])) names.push({ text: place.name, x, y, size: NAME_PX, width, clip: outline });
+    const tightest = level.nameClasses[index]?.tightest;
+    if (every && tightest !== undefined && !members.some((member) => member.place === tightest) && detailOf(tightest, scale, state.taken).lod === 'sections') {
+      every = tightest.name !== '' && fits(tightest, pixels(tightest.outline)) !== undefined;
+    }
+    if (every && labels.length > 0) groups.push({ kind: 'place', labels });
   }
-  if (everyName && names.length > 0) groups.push({ kind: 'place', labels: names });
 
   pen.globalAlpha(1);
   let clipped: number[] | undefined;
@@ -1074,7 +1147,8 @@ class SeatMarks {
       this.groups.set(key, group);
     }
     group.points.push(x, y, radius);
-    if (lod === 'seats' && (flags & RESTRICTED_VIEW) !== 0) this.bars.push(x, y, radius);
+    // How far the mark reaches above its middle, as a share of its radius: a circle, a square, a diamond's point.
+    if (lod === 'seats' && (flags & RESTRICTED_VIEW) !== 0) this.bars.push(x, y, radius, outline === 'square' ? 0.86 : outline === 'diamond' ? 1.2 : 1);
   }
 
   draw(context: DrawContext, pen: Pen, theme: PickerTheme): void {
@@ -1085,16 +1159,17 @@ class SeatMarks {
       else this.seats(context, pen, theme, group.state, group.outline, group.colour, group.points);
     }
     if (this.bars.length > 0) {
-      // A restricted view: a bar over the seat, in the colour of text, whatever the seat's state. A pixel above the
-      // circle's edge, a pixel wide and shorter than the seat, so that where rows stand one pitch apart it stays clear of
-      // the seat before it, a diamond's point included, from the seats level up.
+      // A restricted view: a bar over the seat, in the colour of text, whatever the seat's state: a pixel above the top
+      // of its own mark, whatever the mark's shape, a pixel wide and shorter than the seat. Where rows stand one pitch
+      // apart it stays clear of the seat before it from the seats level up; but for a diamond under a diamond, whose two
+      // points are less than a pixel and a half apart below 17 pixels from seat to seat.
       pen.lineDash([]);
       pen.strokeStyle(theme.text);
       pen.lineWidth(BAR_WIDTH);
       context.beginPath();
-      for (let index = 0; index < this.bars.length; index += 3) {
-        const [x, y, r] = [this.bars[index] as number, this.bars[index + 1] as number, this.bars[index + 2] as number];
-        const top = y - r - 1;
+      for (let index = 0; index < this.bars.length; index += 4) {
+        const [x, y, r, reach] = [this.bars[index] as number, this.bars[index + 1] as number, this.bars[index + 2] as number, this.bars[index + 3] as number];
+        const top = y - reach * r - 1;
         context.moveTo(x - 0.7 * r, top);
         context.lineTo(x + 0.7 * r, top);
       }

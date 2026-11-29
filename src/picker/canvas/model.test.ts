@@ -5,7 +5,7 @@ import { splitChart, type SectionDocument, type Table } from '../../format/index
 import { generateArena } from '../../samples/arena';
 import { around, arena, built, chartOf, drawState, drawn, hit, onScreen, expectFiniteViewport, expectSound, fitPhone, levelOf, row, sample, seat, sectionLevel, validSampleNames } from './canvas-rig.test';
 import { lodFor } from './lod';
-import { DEFAULT_PITCH, MARK_CAP, addSection, buildModel, hull, type ModelSection } from './model';
+import { DEFAULT_PITCH, MARK_CAP, NAME_CLASS_RATIO, addSection, buildModel, hull, type ModelSection } from './model';
 import { inConvex } from './seat-index';
 import { fit } from './viewport';
 
@@ -288,6 +288,28 @@ describe('the cap of a pitch', () => {
     expect(levelOf(model, 'one').pitch).toBe(50);
     expect(two.pitch).toBe(200);
     expect(two.sections.map((section) => section.pitch)).toEqual([200, MARK_CAP * 200]);
+  });
+});
+
+describe('the classes of names', () => {
+  it(`a class begins where a wedge is more than ${NAME_CLASS_RATIO} times the smallest of its class, not the one before it`, () => {
+    // Sections of one row, from 1 to 16 seats: each wedge a little larger than the one before.
+    const sections = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16].map((count) => ({ id: `S${count}`, name: `S${count}`, defaultCategory: 'A', rows: [row(`S${count}-A`, 'A', Array.from({ length: count }, (_, k) => seat(`S${count}-A-${k + 1}`, 10000 * count + k * 50, 0)))] }));
+    const level = levelOf(built(chartOf([{ id: 'L', name: 'Level', sections }])).model, 'L');
+    const sorted = [...level.places].sort((a, b) => a.area - b.area);
+    const expected: number[] = [];
+    let smallest = 0;
+    for (const place of sorted) {
+      if (expected.length === 0 || place.area > NAME_CLASS_RATIO * smallest) {
+        smallest = place.area;
+        expected.push(expected.length === 0 ? 0 : (expected[expected.length - 1] as number) + 1);
+      } else expected.push(expected[expected.length - 1] as number);
+    }
+    expect(sorted.map((place) => place.nameClass)).toEqual(expected);
+    // More than one class, and one with more than one place: the steps are smaller than the ratio and add up past it.
+    expect(new Set(expected).size).toBeGreaterThan(2);
+    expect(expected.length).toBeGreaterThan(new Set(expected).size);
+    expect(level.nameClasses).toHaveLength(new Set(expected).size);
   });
 });
 

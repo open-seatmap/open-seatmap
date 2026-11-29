@@ -76,7 +76,27 @@ export interface ModelSection {
   bounds: [number, number, number, number];
   /** The seats, or `null` until they are added. */
   seats: SeatBlock | null;
+  /** The area of the wedge, in chart units squared. */
+  area: number;
+  /** Which of its level's `nameClasses` it is named with: an index into that list. */
+  nameClass: number;
 }
+
+/**
+ * Places of like size, whose names at the `sections` level are drawn all
+ * together or not at all. `tightest` is the place whose name needs the
+ * largest scale to fit its wedge, by a name's size and an estimate of its
+ * width (0.6 of the size for each code point): a draw measures it, and the
+ * places of the class on the canvas, and no other.
+ */
+export interface NameClass {
+  tightest: ModelSection;
+}
+
+/** The size of a place's name, in CSS pixels: what the renderer draws a name in, and what a class's tightest place is found by. */
+export const NAME_PX = 12;
+/** A wedge more than this many times the smallest of its class begins a class of its own. */
+export const NAME_CLASS_RATIO = 1.5;
 
 /** A standing area, with the box around its outline. */
 export interface ModelArea extends Area {
@@ -104,6 +124,13 @@ export interface ModelLevel {
   places: ModelSection[];
   /** The colour the chart gives each of its categories, by id. Every level of a model has the same object. */
   chartColors: Record<string, string>;
+  /**
+   * The classes of its places by size, made when the model is built: the
+   * places sorted by the area of their wedge, a new class begun where a
+   * wedge is more than `NAME_CLASS_RATIO` times the smallest of its class.
+   * The wedges come from the index alone, so adding a section changes none.
+   */
+  nameClasses: NameClass[];
 }
 
 /** One model level for each level of the chart, in the order of the chart. */
@@ -323,6 +350,8 @@ function sectionPlace(section: IndexSection, pitch: number): ModelSection {
     outline,
     bounds: boundsOf(outline) ?? [0, 0, 0, 0],
     seats: null,
+    area: areaOf(outline),
+    nameClass: -1,
   };
 }
 
@@ -350,6 +379,8 @@ function tablePlace(table: Table, pitch: number): ModelSection {
     outline,
     bounds: union(boundsOf(outline), made.count > 0 ? made.bounds : undefined) ?? [0, 0, 0, 0],
     seats: made,
+    area: areaOf(outline),
+    nameClass: -1,
   };
 }
 
@@ -371,7 +402,70 @@ function modelLevel(level: IndexLevel, fallback: number, chartColors: Record<str
   for (const place of [...sections, ...tablePlaces]) if (place.outline.length > 0 || (place.seats?.count ?? 0) > 0) bounds = union(bounds, place.bounds);
   for (const area of areas) bounds = union(bounds, boundsOf(flatPoints(area.shape)));
   for (const shape of shapes) bounds = union(bounds, boundsOf(flatPoints(shape.points)));
-  return { id: level.id, name: level.name, bounds: bounds ?? [0, 0, 0, 0], pitch, sections, areas, tables, shapes, places: [...sections, ...tablePlaces], chartColors };
+  const places = [...sections, ...tablePlaces];
+  return { id: level.id, name: level.name, bounds: bounds ?? [0, 0, 0, 0], pitch, sections, areas, tables, shapes, places, chartColors, nameClasses: nameClassesOf(places) };
+}
+
+/** The area of an outline of flat pairs, by the shoelace formula. */
+function areaOf(points: ArrayLike<number>): number {
+  let twice = 0;
+  const count = Math.floor(points.length / 2);
+  for (let at = 0; at < count; at += 1) {
+    const next = (at + 1) % count;
+    twice += (points[2 * at] as number) * (points[2 * next + 1] as number) - (points[2 * next] as number) * (points[2 * at + 1] as number);
+  }
+  return Math.abs(twice) / 2;
+}
+
+/**
+ * The least scale, in pixels per chart unit, at which a box of `width` by
+ * `height` pixels about the middle of a convex outline lies inside it: for
+ * each edge, its distance from the middle against how far the box reaches
+ * toward it. Infinity where the outline has no area.
+ */
+function leastScale(outline: ArrayLike<number>, width: number, height: number): number {
+  const count = Math.floor(outline.length / 2);
+  if (count < 3) return Infinity;
+  let cx = 0;
+  let cy = 0;
+  for (let at = 0; at < count; at += 1) {
+    cx += outline[2 * at] as number;
+    cy += outline[2 * at + 1] as number;
+  }
+  [cx, cy] = [cx / count, cy / count];
+  let least = 0;
+  for (let at = 0; at < count; at += 1) {
+    const next = (at + 1) % count;
+    const [ax, ay, bx, by] = [outline[2 * at] as number, outline[2 * at + 1] as number, outline[2 * next] as number, outline[2 * next + 1] as number];
+    const length = Math.hypot(bx - ax, by - ay);
+    if (!(length > 0)) continue;
+    const [nx, ny] = [(by - ay) / length, -(bx - ax) / length];
+    const distance = Math.abs((cx - ax) * nx + (cy - ay) * ny);
+    if (!(distance > 0)) return Infinity;
+    least = Math.max(least, ((Math.abs(nx) * width) / 2 + (Math.abs(ny) * height) / 2) / distance);
+  }
+  return least;
+}
+
+/** The classes of like size of a level's places, each place's `nameClass` set. */
+function nameClassesOf(places: ModelSection[]): NameClass[] {
+  const sorted = places.filter((place) => place.outline.length >= 6).sort((a, b) => a.area - b.area);
+  const classes: NameClass[] = [];
+  let smallest = 0;
+  let estimate = -1;
+  for (const place of sorted) {
+    const needs = leastScale(place.outline, [...place.name].length * 0.6 * NAME_PX, NAME_PX);
+    if (classes.length === 0 || place.area > NAME_CLASS_RATIO * smallest) {
+      classes.push({ tightest: place });
+      smallest = place.area;
+      estimate = needs;
+    } else if (needs > estimate) {
+      (classes[classes.length - 1] as NameClass).tightest = place;
+      estimate = needs;
+    }
+    place.nameClass = classes.length - 1;
+  }
+  return classes;
 }
 
 /**
