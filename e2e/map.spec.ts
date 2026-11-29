@@ -74,7 +74,8 @@ function pixelOf(page: Page, colour: readonly number[], near: { x: number; y: nu
       const inside = (x: number, y: number): boolean => [-2, 0, 2].every((dx) => [-2, 0, 2].every((dy) => is(x + dx, y + dy)));
       let best: { x: number; y: number } | undefined;
       let nearest = Infinity;
-      for (let y = 2; y < height - 2; y += 2) {
+      // Below the band at the top that the line of words takes.
+      for (let y = Math.round(40 * ratio); y < height - 2; y += 2) {
         for (let x = 2; x < width - 2; x += 2) {
           if (!inside(x, y)) continue;
           const point = { x: x / ratio, y: y / ratio };
@@ -285,4 +286,131 @@ test('the embed page still raises no policy violation with the map shown', async
     document.head.append(style);
   });
   await expect.poll(() => page.evaluate(() => window.violations?.length)).toBe(1);
+});
+
+/** A press of the mouse that does not move, as fast as the page takes it. */
+async function tapRaw(page: Page, point: { x: number; y: number }): Promise<void> {
+  const box = await canvasOf(page).boundingBox();
+  if (box === null) throw new Error('the canvas has no box');
+  await page.mouse.move(box.x + point.x, box.y + point.y);
+  await page.mouse.down();
+  await page.mouse.up();
+}
+
+for (const gap of [0, 60, 120, 180]) {
+  test(`a double tap on a section of the arena, ${gap} ms apart, zooms in and holds nothing`, async ({ page }) => {
+    // The six places of the canvas the taps aim at: the section of the lower tier nearest each.
+    const aims = (box: { width: number; height: number }) => [
+      { x: box.width / 2, y: 0 },
+      { x: 0, y: box.height / 2 },
+      { x: box.width, y: box.height / 2 },
+      { x: box.width / 2, y: box.height },
+      { x: box.width * 0.25, y: box.height * 0.35 },
+      { x: box.width * 0.75, y: box.height * 0.65 },
+    ];
+    for (let at = 0; at < 6; at += 1) {
+      await page.goto('/demo/');
+      await ready(page);
+      await canvasOf(page).scrollIntoViewIfNeeded();
+      const box = await canvasOf(page).boundingBox();
+      if (box === null) throw new Error('the canvas has no box');
+      const before = await canvasOf(page).screenshot();
+      const place = await find(page, LOWER, aims(box)[at] as { x: number; y: number });
+      await tapRaw(page, place);
+      if (gap > 0) await page.waitForTimeout(gap);
+      await tapRaw(page, place);
+      await page.waitForTimeout(1_200);
+      const calls = await page.evaluate(() => (window.demo?.service.calls ?? []).map((call) => call.method).filter((method) => /Hold$/.test(method) && method !== 'readCurrentHold'));
+      expect(calls, `aim ${at}`).toEqual([]);
+      await expect(cartItems(page)).toHaveCount(0);
+      expect((await canvasOf(page).screenshot()).equals(before), `aim ${at}`).toBe(false);
+    }
+  });
+}
+
+/** The top of an element from the top of the document, in CSS pixels: what a scroll of the page does not change. */
+const topOf = (locator: Locator): Promise<number> => locator.evaluate((element) => element.getBoundingClientRect().top + window.scrollY);
+
+test("a refusal moves neither the map nor the list's first row of seats", async ({ page }) => {
+  const refused = text('companion.needsWheelchair');
+  const message = page.locator('#picker [role="status"] .sp-message');
+  // The map: the companion seat of theatre-50, the second mark of its first row, refused without a wheelchair space.
+  await page.goto('/demo/?chart=theatre-50');
+  await ready(page);
+  await settledReads(page);
+  await canvasOf(page).scrollIntoViewIfNeeded();
+  const companion = await canvasOf(page).evaluate((canvas: HTMLCanvasElement) => {
+    const context = canvas.getContext('2d');
+    if (context === null) return undefined;
+    const ratio = canvas.width / canvas.clientWidth;
+    const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    const blue = (x: number, y: number): boolean => {
+      const at = (y * canvas.width + x) * 4;
+      return Math.abs((data[at] as number) - 0x1f) < 6 && Math.abs((data[at + 1] as number) - 0x6f) < 6 && Math.abs((data[at + 2] as number) - 0xeb) < 6;
+    };
+    let top = -1;
+    for (let y = Math.round(40 * ratio); y < canvas.height && top < 0; y += 1) for (let x = 0; x < canvas.width; x += 1) if (blue(x, y)) top = y;
+    // Through the middle of the first row's marks: its runs of blue, the second of them the diamond.
+    const y = top + Math.round(8 * ratio);
+    const runs: number[][] = [];
+    let start = -1;
+    for (let x = 0; x < canvas.width; x += 1) {
+      if (blue(x, y)) {
+        if (start < 0) start = x;
+      } else if (start >= 0) {
+        runs.push([start, x]);
+        start = -1;
+      }
+    }
+    const run = runs[1];
+    return run === undefined ? undefined : { x: ((run[0] as number) + (run[1] as number)) / 2 / ratio, y: y / ratio };
+  });
+  if (companion === undefined) throw new Error('no companion seat found');
+  const mapTop = await topOf(canvasOf(page));
+  await tapRaw(page, companion);
+  await expect(message).toHaveText(refused);
+  await expect(message).toBeVisible();
+  expect(await topOf(canvasOf(page))).toBe(mapTop);
+  // The list: the same refusal, pressed on the seat's button.
+  await page.goto('/demo/?chart=theatre-50&view=list');
+  await expect(page.locator('#picker button[data-place="S1"]')).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator('#picker').getByText(text('cart.empty'), { exact: true })).toBeVisible();
+  await page.locator('#picker button[data-place="S1"]').click();
+  const seat = page.locator('#picker button[data-seat="S1-A-2"]');
+  await expect(seat).toBeVisible();
+  const firstRow = page.locator('#picker .sp-row').first();
+  const listTop = await topOf(firstRow);
+  await seat.click();
+  await expect(message).toHaveText(refused);
+  await expect(message).toBeVisible();
+  expect(await topOf(firstRow)).toBe(listTop);
+});
+
+test('the line of words takes a tap: no seat under it is pressed', async ({ page }) => {
+  await page.goto('/demo/?chart=theatre-50');
+  await ready(page);
+  await settledReads(page);
+  await canvasOf(page).scrollIntoViewIfNeeded();
+  const box = await canvasOf(page).boundingBox();
+  if (box === null) throw new Error('the canvas has no box');
+  await holdNear(page, LOWER, { x: box.width / 2, y: box.height / 2 });
+  await expect(line(page)).not.toHaveText('');
+  // Dragged until the first row of seats lies under the line.
+  const row = await find(page, LOWER, { x: box.width / 2, y: 0 });
+  const lineBox = await line(page).boundingBox();
+  if (lineBox === null) throw new Error('the line has no box');
+  const middle = lineBox.y - box.y + lineBox.height / 2;
+  await page.mouse.move(box.x + row.x, box.y + row.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(box.x + row.x, box.y + middle + 200, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  const calls = (): Promise<number> => page.evaluate(() => (window.demo?.service.calls ?? []).filter((call) => /^(create|change)Hold$/.test(call.method)).length);
+  const before = await calls();
+  const target = { x: box.x + row.x, y: box.y + middle };
+  expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.classList.contains('sp-map-line') === true, target)).toBe(true);
+  await page.mouse.click(target.x, target.y);
+  await page.waitForTimeout(600);
+  expect(await calls()).toBe(before);
+  await expect(cartItems(page)).toHaveCount(1);
 });

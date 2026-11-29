@@ -306,12 +306,19 @@ describe('what a press says, and what it does not', () => {
       start: false,
       mock: { latencyMs: 100, rules: { holdSeconds: 600, maxSeatsPerOrder: 12 } },
       setup: async (service: MockService) => ({ resumeHoldId: ok(await service.adapter('buyer-1').createHold({ seats: TWELVE }, fresh())).holdId }),
+      // The hold is read slowly: the section's seats are read, and shown, while it is.
+      wrap: (inner) => ({ ...inner, readHold: async (...args) => {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        return inner.readHold(...args);
+      } }),
     });
     r.store.start();
     for (let step = 0; step < 10 && r.state().status !== 'ready'; step += 1) await r.advance(50);
     expect(r.state().status).toBe('ready');
     expect(r.state().hold).toBeNull();
     r.toggle('Stalls').click();
+    await r.advance(150);
+    expect(r.state().hold).toBeNull();
     const lines = heard(r);
     // The buyer presses a companion seat while the hold is still being read: the store refuses it, and says so, and
     // takes nothing: no tap waits, and nothing is sent.

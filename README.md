@@ -17,7 +17,7 @@ Nothing is released: the package is version 0.0.0 and is not on the registry.
 - **A picker on a page**: `createPicker`, in `src/picker`, puts a store and both its modes in a container, the map first and the list one button away, and ends them with one call; `SeatPicker`, in `src/react`, is the same as a React component (`open-seatmap/react`, with React as an optional peer dependency). The range is React 19 (`^19.0.0`), the one version the tests run: it widens to React 18 once CI runs the tests on 18 too.
 - **Demonstration pages**, in `site`: the picker on the mock seating service, which runs in the page. A private workspace, not in the package.
 
-Planned, and not in the tree: a picker that draws the map, and an editor for charts. `package.json` names entry points for them (`./editor`, `./adapter-examples.json`) that have no file behind them. The entry points that are built are `./format`, `./build`, `./mock`, `./picker` and `./react`, with the picker's styles at `./picker.css`, and `./spec/v1/*` is the format's folder.
+Planned, and not in the tree: an editor for charts. `package.json` names entry points for it (`./editor`, `./adapter-examples.json`) that have no file behind them. The entry points that are built are `./format`, `./build`, `./mock`, `./picker` and `./react`, with the picker's styles at `./picker.css`, and `./spec/v1/*` is the format's folder.
 
 ## What to read, in this order
 

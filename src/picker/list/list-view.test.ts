@@ -110,6 +110,32 @@ describe('the levels, the sections, the tables and the standing areas', () => {
     expect(r.container.querySelector('button[data-seat]')).toBeNull();
   });
 
+  it('an open section whose taken seats are not known shows that it is loading and no seat, until they are read', async () => {
+    let fail = true;
+    const r = await listRig({ wrap: failing('readSectionTaken', 'NETWORK', () => fail) });
+    r.service.takeAsOther(['S1-B-3']);
+    await r.open('Stalls');
+    await r.advance(3 * SECOND);
+    // Open, and nothing of its seats: no button to press, so no hold the service would refuse.
+    expect(r.toggle('Stalls').getAttribute('aria-expanded')).toBe('true');
+    expect(r.container.querySelector('button[data-seat]')).toBeNull();
+    expect(r.container.querySelector('.sp-loading')?.textContent).toBe(text('status.loading'));
+    expect(writes(r)).toEqual([]);
+    // Read at last: the seats, the one another buyer took among them as taken.
+    fail = false;
+    await r.advance(10 * SECOND);
+    expect(r.container.querySelector('.sp-loading')).toBeNull();
+    expect(r.seat('S1-B-3').getAttribute('aria-label')).toMatch(new RegExp(`${text('seat.taken')}$`));
+    expect(r.seat('S1-B-4').getAttribute('aria-label')).toMatch(new RegExp(`${text('seat.free')}$`));
+    // And when the store no longer keeps them (it was started again), the seats go until they are read again.
+    fail = true;
+    r.store.stop();
+    r.store.start();
+    await r.advance(3 * SECOND);
+    expect(r.toggle('Stalls').getAttribute('aria-expanded')).toBe('true');
+    expect(r.container.querySelector('button[data-seat]')).toBeNull();
+  });
+
   it('balcony-2-levels shows two level headings, "Stalls" before "Balcony", each a heading element, with its own two sections under it', async () => {
     const r = await listRig({ chart: BALCONY });
     const headings = levelHeadings(r, 'Level:');
@@ -741,6 +767,7 @@ describe('mounting and unmounting', () => {
     opener.focus();
     const unmount = mountListView(container, r.store, { adapter: r.window });
     container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click();
+    await r.settle();
     container.querySelector<HTMLButtonElement>('button[data-seat]')?.focus();
     expect(container.contains(document.activeElement)).toBe(true);
     unmount();

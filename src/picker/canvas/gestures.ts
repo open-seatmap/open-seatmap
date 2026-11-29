@@ -10,7 +10,9 @@
 // zooms it. A pinch of a trackpad comes as a wheel with Ctrl held, and in
 // Safari on a Mac as its own gesture events, which are taken where no two
 // pointers are down (on a touch screen those events come beside the
-// pointers', which are taken instead).
+// pointers', which are taken instead); while they drive a pinch, a wheel with
+// Ctrl held is not taken as well. A wheel that turns no way the map zooms (one
+// that only goes sideways) is left to the page.
 
 import type { Viewport } from './viewport';
 
@@ -83,6 +85,8 @@ export function createGestures(target: HTMLElement, handlers: GestureHandlers): 
   /** The two pointers of a pinch: how far apart they were and their midpoint, at the last move. */
   let pinch: { distance: number; x: number; y: number } | undefined;
   let safariScale = 1;
+  /** Safari's own pinch events are driving a zoom: from its `gesturestart` to its `gestureend`. */
+  let safariPinch = false;
 
   const local = (event: { clientX: number; clientY: number }): Point => {
     const box = target.getBoundingClientRect();
@@ -181,7 +185,11 @@ export function createGestures(target: HTMLElement, handlers: GestureHandlers): 
   target.addEventListener(
     'wheel',
     (event) => {
+      // Sideways only: no zoom, and the page scrolls past the map.
+      if (event.deltaY === 0) return;
       event.preventDefault();
+      // The pinch is taken from Safari's own events: its wheel is not taken as well.
+      if (safariPinch && event.ctrlKey) return;
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? target.clientHeight || 800 : 1;
       const rate = event.ctrlKey ? PINCH_WHEEL_RATE : WHEEL_RATE;
       const factor = Math.min(WHEEL_MOST, Math.max(1 / WHEEL_MOST, Math.exp(-event.deltaY * unit * rate)));
@@ -198,6 +206,15 @@ export function createGestures(target: HTMLElement, handlers: GestureHandlers): 
     (event: SafariGesture) => {
       event.preventDefault();
       safariScale = 1;
+      safariPinch = true;
+    },
+    listen,
+  );
+  target.addEventListener(
+    'gestureend',
+    (event: SafariGesture) => {
+      event.preventDefault();
+      safariPinch = false;
     },
     listen,
   );

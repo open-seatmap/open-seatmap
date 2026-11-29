@@ -196,6 +196,48 @@ describe('createGestures', () => {
     expect(zooms(heard)[0]).toMatchObject({ cx: 20, cy: 20 });
   });
 
+  it('two fingers put down and lifted without moving are no tap, whichever is lifted first', () => {
+    vi.useFakeTimers({ now: 1_000 });
+    const { target, heard } = rig();
+    for (const order of [
+      [2, 1],
+      [1, 2],
+    ]) {
+      pointer(target, 'pointerdown', 1, 100, 100);
+      pointer(target, 'pointerdown', 2, 160, 100);
+      vi.advanceTimersByTime(50);
+      for (const id of order) pointer(target, 'pointerup', id, id === 1 ? 100 : 160, 100);
+    }
+    expect(heard).toEqual([]);
+  });
+
+  it('a wheel that turns no way the map zooms is left to the page, and while a pinch of Safari runs its wheel is not taken twice', () => {
+    const { target, heard } = rig();
+    const wheel = (init: WheelEventInit): WheelEvent => {
+      const event = new WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: 50, clientY: 50, ...init });
+      target.dispatchEvent(event);
+      return event;
+    };
+    // Sideways: the page scrolls past the map.
+    const sideways = wheel({ deltaX: 120, deltaY: 0 });
+    expect(sideways.defaultPrevented).toBe(false);
+    expect(heard).toEqual([]);
+    // Safari's pinch is driving the zoom: the wheel of the same pinch is kept from the page and not taken again.
+    const gesture = (type: string, scale: number): void => {
+      const event = new Event(type, { bubbles: true, cancelable: true }) as Event & { scale: number; clientX: number; clientY: number };
+      Object.assign(event, { scale, clientX: 50, clientY: 50 });
+      target.dispatchEvent(event);
+    };
+    gesture('gesturestart', 1);
+    gesture('gesturechange', 1.5);
+    const during = wheel({ deltaY: -10, ctrlKey: true });
+    expect(during.defaultPrevented).toBe(true);
+    expect(zooms(heard).map((zoom) => zoom.factor)).toEqual([1.5]);
+    gesture('gestureend', 1.5);
+    wheel({ deltaY: -10, ctrlKey: true });
+    expect(zooms(heard)).toHaveLength(2);
+  });
+
   it('after its end the element answers no gesture', () => {
     const { target, heard, end } = rig();
     end();

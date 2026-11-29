@@ -11,7 +11,10 @@
 //
 // A seat's state is the store's, and the list decides nothing: a seat that is
 // taken, or any seat while seats cannot be chosen, is `aria-disabled` and
-// stays in reach of the keys, and a tap on it is the store's to answer.
+// stays in reach of the keys, and a tap on it is the store's to answer. An
+// open place whose taken seats the store does not keep (not read yet, or not
+// read again since the store was started again) shows that it is loading and
+// no seat: a seat is never shown free, nor pressed, before it is known to be.
 
 import { seatCategory, type Area, type ChartIndex, type Row, type Seat, type SeatFlag, type Section, type Table } from '../../format/index';
 import { isCompanion, isWheelchair } from '../accessible';
@@ -37,6 +40,25 @@ export function seatStatus(state: PickerState, held: ReadonlySet<string>, seatId
   if (held.has(seatId)) return 'yours';
   if (state.taken[placeId]?.has(seatId) === true) return 'taken';
   return 'free';
+}
+
+/**
+ * Whether the store knows which seats of a place are taken, now: the place
+ * has an entry of its own in `taken`, which the store keeps while the place
+ * is open and drops when it closes it. Where it has none, whether a seat of
+ * it is free is not known.
+ */
+export const takenKnown = (state: PickerState, placeId: string): boolean => Object.prototype.hasOwnProperty.call(state.taken, placeId);
+
+/**
+ * A seat's state, where it can be told: always for a seat of the hold or on
+ * its way, and else only while its place's taken seats are known
+ * (`takenKnown`); `undefined` where they are not, so that no seat is called
+ * free from seats the store no longer reads.
+ */
+export function knownStatus(state: PickerState, held: ReadonlySet<string>, seatId: string, placeId: string): SeatStatus | undefined {
+  const own = held.has(seatId) || state.pending.add.includes(seatId) || state.pending.remove.includes(seatId);
+  return own || takenKnown(state, placeId) ? seatStatus(state, held, seatId, placeId) : undefined;
 }
 
 /** The flags of a seat in words: a seat with both flags is the wheelchair space it is, and no companion seat. */
@@ -266,11 +288,15 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
       return;
     }
     const from = view.table ?? current.sections[view.id];
-    if (from === undefined) {
-      // A section of a split chart, on its way.
+    if (from === undefined || !takenKnown(current, view.id)) {
+      // A section of a split chart on its way, or a place whose taken seats are not known: on its way too. The focus
+      // does not go with the seats: it stays on the heading of the place.
       if (view.drawnFrom !== undefined || view.body.firstChild === null) {
+        if (view.body.contains(doc.activeElement)) view.toggle.focus();
+        for (const row of view.rows) for (const seat of row) seats.delete(seat.seat.id);
         view.rows = [];
         view.drawnFrom = undefined;
+        view.drawn = [];
         view.body.replaceChildren(label(doc, 'p', 'sp-loading', ctx.text('status.loading')));
       }
       return;

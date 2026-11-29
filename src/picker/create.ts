@@ -147,6 +147,8 @@ function mountViews(container: HTMLElement, store: PickerStore, options: PickerO
       if (name === view) container.append(hosts[name]);
       else hosts[name].remove();
     }
+    // What the view said while it was not shown is not said now: its status region comes back with nothing in it.
+    hosts[view].querySelector('.sp-said')?.replaceChildren();
     levels.hidden = view !== 'map';
     map.setShown(view === 'map');
   }

@@ -4,12 +4,16 @@
 // `strings.ts`, the host's where it gave one, or a name of the chart, a price
 // of the host, a printed name of the hold, each shown as given.
 //
-// From the top: the status region (`announce.ts`); what is shown while the
-// map loads, is unavailable, or cannot be chosen from; the question about a
-// wheelchair space (`forms.ts`); the buyer's other hold in payment and the
-// cart (`cart.ts`); the best-available form (`forms.ts`); and the places of
-// the chart (`section.ts`). The styles are `picker.css`, and the theme is set
-// on the container (`apply-theme.ts`).
+// From the top: the cart (`cart.ts`); the best-available form (`forms.ts`);
+// the places of the chart (`section.ts`); and, at the foot, what the store's
+// answers bring and take away: what is shown while the map loads, is
+// unavailable, or cannot be chosen from; the question about a wheelchair
+// space (`forms.ts`); the buyer's other hold in payment (`cart.ts`); and the
+// status region (`announce.ts`). The foot stays in sight at the bottom of the
+// view (`picker.css`), and nothing above the places changes its height when
+// the store answers, so that a seat does not move under the buyer's finger
+// between two presses. The styles are `picker.css`, and the theme is set on
+// the container (`apply-theme.ts`).
 //
 // The list restricts nothing by itself. Every act asks the store, and what
 // the store refuses it says in its message, which the status region speaks.
@@ -81,9 +85,11 @@ export function mountListView(container: HTMLElement, store: PickerStore, option
 /**
  * A view of a store: the list's status region, its notices, the question
  * about a wheelchair space, the other hold, the cart and the best-available
- * form, with the places `makePlaces` draws. `list`: the places last, and the
- * root `.sp-list`. `map`: the places before the cart, and the root
- * `.sp-list.sp-map-view`. The answer unmounts it, as `mountListView`'s does.
+ * form, with the places `makePlaces` draws. `list`: the cart, the form, then
+ * the places, and the root `.sp-list`. `map`: the places first, and the root
+ * `.sp-list.sp-map-view`. The notices, the question, the other hold and the
+ * status region are at the foot of either. The answer unmounts it, as
+ * `mountListView`'s does.
  */
 export function mountView(container: HTMLElement, store: PickerStore, options: PickerOptions, makePlaces: PlacesMaker, kind: 'list' | 'map'): () => void {
   const doc = container.ownerDocument;
@@ -148,7 +154,10 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
   const cart = createCart(ctx, (placeId) => places.open(placeId));
   const best = createBestForm(ctx);
   const parts = kind === 'map' ? [places.element, cart.element, best.element] : [cart.element, best.element, places.element];
-  root.append(announcer.region, notice, question.element, other.element, ...parts);
+  // What a store's answer brings or takes away is at the foot, below everything a buyer presses in a row.
+  const foot = make(doc, 'div', 'sp-foot');
+  foot.append(notice, question.element, other.element, announcer.region);
+  root.append(...parts, foot);
   container.append(root);
 
   let lastStatus: PickerState['status'] | undefined;

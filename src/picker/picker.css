@@ -82,13 +82,27 @@
   outline-offset: 2px;
 }
 
-.sp-list .sp-status {
-  min-height: 1.4em;
+/*
+ * The foot: the notices, the question about a wheelchair space, the other hold and the store's message. It comes
+ * after the places, so that nothing above them changes its height when the store answers, and stays in sight at the
+ * bottom of the view while the view scrolls. With nothing to show it has no height.
+ */
+.sp-list .sp-foot {
+  position: -webkit-sticky;
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--sp-background, #FFFFFF);
 }
 
 .sp-list .sp-message {
   margin: 0;
   font-weight: 600;
+}
+
+.sp-list .sp-message:not(:empty) {
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--sp-section-stroke, #8C959F);
 }
 
 .sp-list .sp-said {
@@ -320,7 +334,8 @@
 
 /*
  * The words of the map: what was tapped, or what is in its middle. They lie over the top edge of the canvas, so
- * that they are seen with the map and never move it under a finger; a tap goes through them to the canvas.
+ * that they are seen with the map and never move it under a finger. A tap on them is theirs, and does nothing: it
+ * never reaches a seat they hide. A fit and a zoom to a place keep the map below them (`LINE_BAND_PX`).
  */
 .sp-list .sp-map-line {
   position: absolute;
@@ -332,7 +347,6 @@
   font-weight: 600;
   background: var(--sp-background, #FFFFFF);
   border-bottom: 1px solid var(--sp-section-stroke, #8C959F);
-  pointer-events: none;
 }
 
 .sp-list .sp-map-line:empty {

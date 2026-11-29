@@ -141,6 +141,8 @@ test('a purchase by keyboard alone', async ({ page, browserName }) => {
   await expect(toggle(list, 'S101')).toHaveAttribute('aria-expanded', 'true');
   await expect(message(list)).toHaveText('');
   await expect(said(list)).toHaveCount(0);
+  // Its seats are shown once its taken seats are read.
+  await expect(seat(list, 'S101-R1-1')).toBeVisible();
 
   // The first seat of the section is the one of it in the order of Tab; the arrows go from seat to seat.
   await page.keyboard.press(forward);
@@ -243,6 +245,8 @@ test("in the React component's box no control's focus ring is cut on any side, a
   const list = await visit(page, '/react/?chart=balcony-2-levels', '#seats');
   // Every section open and a seat held: every kind of control is drawn.
   for (const button of await list.locator('button[data-place]').all()) await button.click();
+  // Each shows its seats once its taken seats are read.
+  await expect(list.locator('.sp-loading')).toHaveCount(0);
   await hold(list, 'SL-B-3');
   // The ring of a control that has the focus of the keyboard: how far it reaches outside the control.
   await page.locator('h1').click();
@@ -374,6 +378,7 @@ test('at 320 CSS pixels the list has no horizontal scroll with the Persian sampl
     const list = await visit(page, address);
     // Every section and table open, and a seat held, so that every kind of label is drawn.
     for (const button of await list.locator('button[data-place]').all()) await button.click();
+    await expect(list.locator('.sp-loading')).toHaveCount(0);
     await hold(list, 'S1-B-1');
     for (const name of names) await expect(list.locator('.sp-place-name', { hasText: name })).toHaveCount(1);
     const widths = await page.evaluate(() => {
@@ -503,6 +508,7 @@ test('with ?chart=balcony-2-levels the list has the two level headings and a sea
   if (first === undefined) throw new Error('the section has no seat');
   await pressUntil(page, forward, `button[data-place="${balcony.id}"]`);
   await page.keyboard.press('Enter');
+  await expect(seat(list, first.id)).toBeVisible();
   await page.keyboard.press(forward);
   await expect(seat(list, first.id)).toBeFocused();
   await page.keyboard.press('Space');
@@ -616,6 +622,7 @@ test('the focused seat has a visible focus ring', async ({ page, browserName }) 
   const list = await visit(page, '/demo/');
   await toggle(list, 'S101').focus();
   await page.keyboard.press('Enter');
+  await expect(seat(list, 'S101-R1-1')).toBeVisible();
   await page.keyboard.press(forward);
   const first = seat(list, 'S101-R1-1');
   await expect(first).toBeFocused();
@@ -687,4 +694,23 @@ test('with ?split=on a section whose read gets no answer stays open, says so, an
   const reads = await page.evaluate(() => (window.demo?.service.calls ?? []).filter((call) => call.method === 'readChartSection').map((call) => call.args[1]));
   expect(reads.length).toBeGreaterThanOrEqual(4);
   expect(new Set(reads)).toEqual(new Set(['S101']));
+});
+
+test("with the reads of a section's taken seats failing, the list shows it loading, with no seat to press, until a read is answered", async ({ page }) => {
+  const list = await visit(page, '/demo/?chart=theatre-50');
+  await page.evaluate(() => {
+    window.demo?.service.takeAsOther(['S1-B-3']);
+    for (let at = 0; at < 2; at += 1) window.demo?.service.failNext('readSectionTaken', { ok: false, code: 'NETWORK' });
+  });
+  await toggle(list, 'S1').click();
+  await expect(toggle(list, 'S1')).toHaveAttribute('aria-expanded', 'true');
+  await expect(list.locator('.sp-loading')).toHaveText(text('status.loading'));
+  await page.waitForTimeout(1_000);
+  expect(await list.locator('button[data-seat]').count()).toBe(0);
+  expect(await writes(page)).toEqual([]);
+  // The poll reads it again, and is answered: the seats, the one another buyer took as taken.
+  await expect(seat(list, 'S1-B-3')).toBeVisible({ timeout: 20_000 });
+  await expect(seat(list, 'S1-B-3')).toHaveClass(/sp-seat--taken/);
+  await expect(list.locator('.sp-loading')).toHaveCount(0);
+  expect(await writes(page)).toEqual([]);
 });
