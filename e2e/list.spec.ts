@@ -140,8 +140,8 @@ test('a purchase by keyboard alone', async ({ page, browserName }) => {
   await page.keyboard.press('Enter');
   await expect(toggle(list, 'S101')).toHaveAttribute('aria-expanded', 'true');
   await expect(message(list)).toHaveText('');
-  await expect(said(list)).toHaveCount(0);
-  // Its seats are shown once its taken seats are read.
+  // That its seats are on their way is said, once; they are shown once its taken seats are read.
+  await expect(said(list)).toHaveText([text('status.loading')]);
   await expect(seat(list, 'S101-R1-1')).toBeVisible();
 
   // The first seat of the section is the one of it in the order of Tab; the arrows go from seat to seat.
@@ -149,7 +149,7 @@ test('a purchase by keyboard alone', async ({ page, browserName }) => {
   await expect(seat(list, 'S101-R1-1')).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(seat(list, 'S101-R2-1')).toBeFocused();
-  await expect(said(list)).toHaveCount(0);
+  await expect(said(list)).toHaveText([text('status.loading')]);
 
   // Two seats held with Space: each is said once it is the buyer's, and the time left is shown.
   await page.keyboard.press('Space');
@@ -164,8 +164,9 @@ test('a purchase by keyboard alone', async ({ page, browserName }) => {
   await expect(message(list)).toHaveText('');
   await expect(list.locator('.sp-cart li')).toHaveCount(2);
 
-  // The best two of the upper tier: the category by its name's first letter, the number with the arrow, Enter.
-  await pressUntil(page, back, 'select.sp-select');
+  // The best two of the upper tier, after the places and the cart: the category by its name's first letter, the
+  // number with the arrow, Enter.
+  await pressUntil(page, forward, 'select.sp-select', 200);
   await page.keyboard.type(upper.slice(0, 1));
   await expect(list.locator('select.sp-select')).toHaveValue('UPPER');
   await page.keyboard.press(forward);
@@ -178,7 +179,7 @@ test('a purchase by keyboard alone', async ({ page, browserName }) => {
   await expect(said(list)).toHaveText([best, best]);
   await expect(list.locator('.sp-cart li')).toHaveCount(4);
 
-  // Everything given up from the cart.
+  // Everything given up from the cart, just before the form.
   await pressUntil(page, back, 'button.sp-release');
   await expect(page.locator('button.sp-release')).toHaveText(text('cart.release'));
   await page.keyboard.press('Enter');
@@ -713,4 +714,81 @@ test("with the reads of a section's taken seats failing, the list shows it loadi
   await expect(seat(list, 'S1-B-3')).toHaveClass(/sp-seat--taken/);
   await expect(list.locator('.sp-loading')).toHaveCount(0);
   expect(await writes(page)).toEqual([]);
+});
+
+/** The top of an element from the top of the document, in CSS pixels: what a scroll of the page does not change. */
+const topOf = (locator: Locator): Promise<number> => locator.evaluate((element) => element.getBoundingClientRect().top + window.scrollY);
+
+test("at a phone's width a hold moves none of the list's rows of seats", async ({ page }) => {
+  await page.setViewportSize({ width: 412, height: 915 });
+  const list = await visit(page, '/demo/?chart=theatre-50');
+  await open(list, 'S1', 'S1-A-1');
+  const firstRow = list.locator('.sp-row').first();
+  const top = await topOf(firstRow);
+  for (const [count, seatId] of ['S1-B-3', 'S1-B-4', 'S1-B-5'].entries()) {
+    await seat(list, seatId).click();
+    await expect(seat(list, seatId)).toHaveClass(/sp-seat--yours/);
+    await expect(list.locator('.sp-cart li')).toHaveCount(count + 1);
+    expect(await topOf(firstRow), seatId).toBe(top);
+  }
+});
+
+test('a control that takes the keyboard focus is never under the foot: with nothing in it, with a refusal, and with the question', async ({ page, browserName }) => {
+  const { forward } = keysOf(browserName);
+  await page.setViewportSize({ width: 412, height: 915 });
+  const list = await visit(page, '/demo/?chart=theatre-50');
+  await open(list, 'S1', 'S1-A-1');
+  await open(list, 'S2', 'S2-D-1');
+  const foot = list.locator('.sp-foot');
+  /**
+   * Tabs from the Circle's heading to its first seat, row D lying just below the view at the start, and steps down
+   * to the last row: each seat that has the focus is measured.
+   */
+  const check = async (state: string): Promise<number> => {
+    await toggle(list, 'S2').focus();
+    await page.evaluate(() => {
+      const row = document.querySelector('#picker button[data-seat="S2-D-1"]') as HTMLElement;
+      window.scrollTo(0, row.getBoundingClientRect().top + window.scrollY - window.innerHeight + 4);
+    });
+    const footHeight = (await foot.boundingBox())?.height ?? 0;
+    for (const key of [forward, 'ArrowDown']) {
+      await page.keyboard.press(key);
+      const focused = page.locator('#picker button[data-seat]:focus');
+      await expect(focused).toHaveCount(1);
+      const seatId = (await focused.getAttribute('data-seat')) ?? '';
+      expect(seatId, state).toBe(key === forward ? 'S2-D-1' : 'S2-E-1');
+      const control = await focused.boundingBox();
+      const under = await foot.boundingBox();
+      if (control === null) throw new Error(`${seatId} has no box`);
+      const viewport = page.viewportSize()?.height ?? 0;
+      expect(control.y + control.height, `${state}: ${seatId} on the screen`).toBeLessThanOrEqual(viewport + 0.5);
+      if (under !== null && under.height > 0) expect(control.y + control.height, `${state}: ${seatId} clear of the foot at ${under.y}`).toBeLessThanOrEqual(under.y + 0.5);
+    }
+    // Back to row D, so that the next Tab lands there again: a row with another below it, not the end of the page.
+    await page.keyboard.press('ArrowUp');
+    return footHeight;
+  };
+  expect(await check('nothing in the foot')).toBe(0);
+  // A refusal: the companion seat without its wheelchair space.
+  await seat(list, 'S1-A-2').click();
+  await expect(message(list)).toHaveText(text('companion.needsWheelchair'));
+  expect(await check('a refusal')).toBeGreaterThan(60);
+  // The question before a wheelchair space is held, open; the focus is moved on from it.
+  await seat(list, 'S1-A-1').click();
+  await expect(list.locator('.sp-question')).toBeVisible();
+  expect(await check('the question')).toBeGreaterThan(150);
+});
+
+test('Tab pressed right after a section is opened goes on to the next heading, and the status region says once that its seats are loading', async ({ page, browserName }) => {
+  const { forward } = keysOf(browserName);
+  const list = await visit(page, '/demo/?chart=theatre-50');
+  await toggle(list, 'S1').focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press(forward);
+  await expect(toggle(list, 'S2')).toBeFocused();
+  await expect(said(list)).toHaveText([text('status.loading')]);
+  // The seats come, and nothing more is said of them.
+  await expect(seat(list, 'S1-A-1')).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(said(list)).toHaveText([text('status.loading')]);
 });

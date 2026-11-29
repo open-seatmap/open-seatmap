@@ -25,7 +25,8 @@ describe('outcomes the store has no message for', () => {
     await r.advance(300);
     await r.user.click(r.seat('S1-A-1'));
     await r.user.click(within(r.container).getByRole('button', { name: text('wheelchair.confirm') }));
-    expect(said(r)).toEqual([]);
+    // Nothing yet of the seat: what was last said is that the section's seats were on their way when it opened.
+    expect(said(r)).toEqual([text('status.loading')]);
     await r.advance(300);
     expect(ids(r.state().hold)).toEqual(['S1-A-1']);
     expect(said(r)).toEqual(['Stalls, Row A, Seat 1, Wheelchair space, Yours']);

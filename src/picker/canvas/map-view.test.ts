@@ -4,6 +4,8 @@
 // the media queries, its frames run by the test's clock. What the view hands
 // `draw` is read from a mock of the renderer that draws as the renderer does.
 
+import { readFileSync } from 'node:fs';
+import { URL as NodeUrl } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Chart, Seat } from '../../format/index';
 import { createMockService } from '../../mock/index';
@@ -936,9 +938,33 @@ describe('the picker on a page', () => {
     };
     expect(order()).toEqual(['sp-map', 'sp-cart', 'sp-best', 'sp-foot']);
     viewButton(container, 'view.list').click();
-    expect(order()).toEqual(['sp-cart', 'sp-best', 'sp-places', 'sp-foot']);
+    expect(order()).toEqual(['sp-places', 'sp-cart', 'sp-best', 'sp-foot']);
     const foot = container.querySelector('.sp-foot');
     expect([...(foot?.children ?? [])].map((child) => child.className.split(' ')[0])).toEqual(['sp-notice', 'sp-question', 'sp-other', 'sp-status']);
+  });
+
+  it("each view's root carries its foot's height, which the picker's controls keep clear of as a scroll margin", async () => {
+    const { container, made } = await picker();
+    for (const view of ['view.map', 'view.list'] as const) {
+      viewButton(container, view).click();
+      const root = container.querySelector<HTMLElement>('.sp-view > .sp-list');
+      const foot = root?.querySelector('.sp-foot');
+      if (root === null || root === undefined || foot === null || foot === undefined) throw new Error('no view');
+      const observer = StandInObserver.made.find((made) => made.targets.has(foot));
+      if (observer === undefined) throw new Error('nothing observes the foot');
+      observer.size(412, 107);
+      expect(root.style.getPropertyValue('--sp-foot-height')).toBe('107px');
+      observer.size(412, 0);
+      expect(root.style.getPropertyValue('--sp-foot-height')).toBe('0px');
+    }
+    const feet = StandInObserver.made.filter((made) => [...made.targets].some((target) => target.classList.contains('sp-foot')));
+    expect(feet).toHaveLength(2);
+    made.destroy();
+    expect(feet.every((made) => made.disconnected)).toBe(true);
+    // The stylesheet takes the margin from it, and gives the foot's own controls none.
+    const css = readFileSync(new NodeUrl('../picker.css', import.meta.url), 'utf8');
+    expect(css).toMatch(/scroll-margin-bottom: calc\(var\(--sp-foot-height, 0px\) \+ 8px\)/);
+    expect(css).toMatch(/\.sp-list \.sp-foot \[tabindex\][^{]*\{\s*scroll-margin-bottom: 0;/);
   });
 
   it('the level switch is hidden while the list is shown, and shown with the map', async () => {
@@ -1084,6 +1110,105 @@ describe('a tap while a button moves the map', () => {
   });
 });
 
+describe('the window after a zooming tap', () => {
+  it('a tap that zoomed again starts the 300 ms again: a third tap within 300 ms of the second holds nothing', async () => {
+    const r = await mapRig({ chart: ARENA });
+    const toggle = vi.spyOn(r.store, 'toggleSeat');
+    tapNow(r, ...r.screen(...middleOf(placeOf(r.last().level, 'S101'))));
+    await r.advance(200);
+    await r.settle();
+    const seat = seatOf(ARENA, 'S101-R8-10');
+    tapNow(r, ...r.screen(seat.x, seat.y));
+    await r.advance(200);
+    const twice = r.last().viewport;
+    // 400 ms after the first tap, 200 ms after the second.
+    tapNow(r, ...r.screen(seat.x, seat.y));
+    await r.frames(1);
+    await r.settle();
+    expect(toggle).not.toHaveBeenCalled();
+    expect(Math.abs(r.last().viewport.scale - Math.min(2 * twice.scale, 64 / r.last().level.pitch))).toBeLessThan(1e-9);
+  });
+});
+
+/** A box of the page, for an element whose layout jsdom does not do. */
+const box = (top: number, height: number, width = 1200): DOMRect => ({ top, bottom: top + height, left: 0, right: width, width, height, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+
+describe('the bands of the line and of the foot', () => {
+  it("the band a fit keeps clear at the top follows the line's measured height", async () => {
+    const r = await mapRig({ chart: ARENA, width: 1200, height: 400 });
+    const line = r.container.querySelector<HTMLElement>('.sp-map-line');
+    if (line === null) throw new Error('no line');
+    line.getBoundingClientRect = () => box(0, 62);
+    r.button(text('map.fit')).click();
+    await r.frames(1);
+    const { level, viewport } = r.last();
+    // Held by the height: the level's top is the band and the padding below the top.
+    expect(Math.abs((level.bounds[1] - viewport.y) * viewport.scale - (62 + 24))).toBeLessThan(1e-6);
+    expect(viewport).toEqual(fitBelowLine(level, 1200, 400, 62));
+  });
+
+  it('neither band takes more than half of what is left of the canvas, and a band that is no number is the least', async () => {
+    const r = await mapRig({ chart: ARENA, width: 1200, height: 400 });
+    const { level } = r.last();
+    /** Where the level's top and bottom are on the canvas, in CSS pixels. */
+    const edges = (viewport: Viewport): [number, number] => [(level.bounds[1] - viewport.y) * viewport.scale, (level.bounds[3] - viewport.y) * viewport.scale];
+    const near = ([top, bottom]: [number, number], [wantTop, wantBottom]: [number, number]): void => {
+      expect(Math.abs(top - wantTop)).toBeLessThan(1e-6);
+      expect(Math.abs(bottom - wantBottom)).toBeLessThan(1e-6);
+    };
+    // Held by the height in all of these: the level fills what is between the bands, less the padding.
+    near(edges(fitBelowLine(level, 1200, 400, 1000, 0)), [200 + 24, 400 - 24]);
+    near(edges(fitBelowLine(level, 1200, 400, 32, 1000)), [32 + 24, 400 - (400 - 32) / 2 - 24]);
+    near(edges(fitBelowLine(level, 1200, 400, Number.NaN, Number.NaN)), [LINE_BAND_PX + 24, 400 - 24]);
+    near(edges(fitBelowLine(level, 1200, 400, -10, -10)), [24, 400 - 24]);
+  });
+
+  it("the zoom of a tap on a section keeps it below the line as tall as the section's name makes it", async () => {
+    const r = await mapRig({ chart: ARENA, width: 1200, height: 400 });
+    const line = r.container.querySelector<HTMLElement>('.sp-map-line');
+    if (line === null) throw new Error('no line');
+    const name = text('section.name', { name: '101' });
+    // A name of three lines, at the canvas's width: the line is taller while it says it.
+    line.getBoundingClientRect = () => box(0, (line.textContent ?? '').includes(name) ? 90 : LINE_BAND_PX);
+    expect(r.line()).not.toContain(name);
+    const section = placeOf(r.last().level, 'S101');
+    tapNow(r, ...r.screen(...middleOf(section)));
+    await r.frames(40);
+    await r.settle();
+    expect(r.line()).toContain(name);
+    const zoomed = r.last().viewport;
+    const top = (section.bounds[1] - zoomed.y) * zoomed.scale;
+    const bottom = (section.bounds[3] - zoomed.y) * zoomed.scale;
+    expect(top).toBeGreaterThanOrEqual(90 - 1e-6);
+    expect(Math.abs((top + bottom) / 2 - (90 + (400 - 90) / 2))).toBeLessThan(1e-6);
+  });
+
+  it('while the foot lies over the canvas, a fit and a zoom to a section keep the map clear of it too', async () => {
+    const r = await mapRig({ chart: ARENA, width: 1200, height: 400 });
+    const foot = r.container.querySelector<HTMLElement>('.sp-foot');
+    if (foot === null) throw new Error('no foot');
+    r.canvas.getBoundingClientRect = () => box(100, 400);
+    foot.getBoundingClientRect = () => box(440, 80);
+    r.button(text('map.fit')).click();
+    await r.frames(1);
+    const { level, viewport } = r.last();
+    // 60 px of the canvas lie under the foot: the level's bottom stays above them, by the padding.
+    expect(Math.abs((level.bounds[3] - viewport.y) * viewport.scale - (400 - 60 - 24))).toBeLessThan(1e-6);
+    expect(viewport).toEqual(fitBelowLine(level, 1200, 400, LINE_BAND_PX, 60));
+    // A section zoomed to is shown whole between the two bands. (The canvas's box begins 100 px down the page: a tap is
+    // given where the page has it.)
+    const section = placeOf(level, 'S101');
+    const [x, y] = r.screen(...middleOf(section));
+    await r.tap(x, y + 100);
+    const zoomed = r.last().viewport;
+    const top = (section.bounds[1] - zoomed.y) * zoomed.scale;
+    const bottom = (section.bounds[3] - zoomed.y) * zoomed.scale;
+    expect(top).toBeGreaterThanOrEqual(LINE_BAND_PX - 1e-6);
+    expect(bottom).toBeLessThanOrEqual(400 - 60 + 1e-6);
+    expect(Math.abs((top + bottom) / 2 - (LINE_BAND_PX + (400 - LINE_BAND_PX - 60) / 2))).toBeLessThan(1e-6);
+  });
+});
+
 describe('the line', () => {
   it('a seat whose section the store closed is named by its section, and called neither free nor taken', async () => {
     const r = await mapRig({ chart: ARENA });
@@ -1127,6 +1252,22 @@ describe('the line', () => {
     expect(r.state().hold).toBeNull();
     const said = r.said();
     expect(said).toEqual([join(text('section.name', { name: '101' }), text('row.name', { name: 'H' }), text('seat.name', { name: '10' }))]);
+  });
+
+  it("a held seat whose section the store closed is still called the buyer's", async () => {
+    const r = await mapRig({ chart: ARENA });
+    tapNow(r, ...r.screen(...middleOf(placeOf(r.last().level, 'S101'))));
+    await r.frames(2);
+    await r.settle();
+    await r.advance(400);
+    const seat = seatOf(ARENA, 'S101-R8-10');
+    await r.tap(...r.screen(seat.x, seat.y));
+    expect(ids(r.state().hold)).toEqual([seat.id]);
+    r.button(text('map.fit')).click();
+    await r.frames(2);
+    await r.settle();
+    expect(own(r.state().taken, 'S101')).toBe(false);
+    expect(r.line()).toBe(join(text('section.name', { name: '101' }), text('row.name', { name: 'H' }), text('seat.name', { name: '10' }), text('seat.yours')));
   });
 
   it('the line forgets a seat when the level changes', async () => {

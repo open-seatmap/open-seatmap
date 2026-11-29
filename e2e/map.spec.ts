@@ -331,15 +331,9 @@ for (const gap of [0, 60, 120, 180]) {
 /** The top of an element from the top of the document, in CSS pixels: what a scroll of the page does not change. */
 const topOf = (locator: Locator): Promise<number> => locator.evaluate((element) => element.getBoundingClientRect().top + window.scrollY);
 
-test("a refusal moves neither the map nor the list's first row of seats", async ({ page }) => {
-  const refused = text('companion.needsWheelchair');
-  const message = page.locator('#picker [role="status"] .sp-message');
-  // The map: the companion seat of theatre-50, the second mark of its first row, refused without a wheelchair space.
-  await page.goto('/demo/?chart=theatre-50');
-  await ready(page);
-  await settledReads(page);
-  await canvasOf(page).scrollIntoViewIfNeeded();
-  const companion = await canvasOf(page).evaluate((canvas: HTMLCanvasElement) => {
+/** Where theatre-50's companion seat is drawn: the second mark of its first row, the first being the wheelchair space. */
+function companionOf(page: Page): Promise<{ x: number; y: number } | undefined> {
+  return canvasOf(page).evaluate((canvas: HTMLCanvasElement) => {
     const context = canvas.getContext('2d');
     if (context === null) return undefined;
     const ratio = canvas.width / canvas.clientWidth;
@@ -365,6 +359,17 @@ test("a refusal moves neither the map nor the list's first row of seats", async 
     const run = runs[1];
     return run === undefined ? undefined : { x: ((run[0] as number) + (run[1] as number)) / 2 / ratio, y: y / ratio };
   });
+}
+
+test("a refusal moves neither the map nor the list's first row of seats", async ({ page }) => {
+  const refused = text('companion.needsWheelchair');
+  const message = page.locator('#picker [role="status"] .sp-message');
+  // The map: the companion seat of theatre-50, the second mark of its first row, refused without a wheelchair space.
+  await page.goto('/demo/?chart=theatre-50');
+  await ready(page);
+  await settledReads(page);
+  await canvasOf(page).scrollIntoViewIfNeeded();
+  const companion = await companionOf(page);
   if (companion === undefined) throw new Error('no companion seat found');
   const mapTop = await topOf(canvasOf(page));
   await tapRaw(page, companion);
@@ -413,4 +418,94 @@ test('the line of words takes a tap: no seat under it is pressed', async ({ page
   await page.waitForTimeout(600);
   expect(await calls()).toBe(before);
   await expect(cartItems(page)).toHaveCount(1);
+});
+
+/** Whether the canvas's rows from `from` to `to` CSS pixels down show nothing but the page's background, white. */
+function rowsClear(page: Page, from: number, to: number): Promise<{ clear: boolean; painted: number }> {
+  return canvasOf(page).evaluate(
+    (canvas: HTMLCanvasElement, [top, bottom]) => {
+      const context = canvas.getContext('2d');
+      if (context === null) return { clear: false, painted: -1 };
+      const ratio = canvas.width / canvas.clientWidth;
+      const y0 = Math.max(0, Math.floor(top * ratio));
+      const y1 = Math.min(canvas.height, Math.ceil(bottom * ratio));
+      if (y1 <= y0) return { clear: true, painted: 0 };
+      const data = context.getImageData(0, y0, canvas.width, y1 - y0).data;
+      let painted = 0;
+      for (let at = 0; at < data.length; at += 4) if ((data[at] as number) < 250 || (data[at + 1] as number) < 250 || (data[at + 2] as number) < 250) painted += 1;
+      return { clear: painted === 0, painted };
+    },
+    [from, to] as const,
+  );
+}
+
+/** How far down the canvas the line reaches, in CSS pixels: its height, shown or not. */
+const lineBand = (page: Page): Promise<number> => line(page).evaluate((element) => element.getBoundingClientRect().height);
+
+test('at twice the size of text, and with a name of many lines, a fit and a zoom to a section keep the map below the line', async ({ page }) => {
+  // Twice the size of text, on a desktop, where the arena's fit is held by the canvas's height.
+  await page.setViewportSize({ width: 1200, height: 900 });
+  // Set on the root element as soon as there is one, before the picker is mounted.
+  await page.addInitScript(() => {
+    const twice = (): boolean => {
+      if (document.documentElement === null) return false;
+      document.documentElement.style.fontSize = '200%';
+      return true;
+    };
+    if (!twice()) new MutationObserver((_, observer) => twice() && observer.disconnect()).observe(document, { childList: true });
+  });
+  await page.goto('/demo/');
+  await ready(page);
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe('32px');
+  await canvasOf(page).scrollIntoViewIfNeeded();
+  const band = await lineBand(page);
+  expect(band).toBeGreaterThan(50);
+  expect(await rowsClear(page, 0, band)).toEqual({ clear: true, painted: 0 });
+  // The zoom to a section: the section nearest the top middle of the canvas, whole below the line.
+  const box = await canvasOf(page).boundingBox();
+  if (box === null) throw new Error('the canvas has no box');
+  await tapAt(page, await find(page, LOWER, { x: box.width / 2, y: 0 }));
+  await page.waitForTimeout(800);
+  expect(await rowsClear(page, 0, await lineBand(page))).toEqual({ clear: true, painted: 0 });
+  // A name of many lines on a phone: the theatre's stalls named so, a seat of them held, and the whole map again.
+  await page.setViewportSize({ width: 412, height: 915 });
+  const long = 'The stalls nearest the stage, under the overhang of the first balcony';
+  await page.goto(`/demo/?chart=theatre-50&rename=${encodeURIComponent(long)}`);
+  await ready(page);
+  await settledReads(page);
+  await canvasOf(page).scrollIntoViewIfNeeded();
+  const phone = await canvasOf(page).boundingBox();
+  if (phone === null) throw new Error('the canvas has no box');
+  await holdNear(page, LOWER, { x: phone.width / 2, y: phone.height / 2 });
+  await expect(line(page)).toContainText(long);
+  const lines = await lineBand(page);
+  expect(lines).toBeGreaterThan(70);
+  await page.getByRole('button', { name: text('map.fit'), exact: true }).click();
+  await page.waitForTimeout(800);
+  expect(await rowsClear(page, 0, lines)).toEqual({ clear: true, painted: 0 });
+});
+
+test('while a message lies over the canvas, a fit keeps the map clear of it', async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.goto('/demo/?chart=theatre-50');
+  await ready(page);
+  await settledReads(page);
+  await canvasOf(page).scrollIntoViewIfNeeded();
+  const box = await canvasOf(page).boundingBox();
+  if (box === null) throw new Error('the canvas has no box');
+  // A refusal puts its message in the foot, at the bottom of the screen, over the bottom of the canvas.
+  const companion = await companionOf(page);
+  if (companion === undefined) throw new Error('no companion seat found');
+  await tapRaw(page, companion);
+  await expect(page.locator('#picker [role="status"] .sp-message')).toHaveText(text('companion.needsWheelchair'));
+  const over = await page.evaluate(() => {
+    const canvas = document.querySelector('#picker canvas')?.getBoundingClientRect();
+    const foot = document.querySelector('#picker .sp-foot')?.getBoundingClientRect();
+    return canvas === undefined || foot === undefined ? 0 : Math.max(0, Math.min(canvas.bottom, foot.bottom) - Math.max(canvas.top, foot.top));
+  });
+  expect(over).toBeGreaterThan(30);
+  await page.waitForTimeout(400);
+  await page.getByRole('button', { name: text('map.fit'), exact: true }).click();
+  await page.waitForTimeout(800);
+  expect(await rowsClear(page, box.height - over, box.height)).toEqual({ clear: true, painted: 0 });
 });

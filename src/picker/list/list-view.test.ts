@@ -15,7 +15,7 @@ import type { PickerState, PickerStore } from '../store';
 import { formatString, type StringKey } from '../strings';
 import { BALCONY, HALL, MIXED, THEATRE, failing, flagged, fresh, ids, ok, override, rig } from '../rig.test';
 import { applyTheme } from './apply-theme';
-import { cleanUp, listRig, said, shown, type ListRig } from './list-rig.test';
+import { cleanUp, heard, listRig, said, shown, type ListRig } from './list-rig.test';
 import { mountListView } from './list-view';
 
 afterEach(cleanUp);
@@ -108,6 +108,42 @@ describe('the levels, the sections, the tables and the standing areas', () => {
     await r.user.click(circle);
     expect(circle.getAttribute('aria-expanded')).toBe('false');
     expect(r.container.querySelector('button[data-seat]')).toBeNull();
+  });
+
+  it('a section opened before its seats are read says the loading line once, and once again when its seats go back to loading', async () => {
+    let fail = true;
+    const r = await listRig({ wrap: failing('readSectionTaken', 'NETWORK', () => fail) });
+    const lines = heard(r);
+    await r.open('Stalls');
+    // The polls come and go while the reads fail: the line is said once.
+    await r.advance(6 * SECOND);
+    expect(lines()).toEqual([text('status.loading')]);
+    fail = false;
+    await r.advance(10 * SECOND);
+    expect(r.seat('S1-B-3')).toBeDefined();
+    expect(lines()).toEqual([text('status.loading')]);
+    // The store stops reading it (as another view of the store may close it): back to loading, and said once more.
+    r.store.closeSection('S1');
+    await r.advance(5 * SECOND);
+    expect(lines()).toEqual([text('status.loading'), text('status.loading')]);
+  });
+
+  it('a section whose seats go back to loading hands the focus to its heading, and names no seat it no longer shows', async () => {
+    const r = await listRig({ mock: { latencyMs: 50 } });
+    r.toggle('Stalls').click();
+    await r.advance(200);
+    r.seat('S1-C-5').focus();
+    // Pressed, and before the answer comes the store stops reading the section, as another view of the store may.
+    r.seat('S1-B-3').click();
+    r.seat('S1-C-5').focus();
+    r.store.closeSection('S1');
+    await r.settle();
+    expect(document.activeElement).toBe(r.toggle('Stalls'));
+    expect(r.container.querySelector('button[data-seat]')).toBeNull();
+    await r.advance(500);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    // What the seat's button said before it went (being held) is not said of it now.
+    expect(said(r).filter((line) => line.includes(text('seat.name', { name: '3' })))).toEqual([]);
   });
 
   it('an open section whose taken seats are not known shows that it is loading and no seat, until they are read', async () => {
@@ -335,6 +371,29 @@ describe('what the buyer asks for', () => {
     expect(r.state().confirmation).toBeNull();
     expect(writes(r)).toEqual([]);
     expect(document.activeElement).toBe(r.seat('S1-A-1'));
+  });
+
+  it("the foot's new height is the controls' scroll margin as soon as the view draws it, before any observer says so", async () => {
+    const r = await listRig();
+    await r.open('Stalls');
+    const root = r.container.querySelector<HTMLElement>('.sp-list');
+    const foot = r.container.querySelector<HTMLElement>('.sp-foot');
+    if (root === null || foot === null) throw new Error('no view');
+    // The foot as tall as what it shows: the question, or else a message.
+    const question = foot.querySelector<HTMLElement>('.sp-question');
+    const heightOf = (): number => (question !== null && !question.hidden ? 200 : (foot.querySelector('.sp-message')?.textContent ?? '') === '' ? 0 : 150);
+    foot.getBoundingClientRect = () => ({ top: 700, bottom: 700 + heightOf(), left: 0, right: 400, width: 400, height: heightOf(), x: 0, y: 700, toJSON: () => ({}) }) as DOMRect;
+    // The refusal's message makes the foot taller: a key pressed now scrolls with the margin of the foot as it is.
+    await r.user.click(r.seat('S1-A-2'));
+    expect(r.status()).toContain(text('companion.needsWheelchair'));
+    expect(root.style.getPropertyValue('--sp-foot-height')).toBe('150px');
+    // So does the question, drawn in the same moment as the rest of the foot: here asked by the host's own call, which
+    // the list draws once.
+    r.store.toggleSeat('S1-A-1');
+    expect(question?.hidden).toBe(false);
+    expect(root.style.getPropertyValue('--sp-foot-height')).toBe('200px');
+    r.unmount();
+    expect(root.style.getPropertyValue('--sp-foot-height')).toBe('');
   });
 
   it('a tap the store refuses is answered in the status region with the refusal\'s text', async () => {

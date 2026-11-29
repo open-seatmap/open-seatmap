@@ -80,17 +80,25 @@ export const TAP_AGAIN_ZOOM = 2;
 /** The least of the level a drag leaves on the canvas, as a share of the canvas's width and height. */
 export const KEEP_IN_VIEW = 0.25;
 /**
- * The height of the band at the top of the canvas that the line of words
- * lies over, in CSS pixels: one line of text and its padding. A fit and a
- * zoom to a place keep the map below it.
+ * The least height of the band at the top of the canvas that the line of
+ * words lies over, in CSS pixels: one line of text and its padding at the
+ * default size. The band is the line's measured height where that is more
+ * (larger text, a name of many lines). A fit and a zoom to a place keep the
+ * map below it.
  */
 export const LINE_BAND_PX = 32;
 
-/** The viewport that shows the whole of a level below the band of the line: `fit` into the canvas less the band, moved down by it. */
-export function fitBelowLine(level: ModelLevel, width: number, height: number): Viewport {
-  const band = Math.max(0, Math.min(LINE_BAND_PX, height / 2));
-  const below = fit(level, width, height - band);
-  return { ...below, y: below.y - band / below.scale, height: below.height + band };
+/**
+ * The viewport that shows the whole of a level between a band at the top of
+ * the canvas (the line's) and one at the bottom (the foot's, where it lies
+ * over the canvas): `fit` into the canvas less the bands, moved down by the
+ * top one. Neither band takes more than half of what is left.
+ */
+export function fitBelowLine(level: ModelLevel, width: number, height: number, top: number = LINE_BAND_PX, bottom = 0): Viewport {
+  const above = Math.max(0, Math.min(Number.isFinite(top) ? top : LINE_BAND_PX, height / 2));
+  const under = Math.max(0, Math.min(Number.isFinite(bottom) ? bottom : 0, (height - above) / 2));
+  const between = fit(level, width, height - above - under);
+  return { ...between, y: between.y - above / between.scale, height };
 }
 
 /** The colours of the theme, which the page resolves before a draw. */
@@ -293,21 +301,47 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     if (!(width > 0) || !(height > 0)) return undefined;
     let entry = views.get(level.id);
     if (entry === undefined) {
-      entry = { viewport: fitBelowLine(level, width, height), touched: false };
+      const bands = bandsNow();
+      entry = { viewport: fitBelowLine(level, width, height, bands.top, bands.bottom), touched: false };
       views.set(level.id, entry);
     } else if (entry.viewport.width !== width || entry.viewport.height !== height) {
       // A new size: fitted again while the buyer has not moved the map, else the same middle at the same scale.
       const before = entry.viewport;
       const middleX = before.x + before.width / 2 / before.scale;
       const middleY = before.y + before.height / 2 / before.scale;
-      entry.viewport = entry.touched ? { x: middleX - width / 2 / before.scale, y: middleY - height / 2 / before.scale, scale: before.scale, width, height } : fitBelowLine(level, width, height);
+      entry.viewport = entry.touched ? { x: middleX - width / 2 / before.scale, y: middleY - height / 2 / before.scale, scale: before.scale, width, height } : refitted(level, width, height);
     }
     return entry.viewport;
   }
 
+  /**
+   * The bands of the canvas a fit and a zoom to a place keep the map clear
+   * of, measured now: at the top the line's height (never less than
+   * `LINE_BAND_PX`), and at the bottom as much of the canvas as the view's
+   * foot lies over, when it shows something there.
+   */
+  function bandsNow(): { top: number; bottom: number } {
+    const measured = line.getBoundingClientRect().height;
+    const top = Math.max(LINE_BAND_PX, Number.isFinite(measured) ? measured : 0);
+    let bottom = 0;
+    const foot = element.parentElement?.querySelector(':scope > .sp-foot');
+    if (foot instanceof HTMLElement) {
+      const over = foot.getBoundingClientRect();
+      const under = canvas.getBoundingClientRect();
+      if (over.height > 0 && under.height > 0) bottom = Math.max(0, Math.min(under.bottom, over.bottom) - Math.max(under.top, over.top));
+    }
+    return { top, bottom };
+  }
+
+  const refitted = (level: ModelLevel, width: number, height: number): Viewport => {
+    const bands = bandsNow();
+    return fitBelowLine(level, width, height, bands.top, bands.bottom);
+  };
+
   /** How far a level zooms: out to half its fit, in to a seat pitch of `MAX_PITCH_PX`. */
   function limitsOf(level: ModelLevel): { min: number; max: number } {
-    const min = fitBelowLine(level, size.width, size.height).scale / 2;
+    const bands = bandsNow();
+    const min = fitBelowLine(level, size.width, size.height, bands.top, bands.bottom).scale / 2;
     return { min, max: Math.max(min, MAX_PITCH_PX / level.pitch) };
   }
 
@@ -676,17 +710,19 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     const viewport = viewOf(level);
     if (viewport === undefined) return;
     const { width, height } = viewport;
-    const band = Math.max(0, Math.min(LINE_BAND_PX, height / 2));
+    const bands = bandsNow();
+    const band = Math.max(0, Math.min(bands.top, height / 2));
+    const under = Math.max(0, Math.min(bands.bottom, (height - band) / 2));
     const [minX, minY, maxX, maxY] = place.bounds;
     const room = (span: number, side: number): number => (span > 0 ? Math.max(side - 2 * FIT_PADDING, 1) / span : Infinity);
-    const whole = Math.min(room(maxX - minX, width), room(maxY - minY, height - band));
+    const whole = Math.min(room(maxX - minX, width), room(maxY - minY, height - band - under));
     const least = (DOTS_FROM_PX * (1 + LOD_HYSTERESIS)) / place.pitch;
     let scale = Math.min(Math.max(whole, least, viewport.scale), limitsOf(level).max);
     if (!(scale > 0) || !Number.isFinite(scale)) scale = viewport.scale;
     const fits = scale <= whole * (1 + 1e-9);
     const [cx, cy] = fits || x === undefined || y === undefined ? [minX / 2 + maxX / 2, minY / 2 + maxY / 2] : [viewport.x + x / viewport.scale, viewport.y + y / viewport.scale];
-    // In the middle of the canvas below the band of the line.
-    flyTo(level, { x: cx - width / 2 / scale, y: cy - (band + (height - band) / 2) / scale, scale, width, height });
+    // In the middle of the canvas between the band of the line and that of the foot.
+    flyTo(level, { x: cx - width / 2 / scale, y: cy - (band + (height - band - under) / 2) / scale, scale, width, height });
   }
 
   function openNow(placeId: string): void {
@@ -728,8 +764,9 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
         return;
       }
       openNow(place.id);
-      zoomToPlace(level, place, x, y);
+      // The words first: the zoom keeps the map below the line as tall as they make it.
       tell({ kind: 'place', id: place.id });
+      zoomToPlace(level, place, x, y);
       return;
     }
     const area = areaAt(level, viewport, x, y);
@@ -754,7 +791,8 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
   function fitLevel(): void {
     const level = currentLevel();
     if (level === undefined || !(size.width > 0) || !(size.height > 0)) return;
-    flyTo(level, fitBelowLine(level, size.width, size.height), false);
+    const bands = bandsNow();
+    flyTo(level, fitBelowLine(level, size.width, size.height, bands.top, bands.bottom), false);
   }
 
   const endGestures = createGestures(canvas, {

@@ -109,6 +109,8 @@ export interface Places {
   open: (placeId: string) => void;
   /** Asks the store again for every place that is open in the list: after the store was started again. */
   reopen: () => void;
+  /** What the places have to say since this was last asked, a line each: the view says it with its own lines. */
+  takeSaid?: () => string[];
 }
 
 /** The places of the chart. `tap` is a press of a seat's button. */
@@ -125,6 +127,8 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
   let held: ReadonlySet<string> = new Set();
   /** The seat that had the focus when the chart was drawn again, to have it again once it is drawn. */
   let returnTo: string | undefined;
+  /** A place's seats went on their way since the view last asked: the loading line is said, once for all of them. */
+  let loadingOwed = false;
 
   function build(index: ChartIndex | null): void {
     builtFrom = index;
@@ -298,6 +302,8 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
         view.drawnFrom = undefined;
         view.drawn = [];
         view.body.replaceChildren(label(doc, 'p', 'sp-loading', ctx.text('status.loading')));
+        // Said too, once: a keyboard user who goes on at once does not pass the line.
+        loadingOwed = true;
       }
       return;
     }
@@ -446,6 +452,11 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
     },
     reopen: () => {
       for (const id of opened) ctx.store.openSection(id);
+    },
+    takeSaid: () => {
+      if (!loadingOwed) return [];
+      loadingOwed = false;
+      return [ctx.text('status.loading')];
     },
   };
 }
