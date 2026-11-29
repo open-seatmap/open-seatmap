@@ -31,6 +31,8 @@ declare global {
     sayings?: { nodes: Node[]; text: string }[];
     /** How many times an input was found invalid. */
     invalids?: number;
+    /** At each frame from the page's start: where the heading button of section 101 is, and whether the cart says it is empty. */
+    placeTops?: { top: number; settled: boolean }[];
   }
 }
 
@@ -66,11 +68,20 @@ const said = (list: Locator): Locator => list.locator('[role="status"] .sp-said 
 const seat = (list: Locator, seatId: string): Locator => list.locator(`button[data-seat="${seatId}"]`);
 const toggle = (list: Locator, placeId: string): Locator => list.locator(`button[data-place="${placeId}"]`);
 
-/** Goes to a page of the site and waits for its picker to show the places of the chart. */
+/**
+ * Waits for a picker to be settled: the places of the chart shown, and the store done with its first look for the
+ * buyer's hold, which the cart says by being empty. A test acts on a page that no answer still to come changes.
+ */
+async function settled(list: Locator): Promise<void> {
+  await expect(list.locator('button[data-place]').first()).toBeVisible({ timeout: 20_000 });
+  await expect(list.getByText(text('cart.empty'), { exact: true })).toBeVisible();
+}
+
+/** Goes to a page of the site and waits for its picker to be settled. */
 async function visit(page: Page, address: string, picker = '#picker'): Promise<Locator> {
   await page.goto(address);
   const list = page.locator(picker);
-  await expect(list.locator('button[data-place]').first()).toBeVisible({ timeout: 20_000 });
+  await settled(list);
   return list;
 }
 
@@ -170,6 +181,57 @@ test('a purchase by keyboard alone', async ({ page, browserName }) => {
   expect(await writes(page)).toEqual(['createHold', 'changeHold', 'changeHold', 'releaseHold']);
 });
 
+test("the places do not move when the store's first look for the buyer's hold is answered", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.placeTops = [];
+    const look = (): void => {
+      const button = document.querySelector('#picker button[data-place="S101"]');
+      const empty = document.querySelector('#picker .sp-empty');
+      if (button !== null) {
+        const settled = empty !== null && empty.getClientRects().length > 0 && getComputedStyle(empty).visibility === 'visible';
+        window.placeTops?.push({ top: button.getBoundingClientRect().top, settled });
+      }
+      if ((window.placeTops?.length ?? 0) < 600) requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+  });
+  const list = await visit(page, '/demo/');
+  await expect(list.getByText(text('cart.empty'), { exact: true })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.placeTops?.filter((frame) => frame.settled).length ?? 0)).toBeGreaterThan(5);
+  const frames = (await page.evaluate(() => window.placeTops)) ?? [];
+  // The heading button was drawn before the look was answered, and it is where it was drawn first, frame after frame.
+  expect(frames.filter((frame) => !frame.settled).length).toBeGreaterThan(0);
+  expect([...new Set(frames.map((frame) => frame.top))]).toEqual([frames[0]?.top]);
+});
+
+test("the React component's box takes the height of its container, the list scrolling inside, and a class of the host's wins over it", async ({ page }) => {
+  await visit(page, '/demo/');
+  // The box as the component draws it, with picker.css as the page loads it: the class, no inline style of its own.
+  const sizes = await page.evaluate(() => {
+    const container = document.createElement('div');
+    container.style.height = '300px';
+    const box = document.createElement('div');
+    box.className = 'sp-picker';
+    const tall = document.createElement('div');
+    tall.className = 'sp-list';
+    tall.style.height = '2000px';
+    box.append(tall);
+    container.append(box);
+    document.body.append(container);
+    // The host's rule comes before picker.css, so that it wins by weight, and not by coming last.
+    const style = document.createElement('style');
+    style.textContent = '.host-box { height: 120px; }';
+    document.head.prepend(style);
+    const filled = { height: box.getBoundingClientRect().height, overflow: getComputedStyle(box).overflowY, scrolls: box.scrollHeight > box.clientHeight };
+    box.classList.add('host-box');
+    const hosted = box.getBoundingClientRect().height;
+    container.remove();
+    style.remove();
+    return { ...filled, hosted };
+  });
+  expect(sizes).toEqual({ height: 300, overflow: 'auto', scrolls: true, hosted: 120 });
+});
+
 test('axe finds no WCAG 2.1 A or AA violation on the demo in list mode', async ({ page }) => {
   const list = await visit(page, '/demo/');
   await open(list, 'S101', 'S101-R1-1');
@@ -252,8 +314,8 @@ test("on the two-picker page, after Pay in the first, a tap in the second shows 
   await page.goto('/two/');
   const first = page.locator('#first');
   const second = page.locator('#second');
-  await expect(toggle(first, 'S101')).toBeVisible({ timeout: 20_000 });
-  await expect(toggle(second, 'S101')).toBeVisible({ timeout: 20_000 });
+  await settled(first);
+  await settled(second);
   await open(first, 'S101', 'S101-R1-1');
   await hold(first, 'S101-R1-1');
   await page.locator('#first-pay').click();
@@ -288,16 +350,39 @@ test("on the two-picker page, after Pay in the first, a tap in the second shows 
   await expect(second.locator('.sp-cart li')).toHaveCount(1);
 });
 
+test('on the two-picker page, a section drawn in the first leaves the focus on the seat of the second that has it', async ({ page }) => {
+  await page.goto('/two/');
+  const first = page.locator('#first');
+  const second = page.locator('#second');
+  await settled(first);
+  await settled(second);
+  await open(second, 'S101', 'S101-R1-1');
+  await seat(second, 'S101-R1-5').focus();
+  await expect(seat(second, 'S101-R1-5')).toBeFocused();
+  // The first opens the same section by a click of the script, which moves no focus: its rows are drawn, its own
+  // S101-R1-5 among them.
+  await toggle(first, 'S101').evaluate((button: HTMLElement) => button.click());
+  await expect(seat(first, 'S101-R1-5')).toBeVisible();
+  await expect(seat(second, 'S101-R1-5')).toBeFocused();
+});
+
 test('with ?others=on a refused seat is announced and shown taken', async ({ page }) => {
   const list = await visit(page, '/demo/?others=on');
   await open(list, 'S101', 'S101-R1-1');
-  // A seat of section 101 that another buyer took, and that the list still shows as free.
+  // A seat of section 101 that another buyer took, and that the list still shows as free, pressed in the same turn of
+  // the page as it is found: the page runs one thing at a time, so the list cannot learn of the seat between the two,
+  // and the press reaches the service, which refuses it. That is why the press is a click of the script here, and not
+  // a key: a key pressed by Playwright comes in a later turn, when the list may have learned of the seat already. The
+  // keys are the two keyboard tests'.
   const found = await page.waitForFunction(
     () => {
       for (const seatId of [...(window.demo?.othersTook ?? [])].reverse()) {
-        if (!seatId.startsWith('S101-')) continue;
-        const button = document.querySelector(`#picker button[data-seat="${seatId}"]`);
-        if (button?.classList.contains('sp-seat--free') === true && !/-R15-[1-4]$/.test(seatId)) return seatId;
+        if (!seatId.startsWith('S101-') || /-R15-[1-4]$/.test(seatId)) continue;
+        const button = document.querySelector<HTMLButtonElement>(`#picker button[data-seat="${seatId}"]`);
+        if (button?.classList.contains('sp-seat--free') !== true) continue;
+        button.focus();
+        button.click();
+        return seatId;
       }
       return null;
     },
@@ -305,9 +390,6 @@ test('with ?others=on a refused seat is announced and shown taken', async ({ pag
     { timeout: 30_000 },
   );
   const seatId = (await found.jsonValue()) as string;
-  // By the keys: should the list have learned of it meanwhile, the seat is aria-disabled, and a press still reaches it.
-  await seat(list, seatId).focus();
-  await page.keyboard.press('Space');
   await expect(message(list)).toHaveText(text('code.SEAT_NOT_AVAILABLE'));
   await expect(seat(list, seatId)).toHaveClass(/sp-seat--taken/);
   const taken = new RegExp(`${escaped(join(text('seat.taken')))}$`);

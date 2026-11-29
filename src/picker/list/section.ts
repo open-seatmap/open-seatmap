@@ -188,7 +188,10 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
 
   /** The rows of an open place: a section's own, or the one row of a table, which is named by the table. */
   function drawRows(view: PlaceView, from: Section | Table): void {
-    const focused = doc.activeElement?.getAttribute('data-seat') ?? null;
+    // The seat of these rows that has the focus has it again once they are drawn. Only one of these rows: a seat of
+    // another list in the document, another picker's, has an id of the same chart and is not this list's to take.
+    const active = doc.activeElement;
+    const focused = active !== null && view.body.contains(active) ? active.getAttribute('data-seat') : null;
     for (const row of view.rows) for (const seat of row) seats.delete(seat.seat.id);
     view.body.replaceChildren();
     view.rows = [];

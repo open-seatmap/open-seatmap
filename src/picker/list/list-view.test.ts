@@ -748,11 +748,14 @@ describe('mounting and unmounting', () => {
     r.store.stop();
   });
 
-  it('picker.css styles nothing outside the list: every selector is under .sp-list', () => {
+  it('picker.css styles nothing outside the picker: every selector is under .sp-list, but the React component\'s own box', () => {
     const css = readFileSync(new NodeUrl('../picker.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
     const selectors = [...css.matchAll(/([^{};]+)\{/g)].map((match) => (match[1] ?? '').trim()).filter((prelude) => !prelude.startsWith('@') && !/^(?:from|to|\d+%)$/.test(prelude));
     expect(selectors.length).toBeGreaterThan(20);
-    for (const prelude of selectors) for (const selector of prelude.split(',')) expect(selector.trim(), prelude).toMatch(/^\.sp-list(?![\w-])/);
+    // The box the component draws the list in, and nothing else: of no weight, so that a host's class wins over it.
+    const own: string[] = selectors.filter((prelude) => prelude === ':where(.sp-picker)');
+    expect(own).toHaveLength(1);
+    for (const prelude of selectors.filter((other) => !own.includes(other))) for (const selector of prelude.split(',')) expect(selector.trim(), prelude).toMatch(/^\.sp-list(?![\w-])/);
   });
 
   it('unmount removes every listener and node', async () => {

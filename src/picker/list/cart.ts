@@ -13,7 +13,11 @@
 // cart offers to start again, which is a release by the id the store was
 // given. Between a release and the new hold of a swap the store shows no hold
 // for one round trip: the cart says nothing of being empty while the store is
-// busy, and the focus stays where the buyer is.
+// busy, and the focus stays where the buyer is. The line that says the cart
+// is empty keeps its place meanwhile, unseen and unread, so that what is
+// below it does not move when it is said: at the start, the places would move
+// down when the first look for the buyer's hold is answered, and a tap made
+// in that moment would land on something else.
 //
 // A seat of the hold in a section the buyer has not opened is removed by
 // opening that section, which loads its seats, and then removing it. Which
@@ -212,8 +216,13 @@ export function createCart(ctx: ListContext, open: (placeId: string) => void): C
     show(locked, inPayment);
     show(time.element, current.remainingSeconds !== null);
     setText(time.timer, current.remainingSeconds === null ? '' : ctx.clock(current.remainingSeconds));
-    // Empty only where the store is done: not between a release and a new hold, not while a hold is being read.
-    show(empty, hold === null && !current.busy);
+    // Empty only where the store is done: not between a release and a new hold, not while a hold is being read. While
+    // it is not done, the line keeps its place: `data-waiting` hides it from the eye (`picker.css`), and `aria-hidden`
+    // from a screen reader.
+    const waiting = hold === null && current.busy;
+    show(empty, hold === null);
+    setAttribute(empty, 'data-waiting', waiting ? '' : null);
+    setAttribute(empty, 'aria-hidden', waiting ? 'true' : null);
     const message = current.message;
     const offer = hold === null && current.busy && current.pending.add.length === 0 && message !== null && message.key.startsWith('code.');
     if (!offer && startAgain === doc.activeElement) heading.focus();

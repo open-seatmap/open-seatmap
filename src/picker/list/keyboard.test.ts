@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { formatString, type StringKey } from '../strings';
 import { MIXED, THEATRE, ids } from '../rig.test';
 import { cleanUp, heard, listRig, shortened, type ListRig } from './list-rig.test';
+import { mountListView } from './list-view';
 
 afterEach(cleanUp);
 
@@ -154,5 +155,31 @@ describe('the keyboard', () => {
     expect(focused()).toBe('S1-B-2');
     // The state of the seats changes nothing of it.
     expect(tabbable(r)).toEqual(['S1-B-2', 'S2-E-5']);
+  });
+
+  it('two lists in one document: drawing the rows of a section of one leaves the focus on the seat of the other that has it', async () => {
+    const r = await listRig();
+    // A second window of the buyer in the same document: a store of its own, and its own list.
+    const twin = r.twin();
+    twin.store.start();
+    await r.settle();
+    const other = document.createElement('div');
+    document.body.append(other);
+    const unmount = mountListView(other, twin.store, { adapter: r.window });
+    try {
+      other.querySelector<HTMLButtonElement>('button[data-place="S1"]')?.click();
+      await r.settle();
+      const seat = other.querySelector<HTMLButtonElement>('button[data-seat="S1-B-3"]');
+      seat?.focus();
+      expect(document.activeElement).toBe(seat);
+      // The first list opens the same section, by a click that moves no focus: its rows are drawn, its own S1-B-3 among them.
+      r.toggle('Stalls').click();
+      await r.settle();
+      expect(r.seat('S1-B-3').isConnected).toBe(true);
+      expect(document.activeElement).toBe(seat);
+    } finally {
+      unmount();
+      twin.store.stop();
+    }
   });
 });

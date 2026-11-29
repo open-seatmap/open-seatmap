@@ -61,9 +61,12 @@ export async function listRig(options: RigOptions = {}): Promise<ListRig> {
   };
 }
 
-/** The text of an element that is shown: the text of whatever is hidden inside it is left out. */
+/**
+ * The text of an element that is shown: the text of whatever is hidden inside it is left out, and of what is hidden
+ * from a screen reader (`aria-hidden`), which the list also hides from the eye.
+ */
 export function shown(element: Element): string {
-  if (element instanceof HTMLElement && element.hidden) return '';
+  if (element instanceof HTMLElement && (element.hidden || element.getAttribute('aria-hidden') === 'true')) return '';
   return [...element.childNodes].map((node) => (node.nodeType === Node.TEXT_NODE ? (node.textContent ?? '') : node instanceof Element ? shown(node) : '')).join('');
 }
 

@@ -6,10 +6,10 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath, URL as NodeUrl } from 'node:url';
 import { act, cleanup, render } from '@testing-library/react';
-import { createRef, StrictMode } from 'react';
+import { createRef, StrictMode, useLayoutEffect, useRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMockService, type MockService } from '../mock/index';
-import type { Hold } from '../picker/index';
+import { SettleError, formatString, type Hold } from '../picker/index';
 import { FRESH, T0, THEATRE, ids } from '../picker/rig.test';
 import { SeatPicker, type SeatPickerHandle } from './index';
 
@@ -46,6 +46,10 @@ describe('SeatPicker', () => {
     await advance();
     const box = view.container.querySelector('.host-box');
     expect(box?.querySelector('.sp-list')).not.toBeNull();
+    // The component's own box, which picker.css gives the container's height: by a class, and never by an inline style,
+    // which a page's content security policy refuses where a server wrote it.
+    expect(box?.classList.contains('sp-picker')).toBe(true);
+    expect(box?.getAttribute('style')).toBeNull();
     expect([...(box?.querySelectorAll('button[aria-expanded]') ?? [])].map((button) => button.getAttribute('aria-label')?.split(', ')[0])).toEqual(['Stalls', 'Circle']);
   });
 
@@ -73,13 +77,18 @@ describe('SeatPicker', () => {
     const service = mock();
     const first: (Hold | null)[] = [];
     const second: (Hold | null)[] = [];
-    const view = render(<SeatPicker adapter={service.adapter('buyer-1')} onHoldChange={(hold) => first.push(hold)} strings={{ 'cart.heading': 'Seats' }} />);
+    const view = render(
+      <SeatPicker adapter={service.adapter('buyer-1')} onHoldChange={(hold) => first.push(hold)} strings={{ 'cart.heading': 'Seats' }} categoryText={{ A: { price: '10' } }} theme={{ text: '#000000' }} />,
+    );
     await advance();
     const box = view.container.firstElementChild;
     const root = box?.firstElementChild;
     expect(root?.classList.contains('sp-list')).toBe(true);
-    // A host that writes its props inline: a new function, a new adapter object and a new object of texts each time.
-    view.rerender(<SeatPicker adapter={service.adapter('buyer-1')} onHoldChange={(hold) => second.push(hold)} strings={{ 'cart.heading': 'Seats' }} />);
+    // A host that writes its props inline: a new function, and a new object for the adapter, the texts, the categories
+    // and the theme, each time.
+    view.rerender(
+      <SeatPicker adapter={service.adapter('buyer-1')} onHoldChange={(hold) => second.push(hold)} strings={{ 'cart.heading': 'Seats' }} categoryText={{ A: { price: '10' } }} theme={{ text: '#000000' }} />,
+    );
     expect(view.container.firstElementChild).toBe(box);
     expect(box?.firstElementChild).toBe(root);
     await hold(view.container, 'S1-B-3');
@@ -103,6 +112,76 @@ describe('SeatPicker', () => {
     await expect(released).resolves.toBeUndefined();
     expect(handle.current?.getHold()).toBeNull();
     expect(service.calls.filter((call) => call.method === 'releaseHold')).toHaveLength(1);
+  });
+});
+
+describe('SeatPicker, the options that change', () => {
+  it('later props reach the picker: oneCategoryPerHold, onError and newIdempotencyKey, each from the next act', async () => {
+    const service = mock();
+    const adapter = service.adapter('buyer-1');
+    const errors: string[] = [];
+    const view = render(<SeatPicker adapter={adapter} />);
+    await advance();
+    view.rerender(<SeatPicker adapter={adapter} oneCategoryPerHold onError={(error) => errors.push(error.code)} newIdempotencyKey={() => `host-key-${service.calls.length}`} />);
+    await hold(view.container, 'S1-B-3');
+    // The key the host's function made.
+    const created = service.calls.find((call) => call.method === 'createHold');
+    expect((created?.args[1] as { idempotencyKey?: string } | undefined)?.idempotencyKey).toMatch(/^host-key-/);
+    // A seat of the circle, another category: not sent, and said why.
+    const circle = [...view.container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]')][1];
+    circle?.click();
+    await advance();
+    view.container.querySelector<HTMLButtonElement>('button[data-seat="S2-D-1"]')?.click();
+    await advance();
+    expect(service.calls.filter((call) => call.method === 'changeHold')).toEqual([]);
+    expect(view.container.querySelector('[role="status"]')?.textContent).toContain(formatString(undefined, 'limit.category'));
+    // A fault of the service, told to the host's function.
+    service.failNext('changeHold', { ok: false, code: 'BAD_REQUEST' });
+    view.container.querySelector<HTMLButtonElement>('button[data-seat="S1-B-4"]')?.click();
+    await advance();
+    expect(errors).toEqual(['BAD_REQUEST']);
+  });
+
+  it('settle() of the handle before a picker is made is rejected with a SettleError, as every settle() that cannot tell is', async () => {
+    const service = mock();
+    let early: unknown;
+    function Host() {
+      const handle = useRef<SeatPickerHandle>(null);
+      // A layout effect runs before the component's own effect has made the picker.
+      useLayoutEffect(() => {
+        handle.current?.settle().then(
+          () => undefined,
+          (error: unknown) => {
+            early = error;
+          },
+        );
+      }, []);
+      return <SeatPicker ref={handle} adapter={service.adapter('buyer-1')} />;
+    }
+    render(<Host />);
+    await advance();
+    expect(early).toBeInstanceOf(SettleError);
+    expect((early as SettleError).code).toBe('STOPPED');
+    expect((early as SettleError).hold).toBeNull();
+  });
+});
+
+describe('the package', () => {
+  const manifest = JSON.parse(readFileSync(fileURLToPath(new NodeUrl('../../package.json', import.meta.url)), 'utf8')) as {
+    files: string[];
+    exports: Record<string, unknown>;
+    peerDependencies?: Record<string, string>;
+    peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+  };
+
+  it('React is an optional peer dependency, of the version the tests run', () => {
+    expect(manifest.peerDependencies).toEqual({ react: '^19.0.0', 'react-dom': '^19.0.0' });
+    expect(manifest.peerDependenciesMeta).toEqual({ react: { optional: true }, 'react-dom': { optional: true } });
+  });
+
+  it('publishes the built code and the format, and neither the site nor the browser tests', () => {
+    expect(manifest.files).toEqual(['dist', 'spec']);
+    expect(manifest.exports['./react']).toEqual({ types: './dist/react/index.d.ts', default: './dist/react/index.js' });
   });
 });
 

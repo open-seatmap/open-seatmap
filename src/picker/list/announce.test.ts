@@ -31,6 +31,22 @@ describe('outcomes the store has no message for', () => {
     expect(said(r)).toEqual(['Stalls, Row A, Seat 1, Wheelchair space, Yours']);
   });
 
+  it('a seat given up in a swap at the limit is said free, never taken, though the section was read while it was held', async () => {
+    const r = await listRig({ mock: { latencyMs: 80, rules: { holdSeconds: 600, maxSeatsPerOrder: 1 } } });
+    await r.user.click(r.toggle('Stalls'));
+    await r.advance(300);
+    await r.user.click(r.seat('S1-C-3'));
+    // Older than a poll: the document of the section, read again, lists the seat, as every document lists a held one.
+    await r.advance(6 * SECOND);
+    expect(r.state().taken['S1']?.has('S1-C-3')).toBe(true);
+    const lines = heard(r);
+    await r.user.click(r.seat('S1-C-3'));
+    await r.user.click(r.seat('S1-C-6'));
+    await r.advance(3 * SECOND);
+    expect(ids(r.state().hold)).toEqual(['S1-C-6']);
+    expect(lines()).toEqual(['Stalls, Row C, Seat 3, Free', 'Stalls, Row C, Seat 6, Yours']);
+  });
+
   it('two quick taps are both said, each once it is answered', async () => {
     const r = await listRig({ mock: { latencyMs: 100 } });
     await r.user.click(r.toggle('Stalls'));

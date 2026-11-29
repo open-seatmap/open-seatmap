@@ -16,6 +16,8 @@ const made: Picker[] = [];
 
 afterEach(() => {
   for (const picker of made.splice(0)) picker.destroy();
+  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+  Object.defineProperty(document, 'hidden', { value: false, configurable: true });
   document.body.replaceChildren();
   vi.useRealTimers();
 });
@@ -133,6 +135,22 @@ describe('createPicker', () => {
     expect(p.service.calls.filter((call) => call.method === 'releaseHold')).toHaveLength(1);
   });
 
+  it('a picker made in a hidden document reads nothing until the document is shown, and then at once', async () => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    vi.useFakeTimers({ now: T0 });
+    const service = createMockService({ chart: THEATRE, now: () => Date.now(), lifetimesMs: FRESH });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const picker = createPicker(container, { adapter: service.adapter('buyer-1') });
+    made.push(picker);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(reads(service)).toBe(0);
+    visibility('visible');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads(service)).toBeGreaterThan(0);
+  });
+
   it('the document hidden reads nothing; shown again, it reads at once', async () => {
     const p = await page();
     visibility('hidden');
@@ -223,13 +241,24 @@ describe('setOptions', () => {
     expect(other.calls).toEqual([]);
   });
 
-  it('after destroy() it does nothing', async () => {
-    const told: (Hold | null)[] = [];
-    const p = await page();
+  it('after destroy() it takes nothing: the callback of before is told of a release after it, and the new one is not', async () => {
+    const before: (Hold | null)[] = [];
+    const after: (Hold | null)[] = [];
+    const p = await page({ onHoldChange: (hold) => before.push(hold) });
+    await p.open('Stalls');
+    p.seat('S1-B-3').click();
+    await p.advance();
+    expect(before.map(ids)).toEqual([['S1-B-3']]);
     p.picker.destroy();
-    p.picker.setOptions({ onHoldChange: (hold) => told.push(hold) });
+    p.picker.setOptions({ onHoldChange: (hold) => after.push(hold) });
     expect(p.container.childNodes).toHaveLength(0);
-    expect(told).toEqual([]);
+    // releaseHold() works after destroy(), and the host is told of it: through what it gave before.
+    const released = p.picker.releaseHold();
+    await p.advance();
+    await released;
+    expect(p.picker.getHold()).toBeNull();
+    expect(before[before.length - 1]).toBeNull();
+    expect(after).toEqual([]);
   });
 });
 

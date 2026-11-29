@@ -71,14 +71,18 @@ export function answersPart(core: Core): Pick<Core, 'answered'> {
       }
       if (answer.released || answer.state === 'booked') {
         const seats = [...core.held];
+        // Released: the seats are free. They are freed first, while the hold is shown and its release is still on its
+        // way, so that no state is published in which a seat given up is the buyer's again, or taken: the document read
+        // while it was held lists it as taken, and the hold still has it.
+        if (answer.released) core.freed(seats);
         // What was tapped since the release was sent is the buyer's next choice, and stays to be sent.
         if (op.kind === 'release') queue.settle('done', NO_SEATS);
         core.releaseAsked = false;
         if (!answer.released) core.notice = { key: 'hold.booked' };
         core.dropHold(true);
-        // Released: the seats are free. Booked: they are sold to the buyer, nothing was released, and they are not free.
-        if (answer.released) core.freed(seats);
-        else core.mark(seats);
+        // Booked: the seats are sold to the buyer, nothing was released, and they are not free. They are marked once
+        // the hold is dropped, as a mark is never made on a seat of the buyer's own hold.
+        if (!answer.released) core.mark(seats);
         core.resolveAll(releaseWaiters, answer.released);
         core.clock();
         return 'done';

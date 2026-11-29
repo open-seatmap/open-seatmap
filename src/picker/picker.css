@@ -1,6 +1,7 @@
 /*
  * The styles of the picker: the only ones it has, every one of them under
- * `.sp-list`, so that no class of the host's page is styled by them. The picker injects no
+ * `.sp-list`, so that no class of the host's page is styled by them, but the
+ * one rule of the React component's own box, `.sp-picker`, at the end. The picker injects no
  * style element, so a strict content security policy lets it be. Every
  * colour and the font come from a custom property that `applyTheme` sets on
  * the element the picker is mounted in, with the default theme as the
@@ -218,6 +219,11 @@
   width: 6rem;
 }
 
+/* The line that says the cart is empty, while the store is not done with the hold: it keeps its place, so that nothing below it moves when it is shown. */
+.sp-list .sp-empty[data-waiting] {
+  visibility: hidden;
+}
+
 .sp-list .sp-items {
   list-style: none;
   margin: 0;
@@ -244,6 +250,17 @@
 
 .sp-list .sp-timer {
   font-weight: 700;
+}
+
+/*
+ * The box of the React component, the `div` the list is drawn in: it fills
+ * its container, as tall as a container that has a height, the list
+ * scrolling inside. Of no weight (`:where`), so that a class of the host's on
+ * the same `div` wins over it.
+ */
+:where(.sp-picker) {
+  height: 100%;
+  overflow: auto;
 }
 
 @media (forced-colors: active) {

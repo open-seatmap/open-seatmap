@@ -16,6 +16,8 @@ const SECOND = 1000;
 const NONE = { add: [], remove: [] };
 const methods = (calls: { method: string }[]): string[] => calls.map((call) => call.method);
 const last = <T>(list: T[]): T | undefined => list[list.length - 1];
+/** The writes the service was sent, by method. */
+const writes = (r: Rig): string[] => methods(r.calls()).filter((method) => ['createHold', 'changeHold', 'releaseHold'].includes(method));
 /** The store's own number for the slow read of the hold, in place of the rig's. */
 const SLOW_READ = { holdPollSeconds: undefined };
 
@@ -795,6 +797,53 @@ describe('a polled read that never answers', () => {
 });
 
 describe('seats swapped while a write is in flight', () => {
+  it('a seat given up by a release goes from on its way to free, and is never shown as the buyer\'s or as taken after the press, though the document read while it was held lists it', async () => {
+    const r = await rig({ mock: { latencyMs: 100, rules: { holdSeconds: 600, maxSeatsPerOrder: 1 } } });
+    r.store.openSection('S1');
+    /** What one seat is in each state the store publishes from now on, as a picker draws it, a run of the same once. */
+    const following = (seat: string): (() => string[]) => {
+      const seen: string[] = [];
+      const end = r.store.subscribe(() => {
+        const state = r.state();
+        const now = state.pending.add.includes(seat)
+          ? 'on its way'
+          : state.pending.remove.includes(seat)
+            ? 'being given up'
+            : state.hold?.seats.some((held) => held.seatId === seat) === true
+              ? 'yours'
+              : state.taken['S1']?.has(seat) === true
+                ? 'taken'
+                : 'free';
+        if (seen[seen.length - 1] !== now) seen.push(now);
+      });
+      return () => {
+        end();
+        return seen;
+      };
+    };
+    r.store.toggleSeat('S1-B-1');
+    await r.advance(SECOND);
+    // Older than a poll: the section was read again while B-1 was held, and its document lists it, as every one does.
+    await r.advance(5 * SECOND);
+    expect(r.state().taken['S1']?.has('S1-B-1')).toBe(true);
+    // At a limit of one, B-5 in place of B-1: the hold is released, then B-5 makes a new one.
+    const swap = following('S1-B-1');
+    r.store.toggleSeat('S1-B-1');
+    r.store.toggleSeat('S1-B-5');
+    await r.advance(3 * SECOND);
+    expect(writes(r)).toEqual(['createHold', 'releaseHold', 'createHold']);
+    expect(ids(r.state().hold)).toEqual(['S1-B-5']);
+    expect(swap()).toEqual(['being given up', 'free']);
+    // And a release the buyer asks for.
+    await r.advance(5 * SECOND);
+    expect(r.state().taken['S1']?.has('S1-B-5')).toBe(true);
+    const release = following('S1-B-5');
+    void r.store.releaseHold();
+    await r.advance(SECOND);
+    expect(r.state().hold).toBeNull();
+    expect(release()).toEqual(['being given up', 'free']);
+  });
+
   it('at the seat limit, a seat tapped in place of the whole hold: the hold is released first and the seat makes a new hold, because it would not fit beside the old one', async () => {
     const r = await rig({ mock: { latencyMs: 300, rules: { holdSeconds: 600, maxSeatsPerOrder: 1 } } });
     r.forget();
