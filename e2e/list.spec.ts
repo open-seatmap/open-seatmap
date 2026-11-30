@@ -128,6 +128,32 @@ function contrast(one: string, other: string): number {
   return (light + 0.05) / (dark + 0.05);
 }
 
+/**
+ * The fonts a test of where things lie runs its page in: the system's, and a wide one with the metrics of Linux's
+ * DejaVu Sans (Verdana where there is one, as on macOS and Windows; else DejaVu Sans; else the system's sans-serif),
+ * set on every element before the page's picker is mounted. Wider text wraps sooner, on every system the tests run on,
+ * not only where the system's own font is wide.
+ */
+const FONTS = [
+  { name: '', family: null },
+  { name: ', in a wide font', family: 'Verdana, "DejaVu Sans", sans-serif' },
+] as const;
+
+/** Sets every element of the page in `family`, from before the page's picker is mounted; nothing for `null`. */
+async function inFont(page: Page, family: string | null): Promise<void> {
+  if (family === null) return;
+  await page.addInitScript((value) => {
+    const add = (): boolean => {
+      if (document.documentElement === null) return false;
+      const style = document.createElement('style');
+      style.textContent = `*, *::before, *::after { font-family: ${value} !important; }`;
+      document.documentElement.append(style);
+      return true;
+    };
+    if (!add()) new MutationObserver((_, observer) => add() && observer.disconnect()).observe(document, { childList: true });
+  }, family);
+}
+
 test('a purchase by keyboard alone', async ({ page, browserName }) => {
   const { forward, back } = keysOf(browserName);
   const list = await visit(page, '/demo/');
@@ -241,92 +267,108 @@ test("the React component's box takes the height of its container, the list scro
   expect(sizes).toEqual({ height: 300, overflow: 'auto', scrolls: true, hosted: 120 });
 });
 
-test("in the React component's box no control's focus ring is cut on any side, a control flush with the box's left edge included", async ({ page, browserName }) => {
-  const { forward } = keysOf(browserName);
-  const list = await visit(page, '/react/?chart=balcony-2-levels', '#seats');
-  // Every section open and a seat held: every kind of control is drawn.
-  for (const button of await list.locator('button[data-place]').all()) await button.click();
-  // Each shows its seats once its taken seats are read.
-  await expect(list.locator('.sp-loading')).toHaveCount(0);
-  await hold(list, 'SL-B-3');
-  // The ring of a control that has the focus of the keyboard: how far it reaches outside the control.
-  await page.locator('h1').click();
-  await pressUntil(page, forward, '#seats button[data-place="SL"]');
-  const ring = await page.evaluate(() => {
-    const active = document.activeElement as Element;
-    const style = getComputedStyle(active);
-    return { visible: active.matches(':focus-visible'), reach: parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset) };
-  });
-  expect(ring.visible).toBe(true);
-  expect(ring.reach).toBeGreaterThan(0);
-  /** The sides on which a control's ring would be cut by the box, which clips at the edge of its padding. */
-  const cutOf = (reach: number, only: 'all' | 'active') =>
-    list.evaluate(
-      (root, [far, which]) => {
+for (const font of FONTS) {
+  test(`in the React component's box no control's focus ring is cut on any side, a control flush with the box's left edge included${font.name}`, async ({ page, browserName }) => {
+    await inFont(page, font.family);
+    const { forward } = keysOf(browserName);
+    const list = await visit(page, '/react/?chart=balcony-2-levels', '#seats');
+    // Every section open and a seat held: every kind of control is drawn. Each section is opened once the one before
+    // shows its seats: a section grows from its loading line to its rows when its taken seats are read, and moves the
+    // headings below it, so that a press on the next heading made in that moment is released elsewhere.
+    for (const button of await list.locator('button[data-place]').all()) {
+      await button.click();
+      await expect(button).toHaveAttribute('aria-expanded', 'true');
+      await expect(list.locator('.sp-loading')).toHaveCount(0);
+    }
+    await hold(list, 'SL-B-3');
+    // The ring of a control that has the focus of the keyboard: how far it reaches outside the control.
+    await page.locator('h1').click();
+    await pressUntil(page, forward, '#seats button[data-place="SL"]');
+    const ring = await page.evaluate(() => {
+      const active = document.activeElement as Element;
+      const style = getComputedStyle(active);
+      return { visible: active.matches(':focus-visible'), reach: parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset) };
+    });
+    expect(ring.visible).toBe(true);
+    expect(ring.reach).toBeGreaterThan(0);
+    /** The sides on which a control's ring would be cut by the box, which clips at the edge of its padding. */
+    const cutOf = (reach: number, only: 'all' | 'active') =>
+      list.evaluate(
+        (root, [far, which]) => {
+          const box = root.querySelector('.sp-picker') as HTMLElement;
+          const outer = box.getBoundingClientRect();
+          const port = { left: outer.left + box.clientLeft, top: outer.top + box.clientTop, right: outer.left + box.clientLeft + box.clientWidth, bottom: outer.top + box.clientTop + box.clientHeight };
+          const content = port.left + parseFloat(getComputedStyle(box).paddingLeft);
+          // The controls, and what the list may put the focus on itself (the cart's heading, the question).
+          const controls = which === 'active' ? [document.activeElement as Element] : [...box.querySelectorAll('button, input, select, [tabindex]')];
+          const cut: string[] = [];
+          let flush = 0;
+          let measured = 0;
+          // The controls the view does not hide: each is to have a box, and be measured.
+          const shown = controls.filter((element) => element.closest('[hidden]') === null).length;
+          for (const control of controls.filter((element) => element.getClientRects().length > 0)) {
+            measured += 1;
+            const edge = control.getBoundingClientRect();
+            if (Math.abs(edge.left - content) < 0.5) flush += 1;
+            // Above and below, only for a control in view: one that is scrolled away is not seen at all.
+            const seen = edge.top >= port.top && edge.bottom <= port.bottom;
+            const sides = [
+              edge.left - (far as number) < port.left - 0.01 ? 'left' : '',
+              edge.right + (far as number) > port.right + 0.01 ? 'right' : '',
+              seen && edge.top - (far as number) < port.top - 0.01 ? 'top' : '',
+              seen && edge.bottom + (far as number) > port.bottom + 0.01 ? 'bottom' : '',
+            ].filter((side) => side !== '');
+            if (sides.length > 0) cut.push(`${control.tagName.toLowerCase()} ${(control.getAttribute('aria-label') ?? control.textContent ?? '').slice(0, 40)}: ${sides.join(' ')}`);
+          }
+          return { shown, measured, flush, cut };
+        },
+        [reach, only] as const,
+      );
+    // At rest, every control there is. Every section is still open and every seat of the chart drawn: a section closed
+    // or loading again is said as such here, not as a short count. Each control the view does not hide is measured,
+    // and they are at least the chart's seats, so that an empty box cannot pass.
+    const seatsOfChart = BALCONY.levels.flatMap((level) => level.sections ?? []).flatMap((section) => section.rows.flatMap((row) => row.seats)).length;
+    await expect(list.locator('button[data-place][aria-expanded="false"]')).toHaveCount(0);
+    await expect(list.locator('.sp-loading')).toHaveCount(0);
+    await expect(list.locator('button[data-seat]')).toHaveCount(seatsOfChart);
+    const still = await cutOf(ring.reach, 'all');
+    expect(still.measured).toBe(still.shown);
+    expect(still.measured).toBeGreaterThanOrEqual(seatsOfChart);
+    expect(still.flush).toBeGreaterThan(0);
+    expect(still.cut).toEqual([]);
+    // With the keyboard: each stop of the box in turn, scrolled into view by the browser, shows the whole of its ring.
+    const cut: string[] = [];
+    let stops = 0;
+    let scrolled = 0;
+    for (; stops < 40; stops += 1) {
+      if (!(await page.evaluate(() => document.querySelector('#seats .sp-picker')?.contains(document.activeElement) === true))) break;
+      cut.push(...(await cutOf(ring.reach, 'active')).cut);
+      scrolled = Math.max(scrolled, await list.locator('.sp-picker').evaluate((box) => box.scrollTop));
+      await page.keyboard.press(forward);
+    }
+    // The stops of the box from its first heading button on, and far enough down that the box scrolled to show them.
+    expect(stops).toBeGreaterThan(5);
+    expect(scrolled).toBeGreaterThan(0);
+    expect(cut).toEqual([]);
+    // Scrolled to the nearest edge of the box, as a browser may scroll the focus into view: from the top to the last
+    // control, and from the bottom to the first. The room is kept at the edge too.
+    for (const end of ['last', 'first'] as const) {
+      const moved = await list.evaluate((root, which) => {
         const box = root.querySelector('.sp-picker') as HTMLElement;
-        const outer = box.getBoundingClientRect();
-        const port = { left: outer.left + box.clientLeft, top: outer.top + box.clientTop, right: outer.left + box.clientLeft + box.clientWidth, bottom: outer.top + box.clientTop + box.clientHeight };
-        const content = port.left + parseFloat(getComputedStyle(box).paddingLeft);
-        // The controls, and what the list may put the focus on itself (the cart's heading, the question).
-        const controls = which === 'active' ? [document.activeElement as Element] : [...box.querySelectorAll('button, input, select, [tabindex]')];
-        const cut: string[] = [];
-        let flush = 0;
-        let measured = 0;
-        for (const control of controls.filter((element) => element.getClientRects().length > 0)) {
-          measured += 1;
-          const edge = control.getBoundingClientRect();
-          if (Math.abs(edge.left - content) < 0.5) flush += 1;
-          // Above and below, only for a control in view: one that is scrolled away is not seen at all.
-          const seen = edge.top >= port.top && edge.bottom <= port.bottom;
-          const sides = [
-            edge.left - (far as number) < port.left - 0.01 ? 'left' : '',
-            edge.right + (far as number) > port.right + 0.01 ? 'right' : '',
-            seen && edge.top - (far as number) < port.top - 0.01 ? 'top' : '',
-            seen && edge.bottom + (far as number) > port.bottom + 0.01 ? 'bottom' : '',
-          ].filter((side) => side !== '');
-          if (sides.length > 0) cut.push(`${control.tagName.toLowerCase()} ${(control.getAttribute('aria-label') ?? control.textContent ?? '').slice(0, 40)}: ${sides.join(' ')}`);
-        }
-        return { measured, flush, cut };
-      },
-      [reach, only] as const,
-    );
-  // At rest, every control there is.
-  const still = await cutOf(ring.reach, 'all');
-  expect(still.measured).toBeGreaterThan(50);
-  expect(still.flush).toBeGreaterThan(0);
-  expect(still.cut).toEqual([]);
-  // With the keyboard: each stop of the box in turn, scrolled into view by the browser, shows the whole of its ring.
-  const cut: string[] = [];
-  let stops = 0;
-  let scrolled = 0;
-  for (; stops < 40; stops += 1) {
-    if (!(await page.evaluate(() => document.querySelector('#seats .sp-picker')?.contains(document.activeElement) === true))) break;
-    cut.push(...(await cutOf(ring.reach, 'active')).cut);
-    scrolled = Math.max(scrolled, await list.locator('.sp-picker').evaluate((box) => box.scrollTop));
-    await page.keyboard.press(forward);
-  }
-  // The stops of the box from its first heading button on, and far enough down that the box scrolled to show them.
-  expect(stops).toBeGreaterThan(5);
-  expect(scrolled).toBeGreaterThan(0);
-  expect(cut).toEqual([]);
-  // Scrolled to the nearest edge of the box, as a browser may scroll the focus into view: from the top to the last
-  // control, and from the bottom to the first. The room is kept at the edge too.
-  for (const end of ['last', 'first'] as const) {
-    const moved = await list.evaluate((root, which) => {
-      const box = root.querySelector('.sp-picker') as HTMLElement;
-      // Not the foot's: it stays in sight at the bottom of the box, so that no scroll ever brings its controls to it.
-      const controls = [...box.querySelectorAll<HTMLElement>('button, input, select')].filter((element) => element.getClientRects().length > 0 && element.closest('.sp-foot') === null);
-      const control = which === 'last' ? controls[controls.length - 1] : controls[0];
-      box.scrollTop = which === 'last' ? 0 : box.scrollHeight;
-      const before = box.scrollTop;
-      control?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      control?.focus({ preventScroll: true });
-      return box.scrollTop !== before;
-    }, end);
-    expect(moved, end).toBe(true);
-    expect((await cutOf(ring.reach, 'active')).cut, end).toEqual([]);
-  }
-});
+        // Not the foot's: it stays in sight at the bottom of the box, so that no scroll ever brings its controls to it.
+        const controls = [...box.querySelectorAll<HTMLElement>('button, input, select')].filter((element) => element.getClientRects().length > 0 && element.closest('.sp-foot') === null);
+        const control = which === 'last' ? controls[controls.length - 1] : controls[0];
+        box.scrollTop = which === 'last' ? 0 : box.scrollHeight;
+        const before = box.scrollTop;
+        control?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        control?.focus({ preventScroll: true });
+        return box.scrollTop !== before;
+      }, end);
+      expect(moved, end).toBe(true);
+      expect((await cutOf(ring.reach, 'active')).cut, end).toEqual([]);
+    }
+  });
+}
 
 test('axe finds no WCAG 2.1 A or AA violation on the demo in list mode', async ({ page }) => {
   const list = await visit(page, '/demo/');
@@ -772,32 +814,6 @@ test('from the List button, the first control of the best-seats form is at most 
   await expect(select).toBeFocused();
   expect(presses).toBeLessThanOrEqual(3);
 });
-
-/**
- * The fonts a test of where things lie runs its page in: the system's, and a wide one with the metrics of Linux's
- * DejaVu Sans (Verdana where there is one, as on macOS and Windows; else DejaVu Sans; else the system's sans-serif),
- * set on every element before the page's picker is mounted. Wider text wraps sooner, on every system the tests run on,
- * not only where the system's own font is wide.
- */
-const FONTS = [
-  { name: '', family: null },
-  { name: ', in a wide font', family: 'Verdana, "DejaVu Sans", sans-serif' },
-] as const;
-
-/** Sets every element of the page in `family`, from before the page's picker is mounted; nothing for `null`. */
-async function inFont(page: Page, family: string | null): Promise<void> {
-  if (family === null) return;
-  await page.addInitScript((value) => {
-    const add = (): boolean => {
-      if (document.documentElement === null) return false;
-      const style = document.createElement('style');
-      style.textContent = `*, *::before, *::after { font-family: ${value} !important; }`;
-      document.documentElement.append(style);
-      return true;
-    };
-    if (!add()) new MutationObserver((_, observer) => add() && observer.disconnect()).observe(document, { childList: true });
-  }, family);
-}
 
 for (const font of FONTS) {
   test(`while seats are held, a line in the foot shows how many and the time left, its button takes the focus to the cart, and a control with the focus stays clear of the foot${font.name}`, async ({ page, browserName }) => {

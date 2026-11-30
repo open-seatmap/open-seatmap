@@ -290,10 +290,11 @@ test('the embed page still raises no policy violation with the map shown', async
 
 /**
  * Two taps of a mouse at a point of the canvas, sent from inside the page, each a press and its release as pointer
- * events: the second at the first frame at which `gap` ms have passed by the page's own clock, or at once for a gap of
- * 0. The answer is how far apart they came. The frames between them are drawn, so a zoom the first tap started moves
- * on as it does under a real finger. The harness's own press and release are separate calls, which a busy machine
- * may deliver far more than `gap` apart.
+ * events: the second at the first frame at which `gap` ms have passed by the page's own clock since the first began,
+ * or at once for a gap of 0. The answer is how far apart they came, from the start of the first, so that the time the
+ * page takes to answer the first tap (a zoom, a section opened, a draw: long on a busy machine) is counted. The
+ * frames between them are drawn, so a zoom the first tap started moves on as it does under a real finger. The
+ * harness's own press and release are separate calls, which a busy machine may deliver far more than `gap` apart.
  */
 function doubleTap(page: Page, point: { x: number; y: number }, gap: number): Promise<number> {
   return canvasOf(page).evaluate(
@@ -305,8 +306,8 @@ function doubleTap(page: Page, point: { x: number; y: number }, gap: number): Pr
           canvas.dispatchEvent(new PointerEvent('pointerdown', { ...init, buttons: 1 }));
           canvas.dispatchEvent(new PointerEvent('pointerup', { ...init, buttons: 0 }));
         };
-        tap();
         const start = performance.now();
+        tap();
         const second = (): void => {
           const apart = performance.now() - start;
           if (apart < wait) {
@@ -334,12 +335,14 @@ for (const gap of [0, 60, 120, 180]) {
       { x: box.width * 0.75, y: box.height * 0.65 },
     ];
     for (let at = 0; at < 6; at += 1) {
-      // The two taps come the gap apart, or a frame more, within the 300 ms in which a second tap holds nothing. A
-      // busy machine may draw a frame late enough to carry the second past them: that try tests nothing, and the aim is
-      // tried again on a fresh page, three times at most.
+      // The two taps come the gap apart, or a frame more, within the 300 ms in which a second tap holds nothing, less
+      // 20 ms for the page to take up the second press. A busy machine may answer the first tap or draw a frame late
+      // enough to carry the second past them: that try tests nothing, and the aim is tried again on a fresh page, three
+      // times at most.
+      const within = 280;
       let apart = Infinity;
       let before: Buffer = Buffer.alloc(0);
-      for (let tries = 0; tries < 3 && !(apart < 300); tries += 1) {
+      for (let tries = 0; tries < 3 && !(apart < within); tries += 1) {
         await page.goto('/demo/');
         await ready(page);
         await canvasOf(page).scrollIntoViewIfNeeded();
@@ -350,7 +353,7 @@ for (const gap of [0, 60, 120, 180]) {
         apart = await doubleTap(page, place, gap);
       }
       expect(apart, `aim ${at}`).toBeGreaterThanOrEqual(gap);
-      expect(apart, `aim ${at}`).toBeLessThan(300);
+      expect(apart, `aim ${at}`).toBeLessThan(within);
       await page.waitForTimeout(1_200);
       const calls = await page.evaluate(() => (window.demo?.service.calls ?? []).map((call) => call.method).filter((method) => /Hold$/.test(method) && method !== 'readCurrentHold'));
       expect(calls, `aim ${at}`).toEqual([]);
