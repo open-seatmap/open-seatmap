@@ -13,26 +13,44 @@
 // median would not do: once the map is slow enough, most of its intervals are
 // two vsyncs long.
 //
-// That vsync is checked, and a run whose vsync cannot be trusted is refused:
-// it is no measurement, and `scripts/bench.mjs` exits 2 for it, never 0. A
-// vsync read too long would make the rules lenient without a word, every
-// interval of one frame and of two counted as one; one read too short would
-// fail a map that keeps its frames. So:
+// The page records the still second before the picker is made, so that no
+// code of the map's runs in it, and the vsync is the display's alone: a map
+// that kept drawing while nothing moved, slowly, would otherwise halve it, and
+// be judged in frames twice as long as the display's.
 //
-//   the still second must be steady: at least two thirds of its intervals
-//     within a tenth of their median. A display's frames come within a
-//     fraction of a millisecond of each other (16.5 to 16.8 ms at 60 Hz, 1%
-//     either way), so a tenth is ten times that; a second in which more than
-//     a third of the frames came elsewhere was a busy second, or one that
-//     dropped frames, and its median is no display's period;
-//   no phase may have more than a tenth of its intervals shorter than three
-//     quarters of the vsync. At the display's true vsync none ever is (the
-//     shortest read is 0.99 of it): frames that come faster than the still
-//     second's came at another rate, which the vsync was read too long for;
-//   no phase may have fewer than one in twenty of its intervals at one
-//     frame. A phase in which the map almost never kept the vsync cannot tell
-//     a map that slow from a vsync read too short; it fails its rule of a
-//     tenth either way, and is refused rather than judged.
+// That vsync is checked, and a run whose vsync cannot be trusted is refused:
+// it is no measurement, and `scripts/bench.mjs` launches another in its place
+// (it exits 2 when too few are left, never 0). A vsync read too long would
+// make the rules lenient without a word, every interval of one frame and of
+// two counted as one; one read too short would fail a map that keeps its
+// frames. Only what the map cannot cause refuses a run. So:
+//
+//   the still second must have at least `STILL_INTERVALS` intervals, and be
+//     steady: at least two thirds of its intervals within a tenth of their
+//     median. A display's frames come within a fraction of a millisecond of
+//     each other (16.5 to 16.8 ms at 60 Hz, 1% either way), so a tenth is
+//     ten times that; a second in which more than a third of the frames came
+//     elsewhere was a busy second, or one that dropped frames, and its median
+//     is no display's period;
+//   in a headless browser (every run but one on a device, `cdp: true`), the
+//     vsync must be at most `HEADLESS_VSYNC_MS`, 20 ms. A headless browser
+//     shows its frames at a fixed 60 Hz, and no display runs under 50 Hz: a
+//     longer vsync is a display the profile does not assume.
+//
+// A headless browser's frames keep that fixed rate through the phases, so a
+// phase's frames are judged as they came, against the still second. On a
+// device, whose display may change its rate between the still second and the
+// phases (a phone's screen slows down while nothing moves, or speeds up),
+// two more checks, on each phase, refuse the run:
+//
+//   no more than a tenth of its intervals shorter than three quarters of the
+//     vsync. At the display's true vsync none ever is (the shortest read is
+//     0.99 of it): frames that come faster than the still second's came at
+//     another rate, which the vsync was read too long for;
+//   no fewer than one in twenty of its intervals at one frame. On a device a
+//     phase in which the map almost never kept the vsync cannot tell a map
+//     that slow from a vsync read too short. Headless it can: such a phase is
+//     a map that slow, and fails its rule of a tenth.
 
 /**
  * The budget, for Chromium with the processor slowed four times, a viewport
@@ -77,11 +95,14 @@ export const STILL_INTERVALS = 30;
 export const STEADY_SHARE = 2 / 3;
 export const STEADY_BAND = 0.1;
 
-/** A phase is refused when more than `FAST_SHARE` of its intervals are shorter than `FAST_RATIO` of the vsync. */
+/** The longest vsync of a headless browser's run, in milliseconds: a display at 50 Hz. A run with a longer one is refused. */
+export const HEADLESS_VSYNC_MS = 20;
+
+/** On a device, a phase is refused when more than `FAST_SHARE` of its intervals are shorter than `FAST_RATIO` of the vsync. */
 export const FAST_SHARE = 0.1;
 export const FAST_RATIO = 0.75;
 
-/** A phase is refused when fewer than `ONE_FRAME_SHARE` of its intervals are one frame of the vsync. */
+/** On a device, a phase is refused when fewer than `ONE_FRAME_SHARE` of its intervals are one frame of the vsync. */
 export const ONE_FRAME_SHARE = 0.05;
 
 /** The phases of frames that are judged, by the names the page records them under. */
@@ -169,34 +190,45 @@ function spreadOf(intervals, vsync) {
  * The measures of a run from what its page recorded, one for each rule of
  * `BUDGET`, with the vsync, the still second's spread, the phases in full,
  * the problems that made a measure count as over the budget (`Infinity`):
- * the page's error, still frames too few to read the vsync from (every rule
- * in frames), a phase that measured nothing, a tap whose frame was not seen
- * to show the seat as pending; and `refused`, why the vsync cannot be
- * trusted, which makes every rule in frames over and the run no measurement.
+ * the page's error, a phase that measured nothing, a tap whose frame was not
+ * seen to show the seat as pending; and `refused`, why the run is no
+ * measurement: its profile could not be set, or its vsync cannot be trusted.
+ * A refused run has every rule in frames over. `raw.cdp` says that the run
+ * was on a device, whose display may change its rate (see the header).
  */
 export function measuresOf(raw) {
   const problems = [];
   const failed = typeof raw?.error === 'string';
   if (failed) problems.push(raw.error);
-  const still = Array.isArray(raw?.phases?.still?.frames) ? raw.phases.still.frames : [];
-  const vsyncMs = still.length > STILL_INTERVALS ? vsyncOf(still) : NaN;
+  const onDevice = raw?.cdp === true;
+  // A run on a profile that could not be set ran nothing: its refusal is all there is to say of it.
+  const profileRefused = typeof raw?.profileRefused === 'string';
+  const ran = !failed && !profileRefused;
+  const stillFrames = Array.isArray(raw?.phases?.still?.frames) ? raw.phases.still.frames : [];
+  const still = intervalsOf(stillFrames);
+  const enough = still.length >= STILL_INTERVALS;
+  const vsyncMs = enough ? vsyncOf(stillFrames) : NaN;
   const timed = vsyncMs > 0;
-  if (!failed && !timed) problems.push(`the vsync was not measured: fewer than ${STILL_INTERVALS} intervals of still frames`);
-  const stillSpread = spreadOf(intervalsOf(still), vsyncMs);
+  const stillSpread = spreadOf(still, vsyncMs);
   const refused = [];
-  // A run on a profile that could not be set measured nothing of the profile's.
-  if (typeof raw?.profileRefused === 'string') refused.push(raw.profileRefused);
-  if (!failed && timed && stillSpread.steady < STEADY_SHARE * stillSpread.intervals) {
-    refused.push(`the still second is unsteady: ${stillSpread.steady} of its ${stillSpread.intervals} intervals are within a tenth of their median, ${vsyncMs} ms, where two thirds must be`);
+  if (profileRefused) refused.push(raw.profileRefused);
+  if (ran) {
+    if (!enough) refused.push(`the vsync was not read: the still second has ${still.length} intervals, fewer than ${STILL_INTERVALS}`);
+    else if (!timed) refused.push(`the vsync was not read: the still second's frames are ${vsyncMs} ms apart`);
+    else if (stillSpread.steady < STEADY_SHARE * stillSpread.intervals) {
+      refused.push(`the still second is unsteady: ${stillSpread.steady} of its ${stillSpread.intervals} intervals are within a tenth of their median, ${vsyncMs} ms, where two thirds must be`);
+    } else if (!onDevice && vsyncMs > HEADLESS_VSYNC_MS) {
+      refused.push(`the vsync is ${vsyncMs} ms, longer than ${HEADLESS_VSYNC_MS} ms: a headless browser shows its frames at 60 Hz and no display runs under 50 Hz, so this display is not the one the profile assumes`);
+    }
   }
   const phases = {};
   for (const name of PHASES) {
     const measured = phaseOf(name, raw?.phases?.[name], timed ? vsyncMs : NaN);
     phases[name] = measured;
-    if (!failed && measured.problem !== undefined) problems.push(measured.problem);
+    if (ran && measured.problem !== undefined) problems.push(measured.problem);
   }
   const valid = (name) => !failed && phases[name].problem === undefined;
-  if (!failed && timed && refused.length === 0) {
+  if (ran && onDevice && refused.length === 0) {
     for (const name of PHASES) {
       const { frames, fast, oneFrame } = phases[name];
       if (!valid(name)) continue;
@@ -206,12 +238,13 @@ export function measuresOf(raw) {
   }
   const inFrames = (name, value) => (timed && refused.length === 0 && valid(name) ? value : Infinity);
   const loadMs = !failed && typeof raw?.load?.ms === 'number' ? raw.load.ms : Infinity;
-  if (!failed && loadMs === Infinity) problems.push('the load was not measured');
+  if (ran && loadMs === Infinity) problems.push('the load was not measured');
   let tapMs = Infinity;
   if (!failed) {
-    if (raw?.tap?.shown !== true) problems.push('no frame was seen to show the tapped seat as pending');
-    else if (typeof raw.tap.ms === 'number') tapMs = raw.tap.ms;
-    else problems.push('the tap was not measured');
+    if (raw?.tap?.shown !== true) {
+      if (ran) problems.push('no frame was seen to show the tapped seat as pending');
+    } else if (typeof raw.tap.ms === 'number') tapMs = raw.tap.ms;
+    else if (ran) problems.push('the tap was not measured');
   }
   return {
     loadMs,
@@ -238,28 +271,33 @@ export function verdictOf(measures) {
 }
 
 /**
- * The runs decided: the measures of each, the median of each rule across
- * them, the verdict on the medians, and the runs refused, by their number
- * from 1, with why. A run that measured nothing counts as over the budget in
- * each rule it did not measure.
+ * The runs decided: the measures of each; the runs judged, which are those
+ * not refused, and the runs refused with why, each by its number from 1; the
+ * median of each rule across the runs judged, and the verdict on the
+ * medians. A refused run is no measurement, and has no part in the medians.
+ * A run judged that measured nothing counts as over the budget in each rule
+ * it did not measure.
  */
 export function decide(raws) {
   const runs = raws.map((raw) => measuresOf(raw));
+  const judged = runs.flatMap((measures, index) => (measures.refused.length === 0 ? [index + 1] : []));
   const medians = {};
-  for (const rule of Object.keys(BUDGET)) medians[rule] = median(runs.map((measures) => measures[rule]));
+  for (const rule of Object.keys(BUDGET)) medians[rule] = median(judged.map((number) => runs[number - 1][rule]));
   const refused = runs.flatMap((measures, index) => (measures.refused.length > 0 ? [{ run: index + 1, reasons: measures.refused }] : []));
-  return { runs, median: medians, verdict: verdictOf(medians), refused };
+  return { runs, judged, median: medians, verdict: verdictOf(medians), refused };
 }
 
 /**
- * The exit code of runs: 1 when the page threw in any of them, whatever was
- * measured (an exception is a fault of the picker, not noise); else 2 when
- * any run was refused, its vsync untrusted; else 0 when the median of each
- * rule is within the budget, and 1 when one is over.
+ * The exit code of runs, of which `runs` were to be judged (all of them,
+ * unless told): 1 when the page threw in any of them, refused or judged,
+ * whatever was measured (an exception is a fault of the picker, not noise);
+ * else 2 when fewer than `runs` were judged, which is no verdict; else 0 when
+ * the median of each rule over the runs judged is within the budget, and 1
+ * when one is over.
  */
-export function exitCodeOf(raws) {
+export function exitCodeOf(raws, { runs = raws.length } = {}) {
   if (raws.some((raw) => Array.isArray(raw?.pageErrors) && raw.pageErrors.length > 0)) return 1;
   const decided = decide(raws);
-  if (decided.refused.length > 0) return 2;
+  if (decided.judged.length < runs) return 2;
   return decided.verdict.pass ? 0 : 1;
 }

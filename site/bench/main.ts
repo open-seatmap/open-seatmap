@@ -7,13 +7,14 @@
 //
 // The sequence:
 //
+//   still     a second in which nothing moves, before the picker is made, so
+//             that no code of the map's runs in it: the run's vsync is the
+//             median of its intervals, the display's alone, and a frame of a
+//             phase is counted in it
 //   load      the chart's text in hand, the picker made on an adapter that
 //             parses it when the store asks for the chart; the store splits
 //             it, the map builds its model and draws. Timed to the frame
 //             after the first draw.
-//   still     a second in which nothing moves: the run's vsync is the
-//             median of its intervals, and a frame of a phase is counted in
-//             it
 //   pan       ten seconds at the fit, the sections level, in strokes round
 //             a circle and back
 //   zoom      ten seconds of a pinch from the fit to the seats and back, twice
@@ -31,7 +32,7 @@ import { BUDGET, measuresOf, median, percentile, verdictOf, type RawRun, type Re
 import type { Chart } from '../../src/format/index';
 import { arenaText, generateArena } from '../../src/samples/arena';
 import { workload } from './workload';
-import { PHASE_MS, SEATS_PITCH_PX, SEAT_PITCH, aboutPoint, along, fitOf, idle, inAndOut, lowerTier, nextFrame, pan, pinch, pixelsOf, record, tap, watchDraws, zoomIn, type Point } from './driver';
+import { NO_DRAWS, PHASE_MS, SEATS_PITCH_PX, SEAT_PITCH, aboutPoint, along, fitOf, idle, inAndOut, lowerTier, nextFrame, pan, pinch, pixelsOf, record, tap, watchDraws, zoomIn, type Point } from './driver';
 
 /** What the page records beside what the budget holds. */
 interface Unbudgeted {
@@ -185,8 +186,14 @@ async function run(): Promise<Result> {
   // Sold whole, so that the store splits it; every answer at once.
   const service = createMockService({ chart, now: () => Date.now(), latencyMs: 0 });
   const adapter = adapterOf(service.adapter('buyer'), text, unbudgeted);
-  say('Loading…');
   await idle(300);
+  // A second in which nothing moves, and no picker is there yet: the run's vsync is the median of its intervals. A map
+  // that kept drawing while nothing moved would slow these frames, and make the vsync its own; before it is made, no
+  // code of the map's runs. The garbage of the chart's making is collected first, where the page can ask for it.
+  say('Reading the frame rate…');
+  window.gc?.();
+  const still = await record(1000, NO_DRAWS, () => undefined);
+  say('Loading…');
   unbudgeted.heapBefore = heapNow();
   unbudgeted.collected = typeof window.gc === 'function';
 
@@ -210,11 +217,6 @@ async function run(): Promise<Result> {
   if (middle === undefined) throw new Error('the arena has no lower tier');
   const aim = fit.toCanvas(middle);
   const factor = SEATS_PITCH_PX / SEAT_PITCH / fit.scale;
-
-  // A second in which nothing moves: the run's vsync is the median of its intervals.
-  say('Reading the frame rate…');
-  const still = await record(1000, draws, () => undefined);
-  await idle(200);
 
   // The map's work in the frames of a phase, read once the messages of its last frames have come.
   const mapWork: NonNullable<Unbudgeted['mapWork']> = {};

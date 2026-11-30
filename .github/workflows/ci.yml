@@ -65,9 +65,11 @@ jobs:
           retention-days: 14
 
   # The benchmark of the map: the built site's page site/bench/ on the sample
-  # arena of 30,000 seats, in Chromium with the processor slowed four times,
-  # three runs. The median of the runs is held to the budget of
-  # scripts/bench-budget.mjs; each run's numbers are a line of JSON in the log.
+  # arena of 30,000 seats, in Chromium slowed to a processor four times slower
+  # than the reference machine's, launched until three runs are judged, at
+  # most five. The median of the runs judged is held to the budget of
+  # scripts/bench-budget.mjs; each launch's numbers are a line of JSON in the
+  # log. Exit 2, too few runs judged, fails this job as exit 1 does.
   # docs/benchmark.md says what is measured and what this machine is not.
   bench:
     name: A benchmark with a stated budget on a 30,000-seat venue

@@ -6,9 +6,10 @@
 // decides. The page and the browser are not run here; `npm run bench` runs
 // them.
 
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { BUDGET, CORRECTIONS, DRAWN_SHARE, FAST_SHARE, ONE_FRAME_SHARE, PHASE_MS, PROFILE, PROFILE_TOLERANCE, REFERENCE, STEADY_BAND, STEADY_SHARE, STILL_INTERVALS, calibrate, decide, exitCodeOf, framesIn, graphicsFrom, intervalsOf, main, measuresOf, median, parseArguments, percentile, rateFor, verdictOf, vsyncOf, withPageErrors } from './bench.mjs';
+import { BUDGET, CORRECTIONS, CORRECTION_STEP, DRAWN_SHARE, EXTRA_LAUNCHES, FAST_SHARE, HEADLESS_VSYNC_MS, ONE_FRAME_SHARE, PHASE_MS, PROFILE, PROFILE_TOLERANCE, RECALIBRATIONS, REFERENCE, STEADY_BAND, STEADY_SHARE, STILL_INTERVALS, calibrate, calibrateLaunch, correctedRate, decide, exitCodeOf, framesIn, graphicsFrom, intervalsOf, main, measuresOf, median, parseArguments, percentile, rateFor, verdictOf, vsyncOf, withPageErrors } from './bench.mjs';
 
 /** Frames a browser recorded: see its `about`. */
 const recorded = JSON.parse(readFileSync(new URL('./bench-frames.json', import.meta.url), 'utf8'));
@@ -32,14 +33,18 @@ const phase = (intervals = steady(601, 16.7)) => ({ frames: framesOf(intervals),
 /** A second in which nothing moved: the frames the vsync is read from. */
 const still = (intervals = steady(61, 16.7)) => ({ frames: framesOf(intervals), draws: 0 });
 
-/** A run within the budget everywhere, with what is given changed. */
+/** A run within the budget everywhere, with what is given changed; `cdp: true` for one on a device. */
 const run = (changes = {}) => ({
   load: { ms: 1200 },
   phases: { still: still(), panSections: phase(), panSeats: phase(), zoom: phase(), ...changes.phases },
   tap: { ms: 40, shown: true, ...changes.tap },
   ...(changes.load === undefined ? {} : { load: changes.load }),
   ...(changes.error === undefined ? {} : { error: changes.error }),
+  ...(changes.cdp === undefined ? {} : { cdp: changes.cdp }),
 });
+
+/** A still second that is not steady: 40 of its 61 intervals near their median, where 41 must be. */
+const unsteady = () => still([...steady(40, 16.7), ...steady(21, 25)]);
 
 const failuresOf = (raw) => verdictOf(measuresOf(raw)).failures;
 
@@ -249,12 +254,15 @@ describe('what makes a run a measurement', () => {
     expect(measuresOf(run({ phases: { zoom: phase(first) } })).zoomWorstMs).toBe(200);
   });
 
-  it('a run without a second of still frames measured no frame rule', () => {
+  it('a run without a second of still frames is refused: its vsync was not read, and it measured no frame rule', () => {
     const none = measuresOf(run({ phases: { still: undefined } }));
-    expect(none.problems).toEqual([expect.stringContaining('vsync')]);
+    expect(none.refused).toEqual([expect.stringMatching(/^the vsync was not read: the still second has 0 intervals, fewer than 30/)]);
+    expect(none.problems).toEqual([]);
     expect(verdictOf(none).failures).toEqual(['panSectionsP95Frames', 'panSectionsSlowShare', 'panSeatsP95Frames', 'panSeatsSlowShare', 'zoomP95Frames', 'zoomSlowShare']);
     // Thirty intervals are enough to read it, and 29 are not.
+    expect(measuresOf(run({ phases: { still: still(steady(30, 16.7)) } })).refused).toEqual([]);
     expect(failuresOf(run({ phases: { still: still(steady(30, 16.7)) } }))).toEqual([]);
+    expect(measuresOf(run({ phases: { still: still(steady(29, 16.7)) } })).refused).toEqual([expect.stringMatching(/29 intervals, fewer than 30/)]);
     expect(failuresOf(run({ phases: { still: still(steady(29, 16.7)) } }))).toHaveLength(6);
   });
 
@@ -371,7 +379,7 @@ describe('the record of a run', () => {
 });
 
 describe('the vsync is checked', () => {
-  const real = (stillFrames, name, frames) => run({ phases: { still: { frames: stillFrames, draws: 0 }, [name]: { frames, draws: frames.length - 2 } } });
+  const real = (stillFrames, name, frames, cdp) => run({ phases: { still: { frames: stillFrames, draws: 0 }, [name]: { frames, draws: frames.length - 2 } }, cdp });
   /** Recorded frames at twice their rate: each interval halved. */
   const doubled = (frames) => framesOf(intervalsOf(frames).map((interval) => interval / 2));
   /** Recorded frames with a frame put halfway between each two. */
@@ -398,24 +406,47 @@ describe('the vsync is checked', () => {
     expect(measures.vsyncMs).toBe(16.7);
   });
 
+  it('a headless vsync over 20 ms is refused: no headless browser shows its frames at under 50 Hz', () => {
+    expect(HEADLESS_VSYNC_MS).toBe(20);
+    // A steady still second of 20 ms is a display at 50 Hz, and the frames of the phases are judged at it.
+    expect(measuresOf(run({ phases: { still: still(steady(61, 20)) } })).refused).toEqual([]);
+    const over = measuresOf(run({ phases: { still: still(steady(61, 20.1)) } }));
+    expect(over.refused).toEqual([expect.stringMatching(/^the vsync is 20\.1 ms, longer than 20 ms/)]);
+    expect(verdictOf(over).failures).toEqual(['panSectionsP95Frames', 'panSectionsSlowShare', 'panSeatsP95Frames', 'panSeatsSlowShare', 'zoomP95Frames', 'zoomSlowShare']);
+    // A device's display may run that slowly: there, a vsync of 25 ms is read and judged by.
+    const at40 = phase(steady(401, 25));
+    const device = measuresOf(run({ cdp: true, phases: { still: still(steady(61, 25)), panSections: at40, panSeats: at40, zoom: at40 } }));
+    expect(device.refused).toEqual([]);
+    expect(verdictOf(device).pass).toBe(true);
+  });
+
   it('a vsync read twice too long is refused: the recorded still second with every other frame dropped', () => {
     const { map, slowMap } = recorded;
     const halved = map.still.filter((_, index) => index % 2 === 0);
     expect(vsyncOf(halved)).toBeCloseTo(33.4, 0);
     // The slow map's pan, judged at that vsync, would pass every rule: its intervals of one frame are counted as none.
     const slow = measuresOf(real(halved, 'panSections', slowMap.panSections));
-    expect(slow.refused).toEqual(expect.arrayContaining([expect.stringMatching(/^panSections: \d+ of its 371 intervals are shorter than three quarters of the vsync/)]));
+    expect(slow.refused).toEqual([expect.stringMatching(/^the vsync is 33\.\d ms, longer than 20 ms/)]);
     expect(verdictOf(slow).pass).toBe(false);
-    expect(measuresOf(real(halved, 'panSeats', map.panSeats)).refused).toEqual(expect.arrayContaining([expect.stringMatching(/^panSeats: 601 of its 601 intervals are shorter/)]));
+    // On a device, whose display may run slower while nothing moves, it is the phases' frames that give it away.
+    const onDevice = measuresOf(real(halved, 'panSections', slowMap.panSections, true));
+    expect(onDevice.refused).toEqual(expect.arrayContaining([expect.stringMatching(/^panSections: \d+ of its 371 intervals are shorter than three quarters of the vsync/)]));
+    expect(verdictOf(onDevice).pass).toBe(false);
+    expect(measuresOf(real(halved, 'panSeats', map.panSeats, true)).refused).toEqual(expect.arrayContaining([expect.stringMatching(/^panSeats: 601 of its 601 intervals are shorter/)]));
   });
 
-  it('a vsync read twice too short is refused: the recorded still second with a frame put between each two', () => {
+  it('a vsync read twice too short: on a device it is refused; headless, where the display cannot change its rate, the phase is judged by it and fails', () => {
     const { map } = recorded;
     const halfway = between(map.still);
     expect(vsyncOf(halfway)).toBeCloseTo(8.35, 1);
-    const measures = measuresOf(real(halfway, 'panSeats', map.panSeats));
-    expect(measures.refused).toEqual(expect.arrayContaining([expect.stringMatching(/^panSeats: 0 of its 601 intervals are one frame/)]));
-    expect(exitCodeOf([real(halfway, 'panSeats', map.panSeats), run(), run()])).toBe(2);
+    const onDevice = measuresOf(real(halfway, 'panSeats', map.panSeats, true));
+    expect(onDevice.refused).toEqual(expect.arrayContaining([expect.stringMatching(/^panSeats: 0 of its 601 intervals are one frame/)]));
+    expect(exitCodeOf([real(halfway, 'panSeats', map.panSeats, true), run({ cdp: true }), run({ cdp: true })])).toBe(2);
+    // Headless, each frame of every phase counts as two: the safe side, a failure and not a pass.
+    const headless = measuresOf(real(halfway, 'panSeats', map.panSeats));
+    expect(headless.refused).toEqual([]);
+    expect(headless.panSeatsSlowShare).toBe(1);
+    expect(verdictOf(headless).failures).toEqual(['panSectionsSlowShare', 'panSeatsSlowShare', 'zoomSlowShare']);
   });
 
   it('120 Hz is read right: the recorded frames at twice their rate are counted in frames of 8.35 ms, and pass', () => {
@@ -423,61 +454,99 @@ describe('the vsync is checked', () => {
     // Twice as many intervals of half the length, so that the pan still lasts ten seconds.
     const fast = doubled([...map.panSeats, ...map.panSeats.slice(1).map((time) => time - map.panSeats[0] + map.panSeats.at(-1))]);
     const at120 = { frames: fast, draws: fast.length - 2 };
-    const measures = measuresOf(run({ phases: { still: { frames: doubled(map.still), draws: 0 }, panSections: at120, panSeats: at120, zoom: at120 } }));
-    expect(measures.vsyncMs).toBeCloseTo(8.35, 2);
-    expect(measures.refused).toEqual([]);
-    expect(measures.panSeatsP95Frames).toBe(1);
-    expect(measures.panSeatsSlowShare).toBe(0);
-    expect(verdictOf(measures).pass).toBe(true);
+    for (const cdp of [undefined, true]) {
+      const measures = measuresOf(run({ cdp, phases: { still: { frames: doubled(map.still), draws: 0 }, panSections: at120, panSeats: at120, zoom: at120 } }));
+      expect(measures.vsyncMs).toBeCloseTo(8.35, 2);
+      expect(measures.refused).toEqual([]);
+      expect(measures.panSeatsP95Frames).toBe(1);
+      expect(measures.panSeatsSlowShare).toBe(0);
+      expect(verdictOf(measures).pass).toBe(true);
+    }
   });
 
-  it('a phase with more than a tenth of its intervals shorter than three quarters of the vsync is refused', () => {
+  it('on a device, a phase with more than a tenth of its intervals shorter than three quarters of the vsync is refused', () => {
     expect(FAST_SHARE).toBe(0.1);
     // Three quarters of 16.7 is 12.525. A tenth of 620 is 62; 620 intervals last ten seconds with 63 short ones.
     const fast = (count, ms) => phase(steady(620, 16.7).map((value, index) => (index < count ? ms : value)));
-    expect(measuresOf(run({ phases: { zoom: fast(62, 12.5) } })).refused).toEqual([]);
-    expect(measuresOf(run({ phases: { zoom: fast(63, 12.5) } })).refused).toEqual([expect.stringMatching(/^zoom: 63 of its 620 intervals are shorter/)]);
-    expect(measuresOf(run({ phases: { zoom: fast(63, 12.6) } })).refused).toEqual([]);
+    expect(measuresOf(run({ cdp: true, phases: { zoom: fast(62, 12.5) } })).refused).toEqual([]);
+    expect(measuresOf(run({ cdp: true, phases: { zoom: fast(63, 12.5) } })).refused).toEqual([expect.stringMatching(/^zoom: 63 of its 620 intervals are shorter/)]);
+    expect(measuresOf(run({ cdp: true, phases: { zoom: fast(63, 12.6) } })).refused).toEqual([]);
+    // Headless, the still second is the display's own, at a rate that does not change: the phase is judged as it came.
+    expect(measuresOf(run({ phases: { zoom: fast(63, 12.5) } })).refused).toEqual([]);
   });
 
-  it('a phase with fewer than one in twenty of its intervals at one frame is refused, and one at that share fails its rule of a tenth', () => {
+  it('on a device, a phase with fewer than one in twenty of its intervals at one frame is refused, and one at that share fails its rule of a tenth', () => {
     expect(ONE_FRAME_SHARE).toBe(0.05);
     // A twentieth of 601 is 30.05: 31 intervals of one frame are enough to read the vsync by, and 30 are not.
-    const seen = measuresOf(run({ phases: { panSeats: phase(withSlow(570, 33.4)) } }));
+    const seen = measuresOf(run({ cdp: true, phases: { panSeats: phase(withSlow(570, 33.4)) } }));
     expect(seen.refused).toEqual([]);
     expect(verdictOf(seen).failures).toEqual(['panSeatsSlowShare']);
-    const unseen = measuresOf(run({ phases: { panSeats: phase(withSlow(571, 33.4)) } }));
+    const unseen = measuresOf(run({ cdp: true, phases: { panSeats: phase(withSlow(571, 33.4)) } }));
     expect(unseen.refused).toEqual([expect.stringMatching(/^panSeats: 30 of its 601 intervals are one frame/)]);
   });
 
-  it('a refused run is never a pass: the bench exits 2, whatever the other runs measured', () => {
-    const refused = run({ phases: { still: still([...steady(40, 16.7), ...steady(21, 25)]) } });
+  it('headless, a map too slow to keep any frame is judged, and fails: the bench exits 1, not 2', () => {
+    // 50 ms a frame, 20 a second, as a map 40 ms slower a draw ran: no interval of one frame in any phase.
+    const at20 = phase(steady(201, 50));
+    const slow = run({ phases: { panSections: at20, panSeats: at20, zoom: at20 } });
+    const measures = measuresOf(slow);
+    expect(measures.refused).toEqual([]);
+    expect(measures.phases.panSeats.oneFrame).toBe(0);
+    expect(verdictOf(measures).failures).toEqual(['panSectionsP95Frames', 'panSectionsSlowShare', 'panSeatsP95Frames', 'panSeatsSlowShare', 'zoomP95Frames', 'zoomSlowShare']);
+    expect(exitCodeOf([slow, slow, slow])).toBe(1);
+    // And one in twenty-one at one frame, as before: judged, and failed.
+    expect(measuresOf(run({ phases: { panSeats: phase(withSlow(571, 33.4)) } })).refused).toEqual([]);
+    expect(failuresOf(run({ phases: { panSeats: phase(withSlow(571, 33.4)) } }))).toEqual(['panSeatsSlowShare']);
+    // On a device, the same frames are no measurement.
+    expect(exitCodeOf([{ ...slow, cdp: true }, { ...slow, cdp: true }, { ...slow, cdp: true }])).toBe(2);
+  });
+
+  it('a refused run is no verdict: fewer runs judged than were asked for exits 2, whatever the others measured', () => {
+    const refused = run({ phases: { still: unsteady() } });
     expect(decide([refused, run(), run()]).refused).toEqual([{ run: 1, reasons: [expect.stringContaining('unsteady')] }]);
+    expect(decide([refused, run(), run()]).judged).toEqual([2, 3]);
     expect(exitCodeOf([refused, run(), run()])).toBe(2);
+    expect(exitCodeOf([refused, run(), run()], { runs: 2 })).toBe(0);
     expect(exitCodeOf([run(), run(), run()])).toBe(0);
+  });
+
+  it('the verdict is the median of the judged runs alone', () => {
+    // Two refused runs over the budget in their load: counted, they would make the median 2,600 ms.
+    const refused = run({ load: { ms: 2600 }, phases: { still: unsteady() } });
+    const raws = [refused, run({ load: { ms: 1900 } }), refused, run({ load: { ms: 1500 } }), run({ load: { ms: 2600 } })];
+    expect(decide(raws).median.loadMs).toBe(1900);
+    expect(exitCodeOf(raws, { runs: 3 })).toBe(0);
   });
 });
 
+/** What the size budget measures, for `main` with no build. */
+const sizes = async () => ({ picker: { bytes: 1, gzip: 1 }, listOnly: { bytes: 1, gzip: 1 }, entries: {} });
+/** A server for `main` that serves nothing. */
+const noServer = async () => ({ origin: 'http://127.0.0.1:1', close: async () => undefined });
+
+/** What `main` prints and says, and its exit code, with no browser: each launch answered by `runOne`, or by the pages `open` makes. */
+async function commandWith(argv, { runOne, open }) {
+  const printed = [];
+  const said = [];
+  const code = await main(argv, { runOne, open, measure: sizes, serveSite: noServer, print: (line) => printed.push(JSON.parse(line)), say: (text) => said.push(text) });
+  return { code, printed, said };
+}
+
 describe('the command', () => {
-  /** What `main` prints and says, and its exit code, with each run answered by `answers` and no browser. */
+  /** `main` with each launch answered by the next of `answers`, the last over again once they are used up. */
   async function command(argv, answers) {
-    const printed = [];
-    const said = [];
     let next = 0;
-    const code = await main(argv, {
-      runOne: async () => answers[Math.min(next++, answers.length - 1)],
-      measure: async () => ({ picker: { bytes: 1, gzip: 1 }, listOnly: { bytes: 1, gzip: 1 }, entries: {} }),
-      serveSite: async () => ({ origin: 'http://127.0.0.1:1', close: async () => undefined }),
-      print: (line) => printed.push(JSON.parse(line)),
-      say: (text) => said.push(text),
-    });
-    return { code, printed, said };
+    return commandWith(argv, { runOne: async () => answers[Math.min(next++, answers.length - 1)] });
   }
 
   it('prints a line for each run and exits 0 when the median is within the budget', async () => {
     const { code, printed, said } = await command([], [{ raw: run(), errors: [] }]);
     expect(code).toBe(0);
-    expect(printed.map((line) => [line.run, line.of, line.withinBudget])).toEqual([[1, 3, true], [2, 3, true], [3, 3, true]]);
+    expect(printed.map((line) => [line.launch, line.launches, line.run, line.of, line.judged, line.withinBudget])).toEqual([
+      [1, 5, 1, 3, true, true],
+      [2, 5, 2, 3, true, true],
+      [3, 5, 3, 3, true, true],
+    ]);
     expect(said.at(-1)).toBe('bench: within the budget');
   });
 
@@ -495,12 +564,28 @@ describe('the command', () => {
     expect(printed[1].problems).toEqual([]);
   });
 
-  it('exits 2 when a run is refused, and says why', async () => {
-    const refused = run({ phases: { still: still([...steady(40, 16.7), ...steady(21, 25)]) } });
-    const { code, printed, said } = await command(['--runs', '1'], [{ raw: refused, errors: [] }]);
+  it('exits 2 when no run is judged in the launches it may make, and says why', async () => {
+    const { code, printed, said } = await command(['--runs', '1'], [{ raw: run({ phases: { still: unsteady() } }), errors: [] }]);
     expect(code).toBe(2);
+    // One run asked for: at most three launches, every one refused.
+    expect(printed).toHaveLength(1 + EXTRA_LAUNCHES);
+    expect(printed.map((line) => [line.judged, line.run])).toEqual([[false, null], [false, null], [false, null]]);
     expect(printed[0].refused).toEqual([expect.stringContaining('unsteady')]);
-    expect(said.some((text) => /not a valid measurement/.test(text))).toBe(true);
+    expect(said.some((text) => /^bench: launch 1 was refused: the still second is unsteady/.test(text))).toBe(true);
+    expect(said.at(-1)).toMatch(/^bench: not judged: 0 of the 1 run asked for were valid measurements in 3 launches/);
+  });
+
+  it('a launch on a device is judged by the rules of a device, and one headless by those of a headless browser', async () => {
+    // 50 ms a frame in every phase: headless, a map that slow, and failed; on a device, frames the vsync is not seen in.
+    const at20 = phase(steady(201, 50));
+    const slow = run({ phases: { panSections: at20, panSeats: at20, zoom: at20 } });
+    const headless = await command(['--runs', '1'], [{ raw: slow, errors: [] }]);
+    expect([headless.code, headless.printed.length, headless.printed[0].judged]).toEqual([1, 1, true]);
+    const device = await command(['--runs', '1', '--cdp', 'http://127.0.0.1:9'], [{ raw: { ...slow }, errors: [] }]);
+    expect([device.code, device.printed.length, device.printed[0].judged, device.printed[0].cdp]).toEqual([2, 3, false, true]);
+    // What the page says of itself does not decide which it is.
+    const claimed = await command(['--runs', '1'], [{ raw: { ...slow, cdp: true }, errors: [] }]);
+    expect(claimed.code).toBe(1);
   });
 
   it("the page threw: its error is kept as the run's error, and its exceptions with it", () => {
@@ -530,10 +615,21 @@ describe('the profile, set by the host', () => {
     };
   }
 
-  it('the reference is the one docs/benchmark.md states: the reference machine, the day it was recorded, and its time', () => {
-    expect(REFERENCE).toEqual({ machine: expect.stringContaining('Apple M6'), recorded: '2026-11-30', workloadMs: 215 });
-    expect(PROFILE_TOLERANCE).toBe(0.15);
-    expect(CORRECTIONS).toBe(2);
+  it('the reference is the one docs/benchmark.md states: the reference machine, its browser, the day and load it was recorded at, its time, and the workload it timed', () => {
+    expect(REFERENCE).toEqual({
+      machine: expect.stringContaining('Apple M6'),
+      browser: '159.0.8154.6',
+      recorded: '2026-11-30',
+      loadAverage: [7.6, 10.1],
+      workloadMs: 215,
+      workloadSha256: '1fea6a889e74eae8657c74218d5b651490355e82f236a673cda02dc6d7a5805f',
+    });
+    expect([PROFILE_TOLERANCE, CORRECTIONS, CORRECTION_STEP, RECALIBRATIONS, EXTRA_LAUNCHES]).toEqual([0.15, 2, 1.5, 2, 2]);
+  });
+
+  it('the reference was timed on the workload as it is: a change to site/bench/workload.ts fails here until the reference is recorded again', () => {
+    const bytes = readFileSync(new URL('../site/bench/workload.ts', import.meta.url));
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(REFERENCE.workloadSha256);
   });
 
   it('the rate is the profile times the reference over the host: about 4 here, about 2 on a host twice as slow', () => {
@@ -547,7 +643,7 @@ describe('the profile, set by the host', () => {
     const twice = host(430);
     const profile = await calibrate(4, twice);
     expect(twice.set).toEqual([2]);
-    expect(profile).toEqual({ target: 4, referenceMs: 215, targetMs: 860, hostMs: 430, rates: [2], rate: 2, verifiedMs: 860, ratio: 1, calibrated: true });
+    expect(profile).toEqual({ target: 4, referenceMs: 215, targetMs: 860, hostMs: 430, rates: [2], ratios: [1], rate: 2, verifiedMs: 860, ratio: 1, calibrated: true });
   });
 
   it('a verification within 15% of the profile is kept, and one outside is set again, the rate times the profile over the time measured', async () => {
@@ -559,6 +655,60 @@ describe('the profile, set by the host', () => {
     const profile = await calibrate(4, far);
     expect(far.set).toEqual([2, expect.closeTo((2 * 860) / 1118, 9)]);
     expect(profile).toMatchObject({ verifiedMs: expect.closeTo(860, 6), ratio: expect.closeTo(1, 9), calibrated: true });
+    // Each verification's ratio is kept, in the order of the rates.
+    expect(profile.ratios).toEqual([expect.closeTo(1.3, 9), expect.closeTo(1, 9)]);
+  });
+
+  it('a correction changes the rate by at most 1.5 times either way', async () => {
+    // A throttle that gives half what it is set to: 8 would be the whole correction, 6 is the step allowed, then 8.
+    const half = host(215, 0.5);
+    const up = await calibrate(4, half);
+    expect(half.set).toEqual([4, 6, 8]);
+    expect(up).toMatchObject({ ratios: [0.5, 0.75, 1], calibrated: true });
+    // One that gives twice: 2 would be the whole correction, 4 / 1.5 is the step allowed, then 2.
+    const twice = host(215, 2);
+    const down = await calibrate(4, twice);
+    expect(twice.set).toEqual([4, expect.closeTo(4 / 1.5, 9), expect.closeTo(2, 9)]);
+    expect(down.calibrated).toBe(true);
+    expect([correctedRate(4, 0.5), correctedRate(4, 2), correctedRate(4, 1.2)]).toEqual([6, 4 / 1.5, 4 / 1.2]);
+  });
+
+  it('a correction never sets a rate under 1, which is no slowing at all: the case of a host three times slower than the reference', async () => {
+    // As CI's two-core runner: 700 ms at full speed, a rate of 4 × 215 / 700, and a throttle that then gives 40% more.
+    const runner = host(700, 1.4);
+    const profile = await calibrate(4, runner);
+    // The correction would be 0.88: the rate is set to 1, the workload takes 700 ms at it, and the rate goes back up.
+    expect(runner.set).toEqual([expect.closeTo(860 / 700, 9), 1, expect.closeTo(860 / 700, 9)]);
+    expect(profile.ratios).toEqual([expect.closeTo(1.4, 9), expect.closeTo(700 / 860, 9), expect.closeTo(1.4, 9)]);
+    expect(profile.refused).toMatch(/could not be set/);
+    expect(correctedRate(1.2, 1.4)).toBe(1);
+    expect(correctedRate(1, 2)).toBe(1);
+  });
+
+  it('a launch whose profile could not be set sets it again in the same browser, the host measured again at full speed, at most twice', async () => {
+    expect(RECALIBRATIONS).toBe(2);
+    // A host whose first verifications come out 30% over whatever the rate, and whose next one is right.
+    const ratios = [1.3, 1.3, 1.3, 1];
+    let rate = 1;
+    const set = [];
+    const io = { measure: async () => (rate === 1 ? 430 : 860 * (ratios.shift() ?? 1)), setRate: async (next) => set.push((rate = next)) };
+    const profile = await calibrateLaunch(4, io);
+    expect(profile.calibrated).toBe(true);
+    expect(profile.attempts.map((attempt) => [attempt.hostMs, attempt.ratios.length, attempt.refused === undefined])).toEqual([
+      [430, 3, false],
+      [430, 1, true],
+    ]);
+    // The rate is taken off before the host is timed again: the second attempt begins from 1.
+    expect(set[3]).toBe(1);
+    expect(set[4]).toBe(2);
+    // Every attempt refused: three in all, and the launch is refused with the last one's reason.
+    const stuck = { measure: async () => 215, setRate: async () => undefined };
+    const refused = await calibrateLaunch(4, stuck);
+    expect(refused.attempts).toHaveLength(1 + RECALIBRATIONS);
+    expect(refused.refused).toMatch(/^the profile could not be set/);
+    // A host slower than the profile is measured again too, and refused when it stays so.
+    const slow = await calibrateLaunch(4, { measure: async () => 900, setRate: async () => undefined });
+    expect(slow.attempts.map((attempt) => attempt.refused)).toEqual([expect.stringMatching(/^slower than the profile/), expect.stringMatching(/^slower/), expect.stringMatching(/^slower/)]);
   });
 
   it('a verification that stays outside 15% is refused: the profile could not be set', async () => {
@@ -586,24 +736,151 @@ describe('the profile, set by the host', () => {
 
   it('with a throttle of 1, the host is measured as it is: not slowed, not verified, its time beside the reference', async () => {
     const asItIs = host(300);
-    expect(await calibrate(1, asItIs)).toEqual({ target: 1, referenceMs: 215, targetMs: 215, hostMs: 300, rates: [], rate: 1, verifiedMs: null, ratio: 300 / 215, calibrated: false });
+    expect(await calibrate(1, asItIs)).toEqual({ target: 1, referenceMs: 215, targetMs: 215, hostMs: 300, rates: [], ratios: [], rate: 1, verifiedMs: null, ratio: 300 / 215, calibrated: false });
     expect(asItIs.set).toEqual([]);
   });
 
   it('a run whose profile was refused is refused: the bench exits 2, and its line says why', async () => {
-    const printed = [];
-    const said = [];
     const refusal = "slower than the profile: the workload took 900 ms at full speed, more than the profile's 860 ms, 4 times the reference's 215 ms";
-    const code = await main(['--runs', '1'], {
-      runOne: async () => ({ raw: {}, errors: [], profile: { refused: refusal } }),
-      measure: async () => ({ picker: { bytes: 1, gzip: 1 }, listOnly: { bytes: 1, gzip: 1 }, entries: {} }),
-      serveSite: async () => ({ origin: 'http://127.0.0.1:1', close: async () => undefined }),
-      print: (line) => printed.push(JSON.parse(line)),
-      say: (text) => said.push(text),
-    });
+    const { code, printed } = await commandWith(['--runs', '1'], { runOne: async () => ({ raw: {}, errors: [], profile: { refused: refusal } }) });
     expect(code).toBe(2);
     expect(printed[0].refused).toEqual([refusal]);
     expect(printed[0].profile).toEqual({ refused: refusal });
-    expect(measuresOf({ profileRefused: refusal }).refused).toEqual([refusal]);
+    // Nothing else is said of a run that never ran: its refusal is all there is.
+    expect(measuresOf({ profileRefused: refusal })).toMatchObject({ refused: [refusal], problems: [] });
+  });
+});
+
+describe('the launches', () => {
+  /**
+   * Browsers for `main` with no browser, one for each launch, each as it is set up: a workload that takes `hostMs` at
+   * full speed (430 by default), and slowed takes the profile's 860 ms times the next of `slowed` (1 once they are
+   * used up); a benchmark that answers `raw`; the exceptions `errors`; the browser's version. `opened` says what was
+   * done with each.
+   */
+  function browsers(setups) {
+    const opened = [];
+    const open = async (_origin, _options, errors) => {
+      const setup = setups[opened.length] ?? {};
+      const seen = { rates: [], benched: false, closed: false };
+      opened.push(seen);
+      const slowed = [...(setup.slowed ?? [])];
+      let rate = 1;
+      errors.push(...(setup.errors ?? []));
+      return {
+        version: setup.version ?? REFERENCE.browser,
+        graphics: { canvas2d: 'unavailable_software', rasterization: 'disabled_software', compositing: 'disabled_software', renderer: 'SwiftShader' },
+        workload: async () => (rate === 1 ? (setup.hostMs ?? 430) : 860 * (slowed.shift() ?? 1)),
+        setRate: async (next) => {
+          rate = next;
+          seen.rates.push(next);
+        },
+        bench: async () => {
+          seen.benched = true;
+          return setup.raw ?? run();
+        },
+        close: async () => {
+          seen.closed = true;
+        },
+      };
+    };
+    return { open, opened };
+  }
+
+  /** A launch whose profile cannot be set: every verification of every attempt 30% over. */
+  const unset = (more = {}) => ({ slowed: steady(3 * (1 + RECALIBRATIONS), 1.3), ...more });
+  /** A launch whose still second is unsteady, with what is given. */
+  const shaky = (changes = {}) => ({ raw: run({ ...changes, phases: { still: unsteady() } }) });
+
+  it('three runs judged in three launches: no more are made, and each browser is closed', async () => {
+    const { open, opened } = browsers([{}, {}, {}, {}]);
+    const { code, printed, said } = await commandWith([], { open });
+    expect(code).toBe(0);
+    expect(opened).toHaveLength(3);
+    expect(opened.every((seen) => seen.benched && seen.closed)).toBe(true);
+    expect(printed.map((line) => [line.launch, line.run, line.judged])).toEqual([[1, 1, true], [2, 2, true], [3, 3, true]]);
+    expect(printed[0].profile).toMatchObject({ target: 4, hostMs: 430, rates: [2], ratios: [1], calibrated: true, attempts: [{ hostMs: 430, rates: [2], ratios: [1] }] });
+    expect(said).toContain('bench: 3 of the 3 runs asked for were judged, in 3 launches');
+  });
+
+  it('a refused launch is made again: three judged in five launches, and the verdict is the median of the three', async () => {
+    // The refused launches are over the budget in their load: counted, the median would be 2,600 ms and over.
+    const { open, opened } = browsers([shaky({ load: { ms: 2600 } }), { raw: run({ load: { ms: 1900 } }) }, shaky({ load: { ms: 2600 } }), { raw: run({ load: { ms: 1500 } }) }, { raw: run({ load: { ms: 2600 } }) }]);
+    const { code, printed, said } = await commandWith([], { open });
+    expect(opened).toHaveLength(5);
+    expect(printed.map((line) => [line.launch, line.run, line.judged])).toEqual([
+      [1, null, false],
+      [2, 1, true],
+      [3, null, false],
+      [4, 2, true],
+      [5, 3, true],
+    ]);
+    expect(said).toContain('bench: 3 of the 3 runs asked for were judged, in 5 launches');
+    expect(said.filter((text) => /^bench: launch \d was refused: the still second is unsteady/.test(text))).toHaveLength(2);
+    expect(said.some((text) => text.startsWith('bench: the median of the 3 judged runs at a throttle of 4: loadMs 1900 '))).toBe(true);
+    expect(code).toBe(0);
+  });
+
+  it('two judged in five launches is no verdict: the bench exits 2 after the fifth, which fails the job as an over-budget run does', async () => {
+    const { open, opened } = browsers([shaky(), {}, unset(), shaky(), {}, {}]);
+    const { code, printed, said } = await commandWith([], { open });
+    expect(opened).toHaveLength(5);
+    expect(printed.map((line) => line.judged)).toEqual([false, true, false, false, true]);
+    expect(code).toBe(2);
+    expect(said.at(-1)).toMatch(/^bench: not judged: 2 of the 3 runs asked for were valid measurements in 5 launches/);
+  });
+
+  it('a launch whose profile could not be set is calibrated again in its own browser before it is refused', async () => {
+    // Launch 1: its first calibration fails three times, and its second sets the profile. Launch 2: all three fail.
+    const { open, opened } = browsers([{ slowed: [1.3, 1.3, 1.3, 1, 1] }, unset(), {}, {}]);
+    const { code, printed } = await commandWith([], { open });
+    expect(code).toBe(0);
+    expect(opened).toHaveLength(4);
+    // Launch 1 ran in the browser it calibrated in, twice over: the rate taken off, then set again from the host's new time.
+    expect(printed[0].judged).toBe(true);
+    expect(printed[0].profile.attempts).toEqual([
+      { hostMs: 430, rates: [2, 1.538, 1.183], ratios: [1.3, 1.3, 1.3], refused: expect.stringMatching(/^the profile could not be set/) },
+      { hostMs: 430, rates: [2], ratios: [1] },
+    ]);
+    expect(opened[0].rates.slice(3, 5)).toEqual([1, 2]);
+    expect(opened[0].benched).toBe(true);
+    // Launch 2 was refused after three attempts in its browser, and its benchmark never ran.
+    expect(printed[1]).toMatchObject({ judged: false, run: null, refused: [expect.stringMatching(/^the profile could not be set/)] });
+    expect(printed[1].profile.attempts).toHaveLength(1 + RECALIBRATIONS);
+    expect([opened[1].benched, opened[1].closed]).toEqual([false, true]);
+  });
+
+  it('a page exception in any launch exits 1, a refused launch included', async () => {
+    const threw = browsers([{}, { errors: ['TypeError: a is undefined'] }, {}]);
+    expect((await commandWith([], { open: threw.open })).code).toBe(1);
+    const refusedThrew = browsers([unset({ errors: ['RangeError: b'] }), {}, {}, {}]);
+    const { code, printed } = await commandWith([], { open: refusedThrew.open });
+    expect(printed.map((line) => line.judged)).toEqual([false, true, true, true]);
+    expect(printed[0].pageErrors).toEqual(['RangeError: b']);
+    expect(code).toBe(1);
+    // Where too few runs were judged as well, the exception still decides: 1, not 2.
+    const neither = browsers([unset({ errors: ['RangeError: c'] }), unset(), unset(), unset(), unset()]);
+    expect((await commandWith([], { open: neither.open })).code).toBe(1);
+  });
+
+  it('the workload is timed again after the sequence, at the rate the run ran at, and its ratio is recorded and decides nothing', async () => {
+    // Set at 1.0 of the profile; after the sequence, 1.4 of it, outside the tolerance.
+    const { open } = browsers([{ slowed: [1, 1.4] }, {}, {}]);
+    const { code, printed } = await commandWith([], { open });
+    expect(printed[0].profile).toMatchObject({ ratio: 1, afterMs: 1204, afterRatio: 1.4 });
+    expect(printed[1].profile).toMatchObject({ afterMs: 860, afterRatio: 1 });
+    expect(code).toBe(0);
+  });
+
+  it('each line holds the browser and the load average, and a browser other than the reference was recorded in is warned of, not refused', async () => {
+    const { open } = browsers([{ version: '160.0.7000.1' }, {}, {}]);
+    const { code, printed, said } = await commandWith([], { open });
+    expect(code).toBe(0);
+    expect(printed[0].browser).toBe('160.0.7000.1');
+    expect(printed[0].warnings).toEqual([expect.stringMatching(/^the browser is 160\.0\.7000\.1, not 159\.0\.8154\.6, the one the reference was recorded in/)]);
+    expect(printed[0].judged).toBe(true);
+    expect(printed[1].warnings).toEqual([]);
+    for (const line of printed) expect(line.loadAverage).toEqual({ before: [expect.any(Number), expect.any(Number), expect.any(Number)], after: [expect.any(Number), expect.any(Number), expect.any(Number)] });
+    expect(said.some((text) => /^bench: warning: the browser is 160\.0\.7000\.1/.test(text))).toBe(true);
   });
 });

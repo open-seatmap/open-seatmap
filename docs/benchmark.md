@@ -10,17 +10,19 @@ npm run build && npm run site:build
 npm run bench
 ```
 
-`npm run bench` serves the built site on 127.0.0.1 itself and stops the server when it ends. It makes three runs, each in a browser of its own, prints one line of JSON for each run, says the medians in words on stderr, and exits:
-- 0 when the median of the runs is within the budget in every rule;
-- 1 when it is over in one, when a run measured nothing, or when the page threw an exception in any run;
-- 2 when a run is not a valid measurement: its profile could not be set, its host is slower than the profile, or its vsync is not to be trusted (all below); or when the arguments are wrong, the site is not built, or `dist/` is older than a source it was built from.
+`npm run bench` serves the built site on 127.0.0.1 itself and stops the server when it ends. It launches a browser of its own for each run until three runs are judged, at most five launches, prints one line of JSON for each launch, says the medians in words on stderr, and exits:
+- 0 when the median of the runs judged is within the budget in every rule;
+- 1 when it is over in one, when a run judged measured nothing, or when the page threw an exception in any launch;
+- 2 when fewer than three runs were judged in five launches, each of the others refused as no valid measurement: its profile could not be set, its host is slower than the profile, or its vsync is not to be trusted (all below); or when the arguments are wrong, the site is not built, or `dist/` is older than a source it was built from.
+
+Exit 2 is a failure as 1 is: CI's job fails on it, and it is never read as a warning.
 
 ```
 node scripts/bench.mjs [--throttle 4] [--runs 3] [--cdp <url>]
 ```
 
 - `--throttle`: the profile, as how many times slower than the reference machine's its processor is (below). 4 by default. With 1, the host is measured as it is: not slowed, and not held to a profile.
-- `--runs`: how many runs. 3 by default.
+- `--runs`: how many runs are judged. 3 by default; at most two launches more than that are made, in the place of launches refused.
 - `--cdp <url>`: drive a browser that is open already, by the Chrome DevTools Protocol at that address, instead of starting one. The page opens in a new tab of it, at the size of that browser's own window, and the device is measured as it is unless `--throttle` says otherwise. The page is then served on port 4174.
 
 The page is `site/bench/`. It runs its sequence by itself once it has loaded, shows its numbers under the picker, and hands what it recorded to `window.__benchResult`, so it can also be opened by hand in any browser (`npm run site:dev`, then `/bench/`).
@@ -46,18 +48,35 @@ The page is `site/bench/`. It runs its sequence by itself once it has loaded, sh
 A browser's throttle slows a page by a rate, and the same rate makes a fast host and a slow one no more alike than they were. At the same rate of 4, GitHub's two-core runner loaded the map in 466 to 538 ms, against 180 to 230 ms on the reference machine, and its throttle slowed a fixed loop anywhere from 2.6 to 4.3 times from one run to the next. So the profile is set by each host's own speed:
 
 1. **The workload** (`site/bench/workload.ts`) is timed in the page at full speed: the median of five runs, after one that is not counted, about 215 ms each on the reference machine. It is work of the kinds the map does, and fixed: a model of 30,000 seat objects in 100 sections, with their bounds, a map of them by id and a sort by rank; then 60 frames of a scene of 600 seats at the scale of the seats level on a canvas of 992 by 1,507 pixels, each frame read back by one pixel, which makes the browser rasterise it, in software as it does the map. It is not the picker's own code, and must not be: a profile set by the picker's code would move with the code it measures, and a map made twice as slow would be met by a browser slowed half as much, and pass.
-2. **The reference**: the same workload's median time at full speed on the reference machine, `REFERENCE` of `scripts/bench.mjs`: **215 ms**, on an Apple M6 (12 cores) under macOS 27.2, in Chromium 159.0.8154.6 headless as Playwright 1.65.1 starts it, recorded on 2026-11-30 (the median of ten launches' medians, which ran from 205.8 to 239.3 ms, at a load average of 7.6 to 10.1). A change to the workload is a new reference, to be recorded again there.
-3. **The rate**: the browser is slowed by `4 × reference / host`, where `host` is the host's time at full speed: about 4 on the reference machine, about 2 on a host twice as slow. A host on which the workload already takes longer than four times the reference is refused, and not slowed: "slower than the profile".
-4. **The verification**: the workload is timed again, slowed. Within 15% of four times the reference, the profile is set. A browser's throttle does not give exactly what it is set to, nor the same on every host (here a rate of 4 made the workload 4.0 to 5.0 times as long; on the runner it made a loop 2.6 to 4.3 times as long): where the time is outside 15%, the rate is set again, to itself times the profile's time over the time measured, at most twice. Still outside, the run is refused: "the profile could not be set".
+2. **The reference**: the same workload's median time at full speed on the reference machine, `REFERENCE` of `scripts/bench.mjs`: **215 ms**, on an Apple M6 (12 cores) under macOS 27.2, in Chromium 159.0.8154.6 headless as Playwright 1.65.1 starts it, recorded on 2026-11-30 (the median of ten launches' medians, which ran from 205.8 to 239.3 ms).
+   - **It was recorded under this machine's usual load** from other work, a load average of 7.6 to 10.1. At rest the same machine times the workload at about 176 to 178 ms, so 215 ms makes the profile about 20% harsher than four times this machine at rest: it is four times this machine as it usually runs. It is kept so, as a stated constant, on purpose. A reference recorded at rest, about 178 ms, would make the profile's time about 712 ms, and CI's runner, which times the workload at 653 to 725 ms, would be slower than the profile on some of its runs, and refused.
+   - **It holds what it was timed with**: the browser's version, the load average, and the SHA-256 of `site/bench/workload.ts` (`workloadSha256`). A test of `npm test` holds the file to that hash, so a change to the workload fails until the reference is recorded again (below).
+3. **The rate**: the browser is slowed by `4 × reference / host`, where `host` is the host's time at full speed: about 4 on the reference machine. CI's two-core runner timed the workload at 653 to 725 ms, 3.0 to 3.4 times the reference's, so its first rates were 1.19 to 1.32, and its two runs whose profile was set ran at 1.19 and 1.11. A host on which the workload already takes longer than four times the reference is refused, and not slowed: "slower than the profile".
+4. **The verification**: the workload is timed again, slowed. Within 15% of four times the reference, the profile is set. A browser's throttle does not give exactly what it is set to, nor the same on every host (here a rate of 4 made the workload 4.0 to 5.0 times as long; on the runner it made a loop 2.6 to 4.3 times as long). So where the time is outside 15%:
+   - **the rate is corrected**, at most twice: to itself over the ratio measured, but by no more than 1.5 times either way, so that one noisy verification cannot swing it far, and never under 1, which is no slowing at all (a rate under 1 is no throttle to the browser either);
+   - **still outside, the profile is set again in the same browser**, at most twice: the rate is taken off, the host is timed again at full speed, and the rate set from that time. The same holds for a host found slower than the profile.
+   - Only then is the launch refused, before any of the benchmark runs: "the profile could not be set", or "slower than the profile". The workload is not the map's code, so which attempt set the profile says nothing of the map's.
+5. **The drift**: after the sequence, the workload is timed once more, at the rate the run ran at (`afterMs`, and `afterRatio` to the profile's time). It is recorded and gates nothing yet. The verification before the sequence is what the band of 15% holds; how far the profile drifts in the forty seconds of a run is not known well enough to set a rule by (on CI, one launch's three verifications read at least 1.32, then 0.82, then 1.15 of the profile's time, within seconds). CI's lines are to show it first; then a run that drifted out of the band may be refused, by the same rule of launches as any refusal.
 
-Each line holds the profile it ran on (`profile`): the reference's time and day, the host's time, every rate set, the rate it ran at, the time verified and its ratio to the profile's.
+Each line holds the profile it ran on (`profile`): the reference's time, day and browser; the host's time; every rate set and the ratio of each verification (`rates`, `ratios`); each calibration attempt in the browser, with its own (`attempts`); the rate it ran at and its ratio; and the drift. Each line also holds the browser's version (`browser`) and the load average before and after the launch (`loadAverage`). A launch in another browser than the reference's has a warning on its line (`warnings`) and on stderr: the browser alone may change the workload's time, and with it the processor the profile stands for. It is not refused.
+
+#### Recording the reference again
+
+When the workload changes, when the browser does (a new Playwright), or when the profile is to stand for another machine:
+
+1. On the reference machine, as quiet as it can be made, build: `npm run build && npm run site:build`.
+2. Time the workload at full speed in ten launches: `node scripts/bench.mjs --throttle 1 --runs 10 > reference.jsonl` (each launch also runs the sequence, about forty seconds). Each line's `profile.hostMs` is that launch's median of five timings, after one that is not counted.
+3. Take the median of the ten `profile.hostMs`, and note their least and most, the browser (`browser`), the load average (`loadAverage`), the machine and the day.
+4. Set them in `REFERENCE` of `scripts/bench.mjs`, with `workloadSha256` (`shasum -a 256 site/bench/workload.ts`), in the test that pins `REFERENCE`, and in this section.
+
+A new reference changes what the budget means, as a change to one of its numbers does, and is made as one.
 
 ## What is measured
 
 The page makes the arena's text before anything is timed (`arenaText(generateArena())`, about seven megabytes), and a mock service that sells the chart whole and answers every call at once. Then, in order:
 
-1. **The load.** The clock starts as `createPicker(container, { adapter, initialView: 'map' })` is called. The adapter parses the text when the store asks for the chart (`JSON.parse`), the store validates the chart and splits it into an index and its sections, and the map builds its model and draws. The load ends at the start of the frame after the map's first draw: the frame in which that draw has been shown.
-2. **A still second**: frames in which nothing moves. The median of their intervals is the run's vsync, the length of one frame, which the frames of the phases below are counted in.
+1. **A still second**: frames in which nothing moves, recorded before the picker is made. The median of their intervals is the run's vsync, the length of one frame, which the frames of the phases below are counted in. No code of the map's runs in it, so the vsync is the display's alone.
+2. **The load.** The clock starts as `createPicker(container, { adapter, initialView: 'map' })` is called. The adapter parses the text when the store asks for the chart (`JSON.parse`), the store validates the chart and splits it into an index and its sections, and the map builds its model and draws. The load ends at the start of the frame after the map's first draw: the frame in which that draw has been shown.
 3. **A pan at the sections level**, ten seconds: the map moved round a circle a quarter of the canvas across, four times, at the fit, where every place is drawn whole. A finger strokes for half a second, is lifted, and the next is put down in the same frame.
 4. **A zoom**, ten seconds: two fingers about the middle of a section of the lower tier, from the fit to a seat pitch of 20 CSS pixels (the seats level) and back, twice, steadily on a scale of ratios.
 5. **A pan at the seats level**, ten seconds: after a zoom in to a pitch of 20 pixels, the map moved along the lower tier from the middle of section 101 to the middle of section 113, twelve sections, in strokes of half a second. Sections are opened and read as they come into view and closed as they leave, as a buyer would have them.
@@ -70,15 +89,32 @@ The fingers are pointer events of type `touch` that the page itself makes and di
 - **the 95th percentile, in frames**, by the nearest rank: the smallest count that at least 95% of the phase's intervals are at or below. At most 2 frames: 95% of the frames come at half the display's rate or better (30 a second at 60 Hz);
 - **the share of intervals longer than one frame**: at most a tenth. A map that misses its frame now and then passes; one that misses it as a rule does not.
 
-**The vsync is checked**, because the rules in frames are only as right as it is. Read too long, they would be lenient without a word: an interval of one frame and one of two would both count as one. Read too short, they would fail a map that keeps its frames. A run whose vsync cannot be trusted is refused: it is not a measurement, every rule in frames is over, and the bench exits 2, never 0. The line says why (`refused`), and how the still second spread (`still`: its intervals, how many were near the median, the least and the most). A run is refused when:
+**The vsync is checked**, because the rules in frames are only as right as it is. Read too long, they would be lenient without a word: an interval of one frame and one of two would both count as one. Read too short, they would fail a map that keeps its frames. A run whose vsync cannot be trusted is refused: it is not a measurement, every rule in frames is over, and another launch is made in its place ("Launches and the verdict", below). The line says why (`refused`), and how the still second spread (`still`: its intervals, how many were near the median, the least and the most).
 
-- **the still second is unsteady**: fewer than two thirds of its intervals are within a tenth of their median. A display's frames come within a fraction of a millisecond of each other (16.5 to 16.8 ms at 60 Hz here, 1% either way), so a tenth is ten times that. A second in which more than a third of the frames came elsewhere was busy, or dropped frames, and its median is no display's period;
+Only what the map cannot cause refuses a run, and the still second is recorded before the picker is made for that reason. Recorded after it, a map that kept drawing while nothing moved, and was slow, slowed the still second's frames too: with each draw 26 ms longer and a redraw in every frame, the still second read two vsyncs, 33.3 ms, and the map, judged in frames that long, passed every rule at 30 frames a second. A run is refused when:
+
+- **the still second is too short or unsteady**: fewer than 30 intervals, or fewer than two thirds of them within a tenth of their median. A display's frames come within a fraction of a millisecond of each other (16.5 to 16.8 ms at 60 Hz here, 1% either way), so a tenth is ten times that. A second in which more than a third of the frames came elsewhere was busy, or dropped frames, and its median is no display's period;
+- **in a headless browser, the vsync is longer than 20 ms.** A headless browser shows its frames at 60 Hz, and no display runs under 50 Hz: a longer vsync is not the display the profile assumes.
+
+A headless browser keeps its display's rate through the phases, so their frames are judged as they come, against the still second. A phase in which the map almost never kept the vsync is a map that slow: it fails its rule of a tenth, and the bench exits 1. On a device (`--cdp`), whose display may change its rate between the still second and the phases (a phone's screen slows down while nothing moves, or speeds up), two more checks refuse a run:
+
 - **a phase came faster than the vsync**: more than a tenth of its intervals are shorter than three quarters of it. At the display's true vsync none is: the shortest read here is 0.99 of it. Frames faster than the still second's came at another rate, as on a display that runs slower while nothing moves, and the vsync was read too long for them;
-- **a phase almost never kept the vsync**: fewer than one in twenty of its intervals are one frame. From its frames alone, a map that slow cannot be told from a vsync read too short, as on a display that runs faster while nothing moves. It would fail its rule of a tenth either way; it is refused rather than judged.
+- **a phase almost never kept the vsync**: fewer than one in twenty of its intervals are one frame. On a device, from its frames alone, a map that slow cannot be told from a vsync read too short, as on a display that runs faster while nothing moves.
 
-**A phase measures the map only if the map drew in it.** The page counts the frames in which the map drew, by the call of the canvas's `setTransform` that each draw of the map begins with: a scale by the canvas's pixel ratio, with no turn and no shift, counted once in its frame however often it comes. A phase in which the map drew in fewer than 90% of its frames, or that lasted less than ten seconds, counts as over the budget, and so do a run whose still second gave fewer than 30 intervals, and a tap whose frame was not seen to show the seat pending. A page that threw an exception fails the bench outright, whatever the other runs measured: an exception is a fault of the picker, not noise.
+**A phase measures the map only if the map drew in it.** The page counts the frames in which the map drew, by the call of the canvas's `setTransform` that each draw of the map begins with: a scale by the canvas's pixel ratio, with no turn and no shift, counted once in its frame however often it comes. A phase in which the map drew in fewer than 90% of its frames, or that lasted less than ten seconds, counts as over the budget, and so does a tap whose frame was not seen to show the seat pending. A page that threw an exception fails the bench outright, whatever the other runs measured: an exception is a fault of the picker, not noise.
 
-`scripts/bench.mjs` measures each run again from the frames the page recorded (`scripts/bench-budget.mjs` holds the arithmetic, which the page uses to show its numbers too), takes **the median of the runs for each rule**, and holds the medians to the budget. A run that measured nothing counts as over in each rule it did not measure, so one bad run of three does not decide and two do.
+### Launches and the verdict
+
+`scripts/bench.mjs` measures each run again from the frames the page recorded (`scripts/bench-budget.mjs` holds the arithmetic, which the page uses to show its numbers too), and decides by this rule:
+
+1. Launches are made until three runs are judged (`--runs`), at most five.
+2. A launch whose profile could not be set first sets it again in its own browser, the host timed again, up to twice (above).
+3. Only what the map cannot cause refuses a launch: a profile that could not be set, a host slower than the profile, a still second too short or unsteady, a headless vsync over 20 ms, and on a device the two checks of its phases.
+4. The verdict is **the median of each rule over the runs judged**, held to the budget. A refused launch has no part in it. A run judged that measured nothing counts as over in each rule it did not measure, so one bad run of three does not decide and two do.
+5. Fewer than three runs judged after five launches is no verdict: the bench exits 2, and that fails CI's job as an over-budget run does.
+6. A page exception in any launch, judged or refused, exits 1.
+
+Each line says which launch it was (`launch`, of at most `launches`), whether it was judged (`judged`), and which of the runs judged it is (`run`, of `of`); stderr says how many runs were judged in how many launches, and why each refused launch was refused.
 
 ## The budget
 
@@ -105,15 +141,15 @@ Recorded beside it, and held to nothing:
   - `toRendered`, from the start of its draw to the first message the page receives after the frame was rendered. This one takes in the software raster of the canvas, which `inCall` leaves out.
 
   It is recorded and not gated until the first runs of CI's `bench` job show what it is on a shared runner, from which a number would be set;
-- the built size of each entry of the package, the machine, its load average, the browser's `graphics`, and the profile.
+- the built size of each entry of the package, the machine, its load average, the browser's version and `graphics`, and the profile, with the workload's time after the sequence (the drift).
 
 ## The numbers
 
-Measured on a desktop computer with an Apple M6 (12 cores) and 24 GiB, under macOS 27.2, Node 24.21.0 and Chromium 159.0.8154.6 as Playwright 1.65.1 installs it, drawing in software as above. Three runs each; the median of each rule. Other work kept the load average at 5.6 to 6.9 during the runs at the profile, and at 4.4 to 5.5 during those of the host as it is.
+Measured on a desktop computer with an Apple M6 (12 cores) and 24 GiB, under macOS 27.2, Node 24.21.0 and Chromium 159.0.8154.6 as Playwright 1.65.1 installs it, drawing in software as above. Three runs judged each, in three launches, none refused; the median of each rule. Other work kept the load average at 8.3 to 15.0 during the runs at the profile, and at 4.9 to 7.6 during those of the host as it is.
 
 | Measure | Budget | The profile (`--throttle 4`) | The host as it is (`--throttle 1`) |
 |---|---|---|---|
-| The load | 2,000 ms | 208.7 ms | 47.4 ms |
+| The load | 2,000 ms | 216.0 ms | 48.4 ms |
 | Pan at the sections level, 95th percentile | 2 frames | 1 frame | 1 frame |
 | The same pan, intervals longer than one frame | 10% | 0% | 0% |
 | Pan at the seats level, 95th percentile | 2 frames | 1 frame | 1 frame |
@@ -121,28 +157,30 @@ Measured on a desktop computer with an Apple M6 (12 cores) and 24 GiB, under mac
 | Zoom, 95th percentile | 2 frames | 1 frame | 1 frame |
 | The same zoom, intervals longer than one frame | 10% | 0% | 0% |
 | Zoom, the worst frame | 150 ms | 16.8 ms | 16.8 ms |
-| A tap to the pending frame | 100 ms | 33.1 ms | 33.2 ms |
+| A tap to the pending frame | 100 ms | 33.4 ms | 34.0 ms |
 
-The profile set itself at a rate of 4.043, 3.996 and 4.394 in the three runs, from the host's times of 212.7, 215.2 and 195.7 ms; the workload, slowed, then took 1.074, 1.093 and 0.942 of the profile's 860 ms, each within 15% at the first rate, with no correction. The host as it is timed the workload at 188.7 to 192.1 ms, 0.88 to 0.89 of the reference's.
+The profile set itself at a rate of 4.23, 4.159 and 4.458 in the three launches, from the host's times of 203.3, 206.8 and 192.9 ms; the workload, slowed, then took 1.061, 1.101 and 1.083 of the profile's 860 ms, each within 15% at the first rate. After the sequence it took 1.133, 0.967 and 1.111 of it. In two runs of the bench just before these, also within the budget with every launch judged, one launch needed a correction (1.152 of the profile's time at its first rate, then 0.939 at a rate of 3.58), and one launch's workload took 1.245 of the profile's time after its sequence: a drift out of the band, which is recorded and decides nothing. The host as it is timed the workload at 184.2 to 202.1 ms.
 
-The reference was recorded under this machine's usual load from other work, and its time for the workload moves with that load: 176 to 192 ms at a load average of 4.3 to 5.9, 196 to 241 ms at 6 to 12. So on this machine the rate set runs from about 3.6 to 4.9, and the profile is a little harsher than four times the machine when it is quieter than it was on the day of the reference.
+The reference was recorded under this machine's usual load from other work, and its time for the workload moves with that load: 176 to 192 ms at a load average of 4.3 to 5.9, and 189 to 226 ms at 6.6 to 23.4 in the runs above. So on this machine the rate set runs from about 3.6 to 4.9.
 
-The vsync each run measured was 16.7 ms, from a still second whose 60 or 61 intervals all read 16.6 to 16.8 ms; no run was refused. No interval of any phase of any run at the profile was longer than one frame.
+The vsync each launch measured was 16.7 ms, from a still second, recorded before the picker was made, whose 60 or 61 intervals all read 16.5 to 16.8 ms. No interval of any phase of any run at the profile was longer than one frame.
 
 The map's work in a frame, at the profile, in the phases of the three runs:
-- `toRendered`: 7.5 to 9.0 ms at the 95th percentile, and 9.7 to 15.6 ms at most;
-- `inCall`: 0.9 to 1.2 ms at the 95th percentile.
+- `toRendered`: 8.0 to 9.7 ms at the 95th percentile, and 9.4 to 16.8 ms at most;
+- `inCall`: 0.8 to 1.4 ms at the 95th percentile.
 
-So the software raster is most of the map's work, and the map uses about half of a 60 Hz frame at the 95th percentile. On the host as it is, `toRendered` was 1.9 to 4.1 ms at the 95th percentile.
+So the software raster is most of the map's work, and the map uses about half of a 60 Hz frame at the 95th percentile. On the host as it is, `toRendered` was 1.9 to 2.1 ms at the 95th percentile.
 
-Of the load, the parse of the text took about 16 to 19 ms, and the first draw began 180 to 201 ms after the picker was made. The heap grew from 14.6 MB to 23.1 MB with the picker: about 8.5 MB for the arena's model, its store and its map.
+Of the load, the parse of the text took about 16 to 18 ms, and the first draw began 183 to 201 ms after the picker was made. The heap grew from 14.6 MB to 23.1 MB with the picker: about 8.5 MB for the arena's model, its store and its map.
 
 ### What the frame rules can see
 
-Each draw of the map was made longer on purpose, by a wait right after its `setTransform`, and one run was made at a throttle of 4, before the profile was set by the host (on the reference machine the rate it sets is about 4):
+Each draw of the map was made longer on purpose, by a wait right after its `setTransform`, and, in some of the cases below, the map was made to draw in every frame, moving or not, as a map with an animation that never ends would. The first and the last case were run at a throttle of 4 before the profile was set by the host (on the reference machine the rate it sets is about 4); the others are one launch each at the profile, set at rates of 4.66 to 4.81, at load averages of 3.4 to 4.8:
 
 - **20 ms longer.** The map ran at about 36 frames a second (352 to 376 frames in each ten seconds, against 601). The 95th percentile of each phase was still 2 frames; that is within its rule, and the median interval of each phase was 33.3 ms. Of its intervals, 59.8%, 70.7% and 62.9% (sections pan, seats pan, zoom) were longer than one frame, so the run failed the three rules of a tenth, and the bench exited 1.
-- **20 ms longer, and every other frame of the still second dropped.** The vsync read 33.3 ms, and at that vsync every phase would have passed every rule. The still second was steady, but 148, 97 and 132 of the phases' intervals were shorter than three quarters of it: the run was refused, and the bench exited 2.
+- **26 ms longer, drawing in every frame.** With the still second recorded after the picker was made, as it once was, its frames were the map's: it read 33.3 ms, and the run passed every rule at 30 frames a second (exit 0). Recorded before, it reads 16.7 ms, and 93.5%, 99.7% and 93.1% of the intervals were longer than one frame: the bench exited 1. With the still second moved back after the picker, the cap of 20 ms refused each of the three launches (exit 2).
+- **20 and 25 ms longer, drawing in every frame.** 55.7%, 69.3% and 60.7%, and 88.7%, 97.0% and 88.3% of the intervals were longer than one frame: the bench exited 1 for each.
+- **40 ms longer.** The map ran at about 21 frames a second, and almost no interval was one frame (4, 2 and 2 of 215, 207 and 212). Such a phase was once refused (exit 2), as a vsync read too short could not be told from it. Headless it is judged: 98.1%, 99.0% and 99.1% of its intervals were longer than one frame, the 95th percentile 3 frames, and the bench exited 1.
 - **8 ms longer.** `toRendered` was 16.9 to 18.1 ms at the 95th percentile, about a frame. Its intervals longer than one frame were 0.2%, 2.0% and 0.7%, and the run passed. A change of this size shows in the recorded work and not in the verdict.
 
 On GitHub's shared runner, the `bench` job of CI runs the same command; its numbers are in its log, a line of JSON for each run.

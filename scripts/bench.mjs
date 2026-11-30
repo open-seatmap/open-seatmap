@@ -1,18 +1,24 @@
 #!/usr/bin/env node
-// The benchmark of the map: the page `site/bench/` in a browser, run after
-// run, each printed as one line of JSON, and the median of the runs held to
-// the budget of `scripts/bench-budget.mjs`.
+// The benchmark of the map: the page `site/bench/` in a browser, launch after
+// launch, each printed as one line of JSON, and the median of the runs judged
+// held to the budget of `scripts/bench-budget.mjs`.
 //
 //   node scripts/bench.mjs [--throttle 4] [--runs 3] [--cdp <url>]
 //
 // Build the package and the site first (`npm run build && npm run site:build`):
 // the script serves `site/dist` itself, on 127.0.0.1, and stops the server
-// when it ends. Each run is a browser of its own: Chromium as Playwright
-// installs it, its processor slowed `--throttle` times (4 by default), with a
-// viewport of 412 by 915 CSS pixels at a device pixel ratio of 2.625, a
-// mobile one with touch. The page loads the sample arena of 30,000 seats,
-// runs its sequence by itself and hands back the frames it recorded, which
-// are measured here again: `docs/benchmark.md` says what is measured and how.
+// when it ends. Each launch is a browser of its own: Chromium as Playwright
+// installs it, its processor slowed to the profile, `--throttle` times slower
+// than the reference machine's (4 by default), with a viewport of 412 by 915
+// CSS pixels at a device pixel ratio of 2.625, a mobile one with touch. The
+// page loads the sample arena of 30,000 seats, runs its sequence by itself
+// and hands back the frames it recorded, which are measured here again:
+// `docs/benchmark.md` says what is measured and how.
+//
+// A launch that is no measurement (its profile could not be set, its host is
+// slower than the profile, its vsync cannot be trusted) is refused, and
+// another is made in its place, until `--runs` runs are judged or
+// `EXTRA_LAUNCHES` more launches than that have been made.
 //
 // `--cdp <url>` drives a browser that is open already, by the Chrome DevTools
 // Protocol at that address: a phone's Chrome over USB among them. The page is
@@ -21,20 +27,23 @@
 // served on port 4174 for it, which a phone reaches through
 // `adb reverse tcp:4174 tcp:4174`.
 //
-// The exit code is 0 when the median of the runs is within the budget in
-// every rule, 1 when it is over in one or when a run could not be made, 2
-// when the arguments are wrong. Every line on stdout is a run's JSON; what is
-// said to a person goes to stderr.
+// The exit code is 0 when the median of the runs judged is within the budget
+// in every rule; 1 when it is over in one, when a run could not be made, or
+// when the page threw an exception in any launch; 2 when fewer runs than
+// `--runs` were judged in the launches allowed, which is no verdict and fails
+// as surely as 1 does, or when the arguments are wrong or the build is not
+// there. Every line on stdout is a launch's JSON; what is said to a person
+// goes to stderr.
 
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { arch, cpus, loadavg, platform, release, totalmem } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { BUDGET, decide, exitCodeOf, median } from './bench-budget.mjs';
+import { BUDGET, decide, exitCodeOf, measuresOf, median, verdictOf } from './bench-budget.mjs';
 import { measureSizes } from './sizes.mjs';
 
-export { BUDGET, DRAWN_SHARE, FAST_RATIO, FAST_SHARE, ONE_FRAME_SHARE, PHASES, PHASE_MS, STEADY_BAND, STEADY_SHARE, STILL_INTERVALS, decide, exitCodeOf, framesIn, intervalsOf, measuresOf, median, percentile, phaseOf, verdictOf, vsyncOf } from './bench-budget.mjs';
+export { BUDGET, DRAWN_SHARE, FAST_RATIO, FAST_SHARE, HEADLESS_VSYNC_MS, ONE_FRAME_SHARE, PHASES, PHASE_MS, STEADY_BAND, STEADY_SHARE, STILL_INTERVALS, decide, exitCodeOf, framesIn, intervalsOf, measuresOf, median, percentile, phaseOf, verdictOf, vsyncOf } from './bench-budget.mjs';
 
 const USAGE = 'usage: node scripts/bench.mjs [--throttle 4] [--runs 3] [--cdp <url>]';
 const SITE = fileURLToPath(new URL('../site/dist/', import.meta.url));
@@ -48,15 +57,21 @@ const RUN_TIMEOUT_MS = 150_000;
 /**
  * The reference machine of the profile: the median time, in milliseconds,
  * of the page's workload (`site/bench/workload.ts`) at full speed, in the
- * browser this script starts, on the machine and the day named. The profile
- * of a throttle of 4 is a processor on which that workload takes four times
- * as long. It is recorded again only when the workload changes, or the
- * profile is to stand for another machine.
+ * browser this script starts (its version, `browser`), on the machine and the
+ * day named, at the load average named, which the machine's other work kept
+ * it at. The profile of a throttle of 4 is a processor on which that workload
+ * takes four times as long. `workloadSha256` is the hash of the workload's
+ * file the time was taken with, and a test holds the file to it: a change to
+ * the workload is a new reference. It is recorded again then, or when the
+ * profile is to stand for another machine (`docs/benchmark.md` says how).
  */
 export const REFERENCE = Object.freeze({
   machine: 'Apple M6 (12 cores), macOS 27.2, Chromium 159.0.8154.6 headless as Playwright 1.65.1 starts it',
+  browser: '159.0.8154.6',
   recorded: '2026-11-30',
+  loadAverage: Object.freeze([7.6, 10.1]),
   workloadMs: 215,
+  workloadSha256: '1fea6a889e74eae8657c74218d5b651490355e82f236a673cda02dc6d7a5805f',
 });
 
 /** How far from the profile the workload may take, slowed, as a share of the profile's time, either way. */
@@ -64,6 +79,19 @@ export const PROFILE_TOLERANCE = 0.15;
 
 /** How many times the rate is set again when the workload, slowed, is outside the tolerance. */
 export const CORRECTIONS = 2;
+
+/** The most a correction changes the rate by: to at most this times it, and to at least it over this. */
+export const CORRECTION_STEP = 1.5;
+
+/** How many times a launch whose profile could not be set has it set again, the host timed again, in the same browser. */
+export const RECALIBRATIONS = 2;
+
+/** How many launches may be made beyond the runs asked for, in the place of launches refused. */
+export const EXTRA_LAUNCHES = 2;
+
+/** The page where the workload is timed, and the page of the benchmark, on the same origin. */
+const CALIBRATE_PATH = '/bench/?calibrate';
+const BENCH_PATH = '/bench/';
 
 /** How many times the workload is timed for each measure, after one that is not counted; the median is taken. */
 const WORKLOAD_RUNS = 5;
@@ -127,10 +155,11 @@ const two = (value) => Math.round(value * 100) / 100;
  * hostMs)`, and the workload timed again. Where that is within
  * `PROFILE_TOLERANCE` of the profile's time, the profile is set. Where it is
  * not (a browser's throttle gives a little more or less than it is set to,
- * and not the same on every host), the rate is set again, to itself times
- * the profile's time over the time measured, at most `CORRECTIONS` times,
- * and the run is refused when the workload is still outside: "the profile
- * could not be set".
+ * and not the same on every host), the rate is corrected (`correctedRate`),
+ * at most `CORRECTIONS` times, and the run is refused when the workload is
+ * still outside: "the profile could not be set". Every rate set and the
+ * ratio of each verification to the profile's time are kept (`rates`,
+ * `ratios`).
  *
  * With a `target` of 1, the host is measured as it is: not slowed, nothing
  * verified, its time beside the reference's.
@@ -138,7 +167,7 @@ const two = (value) => Math.round(value * 100) / 100;
 export async function calibrate(target, { measure, setRate, referenceMs = REFERENCE.workloadMs }) {
   const hostMs = await measure();
   const targetMs = target * referenceMs;
-  const profile = { target, referenceMs, targetMs, hostMs, rates: [], rate: 1, verifiedMs: null, ratio: null, calibrated: false };
+  const profile = { target, referenceMs, targetMs, hostMs, rates: [], ratios: [], rate: 1, verifiedMs: null, ratio: null, calibrated: false };
   if (target === 1) return { ...profile, ratio: hostMs / referenceMs };
   if (!(hostMs > 0)) return { ...profile, refused: 'the profile could not be set: the workload took no time' };
   if (hostMs > targetMs) {
@@ -150,17 +179,61 @@ export async function calibrate(target, { measure, setRate, referenceMs = REFERE
     profile.rates.push(rate);
     const verifiedMs = await measure();
     const ratio = verifiedMs / targetMs;
+    profile.ratios.push(ratio);
     if (Math.abs(ratio - 1) <= PROFILE_TOLERANCE) return { ...profile, rate, verifiedMs, ratio, calibrated: true };
     if (set === CORRECTIONS) {
       return { ...profile, rate, verifiedMs, ratio, refused: `the profile could not be set: at a rate of ${two(rate)}, the workload took ${two(verifiedMs)} ms, ${two(ratio)} of the profile's ${two(targetMs)} ms` };
     }
-    rate = Math.max(1, rate * (targetMs / verifiedMs));
+    rate = correctedRate(rate, ratio);
   }
 }
 
-/** A run's record with the refusal of its profile, where it was refused. */
-function withProfile(raw, profile) {
-  return typeof profile?.refused === 'string' ? { ...raw, profileRefused: profile.refused } : raw;
+/**
+ * The rate to set after a verification that came out `ratio` of the
+ * profile's time at `rate`: the rate over the ratio, which would give the
+ * profile were the throttle's answer in proportion to it, held to within
+ * `CORRECTION_STEP` of `rate` either way, so that a noisy verification
+ * cannot swing it far; and at least 1, which is no slowing at all (a rate
+ * under 1 is no throttle to the browser either).
+ */
+export function correctedRate(rate, ratio) {
+  const wanted = rate / ratio;
+  return Math.max(1, Math.min(rate * CORRECTION_STEP, Math.max(rate / CORRECTION_STEP, wanted)));
+}
+
+/**
+ * The profile of a launch: `calibrate`, and where its profile could not be
+ * set (or the host was slower than it), again in the same browser, up to
+ * `RECALIBRATIONS` times, each from the host's time at full speed taken again
+ * with the rate taken off first. The workload is not the map's code, so the
+ * choice of an attempt says nothing of the map's. The last attempt is the
+ * profile; every attempt is kept (`attempts`).
+ */
+export async function calibrateLaunch(target, { measure, setRate, referenceMs }) {
+  const attempts = [];
+  for (let attempt = 0; attempt <= RECALIBRATIONS; attempt += 1) {
+    if (attempt > 0) await setRate(1);
+    const profile = await calibrate(target, { measure, setRate, referenceMs });
+    attempts.push(profile);
+    if (profile.refused === undefined) break;
+  }
+  return { ...attempts[attempts.length - 1], attempts };
+}
+
+/**
+ * A launch's record as it is judged: with whether it ran on a device, which
+ * the command line says and not the page (`cdp`), and the refusal of its
+ * profile, where it was refused (`profileRefused`).
+ */
+function asLaunched(raw, profile, options) {
+  const launched = { ...raw, cdp: options.cdp !== undefined };
+  return typeof profile?.refused === 'string' ? { ...launched, profileRefused: profile.refused } : launched;
+}
+
+/** The warnings of a launch: a browser other than the one the reference was recorded in, which may make the profile stand for another processor. */
+function warningsOf(browser) {
+  if (typeof browser !== 'string' || browser === REFERENCE.browser) return [];
+  return [`the browser is ${browser}, not ${REFERENCE.browser}, the one the reference was recorded in: its time for the workload may differ by the browser alone, and the profile with it`];
 }
 
 /** The options of the command line. */
@@ -220,56 +293,99 @@ function within(ms, promise, what) {
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
+const messageOf = (error) => (error instanceof Error ? error.message : String(error));
+
 /**
- * One run: a browser, the page, its answer, and the exceptions the page
- * threw (`errors`). A run that fails answers its error, which counts as over
- * the budget.
+ * A page of the bench in a browser, for a launch: a browser of its own, or
+ * the one at `--cdp`; the exceptions its page throws pushed to `errors`. It
+ * answers the browser's version and what it draws with, and:
+ *   `workload()`  the median time of the workload, on the calibrating page;
+ *   `setRate(r)`  the browser slowed by `r` (1 is not at all);
+ *   `bench()`     the benchmark's page, and what it recorded;
+ *   `close()`     the page closed, and the browser ended, or let go where it
+ *                 was open already.
+ * The two pages are of one origin, in one tab, which the browser keeps
+ * slowed from one to the other.
  */
-async function runOnce(origin, options) {
+async function openChromium(origin, options, errors) {
   const { chromium } = await import('@playwright/test');
-  let browser;
+  const browser =
+    options.cdp === undefined
+      ? // Precise heap figures, and `gc()` for the page to read the heap after a collection.
+        await chromium.launch({ args: ['--enable-precise-memory-info', '--js-flags=--expose-gc'] })
+      : await chromium.connectOverCDP(options.cdp);
   let page;
-  const answer = { raw: undefined, errors: [], browser: undefined, graphics: undefined, profile: undefined };
+  const close = async () => {
+    await page?.close().catch(() => undefined);
+    await browser.close().catch(() => undefined);
+  };
   try {
-    if (options.cdp === undefined) {
-      // Precise heap figures, and `gc()` for the page to read the heap after a collection.
-      browser = await chromium.launch({ args: ['--enable-precise-memory-info', '--js-flags=--expose-gc'] });
-      const context = await browser.newContext({ viewport: PROFILE.viewport, deviceScaleFactor: PROFILE.deviceScaleFactor, isMobile: true, hasTouch: true });
-      page = await context.newPage();
-    } else {
-      browser = await chromium.connectOverCDP(options.cdp);
-      const context = browser.contexts()[0] ?? (await browser.newContext());
-      page = await context.newPage();
-    }
-    answer.browser = browser.version();
-    answer.graphics = await graphicsOf(browser);
-    page.on('pageerror', (error) => answer.errors.push(error.message));
-    // The page in its calibrating state first, where the workload is timed and the profile set: the benchmark follows
-    // in the same page of the same origin, which the browser keeps slowed.
-    await page.goto(`${origin}/bench/?calibrate`, { waitUntil: 'load', timeout: RUN_TIMEOUT_MS });
+    const context = options.cdp === undefined ? await browser.newContext({ viewport: PROFILE.viewport, deviceScaleFactor: PROFILE.deviceScaleFactor, isMobile: true, hasTouch: true }) : (browser.contexts()[0] ?? (await browser.newContext()));
+    page = await context.newPage();
+    const graphics = await graphicsOf(browser);
+    page.on('pageerror', (error) => errors.push(error.message));
+    const go = (path) => page.goto(`${origin}${path}`, { waitUntil: 'load', timeout: RUN_TIMEOUT_MS });
+    // The calibrating page first, and the protocol's session on it, as the throttle is set there.
+    await go(CALIBRATE_PATH);
+    let at = CALIBRATE_PATH;
     const session = await page.context().newCDPSession(page);
-    answer.profile = await calibrate(options.throttle, {
-      measure: async () => median(await page.evaluate((runs) => window.__benchWorkload(runs), WORKLOAD_RUNS)),
+    return {
+      version: browser.version(),
+      graphics,
+      workload: async () => {
+        if (at !== CALIBRATE_PATH) await go((at = CALIBRATE_PATH));
+        return median(await page.evaluate((runs) => window.__benchWorkload(runs), WORKLOAD_RUNS));
+      },
       setRate: (rate) => session.send('Emulation.setCPUThrottlingRate', { rate }),
-    });
+      bench: async () => {
+        await go((at = BENCH_PATH));
+        const raw = await within(
+          RUN_TIMEOUT_MS,
+          page.evaluate(() => window.__benchDone),
+          'the page',
+        );
+        return typeof raw === 'object' && raw !== null ? raw : { error: 'the page made no result: it has no window.__benchDone' };
+      },
+      close,
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+/**
+ * One launch, in the page `open` makes (`openChromium` by default): the
+ * profile set (`calibrateLaunch`), the benchmark when it was, and the
+ * workload timed again after it, at the rate the run ran at, to see how far
+ * the profile drifted while it ran (`after`, recorded and held to nothing).
+ * It answers what the page recorded (`raw`), the exceptions the page threw
+ * (`errors`), the browser, what it draws with, and the profile. A launch that
+ * fails answers its error, which counts as over the budget.
+ */
+async function runOnce(origin, options, open = openChromium) {
+  const answer = { raw: undefined, errors: [], browser: undefined, graphics: undefined, profile: undefined, after: undefined };
+  let opened;
+  try {
+    opened = await open(origin, options, answer.errors);
+    answer.browser = opened.version;
+    answer.graphics = opened.graphics;
+    answer.profile = await calibrateLaunch(options.throttle, { measure: () => opened.workload(), setRate: (rate) => opened.setRate(rate) });
     if (answer.profile.refused !== undefined) {
-      // No benchmark on a profile that could not be set: the run is refused (`withProfile`).
+      // No benchmark on a profile that could not be set: the launch is refused (`asLaunched`).
       answer.raw = {};
       return answer;
     }
-    await page.goto(`${origin}/bench/`, { waitUntil: 'load', timeout: RUN_TIMEOUT_MS });
-    const raw = await within(
-      RUN_TIMEOUT_MS,
-      page.evaluate(() => window.__benchDone),
-      'the page',
-    );
-    answer.raw = typeof raw === 'object' && raw !== null ? raw : { error: 'the page made no result: it has no window.__benchDone' };
+    answer.raw = await opened.bench();
+    try {
+      answer.after = { ms: await opened.workload() };
+    } catch (error) {
+      answer.after = { error: messageOf(error) };
+    }
   } catch (error) {
-    answer.raw = { error: error instanceof Error ? error.message : String(error) };
+    answer.raw = { error: messageOf(error) };
   } finally {
-    await page?.close().catch(() => undefined);
-    // A browser of its own is ended; one that was open already is only let go.
-    await browser?.close().catch(() => undefined);
+    await opened?.close();
   }
   return answer;
 }
@@ -282,26 +398,47 @@ function machine() {
 
 const round = (value, places = 1) => (Number.isFinite(value) ? Math.round(value * 10 ** places) / 10 ** places : value === Infinity ? 'over' : null);
 
-/** The profile of a run on its line: the reference, the host's time, the rates set, and the time and ratio verified. */
-function profileLine(profile) {
+/** A calibration attempt on its line: the host's time, every rate set and the ratio of each verification, and why it was refused. */
+function attemptLine(attempt) {
+  return {
+    hostMs: round(attempt.hostMs),
+    rates: attempt.rates.map((rate) => round(rate, 3)),
+    ratios: attempt.ratios.map((ratio) => round(ratio, 3)),
+    ...(attempt.refused === undefined ? {} : { refused: attempt.refused }),
+  };
+}
+
+/**
+ * The profile of a launch on its line: the reference, the host's time, the
+ * rates set and the ratio of each verification, the rate it ran at and its
+ * ratio, every calibration attempt, and the workload's time and ratio after
+ * the sequence (`afterMs`, `afterRatio`: the drift, recorded and not held to
+ * anything).
+ */
+function profileLine(profile, after) {
   if (profile === undefined) return null;
   if (profile.target === undefined) return profile;
+  const drift = after === undefined ? {} : typeof after.ms === 'number' ? { afterMs: round(after.ms), afterRatio: round(after.ms / profile.targetMs, 3) } : { afterError: after.error ?? null };
   return {
     target: profile.target,
     referenceMs: profile.referenceMs,
     reference: REFERENCE.recorded,
+    referenceBrowser: REFERENCE.browser,
     hostMs: round(profile.hostMs),
     rates: profile.rates.map((rate) => round(rate, 3)),
+    ratios: profile.ratios.map((ratio) => round(ratio, 3)),
     rate: round(profile.rate, 3),
     verifiedMs: profile.verifiedMs === null ? null : round(profile.verifiedMs),
     ratio: profile.ratio === null ? null : round(profile.ratio, 3),
     calibrated: profile.calibrated,
     ...(profile.refused === undefined ? {} : { refused: profile.refused }),
+    attempts: (profile.attempts ?? [profile]).map(attemptLine),
+    ...drift,
   };
 }
 
-/** The JSON line of a run: its measures, its phases without their frames, what it recorded beside them, and the record. */
-function lineOf(index, options, answer, raw, measures, verdict, sizes, before, after, seconds) {
+/** The JSON line of a launch: which it was, its measures, its phases without their frames, what it recorded beside them, and the record. */
+function lineOf(count, options, answer, raw, measures, verdict, sizes, before, after, seconds) {
   const phases = {};
   for (const [name, phase] of Object.entries(measures.phases)) {
     phases[name] = { frames: phase.frames, draws: phase.draws, lastedMs: round(phase.lastedMs), p95Frames: round(phase.p95Frames), slowShare: round(phase.slowShare, 3), oneFrame: phase.oneFrame, fast: phase.fast, medianMs: round(phase.medianMs), p95Ms: round(phase.p95Ms), worstMs: round(phase.worstMs) };
@@ -309,11 +446,15 @@ function lineOf(index, options, answer, raw, measures, verdict, sizes, before, a
   const ruled = {};
   for (const rule of Object.keys(BUDGET)) ruled[rule] = round(measures[rule], rule.endsWith('Share') ? 3 : 1);
   return {
-    run: index + 1,
+    launch: count.launch,
+    launches: count.launches,
+    judged: count.run !== null,
+    run: count.run,
     of: options.runs,
     throttle: options.throttle,
-    profile: profileLine(answer.profile),
+    profile: profileLine(answer.profile, answer.after),
     browser: answer.browser ?? null,
+    warnings: warningsOf(answer.browser),
     graphics: answer.graphics ?? null,
     cdp: options.cdp !== undefined,
     device: raw.device ?? null,
@@ -336,51 +477,65 @@ function lineOf(index, options, answer, raw, measures, verdict, sizes, before, a
   };
 }
 
+const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+
 /**
- * The command: the runs, a line of JSON for each (`print`), the medians and
- * the verdict in words (`say`), and the exit code (`exitCodeOf`). Each run is
- * `runOne(origin, options)`, the browser's by default; what serves the site
- * and measures the build can be handed in too, so that the verdict is tested
- * without a browser.
+ * The command: launches until `--runs` runs are judged, or `EXTRA_LAUNCHES`
+ * more than that were made, a line of JSON for each (`print`); then the
+ * launches refused and why, the medians of the runs judged and the verdict in
+ * words (`say`), and the exit code (`exitCodeOf`). Each launch is
+ * `runOne(origin, options)`: by default a launch in the page `open` makes,
+ * which is a browser's by default. What serves the site and measures the
+ * build can be handed in too, so that the verdict is tested without a
+ * browser.
  *
  * @throws {Failure} for wrong arguments, a site not built, or a build older than its sources.
  */
-export async function main(argv, { runOne = runOnce, measure = measureSizes, serveSite = serve, print = (line) => console.log(line), say = (text) => console.error(text) } = {}) {
+export async function main(argv, { open, runOne = (origin, options) => runOnce(origin, options, open), measure = measureSizes, serveSite = serve, print = (line) => console.log(line), say = (text) => console.error(text) } = {}) {
   const options = parseArguments(argv);
   let sizes;
   try {
     sizes = await measure();
   } catch (error) {
     // No build, or one older than its sources: what is measured would not be the code.
-    throw new Failure(error instanceof Error ? error.message : String(error));
+    throw new Failure(messageOf(error));
   }
   const server = await serveSite(options.cdp === undefined ? 0 : CDP_PORT);
+  const launches = options.runs + EXTRA_LAUNCHES;
   const raws = [];
+  const warned = new Set();
+  let judged = 0;
   try {
     if (options.cdp !== undefined) say(`bench: the page is served at ${server.origin}/bench/ (on a phone: adb reverse tcp:${CDP_PORT} tcp:${CDP_PORT})`);
-    for (let index = 0; index < options.runs; index += 1) {
+    for (let launch = 1; launch <= launches && judged < options.runs; launch += 1) {
       const before = loadavg();
       const started = Date.now();
       const answer = await runOne(server.origin, options);
-      const raw = withProfile(withPageErrors(answer.raw ?? { error: 'the run gave no answer' }, answer.errors ?? []), answer.profile);
-      const {
-        runs: [measures],
-        verdict,
-      } = decide([raw]);
+      const raw = asLaunched(withPageErrors(answer.raw ?? { error: 'the launch gave no answer' }, answer.errors ?? []), answer.profile, options);
+      const measures = measuresOf(raw);
+      const isJudged = measures.refused.length === 0;
+      if (isJudged) judged += 1;
       raws.push(raw);
-      print(JSON.stringify(lineOf(index, options, answer, raw, measures, verdict, sizes, before, loadavg(), (Date.now() - started) / 1000)));
+      for (const warning of warningsOf(answer.browser)) warned.add(warning);
+      print(JSON.stringify(lineOf({ launch, launches, run: isJudged ? judged : null }, options, answer, raw, measures, verdictOf(measures), sizes, before, loadavg(), (Date.now() - started) / 1000)));
     }
   } finally {
     await server.close();
   }
   const { median: medians, verdict, refused } = decide(raws);
+  const asked = plural(options.runs, 'run', 'runs');
+  say(`bench: ${judged} of the ${asked} asked for were judged, in ${plural(raws.length, 'launch', 'launches')}`);
+  for (const { run, reasons } of refused) say(`bench: launch ${run} was refused: ${reasons.join('; ')}`);
   const said = Object.keys(BUDGET).map((rule) => `${rule} ${round(medians[rule], rule.endsWith('Share') ? 3 : 1)} (at most ${BUDGET[rule]})`);
-  say(`bench: the median of ${raws.length} run${raws.length === 1 ? '' : 's'} at a throttle of ${options.throttle}: ${said.join(', ')}`);
-  const threw = raws.flatMap((raw, index) => (raw.pageErrors !== undefined ? [`run ${index + 1}: ${raw.pageErrors[0]}`] : []));
+  if (judged > 0) say(`bench: the median of the ${plural(judged, 'judged run', 'judged runs')} at a throttle of ${options.throttle}: ${said.join(', ')}`);
+  const threw = raws.flatMap((raw, index) => (raw.pageErrors !== undefined ? [`launch ${index + 1}: ${raw.pageErrors[0]}`] : []));
   if (threw.length > 0) say(`bench: the page threw, ${threw.join('; ')}`);
-  for (const { run, reasons } of refused) say(`bench: run ${run} is not a valid measurement: ${reasons.join('; ')}`);
-  say(verdict.pass ? 'bench: within the budget' : `bench: over the budget in ${verdict.failures.join(', ')}`);
-  return exitCodeOf(raws);
+  for (const warning of warned) say(`bench: warning: ${warning}`);
+  const code = exitCodeOf(raws, { runs: options.runs });
+  if (code === 2) say(`bench: not judged: ${judged} of the ${asked} asked for were valid measurements in ${plural(raws.length, 'launch', 'launches')}; this fails as an over-budget run does`);
+  else if (threw.length > 0) say('bench: failed: the page threw an exception');
+  else say(verdict.pass ? 'bench: within the budget' : `bench: over the budget in ${verdict.failures.join(', ')}`);
+  return code;
 }
 
 const invoked = process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;

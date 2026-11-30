@@ -216,6 +216,9 @@ export function fingers(target: HTMLElement): () => Finger {
   return () => new Finger(target, (next += 1));
 }
 
+/** No draws at all: the count of a page with no map on it yet, for frames recorded before the picker is made. */
+export const NO_DRAWS: Pick<DrawWatch, 'count'> = { count: () => 0 };
+
 /**
  * Frames for `durationMs` from the first, calling `step` at each with the
  * time since the first, and the frames' times and the map's draws between
@@ -228,7 +231,7 @@ export function fingers(target: HTMLElement): () => Finger {
  * one's in the next frame, where this one's move would find a frame asked
  * for already, and the map would draw at every other frame.
  */
-export function record(durationMs: number, draws: DrawWatch, step: (elapsedMs: number) => void): Promise<RecordedPhase> {
+export function record(durationMs: number, draws: Pick<DrawWatch, 'count'>, step: (elapsedMs: number) => void): Promise<RecordedPhase> {
   return new Promise((resolve) => {
     const frames: number[] = [];
     let start: number | undefined;

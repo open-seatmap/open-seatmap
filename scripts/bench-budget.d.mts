@@ -25,6 +25,9 @@ export interface RawRun {
   error?: string;
   /** The exceptions the page threw, where it threw. */
   pageErrors?: string[];
+  /** Set by `scripts/bench.mjs`: whether the run was on a device (`--cdp`), and why its profile was refused, where it was. */
+  cdp?: boolean;
+  profileRefused?: string;
   load?: { ms: number };
   phases?: Partial<Record<PhaseName | 'still', RecordedPhase>>;
   tap?: { ms?: number; shown: boolean };
@@ -70,6 +73,7 @@ export const STEADY_BAND: number;
 export const FAST_SHARE: number;
 export const FAST_RATIO: number;
 export const ONE_FRAME_SHARE: number;
+export const HEADLESS_VSYNC_MS: number;
 export const PHASES: readonly PhaseName[];
 export function percentile(values: readonly number[], p: number): number;
 export function intervalsOf(frames: readonly number[]): number[];
@@ -79,5 +83,5 @@ export function framesIn(interval: number, vsync: number): number;
 export function phaseOf(name: string, recorded: RecordedPhase | undefined, vsync: number): MeasuredPhase;
 export function measuresOf(raw: RawRun | undefined): Measures;
 export function verdictOf(measures: Record<Rule, number>): Verdict;
-export function decide(raws: readonly (RawRun | undefined)[]): { runs: Measures[]; median: Record<Rule, number>; verdict: Verdict; refused: { run: number; reasons: string[] }[] };
-export function exitCodeOf(raws: readonly (RawRun | undefined)[]): 0 | 1 | 2;
+export function decide(raws: readonly (RawRun | undefined)[]): { runs: Measures[]; judged: number[]; median: Record<Rule, number>; verdict: Verdict; refused: { run: number; reasons: string[] }[] };
+export function exitCodeOf(raws: readonly (RawRun | undefined)[], options?: { runs?: number }): 0 | 1 | 2;
