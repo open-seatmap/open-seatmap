@@ -1,26 +1,30 @@
-/** The rules of the budget, each a most in milliseconds. */
+/** The rules of the budget, each a most: in milliseconds (`…Ms`), in frames (`…Frames`), or as a share (`…SlowShare`). */
 export interface Budget {
   readonly loadMs: number;
-  readonly panSectionsP95Ms: number;
-  readonly panSeatsP95Ms: number;
-  readonly zoomP95Ms: number;
+  readonly panSectionsP95Frames: number;
+  readonly panSectionsSlowShare: number;
+  readonly panSeatsP95Frames: number;
+  readonly panSeatsSlowShare: number;
+  readonly zoomP95Frames: number;
+  readonly zoomSlowShare: number;
   readonly zoomWorstMs: number;
   readonly tapMs: number;
 }
 export type Rule = keyof Budget;
+/** The phases that are judged. */
 export type PhaseName = 'panSections' | 'panSeats' | 'zoom';
 
-/** A phase as the page records it: the time of each frame, from `requestAnimationFrame`, and the draws of the map in it. */
+/** A phase as the page records it: the time of each frame, from `requestAnimationFrame`, and the frames the map drew in. */
 export interface RecordedPhase {
   frames: number[];
   draws: number;
 }
 
-/** What the page records of a run: `window.__benchResult`. */
+/** What the page records of a run: `window.__benchResult`. `still` is a second in which nothing moved, the vsync's. */
 export interface RawRun {
   error?: string;
   load?: { ms: number };
-  phases?: Partial<Record<PhaseName, RecordedPhase>>;
+  phases?: Partial<Record<PhaseName | 'still', RecordedPhase>>;
   tap?: { ms?: number; shown: boolean };
 }
 
@@ -28,12 +32,15 @@ export interface MeasuredPhase {
   frames: number;
   draws: number;
   lastedMs: number;
+  p95Frames: number;
+  slowShare: number;
+  medianMs: number;
   p95Ms: number;
   worstMs: number;
   problem?: string;
 }
 
-export type Measures = Record<Rule, number> & { phases: Record<PhaseName, MeasuredPhase>; problems: string[] };
+export type Measures = Record<Rule, number> & { vsyncMs: number; phases: Record<PhaseName, MeasuredPhase>; problems: string[] };
 
 export interface Verdict {
   pass: boolean;
@@ -43,11 +50,14 @@ export interface Verdict {
 export const BUDGET: Budget;
 export const PHASE_MS: number;
 export const DRAWN_SHARE: number;
+export const STILL_INTERVALS: number;
 export const PHASES: readonly PhaseName[];
 export function percentile(values: readonly number[], p: number): number;
 export function intervalsOf(frames: readonly number[]): number[];
-export function phaseOf(name: string, recorded: RecordedPhase | undefined): MeasuredPhase;
+export function median(values: readonly number[]): number;
+export function vsyncOf(frames: readonly number[]): number;
+export function framesIn(interval: number, vsync: number): number;
+export function phaseOf(name: string, recorded: RecordedPhase | undefined, vsync: number): MeasuredPhase;
 export function measuresOf(raw: RawRun | undefined): Measures;
 export function verdictOf(measures: Record<Rule, number>): Verdict;
-export function median(values: readonly number[]): number;
 export function decide(raws: readonly (RawRun | undefined)[]): { runs: Measures[]; median: Record<Rule, number>; verdict: Verdict };

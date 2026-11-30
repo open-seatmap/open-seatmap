@@ -6,13 +6,17 @@
 //   a list-only host the bundle of a host that imports `createPickerStore`
 //                    and `mountListView` from dist/picker.js and nothing
 //                    else, made by Vite (the site's bundler) as an
-//                    application's build is: minified, tree-shaken, with
-//                    the package's own `sideEffects`
+//                    application's build is: minified and tree-shaken. What
+//                    the host does not import is left out by the bundler's
+//                    own reading of the code: the size is the same whatever
+//                    package.json's `sideEffects` says.
 //
 // `scripts/sizes.test.mjs` holds them to `SIZE_BUDGET`; the benchmark
-// records them with the size of every entry, which no budget holds.
+// records them with the size of every entry, which no budget holds. A build
+// older than a source it was made from is refused (`staleSources`), so that
+// a size is never read from a `dist/` the sources have left behind.
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
@@ -23,10 +27,35 @@ export const SIZE_BUDGET = Object.freeze({ pickerGzip: 64 * 1024, listOnlyGzip: 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const DIST = join(ROOT, 'dist');
 const HOST = '\0list-only-host';
+/** What the build is made from: the sources, and the build's configuration. */
+const SOURCES = [join(ROOT, 'src'), join(ROOT, 'tsup.config.ts')];
+/** A test, which no build is made from. */
+const TEST = /\.test(-d)?\.[cm]?[jt]sx?$/;
 
 /** The size of bytes gzipped by Node's zlib at its default level. */
 export function gzipSize(bytes) {
   return gzipSync(bytes).length;
+}
+
+/** Every file at or under `path`, in order of name; none where there is nothing there. */
+function filesUnder(path) {
+  if (!existsSync(path)) return [];
+  if (!statSync(path).isDirectory()) return [path];
+  return readdirSync(path)
+    .sort()
+    .flatMap((name) => filesUnder(join(path, name)));
+}
+
+/**
+ * The sources that changed after the build in `dist` was made: every file
+ * under `sources` but the tests that is newer than the oldest script of
+ * `dist`. None where `dist` holds no script.
+ */
+export function staleSources({ dist = DIST, sources = SOURCES } = {}) {
+  const built = filesUnder(dist).filter((file) => file.endsWith('.js'));
+  if (built.length === 0) return [];
+  const oldest = Math.min(...built.map((file) => statSync(file).mtimeMs));
+  return sources.flatMap((path) => filesUnder(path)).filter((file) => !TEST.test(file) && statSync(file).mtimeMs > oldest);
 }
 
 /** Whether sizes are within the budget, and the rules they are over. */
@@ -96,11 +125,16 @@ async function listOnlyBundle(dist) {
  * host, which the budget holds, and each entry of the package alone and with
  * the chunks it imports, which it does not.
  *
- * @throws {Error} when `dist` holds no build of the picker.
+ * @throws {Error} when `dist` holds no build of the picker, or one older than a source it was made from.
  */
 export async function measureSizes(dist = DIST) {
   const pickerFile = join(dist, 'picker.js');
   if (!existsSync(pickerFile)) throw new Error(`${pickerFile} is not there: run npm run build first`);
+  const stale = staleSources({ dist });
+  if (stale.length > 0) {
+    const more = stale.length > 1 ? ` and ${stale.length - 1} more` : '';
+    throw new Error(`${dist} is older than ${relative(ROOT, stale[0] ?? '')}${more}, which it was built from: run npm run build first`);
+  }
   const picker = readFileSync(pickerFile);
   const host = await listOnlyBundle(dist);
   const entries = {};

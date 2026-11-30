@@ -1,6 +1,6 @@
 # The benchmark
 
-How fast the picker's map is on the largest chart the format allows, measured the same way every time and held to a budget, and how large the built package is, held to a budget of its own. This is for whoever changes the map, the store or the build: a change that makes either worse fails a check.
+How fast the picker's map is on the largest chart the format allows, measured the same way every time and held to a budget, and how large the built package is, held to a budget of its own. This is for whoever changes the map, the store or the build: a change that takes either over its budget fails a check. A change that makes the map slower and stays within the budget passes; the numbers recorded beside the budget show it ("What the frame rules can see", below).
 
 ## Running it
 
@@ -10,7 +10,7 @@ npm run build && npm run site:build
 npm run bench
 ```
 
-`npm run bench` serves the built site on 127.0.0.1 itself and stops the server when it ends. It makes three runs, each in a browser of its own, prints one line of JSON for each run, says the medians in words on stderr, and exits 0 when the median of the runs is within the budget in every rule, 1 when it is over in one or a run measured nothing, and 2 when its arguments are wrong or the site is not built.
+`npm run bench` serves the built site on 127.0.0.1 itself and stops the server when it ends. It makes three runs, each in a browser of its own, prints one line of JSON for each run, says the medians in words on stderr, and exits 0 when the median of the runs is within the budget in every rule, 1 when it is over in one or a run measured nothing, and 2 when its arguments are wrong, the site is not built, or `dist/` is older than a source it was built from.
 
 ```
 node scripts/bench.mjs [--throttle 4] [--runs 3] [--cdp <url>]
@@ -26,27 +26,37 @@ The page is `site/bench/`. It runs its sequence by itself once it has loaded, sh
 
 Chromium as Playwright installs it, headless, with:
 
-- the processor of the page slowed four times (the Chrome DevTools Protocol's `Emulation.setCPUThrottlingRate`);
+- the processor of the page slowed four times (the Chrome DevTools Protocol's `Emulation.setCPUThrottlingRate`). Each run sees that it took: a fixed loop is timed before the throttle is set and after, and a run in which it took less than half as many times longer fails (the line's `throttleSeen`, about 3.7 to 3.8 here);
 - a viewport of 412 by 915 CSS pixels at a device pixel ratio of 2.625, mobile, with touch: a common size of a mid-range Android phone. The map's canvas is then 378 by 574 CSS pixels, 992 by 1,507 device pixels;
 - the sample arena of 30,000 seats (`generateArena()` of `src/samples/arena.ts`): 100 sections of 300 seats in two tiers, a standing area and a stage, on one level.
 
-**It is not a phone.** The throttle slows the page's own thread, where the picker's code runs; the browser rasterises the canvas and composes the page on other threads and on this machine's graphics processor, at full speed. A phone is slower there too, it gets hot and slows down over a long session, and its browser shares the processor with everything else the phone runs. The profile stands for a phone's processor and nothing else. A frame here comes at 60 Hz, as on most phones.
+**This browser draws in software.** Each run asks it what it draws with (the protocol's `SystemInfo.getInfo`) and prints the answer on its line as `graphics`. On the machine of the numbers below the answer is that the 2D canvas is `unavailable_software`, rasterisation `disabled_software`, compositing `disabled_software`, and the renderer SwiftShader, a renderer in software; another machine's is on its own lines. So, where that is the answer:
+
+- the canvas is rasterised on the page's own thread, the one the throttle slows: its raster is slowed four times with the picker's code;
+- the page is composed in software, in another process, which the throttle does not slow;
+- no path through a graphics processor is exercised at all.
+
+**It is not a phone.** A phone's Chrome usually rasterises a canvas of this size on its graphics processor, which this profile never does; a phone also gets hot and slows down over a long session, and shares its processor with everything else it runs. What the profile stands for is a processor about four times slower than this machine's, drawing in software. The frames are counted at the vsync each run measures (60 Hz here); a phone's screen may run at 90 or 120 Hz, where a frame is shorter.
 
 ## What is measured
 
 The page makes the arena's text before anything is timed (`arenaText(generateArena())`, about seven megabytes), and a mock service that sells the chart whole and answers every call at once. Then, in order:
 
 1. **The load.** The clock starts as `createPicker(container, { adapter, initialView: 'map' })` is called. The adapter parses the text when the store asks for the chart (`JSON.parse`), the store validates the chart and splits it into an index and its sections, and the map builds its model and draws. The load ends at the start of the frame after the map's first draw: the frame in which that draw has been shown.
-2. **A pan at the sections level**, ten seconds: the map moved round a circle a quarter of the canvas across, four times, at the fit, where every place is drawn whole. A finger strokes for half a second, is lifted, and the next is put down in the same frame.
-3. **A zoom**, ten seconds: two fingers about the middle of a section of the lower tier, from the fit to a seat pitch of 20 CSS pixels (the seats level) and back, twice, steadily on a scale of ratios.
-4. **A pan at the seats level**, ten seconds: after a zoom in to a pitch of 20 pixels, the map moved along the lower tier from the middle of section 101 to the middle of section 113, twelve sections, in strokes of half a second. Sections are opened and read as they come into view and closed as they leave, as a buyer would have them.
-5. **A tap** on a seat of the middle of section 113: timed from the moment the finger is lifted to the start of the frame after the first draw since. The page then reads the canvas round the tap and counts the run only if that frame shows the seat in the theme's colour of a pending seat, which no pixel there had before. The mock keeps its answer to the hold back for a second, so that the seat stays pending while it is looked for.
+2. **A still second**: frames in which nothing moves. The median of their intervals is the run's vsync, the length of one frame, which the frames of the phases below are counted in.
+3. **A pan at the sections level**, ten seconds: the map moved round a circle a quarter of the canvas across, four times, at the fit, where every place is drawn whole. A finger strokes for half a second, is lifted, and the next is put down in the same frame.
+4. **A zoom**, ten seconds: two fingers about the middle of a section of the lower tier, from the fit to a seat pitch of 20 CSS pixels (the seats level) and back, twice, steadily on a scale of ratios.
+5. **A pan at the seats level**, ten seconds: after a zoom in to a pitch of 20 pixels, the map moved along the lower tier from the middle of section 101 to the middle of section 113, twelve sections, in strokes of half a second. Sections are opened and read as they come into view and closed as they leave, as a buyer would have them.
+6. **A tap** on a seat of the middle of section 113: timed from the moment the finger is lifted to the start of the frame after the first draw since. The page then reads the canvas round the tap and counts the run only if that frame shows the seat in the theme's colour of a pending seat, which no pixel there had before. The mock keeps its answer to the hold back for a second, so that the seat stays pending while it is looked for.
 
-The fingers are the browser's own pointer events, of type `touch`, dispatched on the canvas once a frame, as a browser delivers a touch. They move by the time that has passed, not by the frame: a slow device covers the same ground in the same ten seconds with fewer frames. Where they go is worked out from the chart and the canvas's size, as the map fits a level. The tap tries the point it aims at and then rings round it, 4 pixels apart, to 16 pixels, until a seat is pending; each run's line says how many tries it took (`tapAttempts`).
+The fingers are pointer events of type `touch` that the page itself makes and dispatches on the canvas once a frame, where a browser would deliver a touch. The browser's own input path, its hit testing and its coalescing of moves, is not exercised. They move by the time that has passed, not by the frame: a slow device covers the same ground in the same ten seconds with fewer frames. Where they go is worked out from the chart and the canvas's size, as the map fits a level. The tap tries the point it aims at and then rings round it, 4 pixels apart, to 16 pixels, until a seat is pending; each run's line says how many tries it took (`tapAttempts`).
 
-**The time between frames** is the difference of the times two calls of `requestAnimationFrame` are handed: the start of each frame, as the browser schedules frames. It counts whatever happened in the frame, the map's draw, the store's work and the page's events. Its 95th percentile is by the nearest rank: the smallest value that at least 95% of the phase's intervals are at or below. At 60 Hz the times come in steps of about 16.7 ms, so 33.4 ms is two frames: 95% of the frames must come at 30 a second or better.
+**The time between frames** is the difference of the times two calls of `requestAnimationFrame` are handed: the start of each frame, as the browser schedules frames. It counts whatever happened in the frame, the map's draw and its raster, the store's work and the page's events. A browser starts its frames on the vsync, and the times it hands carry a jitter of a tenth of a millisecond or two: two vsyncs at 60 Hz read anywhere from 33.2 to 33.5 ms. So each interval is **counted in frames**: the whole number of the run's vsync nearest it, and at least one. The still second gives the vsync, and not a phase's own intervals: once the map is slow enough, most of those are two vsyncs long. For each pan and the zoom, two rules hold:
 
-**A phase measures the map only if the map drew in it.** The page counts the map's draws (each begins with one call of the canvas's `setTransform`, which the page counts) and a phase in which the map drew in fewer than 90% of the frames, or that lasted less than ten seconds, counts as over the budget. A tap whose frame was not seen to show the seat pending, and a page that threw, count the same.
+- **the 95th percentile, in frames**, by the nearest rank: the smallest count that at least 95% of the phase's intervals are at or below. At most 2 frames: 95% of the frames come at half the display's rate or better (30 a second at 60 Hz);
+- **the share of intervals longer than one frame**: at most a tenth. A map that misses its frame now and then passes; one that misses it as a rule does not.
+
+**A phase measures the map only if the map drew in it.** The page counts the frames in which the map drew, by the call of the canvas's `setTransform` that each draw of the map begins with: a scale by the canvas's pixel ratio, with no turn and no shift, counted once in its frame however often it comes. A phase in which the map drew in fewer than 90% of its frames, or that lasted less than ten seconds, counts as over the budget, and so do a run whose still second gave fewer than 30 intervals, a tap whose frame was not seen to show the seat pending, a page that threw, and a throttle that did not take.
 
 `scripts/bench.mjs` measures each run again from the frames the page recorded (`scripts/bench-budget.mjs` holds the arithmetic, which the page uses to show its numbers too), takes **the median of the runs for each rule**, and holds the medians to the budget. A run that measured nothing counts as over in each rule it did not measure, so one bad run of three does not decide and two do.
 
@@ -55,30 +65,60 @@ The fingers are the browser's own pointer events, of type `touch`, dispatched on
 | Measure | At most |
 |---|---|
 | From the chart's text in hand to the first frame of the whole venue (parse, split, model, draw) | 2,000 ms |
-| Pan for 10 s at the sections level: 95th percentile of the time between frames | 33.4 ms |
-| Pan for 10 s at the seats level: the same | 33.4 ms |
-| Zoom from the fit to the seats and back for 10 s: the same | 33.4 ms |
+| Pan for 10 s at the sections level: 95th percentile of the time between frames | 2 frames |
+| The same pan: intervals longer than one frame | 10% |
+| Pan for 10 s at the seats level: 95th percentile of the time between frames | 2 frames |
+| The same pan: intervals longer than one frame | 10% |
+| Zoom from the fit to the seats and back for 10 s: 95th percentile of the time between frames | 2 frames |
+| The same zoom: intervals longer than one frame | 10% |
 | The same zoom: the worst frame | 150 ms |
 | From a tap to the frame that shows the seat as pending | 100 ms |
 
-When the median is over the budget, the change that made it so is what is fixed, not the budget.
+The rules of 2 frames keep the meaning of the first budget's 33.4 ms at 60 Hz, two frames, without the jitter of its last tenth of a millisecond. The rules of a tenth are new beside them. When the median is over the budget, the change that made it so is what is fixed, not the budget.
 
-Recorded beside it, and held to nothing: the same numbers without the throttle (`--throttle 1`), the parse alone, the time to the start of the first draw, the JavaScript heap before the picker is made and after its first frame (each after a collection, where the browser was started with `--js-flags=--expose-gc`), the map's own work in a frame for each phase (from the start of a draw to the end of the map's call of the frame), the built size of each entry of the package, the machine and its load average.
+Recorded beside it, and held to nothing:
+- the same numbers without the throttle (`--throttle 1`);
+- the parse alone, and the time to the start of the first draw;
+- the JavaScript heap before the picker is made and after its first frame, each after a collection, where the browser was started with `--js-flags=--expose-gc`;
+- **the map's work in each frame it drew in**, for each phase, as its median, 95th percentile and most:
+  - `inCall`, from the start of its draw to the end of the map's call of the frame;
+  - `toRendered`, from the start of its draw to the first message the page receives after the frame was rendered. This one takes in the software raster of the canvas, which `inCall` leaves out.
+
+  It is recorded and not gated until the first runs of CI's `bench` job show what it is on a shared runner, from which a number would be set;
+- the built size of each entry of the package, the machine, its load average, the browser's `graphics` and the throttle it saw (`throttleSeen`).
 
 ## The numbers
 
-Measured on a desktop computer with an Apple M6 (12 cores) and 24 GiB, under macOS 27.2, Node 24.21.0 and Chromium 159.0.8154.6 as Playwright 1.65.1 installs it, at a load average of 3.4 to 5.0 from other work. Three runs each; the median of each rule.
+Measured on a desktop computer with an Apple M6 (12 cores) and 24 GiB, under macOS 27.2, Node 24.21.0 and Chromium 159.0.8154.6 as Playwright 1.65.1 installs it, drawing in software as above. Three runs each; the median of each rule. Other work kept the load average at 9.4 to 11.7 during the runs at the throttle of 4, and at 7.5 to 9.1 during those without it.
 
 | Measure | Budget | Throttle 4 (the profile) | Throttle 1 |
 |---|---|---|---|
-| The load | 2,000 ms | 184.9 ms | 48.1 ms |
-| Pan at the sections level, 95th percentile | 33.4 ms | 16.7 ms | 16.7 ms |
-| Pan at the seats level, 95th percentile | 33.4 ms | 16.7 ms | 16.7 ms |
-| Zoom, 95th percentile | 33.4 ms | 16.7 ms | 16.8 ms |
+| The load | 2,000 ms | 187.6 ms | 61.4 ms |
+| Pan at the sections level, 95th percentile | 2 frames | 1 frame | 1 frame |
+| The same pan, intervals longer than one frame | 10% | 0% | 0% |
+| Pan at the seats level, 95th percentile | 2 frames | 1 frame | 1 frame |
+| The same pan, intervals longer than one frame | 10% | 0% | 0% |
+| Zoom, 95th percentile | 2 frames | 1 frame | 1 frame |
+| The same zoom, intervals longer than one frame | 10% | 0% | 0% |
 | Zoom, the worst frame | 150 ms | 16.8 ms | 16.8 ms |
-| A tap to the pending frame | 100 ms | 34.8 ms | 33.3 ms |
+| A tap to the pending frame | 100 ms | 33.5 ms | 32.8 ms |
 
-On this machine, every frame of every phase came at the next 60th of a second, with or without the throttle. The map's own work in a frame was well under the frame: at the profile's throttle, at most 1.0 ms at the 95th percentile in any phase of any run, and 5.1 ms at worst (in a zoom). The tap is two frames: the one that draws the seat pending and the one after it. Of the load, the parse of the text took about 15 ms and the first draw began about 160 to 195 ms after the picker was made. The heap grew from 14.5 MB to 23.0 MB with the picker: about 8.5 MB for the arena's model, its store and its map.
+The vsync each run measured was 16.7 ms. At the profile's throttle, the most any run had of intervals longer than one frame was 1 in 600, in a pan at the sections level.
+
+The map's work in a frame, at the profile's throttle, in the phases of the three runs:
+- `toRendered`: 7.1 to 8.6 ms at the 95th percentile, and 8.0 to 14.6 ms at most;
+- `inCall`: 0.7 to 1.2 ms at the 95th percentile.
+
+So the software raster is most of the map's work, and the map uses about half of a 60 Hz frame at the 95th percentile. Without the throttle, `toRendered` was 1.9 to 3.5 ms at the 95th percentile.
+
+Of the load, the parse of the text took about 15 to 17 ms, and the first draw began 164 to 221 ms after the picker was made. The heap grew from 14.5 MB to 23.0 MB with the picker: about 8.5 MB for the arena's model, its store and its map.
+
+### What the frame rules can see
+
+Each draw of the map was made longer on purpose, by a wait right after its `setTransform`, and one run was made at the profile's throttle:
+
+- **20 ms longer.** The map ran at about 36 frames a second (346 to 375 frames in each ten seconds, against 601). The 95th percentile of each phase was still 2 frames; that is within its rule, and the median interval of each phase was 33.3 ms. Of its intervals, 60.5%, 73.7% and 65.6% (sections pan, seats pan, zoom) were longer than one frame, so the run failed the three rules of a tenth.
+- **8 ms longer.** `toRendered` was 16.9 to 18.1 ms at the 95th percentile, about a frame. Its intervals longer than one frame were 0.2%, 2.0% and 0.7%, and the run passed. A change of this size shows in the recorded work and not in the verdict.
 
 On GitHub's shared runner, the `bench` job of CI runs the same command; its numbers are in its log, a line of JSON for each run.
 
@@ -90,7 +130,7 @@ adb reverse tcp:4174 tcp:4174
 node scripts/bench.mjs --cdp http://127.0.0.1:9222 --runs 3
 ```
 
-The line of each run then holds the phone's screen size and pixel ratio, and its model where Chrome tells it.
+The line of each run then holds the phone's screen size and pixel ratio, its model where Chrome tells it, and what it draws with.
 
 ## The size budget
 
@@ -101,6 +141,11 @@ Separate from the benchmark, and checked by `npm test` (`scripts/sizes.test.mjs`
 | `dist/picker.js`, the picker's entry, as the file is | 64 KiB (65,536 bytes) |
 | A list-only host: the bundle of a host that imports `createPickerStore` and `mountListView` from `dist/picker.js`, and nothing else | 40 KiB (40,960 bytes) |
 
-Gzipped means Node's `zlib.gzipSync` at its default level, as a server sends a script. The list-only host is built by Vite, the site's bundler, as an application's build is: minified, tree-shaken, and with the package's own `sideEffects`, so that what the host does not import is left out; the test also checks that the map's code is not in it. At the time of writing, `dist/picker.js` is 250,664 bytes, 60,202 gzipped, and the list-only host 140,025 bytes, 36,162 gzipped. Other bundlers make other sizes of the same host: esbuild's minified bundle of it is about 2 KB larger gzipped.
+How they are measured:
+- **Gzipped** means Node's `zlib.gzipSync` at its default level, as a server sends a script.
+- **The list-only host** is built by Vite, the site's bundler, as an application's build is: minified and tree-shaken. What the host does not import is left out by the bundler's own reading of the code: the size is the same whatever `package.json`'s `sideEffects` says. The test also checks that the map's code is not in it.
+- **A `dist/` older than a source it was built from** (any file under `src/` but the tests, or `tsup.config.ts`) is refused, so that a size is never read from a build the sources have left behind.
 
-`npm run bench` records the size of every entry of the package beside these, alone and with the chunks it imports, and holds them to nothing.
+At the time of writing, `dist/picker.js` is 250,664 bytes, 60,202 gzipped, and the list-only host 140,025 bytes, 36,162 gzipped. Other bundlers make other sizes of the same host: esbuild's minified bundle of it is about 2 KB larger gzipped.
+
+The first rule holds the entry file alone. A host that uses the picker also loads the chunks the entry imports, and code that moves from the entry into a chunk makes this number smaller without making what a host loads smaller. The list-only rule bundles everything on its path and still sees such code. `npm run bench` records the size of every entry of the package beside these, alone and with the chunks it imports, and holds them to nothing.

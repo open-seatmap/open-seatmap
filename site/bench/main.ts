@@ -11,6 +11,9 @@
 //             parses it when the store asks for the chart; the store splits
 //             it, the map builds its model and draws. Timed to the frame
 //             after the first draw.
+//   still     a second in which nothing moves: the run's vsync is the
+//             median of its intervals, and a frame of a phase is counted in
+//             it
 //   pan       ten seconds at the fit, the sections level, in strokes round
 //             a circle and back
 //   zoom      ten seconds of a pinch from the fit to the seats and back, twice
@@ -24,10 +27,10 @@
 
 import { createMockService } from 'open-seatmap/mock';
 import { createPicker, defaultTheme, formatString, type SeatingAdapter } from 'open-seatmap/picker';
-import { BUDGET, measuresOf, percentile, verdictOf, type RawRun, type RecordedPhase, type Rule } from '../../scripts/bench-budget.mjs';
+import { BUDGET, measuresOf, median, percentile, verdictOf, type RawRun, type RecordedPhase, type Rule } from '../../scripts/bench-budget.mjs';
 import type { Chart } from '../../src/format/index';
 import { arenaText, generateArena } from '../../src/samples/arena';
-import { PHASE_MS, SEATS_PITCH_PX, SEAT_PITCH, aboutPoint, along, fitOf, idle, inAndOut, lowerTier, nextFrame, pan, pinch, pixelsOf, tap, watchDraws, zoomIn, type Point } from './driver';
+import { PHASE_MS, SEATS_PITCH_PX, SEAT_PITCH, aboutPoint, along, fitOf, idle, inAndOut, lowerTier, nextFrame, pan, pinch, pixelsOf, record, tap, watchDraws, zoomIn, type Point } from './driver';
 
 /** What the page records beside what the budget holds. */
 interface Unbudgeted {
@@ -42,8 +45,12 @@ interface Unbudgeted {
   collected?: boolean;
   /** How many taps it took to find a seat. */
   tapAttempts?: number;
-  /** For each phase, the map's own work in a frame (`DrawWatch.work`): its 95th percentile and its most, in milliseconds. */
-  frameWork?: Record<string, { p95Ms: number; worstMs: number }>;
+  /**
+   * For each phase, the map's work in a frame it drew in (`DrawWatch.work`):
+   * to the end of its call of the frame, and to the end of the frame's
+   * rendering, each as its median, 95th percentile and most, in milliseconds.
+   */
+  mapWork?: Record<string, Record<'inCall' | 'toRendered', { medianMs: number; p95Ms: number; worstMs: number }>>;
 }
 
 interface Result extends RawRun {
@@ -125,12 +132,23 @@ function adapterOf(inner: SeatingAdapter, text: string, unbudgeted: Unbudgeted):
 
 const rows: [Rule, string][] = [
   ['loadMs', "From the chart's text to the first frame of the whole venue"],
-  ['panSectionsP95Ms', 'Pan at the sections level: 95th percentile between frames'],
-  ['panSeatsP95Ms', 'Pan at the seats level: 95th percentile between frames'],
-  ['zoomP95Ms', 'Zoom from the fit to the seats and back: 95th percentile'],
+  ['panSectionsP95Frames', 'Pan at the sections level: 95th percentile between frames'],
+  ['panSectionsSlowShare', 'The same pan: intervals longer than one frame'],
+  ['panSeatsP95Frames', 'Pan at the seats level: 95th percentile between frames'],
+  ['panSeatsSlowShare', 'The same pan: intervals longer than one frame'],
+  ['zoomP95Frames', 'Zoom from the fit to the seats and back: 95th percentile'],
+  ['zoomSlowShare', 'The same zoom: intervals longer than one frame'],
   ['zoomWorstMs', 'The same zoom: the worst frame'],
   ['tapMs', 'From a tap to the frame that shows the seat pending'],
 ];
+
+/** A measure or a budget in its unit: milliseconds, frames or a share. */
+function inUnit(rule: Rule, value: number): string {
+  if (!Number.isFinite(value)) return 'not measured';
+  if (rule.endsWith('Frames')) return `${value} frame${value === 1 ? '' : 's'}`;
+  if (rule.endsWith('Share')) return `${(value * 100).toFixed(1)}%`;
+  return `${value.toFixed(1)} ms`;
+}
 
 /** The numbers of a run, on the page. */
 function show(result: Result): void {
@@ -141,11 +159,10 @@ function show(result: Result): void {
     made.textContent = text;
     return made;
   };
-  const ms = (value: number): string => (Number.isFinite(value) ? `${value.toFixed(1)} ms` : 'not measured');
   table.replaceChildren(
     ...rows.map(([rule, words]) => {
       const row = document.createElement('tr');
-      row.append(cell(words), cell(ms(measures[rule])), cell(`${BUDGET[rule]} ms`), cell(failures.includes(rule) ? 'over' : 'within'));
+      row.append(cell(words), cell(inUnit(rule, measures[rule])), cell(inUnit(rule, BUDGET[rule])), cell(failures.includes(rule) ? 'over' : 'within'));
       return row;
     }),
   );
@@ -190,14 +207,22 @@ async function run(): Promise<Result> {
   const aim = fit.toCanvas(middle);
   const factor = SEATS_PITCH_PX / SEAT_PITCH / fit.scale;
 
-  // The map's own work in the frames of a phase.
-  const frameWork: Record<string, { p95Ms: number; worstMs: number }> = {};
-  unbudgeted.frameWork = frameWork;
+  // A second in which nothing moves: the run's vsync is the median of its intervals.
+  say('Reading the frame rate…');
+  const still = await record(1000, draws, () => undefined);
+  await idle(200);
+
+  // The map's work in the frames of a phase, read once the messages of its last frames have come.
+  const mapWork: NonNullable<Unbudgeted['mapWork']> = {};
+  unbudgeted.mapWork = mapWork;
+  const spread = (values: number[]): { medianMs: number; p95Ms: number; worstMs: number } => ({ medianMs: median(values), p95Ms: percentile(values, 95), worstMs: values.length > 0 ? Math.max(...values) : NaN });
   const timed = async (name: string, phase: () => Promise<RecordedPhase>): Promise<RecordedPhase> => {
     const from = draws.count();
     const recorded = await phase();
-    const work = draws.work(from);
-    frameWork[name] = { p95Ms: percentile(work, 95), worstMs: work.length > 0 ? Math.max(...work) : NaN };
+    const to = draws.count();
+    await idle(100);
+    const work = draws.work(from, to);
+    mapWork[name] = { inCall: spread(work.inCall), toRendered: spread(work.toRendered) };
     return recorded;
   };
 
@@ -205,7 +230,7 @@ async function run(): Promise<Result> {
   say('Panning at the sections level…');
   const radius = Math.min(canvas.clientWidth, canvas.clientHeight) / 4;
   const round = (t: number): Point => ({ x: radius * (Math.cos((2 * Math.PI * t) / 2500) - 1), y: radius * Math.sin((2 * Math.PI * t) / 2500) });
-  result.phases = { panSections: await timed('panSections', () => pan(canvas, draws, PHASE_MS, round)) };
+  result.phases = { still, panSections: await timed('panSections', () => pan(canvas, draws, PHASE_MS, round)) };
   await idle(500);
 
   // ——— A zoom from the fit to the seats and back, twice, about the middle of the first section of the lower tier.

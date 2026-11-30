@@ -1,7 +1,8 @@
 // The scripted sequence of the benchmark, which the page runs on the map of a
-// picker by itself: fingers made of the browser's own pointer events,
-// dispatched on the canvas once a frame as a browser delivers a touch, and
-// the frames recorded while they move.
+// picker by itself: fingers made of pointer events the page makes and
+// dispatches on the canvas once a frame, where a browser would deliver a
+// touch, and the frames recorded while they move. The browser's own input
+// path (its hit testing, its coalescing of moves) is not what is measured.
 //
 // A frame is a call of `requestAnimationFrame`; its time is the time the
 // browser hands that call, the start of the frame, and the time between two
@@ -9,9 +10,9 @@
 // something it draws changed, so a phase moves the fingers at every frame, by
 // how much time has passed: a slow device covers the same ground in the same
 // ten seconds with fewer frames, as a finger on its glass does. The page
-// counts the map's draws by the call of `setTransform` that each draw of the
-// map begins with, so that a phase in which the map did not draw is seen not
-// to have measured it.
+// counts the frames the map drew in by the call of `setTransform` that each
+// draw of the map begins with, so that a phase in which the map did not draw
+// is seen not to have measured it.
 //
 // Where to put the fingers is worked out from the chart and the canvas's
 // size, as the map fits a level: near enough to land on the lower tier, not
@@ -48,52 +49,97 @@ export interface Drawn {
 
 /** The draws of the map, counted, and the next of them. */
 export interface DrawWatch {
+  /** The frames in which the map drew: each once, however many times it drew in it. */
   count(): number;
   /** The next draw from now. */
   next(): Promise<Drawn>;
   /**
-   * How long the map's frame took from the start of each draw since the
-   * `from`th to the end of the map's call: its draw and what follows it in
-   * that call, in milliseconds. A microtask runs at the end of each call of
-   * a frame, so it marks the end.
+   * The map's work in each frame it drew in from the `from`th to before the `to`th (by default, to now), in
+   * milliseconds, from the start of its draw: to the end of the map's call
+   * of the frame (`inCall`, marked by a microtask, which runs at the end of
+   * each call of a frame), and to the first message after the frame was
+   * rendered (`toRendered`, marked by a message posted at the draw). The
+   * second takes in what a browser does with the drawing after the call:
+   * where it rasterises the canvas on the page's own thread, as a browser
+   * without a graphics processor does, that raster.
    */
-  work(from: number): number[];
+  work(from: number, to?: number): { inCall: number[]; toRendered: number[] };
+  /** Stops timing the work: the channel the messages go through is closed. The count goes on. */
+  stop(): void;
 }
 
-/** Counts the draws of the map on `canvas`, each of which begins with one call of `setTransform`. */
-export function watchDraws(canvas: HTMLCanvasElement): DrawWatch {
+/**
+ * Whether a call of `setTransform` is the one each draw of the map begins
+ * with: a scale by the canvas's pixel ratio `ratio`, the same along both
+ * axes, with no turn and no shift. The map's ratio is that of its box, which
+ * may be a fraction of a pixel from the canvas's own, so it is matched to 2%.
+ */
+export function isDrawStart(args: readonly unknown[], ratio: number): boolean {
+  if (args.length !== 6 || !args.every((value) => typeof value === 'number')) return false;
+  const [a, b, c, d, e, f] = args as number[];
+  return a === d && b === 0 && c === 0 && e === 0 && f === 0 && ratio > 0 && Math.abs((a as number) - ratio) <= 0.02 * ratio;
+}
+
+/**
+ * Counts the frames in which the map on `canvas` drew. Each draw of the map
+ * begins with one call of `setTransform` that `isDrawStart` tells; a frame is
+ * counted once, by `frameTime()` at the call (the time of the frame being
+ * drawn, which `document.timeline` gives inside a frame), so that a second
+ * call in a frame, or one that is not a draw's, counts nothing.
+ */
+export function watchDraws(canvas: HTMLCanvasElement, frameTime: () => unknown = () => document.timeline.currentTime): DrawWatch {
   // The context the map draws with: a canvas has one 2D context, and hands the same one to each who asks.
   const context = canvas.getContext('2d');
   if (context === null) throw new Error('the page has no 2D context');
   const own = context.setTransform as (this: CanvasRenderingContext2D, ...args: unknown[]) => void;
   let count = 0;
+  let lastFrame: unknown;
   let waiting: ((drawn: Drawn) => void)[] = [];
-  const work: number[] = [];
+  const inCall: number[] = [];
+  const toRendered: number[] = [];
+  const begun: number[] = [];
+  const channel = new MessageChannel();
+  channel.port1.onmessage = (event: MessageEvent<number>) => {
+    const index = event.data;
+    toRendered[index] = performance.now() - (begun[index] as number);
+  };
   function counted(this: CanvasRenderingContext2D, ...args: unknown[]): void {
-    count += 1;
-    const begun = performance.now();
-    const index = work.length;
-    work.push(NaN);
-    queueMicrotask(() => {
-      work[index] = performance.now() - begun;
-    });
-    if (waiting.length > 0) {
-      const drawnAt = begun;
-      const these = waiting;
-      waiting = [];
-      // Asked for inside the map's frame, so answered at the start of the next one.
-      requestAnimationFrame(() => {
-        const shownAt = performance.now();
-        for (const resolve of these) resolve({ drawnAt, shownAt });
+    const ratio = canvas.clientWidth > 0 ? canvas.width / canvas.clientWidth : 0;
+    const frame = frameTime();
+    if (isDrawStart(args, ratio) && frame !== lastFrame) {
+      lastFrame = frame;
+      const index = count;
+      count += 1;
+      const at = performance.now();
+      begun[index] = at;
+      inCall[index] = NaN;
+      toRendered[index] = NaN;
+      queueMicrotask(() => {
+        inCall[index] = performance.now() - at;
       });
+      channel.port2.postMessage(index);
+      if (waiting.length > 0) {
+        const these = waiting;
+        waiting = [];
+        // Asked for inside the map's frame, so answered at the start of the next one.
+        requestAnimationFrame(() => {
+          const shownAt = performance.now();
+          for (const resolve of these) resolve({ drawnAt: at, shownAt });
+        });
+      }
     }
     own.apply(this, args);
   }
   Object.defineProperty(context, 'setTransform', { value: counted, configurable: true, writable: true });
+  const finite = (values: number[], from: number, to: number): number[] => values.slice(from, to).filter((value) => Number.isFinite(value));
   return {
     count: () => count,
     next: () => new Promise((resolve) => waiting.push(resolve)),
-    work: (from) => work.slice(from).filter((value) => Number.isFinite(value)),
+    work: (from, to = count) => ({ inCall: finite(inCall, from, to), toRendered: finite(toRendered, from, to) }),
+    stop: () => {
+      channel.port1.close();
+      channel.port2.close();
+    },
   };
 }
 

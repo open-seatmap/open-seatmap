@@ -2,9 +2,12 @@
 // in `dist/`: build first. The picker's entry, and the bundle of a host that
 // uses the list and the store alone, each gzipped.
 
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { SIZE_BUDGET, gzipSize, measureSizes, sizeVerdict } from './sizes.mjs';
+import { SIZE_BUDGET, gzipSize, measureSizes, sizeVerdict, staleSources } from './sizes.mjs';
 
 describe('the size budget', () => {
   it('is 64 KiB for dist/picker.js and 40 KiB for a list-only host, gzipped', () => {
@@ -30,10 +33,60 @@ describe('the size budget', () => {
     const within = { picker: { gzip: 65_536 }, listOnly: { gzip: 40_960 } };
     expect(sizeVerdict({ ...within, listOnly: { gzip: 40_961 } })).toEqual({ pass: false, failures: ['listOnlyGzip'] });
     expect(sizeVerdict({ picker: { gzip: NaN }, listOnly: { gzip: 1 } }).failures).toEqual(['pickerGzip']);
+    expect(sizeVerdict({ picker: { gzip: 1 }, listOnly: { gzip: NaN } }).failures).toEqual(['listOnlyGzip']);
+  });
+
+  it('a dist/ older than the sources it was built from is refused, and a test written since is no source of it', () => {
+    const root = mkdtempSync(join(tmpdir(), 'sizes-'));
+    try {
+      mkdirSync(join(root, 'dist', 'react'), { recursive: true });
+      mkdirSync(join(root, 'src', 'picker', 'list'), { recursive: true });
+      const files = { built: join(root, 'dist', 'picker.js'), builtToo: join(root, 'dist', 'react', 'index.js'), source: join(root, 'src', 'picker', 'list', 'list-view.ts'), test: join(root, 'src', 'picker', 'store.test.ts'), config: join(root, 'tsup.config.ts') };
+      for (const file of Object.values(files)) writeFileSync(file, '');
+      const at = (file, seconds) => utimesSync(file, seconds, seconds);
+      at(files.built, 2000);
+      at(files.builtToo, 2000);
+      at(files.source, 1000);
+      at(files.test, 3000);
+      at(files.config, 1000);
+      const options = { dist: join(root, 'dist'), sources: [join(root, 'src'), files.config] };
+      expect(staleSources(options)).toEqual([]);
+      // A source changed after the build: every file of dist/ is older than it.
+      at(files.source, 2500);
+      expect(staleSources(options)).toEqual([files.source]);
+      // The oldest script of dist/ decides, in a folder of it too.
+      at(files.source, 1500);
+      at(files.builtToo, 1200);
+      expect(staleSources(options)).toEqual([files.source]);
+      at(files.builtToo, 2000);
+      at(files.config, 2500);
+      expect(staleSources(options)).toEqual([files.config]);
+      at(files.config, 1000);
+      expect(staleSources(options)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
 describe('the build', () => {
+  it('the build measured is not older than the sources it was built from', () => {
+    expect(staleSources()).toEqual([]);
+  });
+
+  it('a dist/ older than the sources is not measured: measuring it throws', async () => {
+    const dist = mkdtempSync(join(tmpdir(), 'sizes-dist-'));
+    try {
+      const picker = join(dist, 'picker.js');
+      writeFileSync(picker, 'export const picker = 1;\n');
+      // Built long before any source of the package was written.
+      utimesSync(picker, 1000, 1000);
+      await expect(measureSizes(dist)).rejects.toThrow(/is older than src\/.+, which it was built from: run npm run build first/);
+    } finally {
+      rmSync(dist, { recursive: true, force: true });
+    }
+  });
+
   it('dist/picker.js and a list-only host are within the size budget', async () => {
     const sizes = await measureSizes();
     const said = `dist/picker.js ${sizes.picker.gzip} bytes gzipped (at most ${SIZE_BUDGET.pickerGzip}); a list-only host ${sizes.listOnly.gzip} (at most ${SIZE_BUDGET.listOnlyGzip})`;
@@ -43,6 +96,9 @@ describe('the build', () => {
   it('the list-only host is the list and the store without the map', async () => {
     const { listOnly } = await measureSizes();
     expect(listOnly.exports).toEqual(['createPickerStore', 'mountListView']);
+    // What is held to the budget is the gzip of that code, whole.
+    expect(listOnly.gzip).toBe(gzipSize(Buffer.from(listOnly.code, 'utf8')));
+    expect(listOnly.bytes).toBe(Buffer.byteLength(listOnly.code, 'utf8'));
     // The map's own words: the class of its canvas, and the box its observer asks for.
     expect(listOnly.code).toContain('sp-list');
     expect(listOnly.code).not.toContain('sp-canvas');

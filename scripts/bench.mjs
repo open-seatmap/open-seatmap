@@ -34,7 +34,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BUDGET, decide } from './bench-budget.mjs';
 import { measureSizes } from './sizes.mjs';
 
-export { BUDGET, DRAWN_SHARE, PHASES, PHASE_MS, decide, intervalsOf, measuresOf, median, percentile, phaseOf, verdictOf } from './bench-budget.mjs';
+export { BUDGET, DRAWN_SHARE, PHASES, PHASE_MS, STILL_INTERVALS, decide, framesIn, intervalsOf, measuresOf, median, percentile, phaseOf, verdictOf, vsyncOf } from './bench-budget.mjs';
 
 const USAGE = 'usage: node scripts/bench.mjs [--throttle 4] [--runs 3] [--cdp <url>]';
 const SITE = fileURLToPath(new URL('../site/dist/', import.meta.url));
@@ -52,6 +52,58 @@ class Failure extends Error {}
 /** The exit code for runs: 0 when the median of each rule is within the budget, else 1. */
 export function exitCodeOf(raws) {
   return decide(raws).verdict.pass ? 0 : 1;
+}
+
+/**
+ * What a browser draws with, from its answer to the Chrome DevTools
+ * Protocol's `SystemInfo.getInfo`: the status of the 2D canvas, of
+ * rasterisation and of compositing (`unavailable_software` and
+ * `disabled_software` where they are done in software, by the processor), and
+ * the name of its graphics renderer. `null` for what it does not say.
+ */
+export function graphicsFrom(info) {
+  const status = info?.gpu?.featureStatus ?? {};
+  const said = (value) => (typeof value === 'string' ? value : null);
+  return { canvas2d: said(status['2d_canvas']), rasterization: said(status.rasterization), compositing: said(status.gpu_compositing), renderer: said(info?.gpu?.auxAttributes?.glRenderer) };
+}
+
+/** What `browser` draws with, as it says when it is asked; the error where it does not answer. */
+async function graphicsOf(browser) {
+  try {
+    const session = await browser.newBrowserCDPSession();
+    const info = await session.send('SystemInfo.getInfo');
+    await session.detach().catch(() => undefined);
+    return graphicsFrom(info);
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/**
+ * Why a run is no run of the throttle it asked for, or `undefined`: with a
+ * throttle of 2 or more, a fixed loop that took `baseMs` before the throttle
+ * was set must take at least half that many times as long after it
+ * (`slowedMs`).
+ */
+export function throttleProblem(asked, baseMs, slowedMs) {
+  if (!(asked >= 2)) return undefined;
+  const seen = slowedMs / baseMs;
+  if (baseMs > 0 && seen >= asked / 2) return undefined;
+  return `a throttle of ${asked} was asked for, and a loop took ${Number.isFinite(seen) ? seen.toFixed(1) : 'no number of'} times as long with it`;
+}
+
+/** The time of a fixed loop on the page, the least of three tries, in milliseconds. */
+async function loopMs(page) {
+  return page.evaluate(() => {
+    let least = Infinity;
+    for (let tries = 0; tries < 3; tries += 1) {
+      const started = performance.now();
+      let sum = 0;
+      for (let index = 0; index < 2e7; index += 1) sum += index % 7;
+      least = Math.min(least, performance.now() - started + (sum < 0 ? 1 : 0));
+    }
+    return least;
+  });
 }
 
 /** The options of the command line. */
@@ -115,7 +167,7 @@ async function runOnce(origin, options) {
   const { chromium } = await import('@playwright/test');
   let browser;
   let page;
-  const answer = { raw: undefined, browser: undefined };
+  const answer = { raw: undefined, browser: undefined, graphics: undefined, throttleSeen: undefined };
   try {
     if (options.cdp === undefined) {
       // Precise heap figures, and `gc()` for the page to read the heap after a collection.
@@ -128,10 +180,18 @@ async function runOnce(origin, options) {
       page = await context.newPage();
     }
     answer.browser = browser.version();
-    const session = await page.context().newCDPSession(page);
-    await session.send('Emulation.setCPUThrottlingRate', { rate: options.throttle });
+    answer.graphics = await graphicsOf(browser);
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
+    // A page of the site's own origin first, where the throttle is set and seen to take: the benchmark follows in it.
+    await page.goto(`${origin}/`, { waitUntil: 'load', timeout: RUN_TIMEOUT_MS });
+    const baseMs = await loopMs(page);
+    const session = await page.context().newCDPSession(page);
+    await session.send('Emulation.setCPUThrottlingRate', { rate: options.throttle });
+    const slowedMs = await loopMs(page);
+    answer.throttleSeen = Math.round((slowedMs / baseMs) * 100) / 100;
+    const unthrottled = throttleProblem(options.throttle, baseMs, slowedMs);
+    if (unthrottled !== undefined) throw new Error(unthrottled);
     await page.goto(`${origin}/bench/`, { waitUntil: 'load', timeout: RUN_TIMEOUT_MS });
     const raw = await within(
       RUN_TIMEOUT_MS,
@@ -163,17 +223,22 @@ const round = (value, places = 1) => (Number.isFinite(value) ? Math.round(value 
 function lineOf(index, options, answer, measures, verdict, sizes, before, after, seconds) {
   const raw = answer.raw ?? {};
   const phases = {};
-  for (const [name, phase] of Object.entries(measures.phases)) phases[name] = { frames: phase.frames, draws: phase.draws, lastedMs: round(phase.lastedMs), p95Ms: round(phase.p95Ms), worstMs: round(phase.worstMs) };
+  for (const [name, phase] of Object.entries(measures.phases)) {
+    phases[name] = { frames: phase.frames, draws: phase.draws, lastedMs: round(phase.lastedMs), p95Frames: round(phase.p95Frames), slowShare: round(phase.slowShare, 3), medianMs: round(phase.medianMs), p95Ms: round(phase.p95Ms), worstMs: round(phase.worstMs) };
+  }
   const ruled = {};
-  for (const rule of Object.keys(BUDGET)) ruled[rule] = round(measures[rule]);
+  for (const rule of Object.keys(BUDGET)) ruled[rule] = round(measures[rule], rule.endsWith('Share') ? 3 : 1);
   return {
     run: index + 1,
     of: options.runs,
     throttle: options.throttle,
+    throttleSeen: answer.throttleSeen ?? null,
     browser: answer.browser ?? null,
+    graphics: answer.graphics ?? null,
     cdp: options.cdp !== undefined,
     device: raw.device ?? null,
     measures: ruled,
+    vsyncMs: round(measures.vsyncMs, 2),
     withinBudget: verdict.pass,
     over: verdict.failures,
     problems: measures.problems,
@@ -191,7 +256,13 @@ function lineOf(index, options, answer, measures, verdict, sizes, before, after,
 async function main() {
   const options = parseArguments(process.argv.slice(2));
   if (!existsSync(join(SITE, 'bench', 'index.html'))) throw new Failure(`${join(SITE, 'bench', 'index.html')} is not there: run npm run build && npm run site:build first`);
-  const sizes = await measureSizes();
+  let sizes;
+  try {
+    sizes = await measureSizes();
+  } catch (error) {
+    // No build, or one older than its sources: what is measured would not be the code.
+    throw new Failure(error instanceof Error ? error.message : String(error));
+  }
   const server = await serve(options.cdp === undefined ? 0 : CDP_PORT);
   const raws = [];
   try {
@@ -211,7 +282,7 @@ async function main() {
     await server.close();
   }
   const { median: medians, verdict } = decide(raws);
-  const said = Object.keys(BUDGET).map((rule) => `${rule} ${round(medians[rule])} (at most ${BUDGET[rule]})`);
+  const said = Object.keys(BUDGET).map((rule) => `${rule} ${round(medians[rule], rule.endsWith('Share') ? 3 : 1)} (at most ${BUDGET[rule]})`);
   console.error(`bench: the median of ${raws.length} run${raws.length === 1 ? '' : 's'} at a throttle of ${options.throttle}: ${said.join(', ')}`);
   console.error(verdict.pass ? 'bench: within the budget' : `bench: over the budget in ${verdict.failures.join(', ')}`);
   return exitCodeOf(raws);
