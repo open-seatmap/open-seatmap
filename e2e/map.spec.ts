@@ -583,3 +583,58 @@ test("with the map shown, the line of the hold in the foot shows how many seats,
   expect(at.y).toBeGreaterThanOrEqual(0);
   expect(at.y + at.height).toBeLessThanOrEqual(foot.y + 0.5);
 });
+
+test("on a phone the map comes first and the best-seats form after it; neither a refusal nor a hold moves the canvas, nor the list's rows", async ({ page, browserName }) => {
+  const forward = browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
+  await page.setViewportSize({ width: 412, height: 915 });
+  await page.goto('/demo/?chart=theatre-50');
+  await ready(page);
+  await settledReads(page);
+  const canvas = canvasOf(page);
+  const form = page.locator('#picker .sp-map-view .sp-best');
+  await expect(form).toBeVisible();
+  // As the page opens: the whole canvas on the first screen, and the form below it.
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  const first = await canvas.boundingBox();
+  const below = await form.boundingBox();
+  if (first === null || below === null) throw new Error('no box');
+  expect(first.y + first.height).toBeLessThanOrEqual(915);
+  expect(below.y).toBeGreaterThanOrEqual(first.y + first.height);
+  // From the Map button, Tab goes through the map's three buttons, then to the form's first control.
+  await page.getByRole('button', { name: text('view.map'), exact: true }).focus();
+  const stops: string[] = [];
+  for (let presses = 0; presses < 4; presses += 1) {
+    await page.keyboard.press(forward);
+    stops.push(await page.evaluate(() => (document.activeElement?.matches('select') === true ? 'select' : (document.activeElement?.textContent ?? ''))));
+  }
+  expect(stops).toEqual([text('map.zoomIn'), text('map.zoomOut'), text('map.fit'), 'select']);
+  // A refusal, then a hold: the canvas stays where it was.
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const top = await topOf(canvas);
+  const companion = await companionOf(page);
+  if (companion === undefined) throw new Error('no companion seat found');
+  // One click: a press and its release sent apart may come more than 300 ms apart on a busy machine, which is no tap.
+  await tapAt(page, companion);
+  await expect(page.locator('#picker [role="status"] .sp-message')).toHaveText(text('companion.needsWheelchair'));
+  expect(await topOf(canvas), 'a refusal').toBe(top);
+  await holdNear(page, LOWER, { x: first.width / 2, y: first.height / 2 });
+  await expect(cartItems(page)).toHaveCount(1);
+  expect(await topOf(canvas), 'a hold').toBe(top);
+  // The list of the same picker keeps its form first: a refusal and a hold move none of its rows.
+  await page.getByRole('button', { name: text('view.list'), exact: true }).click();
+  const list = page.locator('#picker .sp-list:not(.sp-map-view):not(.sp-views)');
+  expect(await list.evaluate((root) => [...root.children].map((child) => child.className.split(' ')[0]))).toEqual(['sp-best', 'sp-places', 'sp-cart', 'sp-foot']);
+  const stalls = list.locator('button[data-place="S1"]');
+  if ((await stalls.getAttribute('aria-expanded')) !== 'true') await stalls.click();
+  await expect(list.locator('button[data-seat="S1-B-5"]')).toBeVisible();
+  const rows = [0, 1, 2].map((index) => list.locator('.sp-row').nth(index));
+  const tops = await Promise.all(rows.map(topOf));
+  await list.locator('button[data-seat="S1-A-2"]').click();
+  await expect(list.locator('[role="status"] .sp-message')).toHaveText(text('companion.needsWheelchair'));
+  expect(await Promise.all(rows.map(topOf)), 'a refusal').toEqual(tops);
+  const free = list.locator('button[data-seat="S1-B-5"]');
+  await free.click();
+  await expect(free).toHaveClass(/sp-seat--yours/);
+  await expect(list.locator('.sp-cart li')).toHaveCount(2);
+  expect(await Promise.all(rows.map(topOf)), 'a hold').toEqual(tops);
+});

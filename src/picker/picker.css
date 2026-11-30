@@ -105,13 +105,22 @@
 /*
  * The foot: the notices, the question about a wheelchair space, the other hold and the store's message. It comes
  * after the places, so that nothing above them changes its height when the store answers, and stays in sight at the
- * bottom of the view while the view scrolls. With nothing to show it has no height.
+ * bottom of the view while the view scrolls. With nothing to show it has no height. It takes at most 40% of the
+ * view's height (of the smallest the browser's own bars leave, where it knows `svh`), so that larger text or a zoom
+ * leaves most of the view to the places: what does not fit scrolls inside it. A box that scrolls cuts what is drawn
+ * beyond its padding, and a focus ring reaches 5px outside a control: the padding at its sides is that room, and
+ * `scroll-padding` keeps it where the browser scrolls one of its controls to its top or its bottom edge.
  */
 .sp-list .sp-foot {
   position: -webkit-sticky;
   position: sticky;
   bottom: 0;
   z-index: 1;
+  max-height: 40vh;
+  max-height: 40svh;
+  overflow-y: auto;
+  padding: 0 6px;
+  scroll-padding: 6px;
   background: var(--sp-background, #FFFFFF);
 }
 

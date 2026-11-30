@@ -244,10 +244,11 @@ export interface HoldSummary {
 }
 
 /**
- * One line of the hold, for the foot, which stays in sight: how many seats and places it has, the time left as the
- * cart shows it (the same field of the store, drawn in the same draw), and a button that takes the focus to the cart.
- * It is there while the hold has seats or places. Its time is text, not a second timer: the cart's is the timer of the
- * page, and neither is live, so the status region says what it said before.
+ * One line of the hold, for the foot, which stays in sight: how many tickets it has, its seats and its places to
+ * stand together; the time left as the cart shows it (the same field of the store, drawn in the same draw); and a
+ * button that takes the focus to the cart. It is there while the hold has a seat, or a place held more than 0 times:
+ * a place of quantity 0 is no ticket. Its time is text, not a second timer: the cart's is the timer of the page, and
+ * neither is live, so the status region says what it said before.
  */
 export function createHoldSummary(ctx: ListContext, toCart: () => void): HoldSummary {
   const { doc } = ctx;

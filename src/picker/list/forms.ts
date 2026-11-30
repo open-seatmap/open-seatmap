@@ -162,14 +162,17 @@ export function createBestForm(ctx: ListContext): BestForm {
 
 export interface Question {
   element: HTMLElement;
-  update: (state: PickerState, seatButton: (seatId: string) => HTMLButtonElement | undefined) => void;
+  /** Draws the question from the store's state; the answer is whether it opened in this draw. */
+  update: (state: PickerState, seatButton: (seatId: string) => HTMLButtonElement | undefined) => boolean;
 }
 
 /**
  * The question the store asks before a wheelchair space is held: what the
  * space is for, and the two answers. It takes the focus when it opens, so
  * that it is read and answered where the buyer is, and gives the focus back
- * to the seat it was about when it closes.
+ * to the seat it was about when it closes. The view it is in scrolls it to
+ * the top of the foot as it opens, from what `update` answers, and the page
+ * only where the foot is out of sight.
  */
 export function createQuestion(ctx: ListContext): Question {
   const { doc } = ctx;
@@ -186,16 +189,19 @@ export function createQuestion(ctx: ListContext): Question {
   /** The seat the open question is about. */
   let about: string | undefined;
 
-  function update(state: PickerState, seatButton: (seatId: string) => HTMLButtonElement | undefined): void {
+  function update(state: PickerState, seatButton: (seatId: string) => HTMLButtonElement | undefined): boolean {
     const asked = state.confirmation?.seatId;
-    if (asked === about) return;
+    if (asked === about) return false;
     const focused = element.contains(doc.activeElement);
     const before = about;
     about = asked;
     show(element, asked !== undefined);
     setText(notice, ctx.text('wheelchair.notice'));
-    if (asked !== undefined) element.focus();
+    // The view scrolls it into sight itself (`update` answers that it opened): a browser's own scroll to the focus
+    // would move the page to show the whole of a question taller than the foot, and the places with it.
+    if (asked !== undefined) element.focus({ preventScroll: true });
     else if (before !== undefined && (focused || doc.activeElement === doc.body)) seatButton(before)?.focus();
+    return asked !== undefined;
   }
 
   return { element, update };

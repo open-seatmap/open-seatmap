@@ -936,9 +936,10 @@ describe('the picker on a page', () => {
       if (root === null) throw new Error('no view');
       return [...root.children].map((child) => child.className.split(' ')[0] ?? '');
     };
-    // The best-seats form first, in both: its height changes with no answer of the store, and it is two presses of Tab
-    // from the buttons of the views, not behind every place.
-    expect(order()).toEqual(['sp-best', 'sp-map', 'sp-cart', 'sp-foot']);
+    // The map first in its view, so that the canvas is whole on a phone's first screen: its places are three buttons of
+    // Tab, and the best-seats form comes after them. In the list the form comes first, a few presses of Tab from the
+    // buttons of the views, not behind every place. The form's height changes with no answer of the store.
+    expect(order()).toEqual(['sp-map', 'sp-best', 'sp-cart', 'sp-foot']);
     viewButton(container, 'view.list').click();
     expect(order()).toEqual(['sp-best', 'sp-places', 'sp-cart', 'sp-foot']);
     const foot = container.querySelector('.sp-foot');

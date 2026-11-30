@@ -843,6 +843,171 @@ test('a control that takes the keyboard focus is never under the foot: with noth
   expect(await check('the question')).toBeGreaterThan(150);
 });
 
+/** Sets the size of text on the root element as soon as there is one, before the page's picker is mounted. */
+async function textSize(page: Page, size: string): Promise<void> {
+  await page.addInitScript((value) => {
+    const set = (): boolean => {
+      if (document.documentElement === null) return false;
+      document.documentElement.style.fontSize = value;
+      return true;
+    };
+    if (!set()) new MutationObserver((_, observer) => set() && observer.disconnect()).observe(document, { childList: true });
+  }, size);
+}
+
+/**
+ * Waits for two frames of the page: the browser scrolls a control that took the keyboard's focus into view at a
+ * frame of its own (WebKit draws one about 90 ms after the key on a busy machine), so what is measured after this is
+ * where the browser put it.
+ */
+const frames = (page: Page): Promise<void> =>
+  page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+
+/** The box of the first line of an element's text, as the browser lays it out; `null` where it has none. */
+const firstLine = (locator: Locator): Promise<{ top: number; bottom: number } | null> =>
+  locator.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const line = [...range.getClientRects()].find((rect) => rect.height > 0);
+    return line === undefined ? null : { top: line.top, bottom: line.bottom };
+  });
+
+// A phone with text at twice its size, and a desktop of 1280 by 1024 at a zoom of 400% (WCAG's reflow case).
+for (const view of [
+  { width: 412, height: 915, size: '200%' },
+  { width: 320, height: 256, size: '100%' },
+] as const) {
+  test(`at ${view.width} by ${view.height} with text at ${view.size}, the foot takes at most 40% of the view's height and scrolls inside, the question opens with its first line in sight, and a control with the focus stays clear of the foot`, async ({ page, browserName }) => {
+    const { forward } = keysOf(browserName);
+    await page.setViewportSize({ width: view.width, height: view.height });
+    await textSize(page, view.size);
+    const list = await visit(page, '/demo/?chart=theatre-50');
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe(view.size === '200%' ? '32px' : '16px');
+    await open(list, 'S1', 'S1-A-1');
+    await open(list, 'S2', 'S2-D-1');
+    // A seat held: the line of the hold is in the foot from now on.
+    await hold(list, 'S1-B-3');
+    const foot = list.locator('.sp-foot');
+    const most = view.height * 0.4;
+    /** The foot's box, and whether what it holds is taller than it. */
+    const footBox = (): Promise<{ top: number; bottom: number; height: number; scrolls: boolean }> =>
+      foot.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        return { top: box.top, bottom: box.bottom, height: box.height, scrolls: element.scrollHeight > element.clientHeight + 1 };
+      });
+    /** From the Circle's heading, Tab to its first seat, row D lying just below the view, then down a row: each is on the screen and clear of the foot. */
+    const clear = async (state: string): Promise<void> => {
+      await toggle(list, 'S2').focus();
+      await page.evaluate(() => {
+        const row = document.querySelector('#picker button[data-seat="S2-D-1"]') as HTMLElement;
+        window.scrollTo(0, row.getBoundingClientRect().top + window.scrollY - window.innerHeight + 4);
+      });
+      for (const key of [forward, 'ArrowDown']) {
+        await page.keyboard.press(key);
+        const focused = page.locator('#picker button[data-seat]:focus');
+        await expect(focused).toHaveCount(1);
+        expect(await focused.getAttribute('data-seat'), state).toBe(key === forward ? 'S2-D-1' : 'S2-E-1');
+        await frames(page);
+        const control = await focused.boundingBox();
+        if (control === null) throw new Error('no box');
+        const under = await footBox();
+        expect(under.height, `${state}: the foot`).toBeLessThanOrEqual(most + 0.5);
+        expect(control.y, `${state}: on the screen`).toBeGreaterThanOrEqual(-0.5);
+        expect(control.y + control.height, `${state}: clear of the foot at ${under.top}`).toBeLessThanOrEqual(under.top + 0.5);
+      }
+      await page.keyboard.press('ArrowUp');
+    };
+
+    // A refusal: its message and the line of the hold are more than 40% of the view, and what does not fit scrolls.
+    await seat(list, 'S1-A-2').click();
+    await expect(message(list)).toHaveText(text('companion.needsWheelchair'));
+    const refused = await footBox();
+    expect(refused.height).toBeLessThanOrEqual(most + 0.5);
+    expect(refused.scrolls).toBe(true);
+    expect(await foot.evaluate((element) => getComputedStyle(element).overflowY)).toBe('auto');
+    await clear('a refusal');
+
+    // The question, asked by a press on the wheelchair space: when it opens, its first line is in sight, in the foot and
+    // on the screen, and the page has not moved the rows under the finger to show the rest of it.
+    const wheelchair = seat(list, 'S1-A-1');
+    await wheelchair.scrollIntoViewIfNeeded();
+    // The buyer has scrolled the foot to its end, to the line of the hold: the question opens above what is in sight.
+    await foot.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    const rows = (): Promise<number[]> => list.locator('.sp-row').evaluateAll((all) => all.map((row) => row.getBoundingClientRect().top));
+    const still = await rows();
+    const pressed = await wheelchair.boundingBox();
+    if (pressed === null) throw new Error('no box');
+    await page.mouse.click(pressed.x + pressed.width / 2, pressed.y + pressed.height / 2);
+    const question = list.locator('.sp-question');
+    await expect(question).toBeVisible();
+    await expect(question).toBeFocused();
+    // Measured after the frames in which a browser would scroll the page to a focus.
+    await frames(page);
+    expect(await rows(), 'the rows as the question opens').toEqual(still);
+    const first = await firstLine(question.locator('.sp-question-text'));
+    const asked = await footBox();
+    if (first === null) throw new Error('the question has no line');
+    expect(asked.height).toBeLessThanOrEqual(most + 0.5);
+    expect(asked.scrolls).toBe(true);
+    expect(first.top, 'the first line, at the foot').toBeGreaterThanOrEqual(Math.max(0, asked.top) - 0.5);
+    expect(first.bottom, 'the first line, at the foot').toBeLessThanOrEqual(Math.min(view.height, asked.bottom) + 0.5);
+    // The foot's own controls, each scrolled into sight inside it by the keyboard: the whole of its focus ring with it.
+    for (const name of [text('wheelchair.confirm'), text('wheelchair.cancel'), text('cart.heading')]) {
+      await page.keyboard.press(forward);
+      const control = foot.getByRole('button', { name, exact: true });
+      await expect(control).toBeFocused();
+      await frames(page);
+      const ring = await control.evaluate((element) => {
+        const style = getComputedStyle(element);
+        const reach = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+        const port = element.closest('.sp-foot') as HTMLElement;
+        const outer = port.getBoundingClientRect();
+        const inner = { left: outer.left + port.clientLeft, top: outer.top + port.clientTop, right: outer.left + port.clientLeft + port.clientWidth, bottom: outer.top + port.clientTop + port.clientHeight };
+        const edge = element.getBoundingClientRect();
+        const cut = [
+          edge.left - reach < inner.left - 0.01 ? 'left' : '',
+          edge.right + reach > inner.right + 0.01 ? 'right' : '',
+          edge.top - reach < inner.top - 0.01 ? 'top' : '',
+          edge.bottom + reach > inner.bottom + 0.01 ? 'bottom' : '',
+        ].filter((side) => side !== '');
+        return { reach, cut, onScreen: edge.top >= 0 && edge.bottom <= window.innerHeight };
+      });
+      expect(ring.reach, name).toBeGreaterThan(0);
+      expect(ring.cut, name).toEqual([]);
+      expect(ring.onScreen, name).toBe(true);
+    }
+    await clear('the question');
+  });
+}
+
+test("in the React component's box, with its bottom and its foot below the screen's edge, the question that opens is scrolled into sight", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 480 });
+  const list = await visit(page, '/react/?chart=theatre-50', '#seats');
+  await open(list, 'S1', 'S1-A-1');
+  // The wheelchair space near the top of the box, the page at its top: the box's bottom, where the foot is, is below.
+  const wheelchair = seat(list, 'S1-A-1');
+  await list.locator('.sp-picker').evaluate((box) => {
+    const target = box.querySelector('button[data-seat="S1-A-1"]') as HTMLElement;
+    box.scrollTop += target.getBoundingClientRect().top - box.getBoundingClientRect().top - 40;
+  });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const pressed = await wheelchair.boundingBox();
+  const box = await list.locator('.sp-picker').boundingBox();
+  if (pressed === null || box === null) throw new Error('no box');
+  expect(pressed.y + pressed.height).toBeLessThan(480);
+  expect(box.y + box.height).toBeGreaterThan(480 + 50);
+  await page.mouse.click(pressed.x + pressed.width / 2, pressed.y + pressed.height / 2);
+  const question = list.locator('.sp-question');
+  await expect(question).toBeFocused();
+  await frames(page);
+  const first = await firstLine(question.locator('.sp-question-text'));
+  if (first === null) throw new Error('the question has no line');
+  expect(first.top).toBeGreaterThanOrEqual(0);
+  expect(first.bottom).toBeLessThanOrEqual(480);
+});
+
 test('Tab pressed right after a section is opened goes on to the next heading, and the status region says once that its seats are loading', async ({ page, browserName }) => {
   const { forward } = keysOf(browserName);
   const list = await visit(page, '/demo/?chart=theatre-50');

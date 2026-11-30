@@ -13,7 +13,7 @@ import type { AdapterResult, Hold, SeatingAdapter } from '../adapter';
 import type { MockService } from '../../mock/index';
 import type { PickerState, PickerStore } from '../store';
 import { formatString, type StringKey } from '../strings';
-import { BALCONY, HALL, MIXED, THEATRE, failing, flagged, fresh, ids, ok, override, rig, sample } from '../rig.test';
+import { BALCONY, HALL, MIXED, T0S, THEATRE, failing, flagged, fresh, ids, ok, override, rig, sample } from '../rig.test';
 import { applyTheme } from './apply-theme';
 import { cleanUp, heard, listRig, liveRegions, regionChanges, said, shown, type ListRig } from './list-rig.test';
 import { mountListView } from './list-view';
@@ -445,6 +445,60 @@ describe('what the buyer asks for', () => {
     const summary = r.container.querySelector<HTMLElement>('.sp-foot > .sp-summary');
     expect(summary?.hidden).toBe(false);
     expect(summary?.querySelector('.sp-summary-count')?.textContent).toBe(text('cart.count', { count: 2 }));
+    // Its words count tickets, not seats: the two here are places to stand.
+    expect(summary?.querySelector('.sp-summary-count')?.textContent).toBe('Tickets held: 2');
+  });
+
+  it('a hold whose only place has a quantity of 0 shows no line of the hold: the line counts a seat, or a place held more than 0 times', async () => {
+    const zero: Hold = { holdId: 'hold-zero', state: 'active', version: 0, expiresAt: T0S + 600, now: T0S, seats: [], places: [{ areaId: 'GA1', area: 'Standing', category: 'A', quantity: 0 }] };
+    const r = await listRig({ wrap: (inner) => ({ ...inner, readCurrentHold: async () => ({ ok: true as const, value: zero }) }) });
+    await r.settle();
+    // The store takes it as the buyer's hold.
+    expect(r.state().hold?.holdId).toBe('hold-zero');
+    const summary = r.container.querySelector<HTMLElement>('.sp-foot > .sp-summary');
+    if (summary === null) throw new Error('no line of the hold in the foot');
+    expect(summary.hidden).toBe(true);
+    expect(summary.querySelector('.sp-summary-count')?.textContent).toBe('');
+  });
+
+  it('the question, when it opens, is scrolled to the top of the foot, which scrolls inside itself, and is left where the buyer scrolls it after', async () => {
+    const r = await listRig();
+    await r.open('Stalls');
+    const foot = r.container.querySelector<HTMLElement>('.sp-foot');
+    const question = foot?.querySelector<HTMLElement>('.sp-question');
+    if (foot === null || question === null || question === undefined) throw new Error('no view');
+    // The foot at 600 of the view, 100 tall; the question 150 down what it holds, wherever the foot is scrolled to.
+    const box = (top: number, height: number): DOMRect => ({ top, bottom: top + height, left: 0, right: 400, width: 400, height, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+    foot.getBoundingClientRect = () => box(600, 100);
+    question.getBoundingClientRect = () => box(600 + 150 - foot.scrollTop, 240);
+    // The buyer had scrolled the foot a little; a host's style gives the foot a border of 2 px at its top.
+    foot.scrollTop = 30;
+    Object.defineProperty(foot, 'clientTop', { value: 2 });
+    // What holds the foot is scrolled to it the least it takes: nothing, where it is in the view.
+    const toFoot: unknown[] = [];
+    foot.scrollIntoView = (options?: boolean | ScrollIntoViewOptions) => {
+      toFoot.push(options);
+    };
+    await r.user.click(r.seat('S1-A-1'));
+    expect(question.hidden).toBe(false);
+    expect(document.activeElement).toBe(question);
+    // Its top at the top of what the foot shows, inside its border, with the room of a focus ring above it, from
+    // wherever the foot was scrolled to.
+    expect(foot.scrollTop).toBe(150 - 2 - 6);
+    expect(toFoot).toEqual([{ block: 'nearest', inline: 'nearest' }]);
+    // The buyer scrolls the foot: the draws that follow, a tick of the countdown among them, leave it there.
+    foot.scrollTop = 20;
+    await r.advance(2 * SECOND);
+    r.store.openSection('S2');
+    await r.settle();
+    expect(r.state().confirmation?.seatId).toBe('S1-A-1');
+    expect(foot.scrollTop).toBe(20);
+    // Nor does the question's closing scroll the foot.
+    await r.user.click(within(question).getByRole('button', { name: text('wheelchair.cancel') }));
+    await r.settle();
+    expect(question.hidden).toBe(true);
+    expect(foot.scrollTop).toBe(20);
+    expect(toFoot).toHaveLength(1);
   });
 
   it("the foot's new height is the controls' scroll margin as soon as the view draws it, before any observer says so", async () => {
