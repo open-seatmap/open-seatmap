@@ -11,6 +11,7 @@ import {
   addSection,
   addShape,
   addTable,
+  chartFromSeatList,
   emptyChart,
   moveItems,
   moveSeats,
@@ -25,8 +26,11 @@ import {
   setCategory,
   setEntrance,
   setFlags,
+  setOwnCategory,
   setUnits,
+  shapeRefs,
   updateCategory,
+  type ShapeRef,
 } from './index';
 
 const SPEC = new URL('../../spec/v1/', import.meta.url);
@@ -74,6 +78,9 @@ const idsOf = (chart: Chart): string[] =>
     ...(level.areas ?? []).map((area) => area.id),
     ...(level.tables ?? []).flatMap((table) => [table.id, ...table.seats.map((item) => item.id)]),
   ]);
+
+/** The reference to a shape, as the model gives it: valid for the chart it was read from. */
+const ref = (chart: Chart, levelId: string, index: number): ShapeRef => shapeRefs(chart, levelId)[index] as ShapeRef;
 
 const ROWS: RowsSpec = {
   idPrefix: 'S9',
@@ -289,7 +296,7 @@ describe('each operation, on club-12', () => {
 
   it('moveShape moves a shape, and removeShape removes one, addressed by its level and its place in the list', () => {
     const club = addShape(sample('club-12'), 'ground', { kind: 'wall', points: SQUARE });
-    const moved = moveShape(club, { levelId: 'ground', index: 1 }, 2, -1);
+    const moved = moveShape(club, ref(club, 'ground', 1), 2, -1);
     expect(validateChart(moved)).toEqual([]);
     expect(moved.levels[0]?.shapes?.[1]?.points).toEqual([
       [2, 9],
@@ -298,12 +305,12 @@ describe('each operation, on club-12', () => {
       [2, 11],
     ]);
     expect(moved.levels[0]?.shapes?.[0]).toBe(club.levels[0]?.shapes?.[0]);
-    expect(moveShape(club, { levelId: 'ground', index: 0 }, 0.05, 0, { decimals: 1 }).levels[0]?.shapes?.[0]?.points[0]).toEqual([0.1, 0]);
-    const removed = removeShape(club, { levelId: 'ground', index: 0 });
+    expect(moveShape(club, ref(club, 'ground', 0), 0.05, 0, { decimals: 1 }).levels[0]?.shapes?.[0]?.points[0]).toEqual([0.1, 0]);
+    const removed = removeShape(club, ref(club, 'ground', 0));
     expect(validateChart(removed)).toEqual([]);
     expect(removed.levels[0]?.shapes?.map((shape) => shape.kind)).toEqual(['wall']);
-    expect(removeShape(club, { levelId: 'ground', index: 1 }).levels[0]?.shapes?.map((shape) => shape.kind)).toEqual(['stage']);
-    expect(Object.keys(removeShape(removed, { levelId: 'ground', index: 0 }).levels[0] ?? {})).toEqual(['id', 'name', 'sections', 'areas', 'tables']);
+    expect(removeShape(club, ref(club, 'ground', 1)).levels[0]?.shapes?.map((shape) => shape.kind)).toEqual(['stage']);
+    expect(Object.keys(removeShape(removed, ref(removed, 'ground', 0)).levels[0] ?? {})).toEqual(['id', 'name', 'sections', 'areas', 'tables']);
   });
 
   it('rename renames a section, an area and a table', () => {
@@ -348,6 +355,111 @@ describe('each operation, on club-12', () => {
     expect(centimetres.levels).toBe(club.levels);
     expect(seat(centimetres, 'S1-A-1')).toMatchObject({ x: 1, y: 4 });
   });
+
+  it('shapeRefs gives a reference to each shape of a level, and a reference names the shape it was read from, never the one now in its place', () => {
+    const square = (label: string) => ({ kind: 'decor' as const, label, points: SQUARE });
+    let chart = sample('club-12');
+    for (const label of ['Bar', 'Plant', 'Bar']) chart = addShape(chart, 'ground', square(label));
+    const refs = shapeRefs(chart, 'ground');
+    expect(refs.map((item) => [item.levelId, item.index, item.shape.label ?? item.shape.kind])).toEqual([
+      ['ground', 0, 'stage'],
+      ['ground', 1, 'Bar'],
+      ['ground', 2, 'Plant'],
+      ['ground', 3, 'Bar'],
+    ]);
+    for (const [index, item] of refs.entries()) expect(item.shape).toBe(chart.levels[0]?.shapes?.[index]);
+    const bar = refs[1] as ShapeRef;
+    const withoutStage = removeShape(chart, refs[0] as ShapeRef);
+    // The held reference's place now holds Plant: using it is refused, and Plant stays.
+    expect(thrown(() => removeShape(withoutStage, bar), 'removeShape of a reference read before').code).toBe('not_found');
+    expect(thrown(() => moveShape(withoutStage, bar, 1, 1), 'moveShape of a reference read before').code).toBe('not_found');
+    expect(withoutStage.levels[0]?.shapes?.map((shape) => shape.label)).toEqual(['Bar', 'Plant', 'Bar']);
+    // Read again, the references name what is there now; an edit of something else keeps a reference good.
+    const again = shapeRefs(withoutStage, 'ground');
+    expect(removeShape(withoutStage, again[0] as ShapeRef).levels[0]?.shapes?.map((shape) => shape.label)).toEqual(['Plant', 'Bar']);
+    expect(moveShape(relabel(withoutStage, 'S1-A', 'AA'), again[1] as ShapeRef, 0, 1).levels[0]?.shapes?.[1]?.points[0]).toEqual([0, 11]);
+    // A moved shape is a new object: the reference read before the move names the shape of the chart before it, as an undo brings back.
+    const moved = moveShape(chart, bar, 1, 0);
+    expect(thrown(() => moveShape(moved, bar, 1, 0)).code).toBe('not_found');
+    expect(moveShape(moved, ref(moved, 'ground', 1), 1, 0).levels[0]?.shapes?.[1]?.points[0]).toEqual([2, 10]);
+    expect(moveShape(chart, bar, 1, 0).levels[0]?.shapes?.[1]?.points[0]).toEqual([1, 10]);
+    expect(shapeRefs(addLevel(chart, { id: 'upper', name: 'Upper' }), 'upper')).toEqual([]);
+  });
+
+  it('setOwnCategory gives rows and seats a category of their own, and null takes it away so that they inherit again', () => {
+    const club = sample('club-12');
+    const chart = setOwnCategory(club, ['S1-A', 'S1-B-1', 'T1-2'], 'B');
+    expect(validateChart(chart)).toEqual([]);
+    const stalls = sectionsOf(chart)[0] as Section;
+    expect(stalls.rows[0]?.category).toBe('B');
+    expect(seatCategory(stalls.rows[0]?.seats[2] as Seat, stalls.rows[0], stalls)).toBe('B');
+    expect(seat(chart, 'S1-B-1')?.category).toBe('B');
+    expect(seat(chart, 'T1-2')?.category).toBe('B');
+    expect(seat(chart, 'S1-B-2')?.category).toBeUndefined();
+    const cleared = setOwnCategory(chart, ['S1-A', 'S1-B-1', 'T1-2'], null);
+    expect(validateChart(cleared)).toEqual([]);
+    expect(Object.keys(sectionsOf(cleared)[0]?.rows[0] ?? {})).not.toContain('category');
+    expect(Object.keys(seat(cleared, 'S1-B-1') ?? {})).not.toContain('category');
+    expect(Object.keys(seat(cleared, 'T1-2') ?? {})).not.toContain('category');
+    expect(cleared).toEqual(club);
+  });
+
+  it('a seat given its own category by an import can be given back to its section, and the category removed', () => {
+    const list = [
+      { section: 'Stalls', row: 'A', seat: '1', category: 'Front' },
+      { section: 'Stalls', row: 'A', seat: '2', category: 'Back' },
+    ];
+    const imported = chartFromSeatList('Hall', list, { seatPitch: 1, rowPitch: 1 });
+    expect(seat(imported, 'S1-R1-2')?.category).toBe('C2');
+    expect(thrown(() => removeCategory(imported, 'C2')).code).toBe('in_use');
+    expect(thrown(() => setCategory(imported, 'S1-R1-2', 'C1')).code).toBe('invalid');
+    const inherited = setOwnCategory(imported, ['S1-R1-2'], null);
+    const removed = removeCategory(inherited, 'C2');
+    expect(validateChart(removed)).toEqual([]);
+    expect(removed.categories.map((category) => category.id)).toEqual(['C1']);
+    expect(seatsOf(removed).map((item) => item.category)).toEqual([undefined, undefined]);
+  });
+
+  it('moves along y alone: seats, areas and shapes', () => {
+    const club = sample('club-12');
+    expect(seat(moveSeats(club, ['S1-A-1'], 0, 1), 'S1-A-1')).toMatchObject({ x: 1, y: 5 });
+    expect(seat(moveItems(club, ['S1-A-1'], 0, -0.5), 'S1-A-1')).toMatchObject({ x: 1, y: 3.5 });
+    expect(moveItems(club, ['GA1'], 0, 1).levels[0]?.areas?.[0]?.shape).toEqual([
+      [0, 7],
+      [8, 7],
+      [8, 10],
+      [0, 10],
+    ]);
+    expect(moveShape(club, ref(club, 'ground', 0), 0, 1).levels[0]?.shapes?.[0]?.points).toEqual([
+      [0, 1],
+      [8, 1],
+      [8, 3],
+      [0, 3],
+    ]);
+  });
+
+  it('options with no decimals round nothing', () => {
+    for (const options of [{}, { decimals: undefined }]) {
+      expect(seat(moveSeats(sample('club-12'), ['S1-A-1'], 0.123, 0.456, options), 'S1-A-1'), JSON.stringify(options)).toMatchObject({ x: 1.123, y: 4.456 });
+      expect(moveItems(sample('club-12'), ['GA1'], 0.123, 0, options).levels[0]?.areas?.[0]?.shape[0]).toEqual([0.123, 6]);
+    }
+  });
+
+  it('a rows spec or a numbering with a misspelt key is refused, not read as if the key were absent', () => {
+    const club = sample('club-12');
+    const spec = { ...ROWS, origin: [1.3, 12.4] as [number, number], rows: 1, seatsPerRow: 3, seatPitch: 1.25 };
+    const misspelt = { ...spec, decimals: undefined, decimal: 2 } as unknown as RowsSpec;
+    const error = thrown(() => addSection(club, 'ground', BALCONY, misspelt), 'a misspelt decimals');
+    expect(error.code).toBe('invalid');
+    expect(error.message).toMatch(/"decimal"/);
+    expect(addSection(club, 'ground', BALCONY, { ...spec, decimals: 2 }).levels[0]?.sections?.[2]?.rows[0]?.seats.map((item) => item.x)).toEqual([1.3, 2.55, 3.8]);
+    const lettered = { ...spec, rows: 2, rowLabels: { kind: 'letter', start: 'H', skips: ['I'] } } as unknown as RowsSpec;
+    const skip = thrown(() => addSection(club, 'ground', BALCONY, lettered), 'a misspelt skip');
+    expect(skip.code).toBe('invalid');
+    expect(skip.message).toMatch(/"skips"/);
+    const rows = addSection(club, 'ground', BALCONY, { ...spec, rows: 2, rowLabels: { kind: 'letter', start: 'H', skip: ['I'] } }).levels[0]?.sections?.[2]?.rows;
+    expect(rows?.map((row) => row.label)).toEqual(['H', 'J']);
+  });
 });
 
 describe('what an operation refuses', () => {
@@ -370,16 +482,22 @@ describe('what an operation refuses', () => {
       ['moveSeats', () => moveSeats(club, ['S1-A-9'], 1, 1)],
       ['removeItems', () => removeItems(club, ['S1-A-1', 'S1-A-9'])],
       ['moveItems', () => moveItems(club, ['S1', 'S1-A-9'], 1, 1)],
-      ['moveShape on a level', () => moveShape(club, { levelId: 'nowhere', index: 0 }, 1, 1)],
-      ['moveShape past the last shape', () => moveShape(club, { levelId: 'ground', index: 1 }, 1, 1)],
-      ['removeShape past the last shape', () => removeShape(club, { levelId: 'ground', index: 5 })],
-      ['removeShape on a level with no shape', () => removeShape(addLevel(club, { id: 'upper', name: 'Upper' }), { levelId: 'upper', index: 0 })],
+      ['moveShape on a level', () => moveShape(club, { ...ref(club, 'ground', 0), levelId: 'nowhere' }, 1, 1)],
+      ['moveShape past the last shape', () => moveShape(club, { ...ref(club, 'ground', 0), index: 1 }, 1, 1)],
+      ['removeShape past the last shape', () => removeShape(club, { ...ref(club, 'ground', 0), index: 5 })],
+      ['removeShape on a level with no shape', () => removeShape(addLevel(club, { id: 'upper', name: 'Upper' }), { ...ref(club, 'ground', 0), levelId: 'upper' })],
       ['rename', () => rename(club, 'S7', 'Pit')],
       ['setEntrance', () => setEntrance(club, 'S7', 'Door 7')],
       ['setCapacity', () => setCapacity(club, 'GA7', 10)],
       ['updateCategory', () => updateCategory(club, 'Z', { name: 'Box' })],
+      ['setOwnCategory of an id nothing has', () => setOwnCategory(club, ['S1-A', 'S1-Z'], 'B')],
+      ['setOwnCategory to a category the chart does not have', () => setOwnCategory(club, ['S1-A'], 'Z')],
+      ['moveShape of a reference whose shape is not the one in its place', () => moveShape(club, { ...ref(club, 'ground', 0), shape: { kind: 'stage', points: SQUARE } }, 1, 1)],
     ];
     for (const [name, call] of calls) expect(thrown(call, name).code, name).toBe('not_found');
+    // A place past the last shape says so, and one that holds another shape says that.
+    expect(thrown(() => removeShape(club, { ...ref(club, 'ground', 0), index: 5 })).message).toMatch(/none at the place 5/);
+    expect(thrown(() => removeShape(club, { ...ref(club, 'ground', 0), shape: { kind: 'wall', points: SQUARE } })).message).toMatch(/another shape/);
   });
 
   it('an id the chart uses already is in_use, and so is a category id', () => {
@@ -474,12 +592,20 @@ describe('what an operation refuses', () => {
       ['moveItems to decimals the builders do not take', () => moveItems(club, ['S1'], 1, 1, { decimals: 1.5 })],
       // A misspelt option would otherwise round nothing, and say nothing.
       ['moveItems with an option it does not know', () => moveItems(club, ['S1'], 1, 1, { decimal: 2 } as unknown as { decimals?: number })],
-      ['moveShape to a place that is not a whole number', () => moveShape(club, { levelId: 'ground', index: 0.5 }, 1, 1)],
-      ['moveShape to a place below 0', () => moveShape(club, { levelId: 'ground', index: -1 }, 1, 1)],
-      ['moveShape past the coordinate ceiling', () => moveShape(club, { levelId: 'ground', index: 0 }, -10_000_001, 0)],
+      ['moveShape to a place that is not a whole number', () => moveShape(club, { ...ref(club, 'ground', 0), index: 0.5 }, 1, 1)],
+      ['moveShape to a place below 0', () => moveShape(club, { ...ref(club, 'ground', 0), index: -1 }, 1, 1)],
+      ['moveShape past the coordinate ceiling', () => moveShape(club, ref(club, 'ground', 0), -10_000_001, 0)],
       // A string would be joined to the coordinate, not added to it.
-      ['moveShape by a dy that is not a number', () => moveShape(club, { levelId: 'ground', index: 0 }, 0, '1' as unknown as number)],
-      ['removeShape of a reference that is not one', () => removeShape(club, null as unknown as { levelId: string; index: number })],
+      ['moveShape by a dy that is not a number', () => moveShape(club, ref(club, 'ground', 0), 0, '1' as unknown as number)],
+      ['removeShape of a reference that is not one', () => removeShape(club, null as unknown as ShapeRef)],
+      ['removeShape of a reference without its shape', () => removeShape(club, { levelId: 'ground', index: 0 } as ShapeRef)],
+      ['setOwnCategory of a section', () => setOwnCategory(club, ['S1'], 'B')],
+      ['setOwnCategory of a table', () => setOwnCategory(club, ['T1'], 'B')],
+      ['setOwnCategory to undefined, where null takes it away', () => setOwnCategory(club, ['S1-A'], undefined as unknown as null)],
+      ['setOwnCategory of an id that is not a string', () => setOwnCategory(club, [7 as unknown as string], 'B')],
+      ['addSection of a rows spec that is not an object', () => addSection(club, 'ground', BALCONY, null as unknown as RowsSpec)],
+      ['addSection of seat numbering with a key it does not know', () => addSection(club, 'ground', BALCONY, { ...ROWS, seatLabels: { kind: 'number', start: 1, step: 1, skip: ['I'] } as unknown as RowsSpec['seatLabels'] })],
+      ['addTable of chair numbering with a key it does not know', () => addTable(club, 'ground', { ...TABLE, seatLabels: { kind: 'number', start: 1, step: 1, steps: 2 } as unknown as typeof TABLE.seatLabels })],
       ['rename to a name that is not printable', () => rename(club, 'S1', '')],
       ['rename of a row', () => rename(club, 'S1-A', 'Front')],
       ['rename of a level', () => rename(club, 'ground', 'Floor')],
@@ -533,8 +659,8 @@ describe('every operation', () => {
     ['moveSeats', (chart) => moveSeats(chart, deepFreeze(seatsOf(chart).map((item) => item.id)), 1, 2)],
     ['removeItems', (chart) => removeItems(chart, deepFreeze([seatsOf(chart)[2]?.id ?? '', 'T1-1']))],
     ['moveItems', (chart) => moveItems(chart, deepFreeze(['S1', 'GA1', 'T1']), 1, 2, deepFreeze({ decimals: 2 }))],
-    ['moveShape', (chart) => moveShape(chart, deepFreeze({ levelId: chart.levels[0]?.id ?? '', index: 0 }), 1, 1)],
-    ['removeShape', (chart) => removeShape(chart, deepFreeze({ levelId: chart.levels[0]?.id ?? '', index: 0 }))],
+    ['moveShape', (chart) => moveShape(chart, deepFreeze(ref(chart, chart.levels[0]?.id ?? '', 0)), 1, 1)],
+    ['removeShape', (chart) => removeShape(chart, deepFreeze(ref(chart, chart.levels[0]?.id ?? '', 0)))],
     ['rename', (chart) => rename(chart, 'S1', 'Renamed')],
     ['setEntrance', (chart) => setEntrance(chart, 'GA1', 'Gate 9')],
     ['setEntrance to none', (chart) => setEntrance(chart, 'S1', null)],
@@ -542,6 +668,7 @@ describe('every operation', () => {
     ['updateCategory', (chart) => updateCategory(chart, 'A', deepFreeze({ name: 'Renamed', color: '#000000' }))],
     ['renameChart', (chart) => renameChart(chart, 'Renamed')],
     ['setUnits', (chart) => setUnits(chart, chart.units === 'm' ? 'cm' : 'm')],
+    ['setOwnCategory', (chart) => setOwnCategory(chart, deepFreeze([rowsOf(chart)[0]?.id ?? '', seatsOf(chart)[0]?.id ?? '']), 'B')],
   ];
 
   it('changes none of its arguments: each is frozen at every depth', () => {
@@ -620,13 +747,15 @@ describe('every operation', () => {
     expect(relabel(chart, 'S1-1', 'Front').levels[0]?.sections?.[0]?.rows[0]?.ext).toEqual({ kind: 'row' });
     expect(setCategory(chart, 'T1', 'A').levels[0]?.tables?.[0]?.ext).toEqual({ kind: 'table' });
     expect(moveItems(chart, ['GA1'], 1, 1).levels[0]?.areas?.[0]?.ext).toEqual({ covered: true });
-    expect(moveShape(chart, { levelId: 'floor', index: 0 }, 1, 1).levels[0]?.shapes?.[0]?.ext).toEqual({ kind: 'shape' });
+    expect(moveShape(chart, ref(chart, 'floor', 0), 1, 1).levels[0]?.shapes?.[0]?.ext).toEqual({ kind: 'shape' });
     expect(rename(chart, 'S1', 'Pit').levels[0]?.sections?.[0]?.ext).toEqual({ kind: 'section' });
     expect(setEntrance(chart, 'T1', 'Door 8').levels[0]?.tables?.[0]?.ext).toEqual({ kind: 'table' });
     expect(setCapacity(chart, 'GA1', 9).levels[0]?.areas?.[0]?.ext).toEqual({ covered: true });
     expect(updateCategory(chart, 'A', { color: '#000000' }).categories[0]?.ext).toEqual({ kind: 'category' });
     expect(renameChart(chart, 'Renamed').ext).toEqual({ source: 'hand-drawn' });
     expect(setUnits(chart, 'cm').ext).toEqual({ source: 'hand-drawn' });
+    expect(seat(setOwnCategory(chart, ['S1-2-8'], null), 'S1-2-8')?.ext).toEqual({ sightline: 0.8 });
+    expect(setOwnCategory(chart, ['S1-1'], 'A').levels[0]?.sections?.[0]?.rows[0]?.ext).toEqual({ kind: 'row' });
     for (const [label, edit] of edits.slice(0, 7)) {
       const added = [...extsOf(edit(chart))].filter(([holder]) => !extsOf(chart).has(holder) && !holder.startsWith('row') && !holder.startsWith('seat'));
       expect(added.map(([, ext]) => ext), label).not.toContain(undefined);
@@ -657,7 +786,7 @@ describe('every operation', () => {
       ['moveSeats by nothing', moveSeats(club, ['S1-A-1'], 0, 0)],
       ['moveItems by nothing', moveItems(club, ['S1', 'GA1', 'T1'], 0, 0)],
       ['moveItems by less than its decimals round to', moveItems(club, ['S1-A-1', 'GA1'], 0.001, -0.001, { decimals: 2 })],
-      ['moveShape by nothing', moveShape(club, { levelId: 'ground', index: 0 }, 0, 0)],
+      ['moveShape by nothing', moveShape(club, ref(club, 'ground', 0), 0, 0)],
       ['rename to the name it has', rename(club, 'T1', 'Table 1')],
       ['setEntrance to the entrance it has', setEntrance(club, 'S1', 'Door 1')],
       ['setEntrance to none where there is none', setEntrance(club, 'T1', null)],
@@ -666,8 +795,11 @@ describe('every operation', () => {
       ['updateCategory of nothing', updateCategory(club, 'A', {})],
       ['renameChart to the name it has', renameChart(club, 'Sample Club')],
       ['setUnits to the units it has', setUnits(club, 'm')],
+      ['setOwnCategory to none where there is none', setOwnCategory(club, ['S1-A', 'S1-A-1', 'T1-1'], null)],
     ];
     for (const [name, next] of same) expect(next, name).toBe(club);
+    const owned = setOwnCategory(club, ['S1-A', 'T1-1'], 'B');
+    expect(setOwnCategory(owned, ['S1-A', 'T1-1'], 'B'), 'setOwnCategory to the category it has').toBe(owned);
     // The flags of S1-B-1 are none, and of S1-A-1 the wheelchair: only the seat whose flags change is a new object.
     const flagged = setFlags(club, ['S1-A-1', 'S1-B-1'], ['wheelchair']);
     expect(seat(flagged, 'S1-A-1')).toBe(seat(club, 'S1-A-1'));
@@ -695,7 +827,8 @@ describe('a chart of 30,000 seats', () => {
   const seatId = first.rows[3]?.seats[7]?.id ?? '';
 
   it('an edit of one seat leaves every other section, row, area and shape the object it was', () => {
-    for (const next of [setFlags(arena, [seatId], ['restricted_view']), relabel(arena, seatId, '99'), moveSeats(arena, [seatId], 10, 0)]) {
+    const edited = [setFlags(arena, [seatId], ['restricted_view']), relabel(arena, seatId, '99'), moveSeats(arena, [seatId], 10, 0), setOwnCategory(arena, [seatId], 'UPPER')];
+    for (const next of edited) {
       const level = next.levels[0];
       const after = level?.sections ?? [];
       expect(after).toHaveLength(100);
@@ -735,12 +868,12 @@ describe('a chart of 30,000 seats', () => {
     after[0]?.rows.forEach((row, index) => (index === 3 ? expect(row.seats).toHaveLength(19) : expect(row).toBe(first.rows[index])));
     const kept = first.rows[3]?.seats.filter((item) => item.id !== seatId) ?? [];
     after[0]?.rows[3]?.seats.forEach((item, index) => expect(item).toBe(kept[index]));
-    for (const next of [moveItems(arena, ['floor'], 1, 1), moveShape(arena, { levelId: 'arena', index: 0 }, 1, 1)]) {
+    for (const next of [moveItems(arena, ['floor'], 1, 1), moveShape(arena, ref(arena, 'arena', 0), 1, 1)]) {
       expect(next.levels[0]?.sections).toBe(sections);
       expect(next.categories).toBe(arena.categories);
     }
     expect(moveItems(arena, ['floor'], 1, 1).levels[0]?.shapes).toBe(arena.levels[0]?.shapes);
-    expect(moveShape(arena, { levelId: 'arena', index: 0 }, 1, 1).levels[0]?.areas).toBe(arena.levels[0]?.areas);
+    expect(moveShape(arena, ref(arena, 'arena', 0), 1, 1).levels[0]?.areas).toBe(arena.levels[0]?.areas);
   });
 
   it('a section added to it leaves the sections that were there the objects they were', () => {

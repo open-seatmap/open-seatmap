@@ -7,7 +7,7 @@
 // The list holds the seats of the rows of sections. A seat at a table and a
 // standing area are in no seat list: a comparison leaves them out.
 
-import { checkPositive, shown } from '../build/checks';
+import { checkPositive, onePointEach, shown } from '../build/checks';
 import { seatCategory, type Category, type Chart, type Row, type Seat, type Section } from '../format/model';
 import { labelKey, textProblem } from '../format/text';
 import { FIRST_LEVEL, PALETTE, STANDARD, checkLabel, invalid, placer, refusing, type Rounding } from './ops';
@@ -265,7 +265,8 @@ interface Gathered {
  *
  * A coordinate is the product as a double, or, with `decimals`, that product
  * rounded as the builders round: a grid of 0.55 m writes 1.65, and not
- * 1.6500000000000001, at 2 decimals.
+ * 1.6500000000000001, at 2 decimals. As the builders do, it refuses decimals
+ * that would put two seats on one point: seats 0.4 apart at 0 decimals.
  *
  * What the format counts (the seats of a row, the rows of a section, the
  * seats of the chart) is left to `validateChart`.
@@ -273,8 +274,9 @@ interface Gathered {
  * @throws {EditorError} `invalid` for a name that is not printable text, a
  * pitch that is not a finite number above 0, decimals the builders do not
  * take, an empty list, a value of it that is not printable text, a seat it
- * names twice (by label keys), and a seat that would be beyond the format's
- * ceiling of a coordinate.
+ * names twice (by label keys), a seat that would be beyond the format's
+ * ceiling of a coordinate, and two seats that the decimals would put on one
+ * point.
  */
 export function chartFromSeatList(name: string, list: SeatListRow[], layout: { seatPitch: number; rowPitch: number }, options?: Rounding): Chart {
   checkLabel(name, 'the name of the chart');
@@ -283,6 +285,8 @@ export function chartFromSeatList(name: string, list: SeatListRow[], layout: { s
   refusing(() => checkPositive(seatPitch, 'the seat pitch'));
   refusing(() => checkPositive(rowPitch, 'the row pitch'));
   const place = placer(options);
+  // With decimals, each seat claims its point once rounded; without them no two products of a pitch meet.
+  const claim = options?.decimals === undefined ? undefined : onePointEach(options.decimals);
   if (!Array.isArray(list) || list.length === 0) throw invalid('the seat list has no seat');
 
   const categories = new Map<string, Category>();
@@ -332,7 +336,9 @@ export function chartFromSeatList(name: string, list: SeatListRow[], layout: { s
         const x = place(seats.length * seatPitch, `the seat ${id}`);
         const y = place(rowsAbove * rowPitch, `the seat ${id}`);
         if (defaultCategory === undefined) defaultCategory = category;
-        seats.push(category === defaultCategory ? { id, label, x, y, rank: 1, flags: [] } : { id, label, category, x, y, rank: 1, flags: [] });
+        const seat: Seat = category === defaultCategory ? { id, label, x, y, rank: 1, flags: [] } : { id, label, category, x, y, rank: 1, flags: [] };
+        if (claim !== undefined) refusing(() => claim(seat));
+        seats.push(seat);
       }
       rows.push({ id: rowId, label: planned.label, seats });
       rowsAbove += 1;

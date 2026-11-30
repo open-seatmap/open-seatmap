@@ -296,6 +296,24 @@ describe('chartFromSeatList', () => {
     expect(validateChart(rounded)).toEqual([]);
     expect(xs(chartFromSeatList('Hall', list, { seatPitch: 0.55, rowPitch: 0.9 }))).toEqual([0, 0.55, 1.1, 3 * 0.55]);
     expect(3 * 0.55).not.toBe(1.65);
+    // Down the rows too.
+    const tall = read(['section,row,seat', 'Stalls,A,1', 'Stalls,B,1', 'Stalls,C,1', 'Stalls,D,1']);
+    const ys = (chart: ReturnType<typeof chartFromSeatList>): number[] => chart.levels[0]?.sections?.[0]?.rows.map((row) => row.seats[0]?.y ?? Number.NaN) ?? [];
+    expect(ys(chartFromSeatList('Hall', tall, { seatPitch: 0.55, rowPitch: 0.7 }, { decimals: 2 }))).toEqual([0, 0.7, 1.4, 2.1]);
+    expect(ys(chartFromSeatList('Hall', tall, { seatPitch: 0.55, rowPitch: 0.7 }))).toEqual([0, 0.7, 1.4, 3 * 0.7]);
+    expect(3 * 0.7).not.toBe(2.1);
+  });
+
+  it('refuses decimals that would put two seats on one point, as the builders do', () => {
+    const row = read(['section,row,seat', 'Stalls,A,1', 'Stalls,A,2', 'Stalls,A,3']);
+    const error = thrown(() => chartFromSeatList('Hall', row, { seatPitch: 0.4, rowPitch: 1 }, { decimals: 0 }), 'seats 0.4 apart at 0 decimals');
+    expect(error.code).toBe('invalid');
+    expect(error.message).toMatch(/"S1-R1-1" and "S1-R1-2" would both be at \(0, 0\)/);
+    const rows = read(['section,row,seat', 'Stalls,A,1', 'Stalls,B,1']);
+    expect(thrown(() => chartFromSeatList('Hall', rows, { seatPitch: 1, rowPitch: 0.3 }, { decimals: 0 }), 'rows 0.3 apart at 0 decimals').code).toBe('invalid');
+    expect(chartFromSeatList('Hall', row, { seatPitch: 0.4, rowPitch: 1 }, { decimals: 1 }).levels[0]?.sections?.[0]?.rows[0]?.seats.map((seat) => seat.x)).toEqual([0, 0.4, 0.8]);
+    // Without decimals nothing is rounded, and no two seats meet.
+    expect(chartFromSeatList('Hall', row, { seatPitch: 0.4, rowPitch: 1 }).levels[0]?.sections?.[0]?.rows[0]?.seats.map((seat) => seat.x)).toEqual([0, 0.4, 0.8]);
   });
 
   it('takes two spellings with one label key as one section, one row, one category', () => {
@@ -317,6 +335,7 @@ describe('chartFromSeatList', () => {
       ['a seat twice', () => chartFromSeatList('Hall', [...one, { section: 'Stalls', row: 'A\u200D', seat: '1' }], layout)],
       ['a seat twice by the label key of the seat', () => chartFromSeatList('Hall', [...one, { section: 'Stalls', row: 'A', seat: '1\u200D' }], layout)],
       ['a seat beyond the coordinate ceiling', () => chartFromSeatList('Hall', ['1', '2', '3'].map((seat) => ({ section: 'Stalls', row: 'A', seat })), { seatPitch: 6_000_000, rowPitch: 1 })],
+      ['a row beyond the coordinate ceiling', () => chartFromSeatList('Hall', ['A', 'B', 'C'].map((row) => ({ section: 'Stalls', row, seat: '1' })), { seatPitch: 1, rowPitch: 6_000_000 })],
       ['decimals the builders do not take', () => chartFromSeatList('Hall', one, layout, { decimals: 4 })],
       ['a label', () => chartFromSeatList('Hall', [{ section: 'Stalls', row: 'A', seat: '' }], layout)],
       ['a category', () => chartFromSeatList('Hall', [{ ...one[0], category: ' ' } as SeatListRow], layout)],

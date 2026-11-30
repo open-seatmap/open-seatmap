@@ -26,7 +26,9 @@ export {
   setCategory,
   setEntrance,
   setFlags,
+  setOwnCategory,
   setUnits,
+  shapeRefs,
   updateCategory,
 } from './ops';
 export type { CategoryPatch, EditorErrorCode, Rounding, ShapeRef, TableToAdd } from './ops';

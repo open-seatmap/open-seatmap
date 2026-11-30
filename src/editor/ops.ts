@@ -23,7 +23,7 @@
 // same object, so that a history given it takes no step.
 
 import { checkFinite, checkId, checkPoint, checkText, checkWhole, decimalsOf, rounded, shown } from '../build/checks';
-import { generateRows, generateTable, type RowsSpec } from '../build/index';
+import { generateRows, generateTable, type Numbering, type RowsSpec } from '../build/index';
 import { CEILINGS } from '../format/ceilings';
 import type { Area, Category, Chart, Ext, Level, Point, Row, Seat, SeatFlag, Section, Shape, Table } from '../format/model';
 import { loneSurrogate, noncharacter } from '../format/text';
@@ -121,7 +121,7 @@ export function checkCoordinate(value: number, what: string): void {
 }
 
 /** Refuses a value that is not an object, or one with a key that is not in `keys`. */
-function checkKeys(value: unknown, keys: readonly string[], what: string): void {
+export function checkKeys(value: unknown, keys: readonly string[], what: string): void {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw invalid(`${what} is an object`);
   for (const key of Object.keys(value)) {
     if (!keys.includes(key)) throw invalid(`${what} has the key ${shown(key)}, which this edit does not take`);
@@ -464,8 +464,9 @@ export function removeCategory(chart: Chart, id: string): Chart {
  * @throws {EditorError} `not_found` for a level or a category the chart does
  * not have; `in_use` for an id of the section, of its rows or of its seats
  * that the chart has; `invalid` for an id, a name, an entrance or an ext the
- * format refuses, a key `rows` on the section, and a spec `generateRows`
- * refuses.
+ * format refuses, a key `rows` on the section, a key the spec of the rows or
+ * a numbering of it does not take (a misspelt `decimals` or `skip` is
+ * refused, not read as absent), and a spec `generateRows` refuses.
  */
 export function addSection(chart: Chart, levelId: string, section: Omit<Section, 'rows'>, rows: RowsSpec): Chart {
   const index = levelIndex(chart, levelId);
@@ -475,6 +476,9 @@ export function addSection(chart: Chart, levelId: string, section: Omit<Section,
   if (section.entrance !== undefined) checkLabel(section.entrance, 'the entrance of the section');
   checkExt(section.ext, 'the section');
   checkCategory(chart, section.defaultCategory, 'the section');
+  checkKeys(rows, Object.keys(ROWS_KEYS), 'the spec of the rows');
+  checkNumbering(rows.rowLabels, 'the numbering of the rows');
+  checkNumbering(rows.seatLabels, 'the numbering of the seats');
   const made = refusing(() => generateRows(rows));
   checkUnused(chart, [section.id, ...made.flatMap((row) => [row.id, ...row.seats.map((seat) => seat.id)])]);
   const level = chart.levels[index] as Level;
@@ -501,6 +505,44 @@ export function addArea(chart: Chart, levelId: string, area: Area): Chart {
   checkUnused(chart, [area.id]);
   const level = chart.levels[index] as Level;
   return withLevel(chart, index, { ...level, areas: [...(level.areas ?? []), { ...copyOf(area), shape }] });
+}
+
+/**
+ * The keys of the spec of the rows. The type check holds this object to
+ * `RowsSpec` both ways, as `TABLE_KEYS` below to `TableToAdd`. Of them only
+ * `decimals` may be absent, and a misspelt `decimal` would otherwise be read
+ * as no decimals at all.
+ */
+const ROWS_KEYS: { readonly [Key in keyof Required<RowsSpec>]: true } = {
+  idPrefix: true,
+  origin: true,
+  rows: true,
+  seatsPerRow: true,
+  seatPitch: true,
+  rowPitch: true,
+  angle: true,
+  curvature: true,
+  rowLabels: true,
+  seatLabels: true,
+  rank: true,
+  decimals: true,
+};
+
+/**
+ * The keys of a numbering rule, by its kind, held to `Numbering` both ways by
+ * the type check. A misspelt `skip` of a letter rule would otherwise skip
+ * nothing.
+ */
+const NUMBERING_KEYS: { readonly [Kind in Numbering['kind']]: { readonly [Key in keyof Required<Extract<Numbering, { kind: Kind }>>]: true } } = {
+  number: { kind: true, start: true, step: true },
+  letter: { kind: true, start: true, skip: true },
+};
+
+/** Refuses a numbering rule of a kind it knows with a key that kind does not take. A rule of another kind is left to `labels`, which refuses it. */
+function checkNumbering(rule: unknown, what: string): void {
+  if (rule === null || typeof rule !== 'object') return;
+  const kind: unknown = (rule as { kind?: unknown }).kind;
+  if (kind === 'number' || kind === 'letter') checkKeys(rule, Object.keys(NUMBERING_KEYS[kind]), what);
 }
 
 /** What `addTable` takes: the spec of `generateTable`, and the entrance and the ext of the table, which a spec does not have. */
@@ -531,13 +573,15 @@ const TABLE_KEYS: { readonly [Key in keyof Required<TableToAdd>]: true } = {
  *
  * @throws {EditorError} `not_found` for a level or a category the chart does
  * not have; `in_use` for an id of the table or of its seats that the chart
- * has; `invalid` for a key it does not take (a misspelt entrance is refused,
- * not lost), a spec `generateTable` refuses, and an entrance or an ext the
- * format refuses.
+ * has; `invalid` for a key it does not take, of the table or of the
+ * numbering of its chairs (a misspelt entrance or skip is refused, not lost),
+ * a spec `generateTable` refuses, and an entrance or an ext the format
+ * refuses.
  */
 export function addTable(chart: Chart, levelId: string, table: TableToAdd): Chart {
   const index = levelIndex(chart, levelId);
   checkKeys(table, Object.keys(TABLE_KEYS), 'the table');
+  checkNumbering(table.seatLabels, 'the numbering of the chairs');
   const made = refusing(() => generateTable(table));
   if (table.entrance !== undefined) checkLabel(table.entrance, 'the entrance of the table');
   checkExt(table.ext, 'the table');
@@ -593,7 +637,8 @@ function editPlace(chart: Chart, targetId: string, takes: string, change: (place
 
 /**
  * The chart with another category for a section, an area or a table: its
- * `defaultCategory`. Rows and seats with a category of their own keep it.
+ * `defaultCategory`. Rows and seats with a category of their own keep it:
+ * `setOwnCategory` changes or clears those.
  *
  * @throws {EditorError} `not_found` for a target or a category the chart does not have; `invalid` for a target that is a level, a row or a seat.
  */
@@ -602,6 +647,38 @@ export function setCategory(chart: Chart, targetId: string, categoryId: string):
   return editPlace(chart, targetId, 'the category of a section, an area or a table', (place) =>
     place.defaultCategory === categoryId ? place : { ...place, defaultCategory: categoryId },
   );
+}
+
+/**
+ * The chart with a category of their own for rows and seats, in rows or at
+ * tables, or, with `null`, without one, so that each takes the category of
+ * its row, its section or its table again (`seatCategory`). A seat list that
+ * gives a seat another category than its section's makes such a seat, and
+ * this is how it is given back.
+ *
+ * @throws {EditorError} `not_found` for an id or a category the chart does
+ * not have; `invalid` for a category that is neither an id nor `null`, and
+ * an id that is not of a row or a seat.
+ */
+export function setOwnCategory(chart: Chart, ids: string[], categoryId: string | null): Chart {
+  if (categoryId !== null) {
+    if (typeof categoryId !== 'string') throw invalid(`the category is the id of one, or null to take it away: ${shown(categoryId)}`);
+    checkCategory(chart, categoryId, 'the edit');
+  }
+  const wanted = idSet(ids, 'the rows and seats');
+  const found = new Set<string>();
+  const set = <T extends Row | Seat>(item: T): T => {
+    if (!wanted.has(item.id)) return item;
+    found.add(item.id);
+    if (categoryId !== null) return item.category === categoryId ? item : { ...item, category: categoryId };
+    if (item.category === undefined) return item;
+    const without = { ...item };
+    delete without.category;
+    return without;
+  };
+  const next = rewrite(chart, { row: set, seat: set });
+  checkFound(chart, wanted, found, 'the category of rows and seats');
+  return next;
 }
 
 const sameFlags = (a: readonly SeatFlag[], b: readonly SeatFlag[]): boolean => a.length === b.length && a.every((flag, index) => flag === b[index]);
@@ -711,7 +788,9 @@ function move(chart: Chart, ids: unknown, dx: number, dy: number, options: Round
  * seats, an area by its outline. A seat named and held by something named
  * moves once. A coordinate is the sum as a double, or, with `decimals`, that
  * sum rounded as the builders round. A move that changes no coordinate gives
- * back the chart it was given.
+ * back the chart it was given. A move may put a seat on the point of
+ * another, rounded or not: the format allows it, and a screen that does not
+ * want it checks before it moves.
  *
  * @throws {EditorError} `not_found` for an id the chart does not have;
  * `invalid` for a dx or a dy that is not a finite number, decimals the
@@ -755,24 +834,47 @@ export function removeItems(chart: Chart, ids: string[]): Chart {
 }
 
 /**
- * A shape, which has no id: the level it is on, and its place in the list
- * `shapes` of that level, from 0. A removal moves the place of every shape
- * after it down by one.
+ * A shape, which has no id: the level it is on, its place in the list
+ * `shapes` of that level, from 0, and the shape itself, the object read from
+ * that place. `shapeRefs` gives them. An edit takes a reference only while
+ * its place still holds that very object: after a shape before it is
+ * removed, the place holds another shape, and the reference is refused, not
+ * read as naming that other shape. An edit of anything else leaves the shape
+ * the same object, so a reference stays good across it; a move of the shape
+ * makes a new object, so after `moveShape` a screen reads the references
+ * again (the place does not change). An undo brings back the chart the
+ * reference was read from, and with it the reference's shape.
  */
 export interface ShapeRef {
   levelId: string;
   index: number;
+  shape: Shape;
 }
 
-/** The shape a reference names, with its level. */
+/**
+ * A reference to each shape of a level, in the order of the level: what an
+ * edit of a shape takes. None for a level without shapes.
+ *
+ * @throws {EditorError} `not_found` for a level the chart does not have.
+ */
+export function shapeRefs(chart: Chart, levelId: string): ShapeRef[] {
+  const level = chart.levels[levelIndex(chart, levelId)] as Level;
+  return (level.shapes ?? []).map((shape, index) => ({ levelId: level.id, index, shape }));
+}
+
+/** The shape a reference names, with its level: refused unless its place holds the object the reference was read from. */
 function shapeAt(chart: Chart, ref: ShapeRef): { at: number; level: Level; shapes: Shape[]; index: number } {
-  if (ref === null || typeof ref !== 'object') throw invalid('a shape is named by its level and its place in the list: { levelId, index }');
+  if (ref === null || typeof ref !== 'object') throw invalid('a shape is named by a reference that shapeRefs gives: { levelId, index, shape }');
   const { index } = ref;
   if (typeof index !== 'number' || !Number.isInteger(index) || index < 0) throw invalid(`the place of a shape is a whole number from 0 up: ${shown(index)}`);
+  if (ref.shape === null || typeof ref.shape !== 'object') throw invalid('a reference to a shape holds the shape it was read from, as shapeRefs gives it');
   const at = levelIndex(chart, ref.levelId);
   const level = chart.levels[at] as Level;
   const shapes = level.shapes ?? [];
   if (index >= shapes.length) throw new EditorError('not_found', `the level ${shown(level.id)} has ${shapes.length} shapes, and none at the place ${index}`);
+  if (shapes[index] !== ref.shape) {
+    throw new EditorError('not_found', `the place ${index} of the level ${shown(level.id)} holds another shape than the one the reference was read from: read the references again with shapeRefs`);
+  }
   return { at, level, shapes, index };
 }
 
@@ -780,9 +882,10 @@ function shapeAt(chart: Chart, ref: ShapeRef): { at: number; level: Level; shape
  * The chart with a shape moved by `dx` and `dy`, every corner of it, as
  * `moveItems` moves an area.
  *
- * @throws {EditorError} `not_found` for a level the chart does not have, or a
- * place past its last shape; `invalid` for a place that is not a whole number
- * from 0 up, and for what `moveItems` refuses of a move.
+ * @throws {EditorError} `not_found` for a level the chart does not have, a
+ * place past its last shape, and a place that holds another shape than the
+ * reference's; `invalid` for a reference without its place or its shape, and
+ * for what `moveItems` refuses of a move.
  */
 export function moveShape(chart: Chart, ref: ShapeRef, dx: number, dy: number, options?: Rounding): Chart {
   refusing(() => checkFinite(dx, 'dx'));
@@ -802,7 +905,9 @@ export function moveShape(chart: Chart, ref: ShapeRef, dx: number, dy: number, o
  * level whose last shape this removes has no list of shapes, as if it never
  * had one.
  *
- * @throws {EditorError} `not_found` for a level the chart does not have, or a place past its last shape; `invalid` for a place that is not a whole number from 0 up.
+ * @throws {EditorError} `not_found` for a level the chart does not have, a
+ * place past its last shape, and a place that holds another shape than the
+ * reference's; `invalid` for a reference without its place or its shape.
  */
 export function removeShape(chart: Chart, ref: ShapeRef): Chart {
   const { at, level, shapes, index } = shapeAt(chart, ref);

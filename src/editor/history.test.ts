@@ -109,6 +109,19 @@ describe('createHistory', () => {
     }
   });
 
+  it('refuses an option it does not know, which would otherwise leave the history without its limit', () => {
+    for (const options of [{ limt: 1 }, null, 5]) {
+      let error: unknown;
+      try {
+        createHistory(start, options as unknown as { limit?: number });
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error, JSON.stringify(options)).toBeInstanceOf(EditorError);
+      expect((error as EditorError).code).toBe('invalid');
+    }
+  });
+
   it('keeps each history on its own', () => {
     const one = createHistory(start);
     const two = createHistory(start);

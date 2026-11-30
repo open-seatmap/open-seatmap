@@ -1,9 +1,18 @@
 // Undo and redo over charts. An edit gives a new chart and shares what it did
 // not change with the one before, so keeping every chart costs only what
 // each edit changed.
+//
+// What that is, measured on the sample arena of 30,000 seats in Node 24: a
+// step that changes one seat holds about 2.4 KB; a step that makes every seat
+// anew, such as `rankByDistance` or a move of every section, about 3 to
+// 4.4 MB. Without a limit a history keeps every step, so 100 such steps hold
+// 300 to 440 MB. A screen therefore passes a `limit` (50 holds at most
+// about 220 MB, and only if every step changed the whole chart), and applies
+// a tool that changes the whole chart, and a drag, once, when it is done:
+// not one step for each move of the pointer.
 
 import type { Chart } from '../format/model';
-import { invalid } from './ops';
+import { checkKeys, invalid } from './ops';
 
 /** The charts an editor has passed through, and the one it shows. */
 export interface History {
@@ -30,7 +39,8 @@ export interface HistoryOptions {
   /**
    * The most charts to go back to, a whole number from 1 up: past it the
    * oldest is dropped. Absent, every chart is kept. A step costs what its
-   * edit changed, which for a move of every seat is every seat.
+   * edit changed: about 2.4 KB for one seat, and 3 to 4.4 MB for every seat
+   * of a chart of 30,000. A screen passes one.
    */
   limit?: number;
 }
@@ -38,12 +48,14 @@ export interface HistoryOptions {
 /**
  * A history that starts at `chart`, with nothing to undo and nothing to redo.
  *
- * @throws {EditorError} `invalid` for a limit that is not a whole number from 1 up.
+ * @throws {EditorError} `invalid` for options that are not an object, a key
+ * other than `limit` (a misspelt one would leave the history without a
+ * bound), and a limit that is not a whole number from 1 up.
  */
 export function createHistory(chart: Chart, options?: HistoryOptions): History {
   let limit = Number.POSITIVE_INFINITY;
   if (options !== undefined) {
-    if (options === null || typeof options !== 'object') throw invalid('the options of a history are an object');
+    checkKeys(options, ['limit'], 'the options of a history');
     const given: unknown = options.limit;
     if (given !== undefined) {
       if (typeof given !== 'number' || !Number.isInteger(given) || given < 1) throw invalid(`the limit of a history is a whole number from 1 up: ${String(given)}`);
