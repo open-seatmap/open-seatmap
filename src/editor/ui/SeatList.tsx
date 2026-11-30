@@ -7,7 +7,7 @@
 // chart shown (an undo brings that back).
 
 import { useId, useMemo, useState, type ChangeEvent, type ReactElement } from 'react';
-import { chartFromSeatList, compareWithSeatList, parseSeatList, type SeatListProblem, type SeatListRow } from '../csv';
+import { chartFromSeatList, compareWithSeatList, parseSeatList, type SeatListProblem, type SeatListRow } from '../index';
 import type { EditorApi } from './api';
 import { Field } from './fields';
 import { decimalsFor, lengthsFor } from './names';

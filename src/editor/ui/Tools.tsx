@@ -9,7 +9,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { generateRows, generateTable, rankByDistance, type Numbering, type RowsSpec } from '../../build/index';
 import type { Point, Shape } from '../../format/index';
-import { PALETTE, addArea, addCategory, addSection, addShape, addTable, removeCategory, setCategory, setOwnCategory, shapeRefs, updateCategory } from '../ops';
+import { PALETTE, addArea, addCategory, addSection, addShape, addTable, removeCategory, setCategory, setOwnCategory, shapeRefs, updateCategory } from '../index';
 import type { EditorApi, Preview, Tapped } from './api';
 import { CategoryField, Choice, Field, NumberingFields, Unseen, letters, numbers, useProposal, type NumberingText } from './fields';
 import { belowContent, freeId, freeName, idsOf, lengthsFor, middleOfLevel, parseCorners, parseNumber, placeNames, rectangleAt, shownCorners, shownNumber } from './names';

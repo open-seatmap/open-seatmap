@@ -14,7 +14,7 @@
 // left as if there were none.
 
 import type { Chart } from '../../format/index';
-import { serializeChart } from '../serialize';
+import { serializeChart } from '../index';
 import type { Timers } from './timers';
 
 /** The key of the draft in the browser's storage. */

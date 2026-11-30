@@ -107,7 +107,9 @@ describe('the build', () => {
 
   it('each entry of the package is measured, alone and with the chunks it imports', async () => {
     const { entries, picker } = await measureSizes();
-    expect(Object.keys(entries)).toEqual(expect.arrayContaining(['format', 'picker', 'react', 'mock', 'build']));
+    expect(Object.keys(entries)).toEqual(expect.arrayContaining(['format', 'picker', 'react', 'mock', 'build', 'editor', 'editor/react']));
+    // The editor's screen takes the model from the model's own entry, which needs no React.
+    expect(entries['editor/react'].withChunks.files).toBeGreaterThan(entries.editor.withChunks.files);
     expect(entries.picker.gzip).toBe(picker.gzip);
     for (const entry of Object.values(entries)) {
       expect(entry.withChunks.bytes).toBeGreaterThanOrEqual(entry.bytes);

@@ -42,6 +42,8 @@ export default defineConfig({
       'open-seatmap/picker': here('../dist/picker.js'),
       'open-seatmap/mock': here('../dist/mock.js'),
       'open-seatmap/react': here('../dist/react/index.js'),
+      // Before the model's: an alias of a name also takes the names under it.
+      'open-seatmap/editor/react': here('../dist/editor/react.js'),
       'open-seatmap/editor': here('../dist/editor.js'),
     },
   },

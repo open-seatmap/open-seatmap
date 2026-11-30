@@ -42,6 +42,10 @@
       "types": "./dist/editor.d.ts",
       "default": "./dist/editor.js"
     },
+    "./editor/react": {
+      "types": "./dist/editor/react.d.ts",
+      "default": "./dist/editor/react.js"
+    },
     "./adapter-examples.json": "./dist/adapter-examples.json",
     "./spec/v1/*": "./spec/v1/*"
   },

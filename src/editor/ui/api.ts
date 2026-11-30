@@ -3,7 +3,7 @@
 // something in its status region.
 
 import type { Category, Chart, Point } from '../../format/index';
-import type { ShapeRef } from '../ops';
+import type { ShapeRef } from '../index';
 import type { ItemIndex, Selection } from './selection';
 
 /** What an edit gave: the chart it made, or the reason it was refused. */

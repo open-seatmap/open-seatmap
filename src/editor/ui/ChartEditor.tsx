@@ -19,9 +19,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState, type FC, type FormEvent, type KeyboardEvent, type ReactElement } from 'react';
 import { labelKey, parseChart, validateChart, type Chart, type Problem } from '../../format/index';
-import { createHistory, type History } from '../history';
-import { addLevel, emptyChart, moveItems, moveShape, removeItems, removeShape, shapeRefs } from '../ops';
-import { serializeChart } from '../serialize';
+import { addLevel, createHistory, emptyChart, moveItems, moveShape, removeItems, removeShape, serializeChart, shapeRefs, type History } from '../index';
 import { reasonOf, type EditOptions, type EditResult, type EditorApi, type Preview, type Tapped } from './api';
 import { Canvas, type Hit } from './Canvas';
 import { browserStore, createDraftKeeper, readDraft } from './draft';

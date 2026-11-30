@@ -16,7 +16,7 @@
 
 import type { Chart, Level, Section, Shape, Table } from '../../format/index';
 import type { ModelLevel } from '../../picker/canvas/model';
-import { shapeRefs, type ShapeRef } from '../ops';
+import { shapeRefs, type ShapeRef } from '../index';
 
 export type ItemKind = 'level' | 'section' | 'row' | 'seat' | 'area' | 'table';
 

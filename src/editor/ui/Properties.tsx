@@ -7,7 +7,7 @@
 
 import { useMemo, useState, type FormEvent, type ReactElement } from 'react';
 import type { Area, Chart, Section, SeatFlag, Table } from '../../format/index';
-import { relabel, rename, renameChart, setCapacity, setCategory, setEntrance, setFlags, setOwnCategory, setUnits, shapeRefs } from '../ops';
+import { relabel, rename, renameChart, setCapacity, setCategory, setEntrance, setFlags, setOwnCategory, setUnits, shapeRefs } from '../index';
 import type { EditorApi } from './api';
 import { CategoryField, Choice, Field, useProposal } from './fields';
 import { parseNumber } from './names';

@@ -1,17 +1,17 @@
 import { existsSync } from 'node:fs';
 import { copyFile, readFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, relative, resolve, sep } from 'node:path';
 import { defineConfig, type Options } from 'tsup';
 
 // One entry for each code export of package.json: `./format` is built from
 // `src/format/index.ts` into `dist/format.js` and `dist/format.d.ts`, and
-// `./react` into `dist/react/index.js`, a folder of its own (below). An entry
-// is built once its source file exists.
+// `./react` into `dist/react/index.js`, a folder of its own (below). The
+// editor's screen, `./editor/react`, is built from `src/editor/ui/index.ts`
+// into `dist/editor/react.js`, beside the model's `./editor`. An entry is
+// built once its source file exists.
 const names = ['format', 'picker', 'react', 'mock', 'build', 'editor'];
 const entry = Object.fromEntries(
-  names
-    .map((name) => [name === 'react' ? 'react/index' : name, `src/${name}/index.ts`] as const)
-    .filter(([, file]) => existsSync(file)),
+  [...names.map((name) => [name === 'react' ? 'react/index' : name, `src/${name}/index.ts`] as const), ['editor/react', 'src/editor/ui/index.ts'] as const].filter(([, file]) => existsSync(file)),
 );
 
 if (Object.keys(entry).length === 0) console.log('build: no entry has a source file yet, nothing to build');
@@ -32,17 +32,23 @@ const pickerEntry = {
 };
 
 // The editor's screen draws with the picker's own renderer, from the picker's sources. Imported as they are, those
-// modules would be shared by the `picker` and `editor` entries, and code splitting would move them out of
+// modules would be shared by the `picker` and `editor/react` entries, and code splitting would move them out of
 // `dist/picker.js` into a chunk that both import: the picker's entry would shrink by what it hands over, and its size,
 // which the budget holds (`scripts/sizes.mjs`), would no longer be the picker's. So a module of `src/picker` that the
-// editor's sources import, and what such a module imports of `src/picker` in turn, is read again as a module of its own:
-// the editor's entry carries its own copy of what it draws with, and `dist/picker.js` is the same with the editor as
-// without it.
+// screen's sources import, and what such a module imports of `src/picker` in turn, is read again as a module of its own:
+// the screen's entry holds its own copy of what it draws with, and `dist/picker.js` is the same with the editor as
+// without it. Such a module is named by its path in the repository, which the built file prints beside it, and never
+// by its place on the machine that builds it.
 //
-// The screen and that copy take the format (`validateChart`, `parseChart`, `seatCategory`) from the format's own
-// entry, `dist/format.js`, left to it as the react entry leaves the picker to `dist/picker.js`: were the validator
-// built into the editor's entry, the chunks the picker and the format share would be cut anew, and `dist/picker.js`
-// would import them under other names. The editor's model, which reads only parts of the format, takes them as before.
+// The screen, and that copy, take the model, the format and the builders from their own entries, `dist/editor.js`,
+// `dist/format.js` and `dist/build.js`, left to them as the react entry leaves the picker to `dist/picker.js`: a page
+// that uses the model and the screen has one model, and the chunks the other entries share are cut as they were
+// without the screen, so that `dist/picker.js` imports them under the same names.
+const OWN_ENTRIES: readonly (readonly [RegExp, string])[] = [
+  [/[\\/]src[\\/]editor[\\/]index\.ts$/, '../editor.js'],
+  [/[\\/]src[\\/]format[\\/]index\.ts$/, '../format.js'],
+  [/[\\/]src[\\/]build[\\/]index\.ts$/, '../build.js'],
+];
 /** An esbuild plugin, as tsup takes one. */
 type Plugin = NonNullable<Options['esbuildPlugins']>[number];
 const COPY = 'editor-copy';
@@ -51,15 +57,22 @@ const editorCopy: Plugin = {
   setup(build) {
     build.onResolve({ filter: /^\.\.?\// }, async (args) => {
       if (args.pluginData === COPY) return undefined;
-      const fromEditor = args.namespace === 'file' && /[\\/]src[\\/]editor[\\/]/.test(args.importer);
-      if (!fromEditor && args.namespace !== COPY) return undefined;
-      const found = await build.resolve(args.path, { kind: args.kind, resolveDir: args.resolveDir, importer: args.importer, pluginData: COPY });
+      const inCopy = args.namespace === COPY;
+      const fromScreen = args.namespace === 'file' && /[\\/]src[\\/]editor[\\/]ui[\\/]/.test(args.importer);
+      if (!inCopy && !fromScreen) return undefined;
+      const importer = inCopy ? resolve(args.importer) : args.importer;
+      const found = await build.resolve(args.path, { kind: args.kind, resolveDir: args.resolveDir, importer, pluginData: COPY });
       // What cannot be found is left to the build, which says so.
       if (found.errors.length > 0) return undefined;
-      if (/[\\/]src[\\/]format[\\/]index\.ts$/.test(found.path) && (args.namespace === COPY || /[\\/]src[\\/]editor[\\/]ui[\\/]/.test(args.importer))) return { path: './format.js', external: true };
-      return /[\\/]src[\\/]picker[\\/]/.test(found.path) ? { path: found.path, namespace: COPY } : { path: found.path };
+      for (const [file, built] of OWN_ENTRIES) if (file.test(found.path)) return { path: built, external: true };
+      // The path in the repository, with forward slashes on every system: what the built file prints of the copy.
+      if (/[\\/]src[\\/]picker[\\/]/.test(found.path)) return { path: relative(process.cwd(), found.path).split(sep).join('/'), namespace: COPY };
+      return { path: found.path };
     });
-    build.onLoad({ filter: /.*/, namespace: COPY }, async (args) => ({ contents: await readFile(args.path, 'utf8'), loader: args.path.endsWith('.tsx') ? 'tsx' : 'ts', resolveDir: dirname(args.path) }));
+    build.onLoad({ filter: /.*/, namespace: COPY }, async (args) => {
+      const file = resolve(args.path);
+      return { contents: await readFile(file, 'utf8'), loader: file.endsWith('.tsx') ? 'tsx' : 'ts', resolveDir: dirname(file) };
+    });
   },
 };
 

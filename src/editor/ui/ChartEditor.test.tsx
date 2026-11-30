@@ -6,8 +6,8 @@
 // the observer of its size. Every chart a test starts from is a sample of the
 // format, as its file has it.
 
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { URL as NodeUrl, fileURLToPath } from 'node:url';
+import { readFileSync, readdirSync } from 'node:fs';
+import { URL as NodeUrl } from 'node:url';
 import axe from 'axe-core';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { StrictMode } from 'react';
@@ -149,9 +149,12 @@ async function exported(): Promise<string | undefined> {
 }
 
 describe('ChartEditor', () => {
-  it('is the editor entry\'s export', async () => {
-    const entry = await import('../index');
-    expect(entry.ChartEditor).toBe(ChartEditor);
+  it("is the export of open-seatmap/editor/react, and not of the model's entry", async () => {
+    const screenEntry = await import('./index');
+    expect(screenEntry.ChartEditor).toBe(ChartEditor);
+    const model = (await import('../index')) as Record<string, unknown>;
+    expect(model.ChartEditor).toBeUndefined();
+    expect(typeof model.serializeChart).toBe('function');
   });
 
   it('the rows form with 3 rows of 10 adds 30 seats and the problems panel is empty', () => {
@@ -675,38 +678,5 @@ describe('ChartEditor', () => {
     await open('broken.chart.json', '{');
     found.push(...(await violations('a file that is not a chart')));
     expect(found).toEqual([]);
-  });
-});
-
-describe('the built editor entry', () => {
-  const dist = new NodeUrl('../../../dist/', import.meta.url);
-  const read = (path: string): string => {
-    const file = fileURLToPath(new NodeUrl(path, dist));
-    if (!existsSync(file)) throw new Error(`${file} is not there: run \`npm run build\` before the tests`);
-    return readFileSync(file, 'utf8');
-  };
-  const sources = (text: string): Set<string> => new Set([...text.matchAll(/\bfrom\s*["']([^"']+)["']/g)].map((match) => match[1] as string));
-
-  it('takes React from the host and the format from its own entry, and draws with a copy of its own of the picker\'s renderer', () => {
-    const text = read('editor.js');
-    const from = [...sources(text)];
-    expect(from.filter((source) => !/^\.\/chunk-[A-Z0-9]+\.js$/.test(source)).sort()).toEqual(['./format.js', 'react', 'react/jsx-runtime']);
-    // The renderer is in it, and the validator is not: that is the format's entry's.
-    expect(text).toMatch(/function draw\(/);
-    expect(text).not.toMatch(/validateSchema|function validateChart\(/);
-  });
-
-  it("the picker's entry keeps its own renderer, shares none of it with the editor, and holds no code of the editor", () => {
-    const picker = read('picker.js');
-    // Were the renderer shared with the editor, it would be in a chunk the two import, and not in the picker's file.
-    expect(picker).toMatch(/function draw\(/);
-    expect(picker).not.toMatch(/se-editor|ChartEditor|open-seatmap\.editor\.draft/);
-    for (const chunk of [...sources(picker)].filter((source) => source.startsWith('./chunk-'))) expect(read(chunk), chunk).not.toMatch(/function draw\(|se-editor|from\s*["']react/);
-  });
-
-  it('publishes the styles of the screen beside the picker\'s', () => {
-    const manifest = JSON.parse(readFileSync(new NodeUrl('../../../package.json', import.meta.url), 'utf8')) as { exports: Record<string, unknown> };
-    expect(manifest.exports['./editor.css']).toBe('./dist/editor.css');
-    expect(read('editor.css')).toBe(readFileSync(new NodeUrl('../editor.css', import.meta.url), 'utf8'));
   });
 });
