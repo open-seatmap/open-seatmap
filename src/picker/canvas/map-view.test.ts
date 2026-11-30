@@ -1260,6 +1260,52 @@ describe('the line, where it holds more than it shows', () => {
     expect(r.line()).not.toBe('');
     expect(stop()).toEqual(['0', 'group', text('map.line')]);
   });
+
+  it('lays the page out only when its words change: a pan through one place, while the store changes under it, reads no height of the line', async () => {
+    const r = await mapRig({ chart: ARENA });
+    const section = placeOf(r.last().level, 'S101');
+    const [mx, my] = middleOf(section);
+    await r.pinch(...r.screen(mx, my), 6 / (section.pitch * r.last().viewport.scale));
+    const [sx, sy] = r.screen(mx, my);
+    await r.drag(206 - sx, 457.5 - sy);
+    const words = r.line();
+    expect(words.startsWith(text('section.name', { name: '101' }))).toBe(true);
+    const line = r.container.querySelector<HTMLElement>('.sp-map-line');
+    if (line === null) throw new Error('no line');
+    // The probe: a read of what the line holds is the question that lays the page out.
+    let reads = 0;
+    Object.defineProperty(line, 'scrollHeight', {
+      get: () => {
+        reads += 1;
+        return 30;
+      },
+      configurable: true,
+    });
+    Object.defineProperty(line, 'clientHeight', { get: () => 30, configurable: true });
+    const notifiedBefore = r.notified();
+    const drawsBefore = r.draws().length;
+    // A pan of five seconds, past the slop of a tap and then a pixel to and fro at each frame: the middle stays in the
+    // place, and availability is read again at each interval of the map's, so the store changes while the finger moves.
+    pointer(r.canvas, 'pointerdown', 1, 200, 200);
+    for (let at = 1; at <= 300; at += 1) {
+      pointer(r.canvas, 'pointermove', 1, 220 + (at % 2), 200);
+      await r.frames(1);
+    }
+    pointer(r.canvas, 'pointerup', 1, 220, 200);
+    await r.frames(1);
+    expect(r.draws().length - drawsBefore).toBeGreaterThanOrEqual(300);
+    expect(r.notified() - notifiedBefore).toBeGreaterThan(0);
+    expect(r.line()).toBe(words);
+    expect(reads).toBe(0);
+    // And the probe counts: another buyer takes a seat of the place, the next availability says one fewer free, and
+    // the new words are asked about once.
+    r.service.takeAsOther(['S101-R8-10']);
+    await r.advance(2_000);
+    await r.frames(1);
+    expect(r.line()).not.toBe(words);
+    expect(r.line().startsWith(text('section.name', { name: '101' }))).toBe(true);
+    expect(reads).toBe(1);
+  });
 });
 
 describe('the bands of the line and of the foot', () => {
