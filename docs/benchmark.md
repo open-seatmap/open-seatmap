@@ -10,7 +10,10 @@ npm run build && npm run site:build
 npm run bench
 ```
 
-`npm run bench` serves the built site on 127.0.0.1 itself and stops the server when it ends. It makes three runs, each in a browser of its own, prints one line of JSON for each run, says the medians in words on stderr, and exits 0 when the median of the runs is within the budget in every rule, 1 when it is over in one or a run measured nothing, and 2 when its arguments are wrong, the site is not built, or `dist/` is older than a source it was built from.
+`npm run bench` serves the built site on 127.0.0.1 itself and stops the server when it ends. It makes three runs, each in a browser of its own, prints one line of JSON for each run, says the medians in words on stderr, and exits:
+- 0 when the median of the runs is within the budget in every rule;
+- 1 when it is over in one, when a run measured nothing, or when the page threw an exception in any run;
+- 2 when a run is not a valid measurement, its vsync not to be trusted (below), or when the arguments are wrong, the site is not built, or `dist/` is older than a source it was built from.
 
 ```
 node scripts/bench.mjs [--throttle 4] [--runs 3] [--cdp <url>]
@@ -26,7 +29,7 @@ The page is `site/bench/`. It runs its sequence by itself once it has loaded, sh
 
 Chromium as Playwright installs it, headless, with:
 
-- the processor of the page slowed four times (the Chrome DevTools Protocol's `Emulation.setCPUThrottlingRate`). Each run sees that it took: a fixed loop is timed before the throttle is set and after, and a run in which it took less than half as many times longer fails (the line's `throttleSeen`, about 3.7 to 3.8 here);
+- the processor of the page slowed four times (the Chrome DevTools Protocol's `Emulation.setCPUThrottlingRate`). Each run sees that it took: a fixed loop is timed before the throttle is set and after, and a run in which it took less than half as many times longer fails (the line's `throttleSeen`, 3.7 to 4.2 in the runs made here);
 - a viewport of 412 by 915 CSS pixels at a device pixel ratio of 2.625, mobile, with touch: a common size of a mid-range Android phone. The map's canvas is then 378 by 574 CSS pixels, 992 by 1,507 device pixels;
 - the sample arena of 30,000 seats (`generateArena()` of `src/samples/arena.ts`): 100 sections of 300 seats in two tiers, a standing area and a stage, on one level.
 
@@ -56,7 +59,13 @@ The fingers are pointer events of type `touch` that the page itself makes and di
 - **the 95th percentile, in frames**, by the nearest rank: the smallest count that at least 95% of the phase's intervals are at or below. At most 2 frames: 95% of the frames come at half the display's rate or better (30 a second at 60 Hz);
 - **the share of intervals longer than one frame**: at most a tenth. A map that misses its frame now and then passes; one that misses it as a rule does not.
 
-**A phase measures the map only if the map drew in it.** The page counts the frames in which the map drew, by the call of the canvas's `setTransform` that each draw of the map begins with: a scale by the canvas's pixel ratio, with no turn and no shift, counted once in its frame however often it comes. A phase in which the map drew in fewer than 90% of its frames, or that lasted less than ten seconds, counts as over the budget, and so do a run whose still second gave fewer than 30 intervals, a tap whose frame was not seen to show the seat pending, a page that threw, and a throttle that did not take.
+**The vsync is checked**, because the rules in frames are only as right as it is. Read too long, they would be lenient without a word: an interval of one frame and one of two would both count as one. Read too short, they would fail a map that keeps its frames. A run whose vsync cannot be trusted is refused: it is not a measurement, every rule in frames is over, and the bench exits 2, never 0. The line says why (`refused`), and how the still second spread (`still`: its intervals, how many were near the median, the least and the most). A run is refused when:
+
+- **the still second is unsteady**: fewer than two thirds of its intervals are within a tenth of their median. A display's frames come within a fraction of a millisecond of each other (16.5 to 16.8 ms at 60 Hz here, 1% either way), so a tenth is ten times that. A second in which more than a third of the frames came elsewhere was busy, or dropped frames, and its median is no display's period;
+- **a phase came faster than the vsync**: more than a tenth of its intervals are shorter than three quarters of it. At the display's true vsync none is: the shortest read here is 0.99 of it. Frames faster than the still second's came at another rate, as on a display that runs slower while nothing moves, and the vsync was read too long for them;
+- **a phase almost never kept the vsync**: fewer than one in twenty of its intervals are one frame. From its frames alone, a map that slow cannot be told from a vsync read too short, as on a display that runs faster while nothing moves. It would fail its rule of a tenth either way; it is refused rather than judged.
+
+**A phase measures the map only if the map drew in it.** The page counts the frames in which the map drew, by the call of the canvas's `setTransform` that each draw of the map begins with: a scale by the canvas's pixel ratio, with no turn and no shift, counted once in its frame however often it comes. A phase in which the map drew in fewer than 90% of its frames, or that lasted less than ten seconds, counts as over the budget, and so do a run whose still second gave fewer than 30 intervals, a tap whose frame was not seen to show the seat pending, and a throttle that did not take. A page that threw an exception fails the bench outright, whatever the other runs measured: an exception is a fault of the picker, not noise.
 
 `scripts/bench.mjs` measures each run again from the frames the page recorded (`scripts/bench-budget.mjs` holds the arithmetic, which the page uses to show its numbers too), takes **the median of the runs for each rule**, and holds the medians to the budget. A run that measured nothing counts as over in each rule it did not measure, so one bad run of three does not decide and two do.
 
@@ -89,11 +98,11 @@ Recorded beside it, and held to nothing:
 
 ## The numbers
 
-Measured on a desktop computer with an Apple M6 (12 cores) and 24 GiB, under macOS 27.2, Node 24.21.0 and Chromium 159.0.8154.6 as Playwright 1.65.1 installs it, drawing in software as above. Three runs each; the median of each rule. Other work kept the load average at 9.4 to 11.7 during the runs at the throttle of 4, and at 7.5 to 9.1 during those without it.
+Measured on a desktop computer with an Apple M6 (12 cores) and 24 GiB, under macOS 27.2, Node 24.21.0 and Chromium 159.0.8154.6 as Playwright 1.65.1 installs it, drawing in software as above. Three runs each; the median of each rule. Other work kept the load average at 7.3 to 9.2 during the runs at the throttle of 4, and at 6.3 to 6.8 during those without it.
 
 | Measure | Budget | Throttle 4 (the profile) | Throttle 1 |
 |---|---|---|---|
-| The load | 2,000 ms | 187.6 ms | 61.4 ms |
+| The load | 2,000 ms | 205.2 ms | 62.6 ms |
 | Pan at the sections level, 95th percentile | 2 frames | 1 frame | 1 frame |
 | The same pan, intervals longer than one frame | 10% | 0% | 0% |
 | Pan at the seats level, 95th percentile | 2 frames | 1 frame | 1 frame |
@@ -101,23 +110,24 @@ Measured on a desktop computer with an Apple M6 (12 cores) and 24 GiB, under mac
 | Zoom, 95th percentile | 2 frames | 1 frame | 1 frame |
 | The same zoom, intervals longer than one frame | 10% | 0% | 0% |
 | Zoom, the worst frame | 150 ms | 16.8 ms | 16.8 ms |
-| A tap to the pending frame | 100 ms | 33.5 ms | 32.8 ms |
+| A tap to the pending frame | 100 ms | 33.6 ms | 33.3 ms |
 
-The vsync each run measured was 16.7 ms. At the profile's throttle, the most any run had of intervals longer than one frame was 1 in 600, in a pan at the sections level.
+The vsync each run measured was 16.7 ms, from a still second whose 60 or 61 intervals all read 16.6 to 16.8 ms; no run was refused. At the profile's throttle, the most any run had of intervals longer than one frame was 1 in 600, in a pan at the seats level.
 
 The map's work in a frame, at the profile's throttle, in the phases of the three runs:
-- `toRendered`: 7.1 to 8.6 ms at the 95th percentile, and 8.0 to 14.6 ms at most;
-- `inCall`: 0.7 to 1.2 ms at the 95th percentile.
+- `toRendered`: 7.8 to 9.1 ms at the 95th percentile, and 9.9 to 15.1 ms at most;
+- `inCall`: 0.9 to 1.4 ms at the 95th percentile.
 
-So the software raster is most of the map's work, and the map uses about half of a 60 Hz frame at the 95th percentile. Without the throttle, `toRendered` was 1.9 to 3.5 ms at the 95th percentile.
+So the software raster is most of the map's work, and the map uses about half of a 60 Hz frame at the 95th percentile. Without the throttle, `toRendered` was 2.5 to 4.4 ms at the 95th percentile.
 
-Of the load, the parse of the text took about 15 to 17 ms, and the first draw began 164 to 221 ms after the picker was made. The heap grew from 14.5 MB to 23.0 MB with the picker: about 8.5 MB for the arena's model, its store and its map.
+Of the load, the parse of the text took about 15 to 16 ms, and the first draw began 168 to 205 ms after the picker was made. The heap grew from 14.5 MB to 23.0 MB with the picker: about 8.5 MB for the arena's model, its store and its map.
 
 ### What the frame rules can see
 
 Each draw of the map was made longer on purpose, by a wait right after its `setTransform`, and one run was made at the profile's throttle:
 
-- **20 ms longer.** The map ran at about 36 frames a second (346 to 375 frames in each ten seconds, against 601). The 95th percentile of each phase was still 2 frames; that is within its rule, and the median interval of each phase was 33.3 ms. Of its intervals, 60.5%, 73.7% and 65.6% (sections pan, seats pan, zoom) were longer than one frame, so the run failed the three rules of a tenth.
+- **20 ms longer.** The map ran at about 36 frames a second (352 to 376 frames in each ten seconds, against 601). The 95th percentile of each phase was still 2 frames; that is within its rule, and the median interval of each phase was 33.3 ms. Of its intervals, 59.8%, 70.7% and 62.9% (sections pan, seats pan, zoom) were longer than one frame, so the run failed the three rules of a tenth, and the bench exited 1.
+- **20 ms longer, and every other frame of the still second dropped.** The vsync read 33.3 ms, and at that vsync every phase would have passed every rule. The still second was steady, but 148, 97 and 132 of the phases' intervals were shorter than three quarters of it: the run was refused, and the bench exited 2.
 - **8 ms longer.** `toRendered` was 16.9 to 18.1 ms at the 95th percentile, about a frame. Its intervals longer than one frame were 0.2%, 2.0% and 0.7%, and the run passed. A change of this size shows in the recorded work and not in the verdict.
 
 On GitHub's shared runner, the `bench` job of CI runs the same command; its numbers are in its log, a line of JSON for each run.

@@ -1014,9 +1014,14 @@ test('at 320 by 256, a message with no hold that the foot cannot show whole make
   await expect.poll(() => foot.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop)).toBeLessThanOrEqual(1);
   await page.keyboard.press('Home');
   await expect.poll(scrolled).toBe(0);
+  // The arrows scroll it down. WebKit scrolls by an arrow while it is held, from its next frame, and moves from the
+  // second press on a box that has just taken the focus: a press over before that frame, as on a loaded machine,
+  // moves nothing. So the second is held until the box has moved.
+  await expect(foot).toBeFocused();
   await page.keyboard.press('ArrowDown');
-  await page.keyboard.press('ArrowDown');
+  await page.keyboard.down('ArrowDown');
   await expect.poll(scrolled).toBeGreaterThan(0);
+  await page.keyboard.up('ArrowDown');
   // A taller view, where the foot shows the whole message: no longer a stop, nor named, and the focus on the cart's
   // heading, as where any control that had it goes away.
   await page.setViewportSize({ width: 320, height: 915 });

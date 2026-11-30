@@ -31,10 +31,10 @@ import { createServer } from 'node:http';
 import { arch, cpus, loadavg, platform, release, totalmem } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { BUDGET, decide } from './bench-budget.mjs';
+import { BUDGET, decide, exitCodeOf } from './bench-budget.mjs';
 import { measureSizes } from './sizes.mjs';
 
-export { BUDGET, DRAWN_SHARE, PHASES, PHASE_MS, STILL_INTERVALS, decide, framesIn, intervalsOf, measuresOf, median, percentile, phaseOf, verdictOf, vsyncOf } from './bench-budget.mjs';
+export { BUDGET, DRAWN_SHARE, FAST_RATIO, FAST_SHARE, ONE_FRAME_SHARE, PHASES, PHASE_MS, STEADY_BAND, STEADY_SHARE, STILL_INTERVALS, decide, exitCodeOf, framesIn, intervalsOf, measuresOf, median, percentile, phaseOf, verdictOf, vsyncOf } from './bench-budget.mjs';
 
 const USAGE = 'usage: node scripts/bench.mjs [--throttle 4] [--runs 3] [--cdp <url>]';
 const SITE = fileURLToPath(new URL('../site/dist/', import.meta.url));
@@ -49,9 +49,15 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 
 class Failure extends Error {}
 
-/** The exit code for runs: 0 when the median of each rule is within the budget, else 1. */
-export function exitCodeOf(raws) {
-  return decide(raws).verdict.pass ? 0 : 1;
+/**
+ * A run's record with the exceptions its page threw: none, and it is as it
+ * was; else they are kept (`pageErrors`), and the first is the run's error
+ * where it has none of its own. An exception of the page's is a fault of the
+ * run, whatever it measured, and fails the bench (`exitCodeOf`).
+ */
+export function withPageErrors(raw, errors) {
+  if (errors.length === 0) return raw;
+  return { ...raw, pageErrors: [...errors], error: raw?.error ?? `the page threw: ${errors[0]}` };
 }
 
 /**
@@ -131,6 +137,7 @@ export function parseArguments(argv) {
 
 /** Serves the built site on 127.0.0.1: a file of `site/dist`, or `index.html` of a folder. */
 function serve(port) {
+  if (!existsSync(join(SITE, 'bench', 'index.html'))) throw new Failure(`${join(SITE, 'bench', 'index.html')} is not there: run npm run build && npm run site:build first`);
   const root = resolve(SITE);
   const server = createServer((request, response) => {
     const path = decodeURIComponent(new URL(request.url ?? '/', 'http://localhost').pathname);
@@ -162,12 +169,16 @@ function within(ms, promise, what) {
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
-/** One run: a browser, the page, its answer. A run that fails answers its error, which counts as over the budget. */
+/**
+ * One run: a browser, the page, its answer, and the exceptions the page
+ * threw (`errors`). A run that fails answers its error, which counts as over
+ * the budget.
+ */
 async function runOnce(origin, options) {
   const { chromium } = await import('@playwright/test');
   let browser;
   let page;
-  const answer = { raw: undefined, browser: undefined, graphics: undefined, throttleSeen: undefined };
+  const answer = { raw: undefined, errors: [], browser: undefined, graphics: undefined, throttleSeen: undefined };
   try {
     if (options.cdp === undefined) {
       // Precise heap figures, and `gc()` for the page to read the heap after a collection.
@@ -181,8 +192,7 @@ async function runOnce(origin, options) {
     }
     answer.browser = browser.version();
     answer.graphics = await graphicsOf(browser);
-    const errors = [];
-    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('pageerror', (error) => answer.errors.push(error.message));
     // A page of the site's own origin first, where the throttle is set and seen to take: the benchmark follows in it.
     await page.goto(`${origin}/`, { waitUntil: 'load', timeout: RUN_TIMEOUT_MS });
     const baseMs = await loopMs(page);
@@ -199,8 +209,6 @@ async function runOnce(origin, options) {
       'the page',
     );
     answer.raw = typeof raw === 'object' && raw !== null ? raw : { error: 'the page made no result: it has no window.__benchDone' };
-    // An exception of the page's is a fault of the run, whatever it measured.
-    if (errors.length > 0 && answer.raw.error === undefined) answer.raw = { ...answer.raw, error: `the page threw: ${errors[0]}` };
   } catch (error) {
     answer.raw = { error: error instanceof Error ? error.message : String(error) };
   } finally {
@@ -220,11 +228,10 @@ function machine() {
 const round = (value, places = 1) => (Number.isFinite(value) ? Math.round(value * 10 ** places) / 10 ** places : value === Infinity ? 'over' : null);
 
 /** The JSON line of a run: its measures, its phases without their frames, what it recorded beside them, and the record. */
-function lineOf(index, options, answer, measures, verdict, sizes, before, after, seconds) {
-  const raw = answer.raw ?? {};
+function lineOf(index, options, answer, raw, measures, verdict, sizes, before, after, seconds) {
   const phases = {};
   for (const [name, phase] of Object.entries(measures.phases)) {
-    phases[name] = { frames: phase.frames, draws: phase.draws, lastedMs: round(phase.lastedMs), p95Frames: round(phase.p95Frames), slowShare: round(phase.slowShare, 3), medianMs: round(phase.medianMs), p95Ms: round(phase.p95Ms), worstMs: round(phase.worstMs) };
+    phases[name] = { frames: phase.frames, draws: phase.draws, lastedMs: round(phase.lastedMs), p95Frames: round(phase.p95Frames), slowShare: round(phase.slowShare, 3), oneFrame: phase.oneFrame, fast: phase.fast, medianMs: round(phase.medianMs), p95Ms: round(phase.p95Ms), worstMs: round(phase.worstMs) };
   }
   const ruled = {};
   for (const rule of Object.keys(BUDGET)) ruled[rule] = round(measures[rule], rule.endsWith('Share') ? 3 : 1);
@@ -239,9 +246,12 @@ function lineOf(index, options, answer, measures, verdict, sizes, before, after,
     device: raw.device ?? null,
     measures: ruled,
     vsyncMs: round(measures.vsyncMs, 2),
+    still: { intervals: measures.still.intervals, steady: measures.still.steady, minMs: round(measures.still.minMs), maxMs: round(measures.still.maxMs) },
     withinBudget: verdict.pass,
     over: verdict.failures,
+    refused: measures.refused,
     problems: measures.problems,
+    pageErrors: raw.pageErrors ?? [],
     phases,
     load: raw.load ?? null,
     tap: raw.tap ?? null,
@@ -253,45 +263,57 @@ function lineOf(index, options, answer, measures, verdict, sizes, before, after,
   };
 }
 
-async function main() {
-  const options = parseArguments(process.argv.slice(2));
-  if (!existsSync(join(SITE, 'bench', 'index.html'))) throw new Failure(`${join(SITE, 'bench', 'index.html')} is not there: run npm run build && npm run site:build first`);
+/**
+ * The command: the runs, a line of JSON for each (`print`), the medians and
+ * the verdict in words (`say`), and the exit code (`exitCodeOf`). Each run is
+ * `runOne(origin, options)`, the browser's by default; what serves the site
+ * and measures the build can be handed in too, so that the verdict is tested
+ * without a browser.
+ *
+ * @throws {Failure} for wrong arguments, a site not built, or a build older than its sources.
+ */
+export async function main(argv, { runOne = runOnce, measure = measureSizes, serveSite = serve, print = (line) => console.log(line), say = (text) => console.error(text) } = {}) {
+  const options = parseArguments(argv);
   let sizes;
   try {
-    sizes = await measureSizes();
+    sizes = await measure();
   } catch (error) {
     // No build, or one older than its sources: what is measured would not be the code.
     throw new Failure(error instanceof Error ? error.message : String(error));
   }
-  const server = await serve(options.cdp === undefined ? 0 : CDP_PORT);
+  const server = await serveSite(options.cdp === undefined ? 0 : CDP_PORT);
   const raws = [];
   try {
-    if (options.cdp !== undefined) console.error(`bench: the page is served at ${server.origin}/bench/ (on a phone: adb reverse tcp:${CDP_PORT} tcp:${CDP_PORT})`);
+    if (options.cdp !== undefined) say(`bench: the page is served at ${server.origin}/bench/ (on a phone: adb reverse tcp:${CDP_PORT} tcp:${CDP_PORT})`);
     for (let index = 0; index < options.runs; index += 1) {
       const before = loadavg();
       const started = Date.now();
-      const answer = await runOnce(server.origin, options);
+      const answer = await runOne(server.origin, options);
+      const raw = withPageErrors(answer.raw ?? { error: 'the run gave no answer' }, answer.errors ?? []);
       const {
         runs: [measures],
         verdict,
-      } = decide([answer.raw]);
-      raws.push(answer.raw);
-      console.log(JSON.stringify(lineOf(index, options, answer, measures, verdict, sizes, before, loadavg(), (Date.now() - started) / 1000)));
+      } = decide([raw]);
+      raws.push(raw);
+      print(JSON.stringify(lineOf(index, options, answer, raw, measures, verdict, sizes, before, loadavg(), (Date.now() - started) / 1000)));
     }
   } finally {
     await server.close();
   }
-  const { median: medians, verdict } = decide(raws);
+  const { median: medians, verdict, refused } = decide(raws);
   const said = Object.keys(BUDGET).map((rule) => `${rule} ${round(medians[rule], rule.endsWith('Share') ? 3 : 1)} (at most ${BUDGET[rule]})`);
-  console.error(`bench: the median of ${raws.length} run${raws.length === 1 ? '' : 's'} at a throttle of ${options.throttle}: ${said.join(', ')}`);
-  console.error(verdict.pass ? 'bench: within the budget' : `bench: over the budget in ${verdict.failures.join(', ')}`);
+  say(`bench: the median of ${raws.length} run${raws.length === 1 ? '' : 's'} at a throttle of ${options.throttle}: ${said.join(', ')}`);
+  const threw = raws.flatMap((raw, index) => (raw.pageErrors !== undefined ? [`run ${index + 1}: ${raw.pageErrors[0]}`] : []));
+  if (threw.length > 0) say(`bench: the page threw, ${threw.join('; ')}`);
+  for (const { run, reasons } of refused) say(`bench: run ${run} is not a valid measurement: ${reasons.join('; ')}`);
+  say(verdict.pass ? 'bench: within the budget' : `bench: over the budget in ${verdict.failures.join(', ')}`);
   return exitCodeOf(raws);
 }
 
 const invoked = process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
 if (invoked) {
   try {
-    process.exitCode = await main();
+    process.exitCode = await main(process.argv.slice(2));
   } catch (error) {
     if (!(error instanceof Failure)) throw error;
     console.error(`bench: ${error.message}`);

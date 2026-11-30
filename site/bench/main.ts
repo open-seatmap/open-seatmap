@@ -168,7 +168,8 @@ function show(result: Result): void {
   );
   const heap = result.unbudgeted.heapAfter !== undefined && result.unbudgeted.heapBefore !== undefined ? `, the picker's heap ${((result.unbudgeted.heapAfter - result.unbudgeted.heapBefore) / 2 ** 20).toFixed(1)} MiB` : '';
   const problems = measures.problems.length > 0 ? ` ${measures.problems.join('; ')}.` : '';
-  say(`${failures.length === 0 ? 'Within the budget' : `Over the budget in ${failures.length} of ${rows.length}`}${heap}.${problems}`);
+  const verdict = measures.refused.length > 0 ? `Not a valid measurement: ${measures.refused.join('; ')}` : failures.length === 0 ? 'Within the budget' : `Over the budget in ${failures.length} of ${rows.length}`;
+  say(`${verdict}${heap}.${problems}`);
 }
 
 async function run(): Promise<Result> {

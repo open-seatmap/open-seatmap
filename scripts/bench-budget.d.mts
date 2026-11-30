@@ -23,6 +23,8 @@ export interface RecordedPhase {
 /** What the page records of a run: `window.__benchResult`. `still` is a second in which nothing moved, the vsync's. */
 export interface RawRun {
   error?: string;
+  /** The exceptions the page threw, where it threw. */
+  pageErrors?: string[];
   load?: { ms: number };
   phases?: Partial<Record<PhaseName | 'still', RecordedPhase>>;
   tap?: { ms?: number; shown: boolean };
@@ -34,13 +36,25 @@ export interface MeasuredPhase {
   lastedMs: number;
   p95Frames: number;
   slowShare: number;
+  /** How many of its intervals are one frame, and how many are shorter than `FAST_RATIO` of the vsync. */
+  oneFrame: number;
+  fast: number;
   medianMs: number;
   p95Ms: number;
   worstMs: number;
   problem?: string;
 }
 
-export type Measures = Record<Rule, number> & { vsyncMs: number; phases: Record<PhaseName, MeasuredPhase>; problems: string[] };
+/** How the still second's intervals spread: how many, how many within `STEADY_BAND` of their median, the median, the least and the most. */
+export interface StillSpread {
+  intervals: number;
+  steady: number;
+  medianMs: number;
+  minMs: number;
+  maxMs: number;
+}
+
+export type Measures = Record<Rule, number> & { vsyncMs: number; still: StillSpread; phases: Record<PhaseName, MeasuredPhase>; problems: string[]; refused: string[] };
 
 export interface Verdict {
   pass: boolean;
@@ -51,6 +65,11 @@ export const BUDGET: Budget;
 export const PHASE_MS: number;
 export const DRAWN_SHARE: number;
 export const STILL_INTERVALS: number;
+export const STEADY_SHARE: number;
+export const STEADY_BAND: number;
+export const FAST_SHARE: number;
+export const FAST_RATIO: number;
+export const ONE_FRAME_SHARE: number;
 export const PHASES: readonly PhaseName[];
 export function percentile(values: readonly number[], p: number): number;
 export function intervalsOf(frames: readonly number[]): number[];
@@ -60,4 +79,5 @@ export function framesIn(interval: number, vsync: number): number;
 export function phaseOf(name: string, recorded: RecordedPhase | undefined, vsync: number): MeasuredPhase;
 export function measuresOf(raw: RawRun | undefined): Measures;
 export function verdictOf(measures: Record<Rule, number>): Verdict;
-export function decide(raws: readonly (RawRun | undefined)[]): { runs: Measures[]; median: Record<Rule, number>; verdict: Verdict };
+export function decide(raws: readonly (RawRun | undefined)[]): { runs: Measures[]; median: Record<Rule, number>; verdict: Verdict; refused: { run: number; reasons: string[] }[] };
+export function exitCodeOf(raws: readonly (RawRun | undefined)[]): 0 | 1 | 2;
