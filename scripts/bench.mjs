@@ -18,7 +18,9 @@
 // A launch that is no measurement (its profile could not be set, its host is
 // slower than the profile, its vsync cannot be trusted) is refused, and
 // another is made in its place, until `--runs` runs are judged or
-// `EXTRA_LAUNCHES` more launches than that have been made.
+// `EXTRA_LAUNCHES` more launches than that have been made. A launch whose
+// page threw an exception, whether the page's own handler of its sequence
+// caught it or not, is not judged either, and another is made in its place.
 //
 // `--cdp <url>` drives a browser that is open already, by the Chrome DevTools
 // Protocol at that address: a phone's Chrome over USB among them. The page is
@@ -29,9 +31,10 @@
 //
 // The exit code is 0 when the median of the runs judged is within the budget
 // in every rule; 1 when it is over in one, when a run could not be made, or
-// when the page threw an exception in any launch; 2 when fewer runs than
-// `--runs` were judged in the launches allowed, which is no verdict and fails
-// as surely as 1 does, or when the arguments are wrong or the build is not
+// when the page threw an exception in any launch, caught by its own handler
+// or not, which decides ahead of the rest; 2 when fewer runs than `--runs`
+// were judged in the launches allowed, which is no verdict and fails as
+// surely as 1 does, or when the arguments are wrong or the build is not
 // there. Every line on stdout is a launch's JSON; what is said to a person
 // goes to stderr.
 
@@ -101,14 +104,16 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 class Failure extends Error {}
 
 /**
- * A run's record with the exceptions its page threw: none, and it is as it
- * was; else they are kept (`pageErrors`), and the first is the run's error
- * where it has none of its own. An exception of the page's is a fault of the
- * run, whatever it measured, and fails the bench (`exitCodeOf`).
+ * A run's record with the exceptions the browser reported its page threw:
+ * none, and it is as it was; else they are kept (`pageErrors`), after those
+ * the page's own handler of its sequence caught and handed in the record,
+ * and the first is the run's error where it has none of its own. An
+ * exception of the page's, caught or not, is a fault of the run, whatever it
+ * measured: the run is not judged, and the bench fails (`exitCodeOf`).
  */
 export function withPageErrors(raw, errors) {
   if (errors.length === 0) return raw;
-  return { ...raw, pageErrors: [...errors], error: raw?.error ?? `the page threw: ${errors[0]}` };
+  return { ...raw, pageErrors: [...(raw?.pageErrors ?? []), ...errors], error: raw?.error ?? `the page threw: ${errors[0]}` };
 }
 
 /**
@@ -513,7 +518,8 @@ export async function main(argv, { open, runOne = (origin, options) => runOnce(o
       const answer = await runOne(server.origin, options);
       const raw = asLaunched(withPageErrors(answer.raw ?? { error: 'the launch gave no answer' }, answer.errors ?? []), answer.profile, options);
       const measures = measuresOf(raw);
-      const isJudged = measures.refused.length === 0;
+      // A launch whose page threw is not judged, as a refused one is not; another is made in its place, and the bench exits 1.
+      const isJudged = measures.judged;
       if (isJudged) judged += 1;
       raws.push(raw);
       for (const warning of warningsOf(answer.browser)) warned.add(warning);

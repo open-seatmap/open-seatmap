@@ -71,10 +71,14 @@ jobs:
   # scripts/bench-budget.mjs; each launch's numbers are a line of JSON in the
   # log. Exit 2, too few runs judged, fails this job as exit 1 does.
   # docs/benchmark.md says what is measured and what this machine is not.
+  # The job's limit leaves room for the bench's worst case, about 13 minutes
+  # after the setup: five launches, each calibrated three times in its browser
+  # and then refused after its sequence. Such a run ends in exit 2 with its
+  # reasons in the log, not in a cancelled job.
   bench:
     name: A benchmark with a stated budget on a 30,000-seat venue
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
         with:

@@ -23,7 +23,7 @@ export interface RecordedPhase {
 /** What the page records of a run: `window.__benchResult`. `still` is a second in which nothing moved, the vsync's. */
 export interface RawRun {
   error?: string;
-  /** The exceptions the page threw, where it threw. */
+  /** The exceptions the page threw, where it threw: one its sequence's own handler caught, or one the browser reported. */
   pageErrors?: string[];
   /** Set by `scripts/bench.mjs`: whether the run was on a device (`--cdp`), and why its profile was refused, where it was. */
   cdp?: boolean;
@@ -57,7 +57,8 @@ export interface StillSpread {
   maxMs: number;
 }
 
-export type Measures = Record<Rule, number> & { vsyncMs: number; still: StillSpread; phases: Record<PhaseName, MeasuredPhase>; problems: string[]; refused: string[] };
+/** `threw`: the exceptions the page threw; `judged`: whether the run is neither refused nor thrown, and counts in the medians. */
+export type Measures = Record<Rule, number> & { vsyncMs: number; still: StillSpread; phases: Record<PhaseName, MeasuredPhase>; problems: string[]; refused: string[]; threw: string[]; judged: boolean };
 
 export interface Verdict {
   pass: boolean;

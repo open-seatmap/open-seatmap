@@ -311,7 +311,10 @@ window.__benchDone = new Promise<Result>((resolve) => {
         resolve(result);
       },
       (error: unknown) => {
-        const failed: Result = { device: {}, unbudgeted: {}, error: error instanceof Error ? error.message : String(error) };
+        // An exception of the sequence, caught here, is one the page threw, as one it did not catch is: it fails the
+        // bench, and its run is never judged (`measuresOf` and `exitCodeOf` of scripts/bench-budget.mjs).
+        const message = error instanceof Error ? error.message : String(error);
+        const failed: Result = { device: {}, unbudgeted: {}, error: message, pageErrors: [message] };
         window.__benchResult = failed;
         say(`The benchmark failed: ${failed.error ?? ''}`);
         resolve(failed);

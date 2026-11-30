@@ -191,15 +191,21 @@ function spreadOf(intervals, vsync) {
  * `BUDGET`, with the vsync, the still second's spread, the phases in full,
  * the problems that made a measure count as over the budget (`Infinity`):
  * the page's error, a phase that measured nothing, a tap whose frame was not
- * seen to show the seat as pending; and `refused`, why the run is no
- * measurement: its profile could not be set, or its vsync cannot be trusted.
- * A refused run has every rule in frames over. `raw.cdp` says that the run
- * was on a device, whose display may change its rate (see the header).
+ * seen to show the seat as pending; `refused`, why the run is no
+ * measurement: its profile could not be set, or its vsync cannot be trusted;
+ * `threw`, the exceptions its page threw, whether the page's own handler of
+ * its sequence caught them or the browser reported them; and whether the run
+ * is `judged`: neither refused nor thrown. A refused run has every rule in
+ * frames over. A run whose page threw is a fault of the picker, never noise:
+ * it has no part in the medians, and fails the bench (`exitCodeOf`).
+ * `raw.cdp` says that the run was on a device, whose display may change its
+ * rate (see the header).
  */
 export function measuresOf(raw) {
   const problems = [];
   const failed = typeof raw?.error === 'string';
   if (failed) problems.push(raw.error);
+  const threw = Array.isArray(raw?.pageErrors) ? [...raw.pageErrors] : [];
   const onDevice = raw?.cdp === true;
   // A run on a profile that could not be set ran nothing: its refusal is all there is to say of it.
   const profileRefused = typeof raw?.profileRefused === 'string';
@@ -261,6 +267,8 @@ export function measuresOf(raw) {
     phases,
     problems,
     refused,
+    threw,
+    judged: refused.length === 0 && threw.length === 0,
   };
 }
 
@@ -272,15 +280,16 @@ export function verdictOf(measures) {
 
 /**
  * The runs decided: the measures of each; the runs judged, which are those
- * not refused, and the runs refused with why, each by its number from 1; the
- * median of each rule across the runs judged, and the verdict on the
- * medians. A refused run is no measurement, and has no part in the medians.
- * A run judged that measured nothing counts as over the budget in each rule
- * it did not measure.
+ * neither refused nor thrown (`measuresOf`), and the runs refused with why,
+ * each by its number from 1; the median of each rule across the runs judged,
+ * and the verdict on the medians. A refused run is no measurement, and a run
+ * whose page threw is a fault, not a measurement: neither has a part in the
+ * medians. A run judged that measured nothing counts as over the budget in
+ * each rule it did not measure.
  */
 export function decide(raws) {
   const runs = raws.map((raw) => measuresOf(raw));
-  const judged = runs.flatMap((measures, index) => (measures.refused.length === 0 ? [index + 1] : []));
+  const judged = runs.flatMap((measures, index) => (measures.judged ? [index + 1] : []));
   const medians = {};
   for (const rule of Object.keys(BUDGET)) medians[rule] = median(judged.map((number) => runs[number - 1][rule]));
   const refused = runs.flatMap((measures, index) => (measures.refused.length > 0 ? [{ run: index + 1, reasons: measures.refused }] : []));
@@ -289,8 +298,9 @@ export function decide(raws) {
 
 /**
  * The exit code of runs, of which `runs` were to be judged (all of them,
- * unless told): 1 when the page threw in any of them, refused or judged,
- * whatever was measured (an exception is a fault of the picker, not noise);
+ * unless told): 1 when the page threw in any of them, refused or not, caught
+ * by its own handler or not, whatever was measured (an exception is a fault
+ * of the picker, not noise);
  * else 2 when fewer than `runs` were judged, which is no verdict; else 0 when
  * the median of each rule over the runs judged is within the budget, and 1
  * when one is over.

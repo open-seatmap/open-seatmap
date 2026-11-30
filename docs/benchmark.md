@@ -12,7 +12,7 @@ npm run bench
 
 `npm run bench` serves the built site on 127.0.0.1 itself and stops the server when it ends. It launches a browser of its own for each run until three runs are judged, at most five launches, prints one line of JSON for each launch, says the medians in words on stderr, and exits:
 - 0 when the median of the runs judged is within the budget in every rule;
-- 1 when it is over in one, when a run judged measured nothing, or when the page threw an exception in any launch;
+- 1 when it is over in one, when a run judged measured nothing, or when the page threw an exception in any launch, whether its own handler caught it or not;
 - 2 when fewer than three runs were judged in five launches, each of the others refused as no valid measurement: its profile could not be set, its host is slower than the profile, or its vsync is not to be trusted (all below); or when the arguments are wrong, the site is not built, or `dist/` is older than a source it was built from.
 
 Exit 2 is a failure as 1 is: CI's job fails on it, and it is never read as a warning.
@@ -56,7 +56,7 @@ A browser's throttle slows a page by a rate, and the same rate makes a fast host
    - **the rate is corrected**, at most twice: to itself over the ratio measured, but by no more than 1.5 times either way, so that one noisy verification cannot swing it far, and never under 1, which is no slowing at all (a rate under 1 is no throttle to the browser either);
    - **still outside, the profile is set again in the same browser**, at most twice: the rate is taken off, the host is timed again at full speed, and the rate set from that time. The same holds for a host found slower than the profile.
    - Only then is the launch refused, before any of the benchmark runs: "the profile could not be set", or "slower than the profile". The workload is not the map's code, so which attempt set the profile says nothing of the map's.
-5. **The drift**: after the sequence, the workload is timed once more, at the rate the run ran at (`afterMs`, and `afterRatio` to the profile's time). It is recorded and gates nothing yet. The verification before the sequence is what the band of 15% holds; how far the profile drifts in the forty seconds of a run is not known well enough to set a rule by (on CI, one launch's three verifications read at least 1.32, then 0.82, then 1.15 of the profile's time, within seconds). CI's lines are to show it first; then a run that drifted out of the band may be refused, by the same rule of launches as any refusal.
+5. **The drift**: after the sequence, the workload is timed once more, at the rate the run ran at (`afterMs`, and `afterRatio` to the profile's time, in each line's `profile`). The verification before the sequence is what the band of 15% holds; how far the profile drifts in the forty seconds of a run is not known well enough to set a rule by (on CI, one launch's three verifications read at least 1.32, then 0.82, then 1.15 of the profile's time, within seconds). CI's first runs on GitHub's shared runner read a drift as low as 0.735 of the profile's time, far outside the band. So it is recorded, not gated, until enough of CI's runs show how far it spreads; then a run that drifted out of the band may be refused, by the same rule of launches as any refusal.
 
 Each line holds the profile it ran on (`profile`): the reference's time, day and browser; the host's time; every rate set and the ratio of each verification (`rates`, `ratios`); each calibration attempt in the browser, with its own (`attempts`); the rate it ran at and its ratio; and the drift. Each line also holds the browser's version (`browser`) and the load average before and after the launch (`loadAverage`). A launch in another browser than the reference's has a warning on its line (`warnings`) and on stderr: the browser alone may change the workload's time, and with it the processor the profile stands for. It is not refused.
 
@@ -64,12 +64,12 @@ Each line holds the profile it ran on (`profile`): the reference's time, day and
 
 When the workload changes, when the browser does (a new Playwright), or when the profile is to stand for another machine:
 
-1. On the reference machine, as quiet as it can be made, build: `npm run build && npm run site:build`.
+1. On the reference machine, under its usual load, a load average of about 7 to 10: the reference was recorded at a load average of 7.6 to 10.1 (`REFERENCE.loadAverage`), and is to be recorded again at the same. Not at rest: a quieter machine times the workload faster (about 176 to 178 ms at rest, against 215 ms), and a profile of four times that time is about 20% more lenient, a processor about 20% faster than the one the budget was set for; it would also make CI's runner slower than the profile on some of its runs, which would be refused (above). Build: `npm run build && npm run site:build`.
 2. Time the workload at full speed in ten launches: `node scripts/bench.mjs --throttle 1 --runs 10 > reference.jsonl` (each launch also runs the sequence, about forty seconds). Each line's `profile.hostMs` is that launch's median of five timings, after one that is not counted.
-3. Take the median of the ten `profile.hostMs`, and note their least and most, the browser (`browser`), the load average (`loadAverage`), the machine and the day.
+3. Take the median of the ten `profile.hostMs`, and note their least and most, the browser (`browser`), the load average (`loadAverage`), the machine and the day. Where the load average left about 7 to 10 during the launches, record again.
 4. Set them in `REFERENCE` of `scripts/bench.mjs`, with `workloadSha256` (`shasum -a 256 site/bench/workload.ts`), in the test that pins `REFERENCE`, and in this section.
 
-A new reference changes what the budget means, as a change to one of its numbers does, and is made as one.
+A new reference changes what the budget means, as a change to one of its numbers does, and is made as one; so is another load to record it at, on this machine or another.
 
 ## What is measured
 
@@ -101,7 +101,7 @@ A headless browser keeps its display's rate through the phases, so their frames 
 - **a phase came faster than the vsync**: more than a tenth of its intervals are shorter than three quarters of it. At the display's true vsync none is: the shortest read here is 0.99 of it. Frames faster than the still second's came at another rate, as on a display that runs slower while nothing moves, and the vsync was read too long for them;
 - **a phase almost never kept the vsync**: fewer than one in twenty of its intervals are one frame. On a device, from its frames alone, a map that slow cannot be told from a vsync read too short, as on a display that runs faster while nothing moves.
 
-**A phase measures the map only if the map drew in it.** The page counts the frames in which the map drew, by the call of the canvas's `setTransform` that each draw of the map begins with: a scale by the canvas's pixel ratio, with no turn and no shift, counted once in its frame however often it comes. A phase in which the map drew in fewer than 90% of its frames, or that lasted less than ten seconds, counts as over the budget, and so does a tap whose frame was not seen to show the seat pending. A page that threw an exception fails the bench outright, whatever the other runs measured: an exception is a fault of the picker, not noise.
+**A phase measures the map only if the map drew in it.** The page counts the frames in which the map drew, by the call of the canvas's `setTransform` that each draw of the map begins with: a scale by the canvas's pixel ratio, with no turn and no shift, counted once in its frame however often it comes. A phase in which the map drew in fewer than 90% of its frames, or that lasted less than ten seconds, counts as over the budget, and so does a tap whose frame was not seen to show the seat pending. A page that threw an exception fails the bench outright, whatever the other runs measured: an exception is a fault of the picker, not noise. That holds for an exception the page's own handler of its sequence caught, which it hands on as one it threw, as for one the browser reported; such a run is never judged.
 
 ### Launches and the verdict
 
@@ -110,11 +110,11 @@ A headless browser keeps its display's rate through the phases, so their frames 
 1. Launches are made until three runs are judged (`--runs`), at most five.
 2. A launch whose profile could not be set first sets it again in its own browser, the host timed again, up to twice (above).
 3. Only what the map cannot cause refuses a launch: a profile that could not be set, a host slower than the profile, a still second too short or unsteady, a headless vsync over 20 ms, and on a device the two checks of its phases.
-4. The verdict is **the median of each rule over the runs judged**, held to the budget. A refused launch has no part in it. A run judged that measured nothing counts as over in each rule it did not measure, so one bad run of three does not decide and two do.
+4. The verdict is **the median of each rule over the runs judged**, held to the budget. A refused launch has no part in it, nor has a launch whose page threw. A run judged that measured nothing counts as over in each rule it did not measure, so one bad run of three does not decide and two do.
 5. Fewer than three runs judged after five launches is no verdict: the bench exits 2, and that fails CI's job as an over-budget run does.
-6. A page exception in any launch, judged or refused, exits 1.
+6. A page exception in any launch exits 1, ahead of the rules above, whatever the other launches measured: one the page's own handler of its sequence caught as one the browser reported, in a launch refused or not. A launch whose page threw is never judged, and another is made in its place, as for a refused one; so a picker that throws in one launch of three fails, though the median of the other runs passes.
 
-Each line says which launch it was (`launch`, of at most `launches`), whether it was judged (`judged`), and which of the runs judged it is (`run`, of `of`); stderr says how many runs were judged in how many launches, and why each refused launch was refused.
+Each line says which launch it was (`launch`, of at most `launches`), whether it was judged (`judged`), and which of the runs judged it is (`run`, of `of`); stderr says how many runs were judged in how many launches, why each refused launch was refused, and the first exception of each launch whose page threw (each line has them all, `pageErrors`).
 
 ## The budget
 

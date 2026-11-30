@@ -332,6 +332,24 @@ describe('the runs', () => {
     expect(exitCodeOf([broken, broken, run()])).toBe(1);
     expect(exitCodeOf([])).toBe(1);
   });
+
+  it('an exception the page caught in its own sequence is one the page threw: its run is never judged, and the bench exits 1 whatever the others measured', () => {
+    // As the page hands a run whose sequence threw, which its own handler caught (site/bench/main.ts).
+    const caught = { device: {}, unbudgeted: {}, error: 'the picker threw', pageErrors: ['the picker threw'] };
+    expect(measuresOf(caught)).toMatchObject({ threw: ['the picker threw'], judged: false, refused: [] });
+    expect(measuresOf(run())).toMatchObject({ threw: [], judged: true });
+    // One of three threw: the other two pass, and are the runs judged; it is not one of them, nor in their median.
+    const decided = decide([run(), caught, run()]);
+    expect(decided.judged).toEqual([1, 3]);
+    expect(decided.refused).toEqual([]);
+    expect(decided.verdict.pass).toBe(true);
+    expect(exitCodeOf([run(), caught, run()], { runs: 2 })).toBe(1);
+    expect(exitCodeOf([run(), caught, run(), run()], { runs: 3 })).toBe(1);
+    // One the browser reported, which the page did not catch, is the same.
+    const uncaught = withPageErrors(run(), ['TypeError: a is undefined']);
+    expect(measuresOf(uncaught)).toMatchObject({ threw: ['TypeError: a is undefined'], judged: false });
+    expect(decide([run(), uncaught, run()]).judged).toEqual([1, 3]);
+  });
 });
 
 describe('the command line', () => {
@@ -594,6 +612,8 @@ describe('the command', () => {
     expect(threw.error).toBe('the page threw: RangeError: x');
     expect(threw.pageErrors).toEqual(['RangeError: x', 'TypeError: y']);
     expect(withPageErrors({ error: 'the page made no result' }, ['TypeError: y']).error).toBe('the page made no result');
+    // An exception the page caught itself, and one the browser reported: both are kept, the page's first.
+    expect(withPageErrors({ error: 'RangeError: x', pageErrors: ['RangeError: x'] }, ['TypeError: y'])).toEqual({ error: 'RangeError: x', pageErrors: ['RangeError: x', 'TypeError: y'] });
   });
 });
 
@@ -630,6 +650,14 @@ describe('the profile, set by the host', () => {
   it('the reference was timed on the workload as it is: a change to site/bench/workload.ts fails here until the reference is recorded again', () => {
     const bytes = readFileSync(new URL('../site/bench/workload.ts', import.meta.url));
     expect(createHash('sha256').update(bytes).digest('hex')).toBe(REFERENCE.workloadSha256);
+  });
+
+  it('the steps to record the reference again keep the load it was recorded at: a quieter machine would make the profile about 20% more lenient', () => {
+    const docs = readFileSync(new URL('../docs/benchmark.md', import.meta.url), 'utf8');
+    const steps = docs.slice(docs.indexOf('#### Recording the reference again'), docs.indexOf('## What is measured'));
+    expect(steps).not.toMatch(/as quiet as it can be made/);
+    expect(steps).toContain(`a load average of ${REFERENCE.loadAverage[0]} to ${REFERENCE.loadAverage[1]}`);
+    expect(steps).toMatch(/about 20% more lenient/);
   });
 
   it('the rate is the profile times the reference over the host: about 4 here, about 2 on a host twice as slow', () => {
@@ -851,8 +879,11 @@ describe('the launches', () => {
   });
 
   it('a page exception in any launch exits 1, a refused launch included', async () => {
-    const threw = browsers([{}, { errors: ['TypeError: a is undefined'] }, {}]);
-    expect((await commandWith([], { open: threw.open })).code).toBe(1);
+    const threw = browsers([{}, { errors: ['TypeError: a is undefined'] }, {}, {}]);
+    const reported = await commandWith([], { open: threw.open });
+    expect(reported.code).toBe(1);
+    // The launch whose page threw is not judged: another is made in its place.
+    expect(reported.printed.map((line) => line.judged)).toEqual([true, false, true, true]);
     const refusedThrew = browsers([unset({ errors: ['RangeError: b'] }), {}, {}, {}]);
     const { code, printed } = await commandWith([], { open: refusedThrew.open });
     expect(printed.map((line) => line.judged)).toEqual([false, true, true, true]);
@@ -861,6 +892,45 @@ describe('the launches', () => {
     // Where too few runs were judged as well, the exception still decides: 1, not 2.
     const neither = browsers([unset({ errors: ['RangeError: c'] }), unset(), unset(), unset(), unset()]);
     expect((await commandWith([], { open: neither.open })).code).toBe(1);
+  });
+
+  it('a picker that throws in one launch of three exits 1: the page caught the exception in its sequence, the launch is not judged, and another is made in its place', async () => {
+    // As the page hands a run whose sequence threw, which its own handler caught (site/bench/main.ts).
+    const caught = { device: {}, unbudgeted: {}, error: 'TypeError: the picker threw', pageErrors: ['TypeError: the picker threw'] };
+    const { open, opened } = browsers([{}, { raw: caught }, {}, {}, {}]);
+    const { code, printed, said } = await commandWith([], { open });
+    expect(opened).toHaveLength(4);
+    expect(printed.map((line) => [line.launch, line.run, line.judged])).toEqual([
+      [1, 1, true],
+      [2, null, false],
+      [3, 2, true],
+      [4, 3, true],
+    ]);
+    expect(printed[1]).toMatchObject({ refused: [], pageErrors: ['TypeError: the picker threw'], problems: ['TypeError: the picker threw'] });
+    expect(said).toContain('bench: 3 of the 3 runs asked for were judged, in 4 launches');
+    expect(said).toContain('bench: the page threw, launch 2: TypeError: the picker threw');
+    expect(said.at(-1)).toBe('bench: failed: the page threw an exception');
+    expect(code).toBe(1);
+  });
+
+  it("CI's bench job has time for the bench's worst case, five launches each calibrated three times, so that it ends in its exit code and reasons, not a cancelled job", () => {
+    expect([3 + EXTRA_LAUNCHES, 1 + RECALIBRATIONS]).toEqual([5, 3]);
+    const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+    const job = ci.slice(ci.indexOf('\n  bench:\n'));
+    const minutes = /\n {4}timeout-minutes: (\d+)\n/.exec(job)?.[1];
+    expect(Number(minutes)).toBeGreaterThanOrEqual(20);
+  });
+
+  it("a drift as low as CI's first runs read, 0.735 of the profile's time after the sequence, is recorded, as docs/benchmark.md says, and decides nothing", async () => {
+    const { open } = browsers([{ slowed: [1, 0.735] }, {}, {}]);
+    const { code, printed } = await commandWith([], { open });
+    expect(printed[0].profile).toMatchObject({ ratio: 1, afterMs: 632.1, afterRatio: 0.735 });
+    expect(printed.map((line) => line.judged)).toEqual([true, true, true]);
+    expect(code).toBe(0);
+    const docs = readFileSync(new URL('../docs/benchmark.md', import.meta.url), 'utf8');
+    const drift = docs.slice(docs.indexOf('5. **The drift**'), docs.indexOf('#### Recording the reference again'));
+    expect(drift).toMatch(/as low as 0\.735/);
+    expect(drift).toMatch(/recorded, not gated/);
   });
 
   it('the workload is timed again after the sequence, at the rate the run ran at, and its ratio is recorded and decides nothing', async () => {
