@@ -25,7 +25,8 @@
     "paths": {
       "open-seatmap/picker": ["./src/picker/index.ts"],
       "open-seatmap/mock": ["./src/mock/index.ts"],
-      "open-seatmap/react": ["./src/react/index.ts"]
+      "open-seatmap/react": ["./src/react/index.ts"],
+      "open-seatmap/editor": ["./src/editor/index.ts"]
     }
   },
   "include": ["src", "site", "e2e", "*.config.ts"]

@@ -25,6 +25,7 @@
       "default": "./dist/picker.js"
     },
     "./picker.css": "./dist/picker.css",
+    "./editor.css": "./dist/editor.css",
     "./react": {
       "types": "./dist/react/index.d.ts",
       "default": "./dist/react/index.js"

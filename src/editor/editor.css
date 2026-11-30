@@ -1,0 +1,371 @@
+/*
+ * The styles of the chart editor's screen: the only ones it has, every one of
+ * them under `.se-editor`, its root, so that no class of the host's page is
+ * styled by them. The editor injects no style element, so a strict content
+ * security policy lets it be. It speaks the picker's visual language: every
+ * colour and the font come from the picker's own custom properties
+ * (`--sp-text`, `--sp-background`, `--sp-section-stroke`, `--sp-focus-ring`,
+ * `--sp-font`), with the picker's default theme as the fallback here, and the
+ * canvas reads them too; a control is at least 44px tall, and has the
+ * picker's ring when it has the keyboard's focus.
+ */
+
+.se-editor {
+  font-family: var(--sp-font, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
+  color: var(--sp-text, #1F2328);
+  background: var(--sp-background, #FFFFFF);
+  line-height: 1.4;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.se-editor *,
+.se-editor *::before,
+.se-editor *::after {
+  box-sizing: border-box;
+}
+
+.se-editor .se-visually-hidden,
+.se-editor .se-open-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.se-editor [hidden] {
+  display: none !important;
+}
+
+.se-editor button,
+.se-editor input,
+.se-editor select,
+.se-editor textarea {
+  font: inherit;
+  color: inherit;
+  min-height: 44px;
+  max-width: 100%;
+}
+
+/* A button, and the label that opens a file, which looks like one. */
+.se-editor button,
+.se-editor .se-open {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  background: var(--sp-background, #FFFFFF);
+  border: 1px solid var(--sp-section-stroke, #8C959F);
+  border-radius: 6px;
+  padding: 0.25rem 0.75rem;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.se-editor .se-open {
+  min-height: 44px;
+}
+
+/* Disabled, and still in the order of Tab, so that its description is heard: dashed, and not pressed. */
+.se-editor button[aria-disabled="true"] {
+  cursor: not-allowed;
+  border-style: dashed;
+}
+
+/* A tool, a level or an item of the outline that is chosen: a thicker border and bold text, as the picker's. */
+.se-editor button[aria-pressed="true"] {
+  border-width: 2px;
+  border-color: var(--sp-text, #1F2328);
+  font-weight: 700;
+}
+
+.se-editor :focus-visible,
+.se-editor .se-open-input:focus-visible + .se-open {
+  outline: 3px solid var(--sp-focus-ring, #0969DA);
+  outline-offset: 2px;
+}
+
+.se-editor input[type="text"],
+.se-editor input[type="number"],
+.se-editor select,
+.se-editor textarea {
+  width: 100%;
+  padding: 0.25rem 0.5rem;
+  background: var(--sp-background, #FFFFFF);
+  border: 1px solid var(--sp-section-stroke, #8C959F);
+  border-radius: 6px;
+}
+
+.se-editor textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  resize: vertical;
+}
+
+.se-editor input[type="color"] {
+  width: 44px;
+  height: 44px;
+  padding: 2px;
+  background: var(--sp-background, #FFFFFF);
+  border: 1px solid var(--sp-section-stroke, #8C959F);
+  border-radius: 6px;
+}
+
+.se-editor input[type="radio"],
+.se-editor input[type="checkbox"] {
+  min-height: 0;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0;
+}
+
+/* A radio button or a check box with its words: the whole line is the target, 44px tall. */
+.se-editor .se-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  margin-inline-end: 1rem;
+  cursor: pointer;
+}
+
+.se-editor .se-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin: 0.5rem 0;
+  min-width: 0;
+}
+
+.se-editor .se-field > label {
+  font-weight: 600;
+}
+
+.se-editor .se-colour {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.se-editor .se-hint {
+  margin: 0.25rem 0;
+}
+
+.se-editor .se-error {
+  margin: 0.5rem 0;
+  padding: 0.25rem 0.5rem;
+  font-weight: 600;
+  border-inline-start: 4px solid var(--sp-text, #1F2328);
+}
+
+.se-editor .se-buttons,
+.se-editor .se-tools,
+.se-editor .se-levels,
+.se-editor .se-zoom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.se-editor .se-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin: 0 0 0.5rem;
+}
+
+.se-editor .se-why {
+  flex-basis: 100%;
+}
+
+/* The map beside the panels where there is room, and above them on a phone. */
+.se-editor .se-body {
+  display: grid;
+  gap: 1rem;
+}
+
+@media (min-width: 60rem) {
+  .se-editor .se-body {
+    grid-template-columns: minmax(0, 3fr) minmax(20rem, 2fr);
+    align-items: start;
+  }
+}
+
+.se-editor .se-map,
+.se-editor .se-side {
+  min-width: 0;
+}
+
+.se-editor .se-side {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.se-editor .se-levels-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+
+.se-editor .se-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+
+.se-editor .se-inline .se-field {
+  margin: 0;
+}
+
+.se-editor .se-zoom {
+  margin: 0.5rem 0;
+}
+
+/* The canvas fills a stage of its own height, and takes every touch, so that the page is scrolled beside it. */
+.se-editor .se-stage {
+  position: relative;
+  height: 28rem;
+  height: min(70vh, 40rem);
+  min-height: 18rem;
+  overflow: hidden;
+  border: 1px solid var(--sp-section-stroke, #8C959F);
+  border-radius: 6px;
+  background: var(--sp-background, #FFFFFF);
+}
+
+.se-editor .se-canvas-element {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* What the canvas says of a level that holds nothing, over the middle of it; a tap goes through it to the canvas. */
+.se-editor .se-empty {
+  position: absolute;
+  top: 50%;
+  right: 1rem;
+  left: 1rem;
+  margin: 0;
+  transform: translateY(-50%);
+  text-align: center;
+  pointer-events: none;
+}
+
+.se-editor .se-panel {
+  min-width: 0;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--sp-section-stroke, #8C959F);
+}
+
+.se-editor .se-panel h2 {
+  font-size: 1.1rem;
+  margin: 0.25rem 0 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.se-editor .se-panel h3 {
+  font-size: 1rem;
+  margin: 0.75rem 0 0.25rem;
+}
+
+/* The draft offered again, and a file that is not a chart: boxed in the colour of the focus, as the picker's questions. */
+.se-editor .se-offer,
+.se-editor .se-refused {
+  margin: 0 0 0.75rem;
+  padding: 0.75rem;
+  border: 2px solid var(--sp-focus-ring, #0969DA);
+  border-radius: 8px;
+}
+
+.se-editor .se-refused p,
+.se-editor .se-offer p {
+  margin: 0 0 0.5rem;
+}
+
+.se-editor .se-group {
+  min-width: 0;
+  margin: 0.5rem 0;
+  padding: 0.25rem 0.75rem 0.5rem;
+  border: 1px solid var(--sp-section-stroke, #8C959F);
+  border-radius: 6px;
+}
+
+.se-editor .se-group > legend,
+.se-editor .se-choice > legend {
+  padding: 0 0.25rem;
+  font-weight: 600;
+}
+
+.se-editor .se-choice {
+  min-width: 0;
+  margin: 0.5rem 0;
+  padding: 0;
+  border: 0;
+}
+
+.se-editor .se-choice > legend {
+  padding: 0;
+}
+
+.se-editor .se-outline,
+.se-editor .se-problems,
+.se-editor .se-categories,
+.se-editor .se-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.se-editor .se-outline ul {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin: 0.25rem 0 0.25rem 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+.se-editor .se-outline button,
+.se-editor .se-problems button {
+  width: 100%;
+}
+
+.se-editor .se-category {
+  padding: 0.25rem 0 0.5rem;
+  border-bottom: 1px solid var(--sp-section-stroke, #8C959F);
+}
+
+.se-editor .se-form > button[type="submit"] {
+  margin-top: 0.25rem;
+}
+
+@media (forced-colors: active) {
+  .se-editor button[aria-pressed="true"] {
+    border-color: Highlight;
+  }
+
+  .se-editor .se-offer,
+  .se-editor .se-refused {
+    border-color: Highlight;
+  }
+}

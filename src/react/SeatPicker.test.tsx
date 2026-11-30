@@ -206,6 +206,7 @@ describe('the built react entry', () => {
     expect(new Set(from)).toEqual(new Set(['react', 'react/jsx-runtime', '../picker.js']));
     // No copy of React's code, and no copy of the list's: one picker for a page that uses both entries.
     expect(text).not.toMatch(/__CLIENT_INTERNALS|react\.production|function mountListView/);
-    for (const name of readdirSync(dist).filter((file) => file.endsWith('.js'))) expect(read(name), name).not.toMatch(/\bfrom\s*["']react/);
+    // The editor's entry, whose screen is a component of React too, is the one other file that takes it.
+    for (const name of readdirSync(dist).filter((file) => file.endsWith('.js') && file !== 'editor.js')) expect(read(name), name).not.toMatch(/\bfrom\s*["']react/);
   });
 });

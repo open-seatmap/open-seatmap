@@ -1,12 +1,13 @@
-// The site: the pages that show the picker on the mock seating service, and
-// the page of its benchmark.
+// The site: the pages that show the picker on the mock seating service, the
+// page of its benchmark, and the chart editor.
 // It is a workspace of its own and no part of the package. Its pages import
 // the package by its published names, which point here at what
 // `npm run build` wrote, so the pages run the built code a host would run:
 // build the package first.
 //
-// The picker's styles are `dist/picker.css` as it is, served and written at
-// `picker.css` and loaded by a `<link>` of each page, as a host loads them:
+// The styles of the picker and of the editor are `dist/picker.css` and
+// `dist/editor.css` as they are, served and written at `picker.css` and
+// `editor.css` and loaded by a `<link>` of each page, as a host loads them:
 // nothing injects a style.
 
 import { readFileSync } from 'node:fs';
@@ -14,18 +15,20 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 
 const here = (path: string): string => fileURLToPath(new URL(path, import.meta.url));
-const STYLES = here('../dist/picker.css');
+const STYLES = ['picker.css', 'editor.css'];
 
-const pickerStyles = (): Plugin => ({
-  name: 'picker-styles',
+const packageStyles = (): Plugin => ({
+  name: 'package-styles',
   configureServer(server) {
-    server.middlewares.use('/picker.css', (_request, response) => {
-      response.setHeader('Content-Type', 'text/css; charset=utf-8');
-      response.end(readFileSync(STYLES));
-    });
+    for (const name of STYLES) {
+      server.middlewares.use(`/${name}`, (_request, response) => {
+        response.setHeader('Content-Type', 'text/css; charset=utf-8');
+        response.end(readFileSync(here(`../dist/${name}`)));
+      });
+    }
   },
   generateBundle() {
-    this.emitFile({ type: 'asset', fileName: 'picker.css', source: readFileSync(STYLES, 'utf8') });
+    for (const name of STYLES) this.emitFile({ type: 'asset', fileName: name, source: readFileSync(here(`../dist/${name}`), 'utf8') });
   },
 });
 
@@ -33,12 +36,13 @@ export default defineConfig({
   root: here('.'),
   // Every address the pages hold is relative, so the built site can be served from any folder.
   base: './',
-  plugins: [pickerStyles()],
+  plugins: [packageStyles()],
   resolve: {
     alias: {
       'open-seatmap/picker': here('../dist/picker.js'),
       'open-seatmap/mock': here('../dist/mock.js'),
       'open-seatmap/react': here('../dist/react/index.js'),
+      'open-seatmap/editor': here('../dist/editor.js'),
     },
   },
   build: {
@@ -52,6 +56,7 @@ export default defineConfig({
         two: here('two/index.html'),
         react: here('react/index.html'),
         bench: here('bench/index.html'),
+        editor: here('editor/index.html'),
       },
     },
   },
