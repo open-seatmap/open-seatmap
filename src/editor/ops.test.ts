@@ -1,0 +1,483 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import type { RowsSpec } from '../build/index';
+import { parseChartBytes, seatCategory, validateChart, type Chart, type Ext, type Row, type Seat, type Section } from '../format/index';
+import { generateArena } from '../samples/arena';
+import {
+  EditorError,
+  addArea,
+  addCategory,
+  addLevel,
+  addSection,
+  addShape,
+  addTable,
+  emptyChart,
+  moveSeats,
+  relabel,
+  removeCategory,
+  removeItems,
+  setCategory,
+  setFlags,
+} from './index';
+
+const SPEC = new URL('../../spec/v1/', import.meta.url);
+
+function sample(name: string): Chart {
+  const read = parseChartBytes(readFileSync(new URL(`samples/${name}.chart.json`, SPEC)));
+  if (read.chart === null) throw new Error(`the sample ${name} is not valid`);
+  return read.chart;
+}
+
+/** The value, frozen at every depth, so that a write to any part of it throws. */
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
+    for (const item of Object.values(value)) deepFreeze(item);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+/** The error a call throws, so that its code can be read. */
+function thrown(call: () => unknown, what = 'the call'): EditorError {
+  try {
+    call();
+  } catch (error) {
+    // Anything else is thrown on, for the test to fail by.
+    if (error instanceof EditorError) return error;
+    throw error;
+  }
+  throw new Error(`${what} did not throw`);
+}
+
+const seatsOf = (chart: Chart): Seat[] =>
+  chart.levels.flatMap((level) => [
+    ...(level.sections ?? []).flatMap((section) => section.rows.flatMap((row) => row.seats)),
+    ...(level.tables ?? []).flatMap((table) => table.seats),
+  ]);
+const seat = (chart: Chart, id: string): Seat | undefined => seatsOf(chart).find((item) => item.id === id);
+const rowsOf = (chart: Chart): Row[] => chart.levels.flatMap((level) => (level.sections ?? []).flatMap((section) => section.rows));
+const sectionsOf = (chart: Chart): Section[] => chart.levels.flatMap((level) => level.sections ?? []);
+/** Every id of the chart, in the order of the chart. */
+const idsOf = (chart: Chart): string[] =>
+  chart.levels.flatMap((level) => [
+    level.id,
+    ...(level.sections ?? []).flatMap((section) => [section.id, ...section.rows.flatMap((row) => [row.id, ...row.seats.map((item) => item.id)])]),
+    ...(level.areas ?? []).map((area) => area.id),
+    ...(level.tables ?? []).flatMap((table) => [table.id, ...table.seats.map((item) => item.id)]),
+  ]);
+
+const ROWS: RowsSpec = {
+  idPrefix: 'S9',
+  origin: [1, 12],
+  rows: 3,
+  seatsPerRow: 10,
+  seatPitch: 1,
+  rowPitch: 1,
+  angle: 0,
+  curvature: 0,
+  rowLabels: { kind: 'letter', start: 'A' },
+  seatLabels: { kind: 'number', start: 1, step: 1 },
+  rank: 2,
+  decimals: 2,
+};
+const BALCONY = { id: 'S9', name: 'Balcony', defaultCategory: 'A' };
+const TABLE = {
+  id: 'T2',
+  name: 'Table 2',
+  entrance: 'Door 5',
+  defaultCategory: 'A',
+  centre: [12, 4] as [number, number],
+  chairs: 4,
+  radius: 1,
+  seatLabels: { kind: 'number' as const, start: 1, step: 1 as const },
+  rank: 1,
+  decimals: 2,
+};
+const SQUARE: [number, number][] = [
+  [0, 10],
+  [4, 10],
+  [4, 12],
+  [0, 12],
+];
+
+describe('each operation, on club-12', () => {
+  it('emptyChart makes one level and one category, and is not valid until something is on the level', () => {
+    const chart = emptyChart('New venue', 'cm');
+    expect(chart).toEqual({
+      schemaVersion: 1,
+      name: 'New venue',
+      units: 'cm',
+      categories: [{ id: 'C1', name: 'Standard', color: '#1F6FEB' }],
+      levels: [{ id: 'L1', name: 'Level 1' }],
+    });
+    expect(validateChart(chart).map((problem) => problem.path)).toEqual(['/levels/0']);
+    const filled = addSection(chart, 'L1', { id: 'S1', name: 'Stalls', defaultCategory: 'C1' }, { ...ROWS, idPrefix: 'S1', decimals: 0 });
+    expect(validateChart(filled)).toEqual([]);
+  });
+
+  it('addLevel adds a second level, and a section added to it validates', () => {
+    const club = sample('club-12');
+    const two = addLevel(club, { id: 'balcony', name: 'Balcony level' });
+    expect(two.levels.map((level) => level.id)).toEqual(['ground', 'balcony']);
+    expect(validateChart(two).map((problem) => problem.path)).toEqual(['/levels/1']);
+    const filled = addSection(two, 'balcony', BALCONY, ROWS);
+    expect(validateChart(filled)).toEqual([]);
+    expect(filled.levels[1]?.sections?.[0]?.id).toBe('S9');
+  });
+
+  it('addCategory adds a category at the end', () => {
+    const chart = addCategory(sample('club-12'), { id: 'C', name: 'Box', color: '#8250DF' });
+    expect(validateChart(chart)).toEqual([]);
+    expect(chart.categories.map((category) => category.id)).toEqual(['A', 'B', 'C']);
+  });
+
+  it('removeCategory removes a category nothing names, and refuses one in use', () => {
+    const club = sample('club-12');
+    const chart = removeCategory(addCategory(club, { id: 'C', name: 'Box', color: '#8250DF' }), 'C');
+    expect(validateChart(chart)).toEqual([]);
+    expect(chart.categories.map((category) => category.id)).toEqual(['A', 'B']);
+    expect(thrown(() => removeCategory(club, 'A')).code).toBe('in_use');
+    // B is named by the standing area alone, A by sections, a table, and nothing else.
+    expect(thrown(() => removeCategory(club, 'B')).code).toBe('in_use');
+  });
+
+  it('addSection of 3 rows of 10 with idPrefix S9 adds 30 seats with ids S9-R1-1 to S9-R3-10', () => {
+    const club = sample('club-12');
+    const chart = addSection(club, 'ground', BALCONY, ROWS);
+    expect(validateChart(chart)).toEqual([]);
+    const added = chart.levels[0]?.sections?.[2];
+    const ids = added?.rows.flatMap((row) => row.seats.map((item) => item.id)) ?? [];
+    expect(ids).toHaveLength(30);
+    expect(ids[0]).toBe('S9-R1-1');
+    expect(ids[29]).toBe('S9-R3-10');
+    expect(added?.rows.map((row) => row.label)).toEqual(['A', 'B', 'C']);
+    expect(seatsOf(chart)).toHaveLength(seatsOf(club).length + 30);
+  });
+
+  it('addArea adds a standing area and keeps its entrance', () => {
+    const chart = addArea(sample('club-12'), 'ground', { id: 'GA2', name: 'Terrace', entrance: 'Door 4', capacity: 40, defaultCategory: 'B', shape: SQUARE });
+    expect(validateChart(chart)).toEqual([]);
+    expect(chart.levels[0]?.areas?.[1]).toEqual({ id: 'GA2', name: 'Terrace', entrance: 'Door 4', capacity: 40, defaultCategory: 'B', shape: SQUARE });
+  });
+
+  it('addTable adds a round table and keeps its entrance', () => {
+    const chart = addTable(sample('club-12'), 'ground', TABLE);
+    expect(validateChart(chart)).toEqual([]);
+    const table = chart.levels[0]?.tables?.[1];
+    expect(table?.entrance).toBe('Door 5');
+    expect(table?.seats.map((item) => item.id)).toEqual(['T2-1', 'T2-2', 'T2-3', 'T2-4']);
+    expect(table?.seats.map((item) => [item.x, item.y])).toEqual([
+      [12, 3],
+      [13, 4],
+      [12, 5],
+      [11, 4],
+    ]);
+  });
+
+  it('addShape adds a shape to the level', () => {
+    const chart = addShape(sample('club-12'), 'ground', { kind: 'wall', label: 'Bar', points: SQUARE });
+    expect(validateChart(chart)).toEqual([]);
+    expect(chart.levels[0]?.shapes?.map((shape) => shape.kind)).toEqual(['stage', 'wall']);
+  });
+
+  it('setCategory sets the category of a section, an area and a table', () => {
+    const club = sample('club-12');
+    const chart = setCategory(setCategory(setCategory(club, 'S1', 'B'), 'GA1', 'A'), 'T1', 'B');
+    expect(validateChart(chart)).toEqual([]);
+    const level = chart.levels[0];
+    const stalls = level?.sections?.[0] as Section;
+    expect(stalls.defaultCategory).toBe('B');
+    expect(seatCategory(stalls.rows[0]?.seats[2] as Seat, stalls.rows[0], stalls)).toBe('B');
+    expect(level?.areas?.[0]?.defaultCategory).toBe('A');
+    expect(level?.tables?.[0]?.defaultCategory).toBe('B');
+  });
+
+  it('setFlags sets the flags of seats in a row and at a table', () => {
+    const chart = setFlags(sample('club-12'), ['S1-B-1', 'T1-2'], ['restricted_view']);
+    expect(validateChart(chart)).toEqual([]);
+    expect(seat(chart, 'S1-B-1')?.flags).toEqual(['restricted_view']);
+    expect(seat(chart, 'T1-2')?.flags).toEqual(['restricted_view']);
+    expect(seat(chart, 'S1-B-2')?.flags).toEqual([]);
+    expect(seat(setFlags(chart, ['S1-B-1'], ['companion', 'wheelchair', 'companion']), 'S1-B-1')?.flags).toEqual(['companion', 'wheelchair']);
+  });
+
+  it('relabel changes the label of a row and of a seat, and leaves every id as it was', () => {
+    const club = sample('club-12');
+    const chart = relabel(relabel(relabel(club, 'S1-A', 'AA'), 'S1-A-1', 'One'), 'T1-2', 'Two');
+    expect(validateChart(chart)).toEqual([]);
+    expect(rowsOf(chart)[0]?.label).toBe('AA');
+    expect(seat(chart, 'S1-A-1')?.label).toBe('One');
+    expect(seat(chart, 'T1-2')?.label).toBe('Two');
+    expect(idsOf(chart)).toEqual(idsOf(club));
+  });
+
+  it('moveSeats moves seats by dx and dy, and no other seat', () => {
+    const chart = moveSeats(sample('club-12'), ['S2-A-1', 'S2-A-2', 'T1-1'], 0.5, -1);
+    expect(validateChart(chart)).toEqual([]);
+    expect([seat(chart, 'S2-A-1'), seat(chart, 'S2-A-2'), seat(chart, 'T1-1')].map((item) => [item?.x, item?.y])).toEqual([
+      [6.5, 3],
+      [7.5, 3],
+      [9.5, 3],
+    ]);
+    expect([seat(chart, 'T1-2')?.x, seat(chart, 'T1-2')?.y]).toEqual([10, 4]);
+  });
+
+  it('removeItems removes a seat and a table, and a list it empties goes with them', () => {
+    const club = sample('club-12');
+    const chart = removeItems(club, ['S1-B-3', 'T1']);
+    expect(validateChart(chart)).toEqual([]);
+    expect(seatsOf(chart).map((item) => item.id)).toEqual(['S1-A-1', 'S1-A-2', 'S1-A-3', 'S1-B-1', 'S1-B-2', 'S2-A-1', 'S2-A-2']);
+    expect(Object.keys(chart.levels[0] ?? {})).toEqual(['id', 'name', 'sections', 'areas', 'shapes']);
+  });
+
+  it('removeItems removes a row, a section, an area and a level', () => {
+    const club = addSection(addLevel(sample('club-12'), { id: 'balcony', name: 'Balcony level' }), 'balcony', BALCONY, ROWS);
+    expect(sectionsOf(removeItems(club, ['S1-B'])).flatMap((section) => section.rows.map((row) => row.id))).toEqual(['S1-A', 'S2-A', 'S9-R1', 'S9-R2', 'S9-R3']);
+    expect(sectionsOf(removeItems(club, ['S2'])).map((section) => section.id)).toEqual(['S1', 'S9']);
+    expect(removeItems(club, ['GA1']).levels[0]?.areas).toBeUndefined();
+    const one = removeItems(club, ['balcony']);
+    expect(one.levels.map((level) => level.id)).toEqual(['ground']);
+    expect(validateChart(one)).toEqual([]);
+  });
+});
+
+describe('what an operation refuses', () => {
+  const club = sample('club-12');
+
+  it('a target that does not exist is not_found', () => {
+    const calls: [string, () => unknown][] = [
+      ['addSection to a level', () => addSection(club, 'nowhere', BALCONY, ROWS)],
+      ['addArea to a level', () => addArea(club, 'nowhere', { id: 'GA2', name: 'Terrace', capacity: 4, defaultCategory: 'B', shape: SQUARE })],
+      ['addTable to a level', () => addTable(club, 'nowhere', TABLE)],
+      ['addShape to a level', () => addShape(club, 'nowhere', { kind: 'decor', points: SQUARE })],
+      ['addSection naming a category', () => addSection(club, 'ground', { ...BALCONY, defaultCategory: 'Z' }, ROWS)],
+      ['addArea naming a category', () => addArea(club, 'ground', { id: 'GA2', name: 'Terrace', capacity: 4, defaultCategory: 'Z', shape: SQUARE })],
+      ['addTable naming a category', () => addTable(club, 'ground', { ...TABLE, defaultCategory: 'Z' })],
+      ['removeCategory', () => removeCategory(club, 'Z')],
+      ['setCategory of a place', () => setCategory(club, 'S7', 'A')],
+      ['setCategory to a category', () => setCategory(club, 'S1', 'Z')],
+      ['setFlags', () => setFlags(club, ['S1-A-3', 'S1-A-9'], [])],
+      ['relabel', () => relabel(club, 'S1-Z', 'Z')],
+      ['moveSeats', () => moveSeats(club, ['S1-A-9'], 1, 1)],
+      ['removeItems', () => removeItems(club, ['S1-A-1', 'S1-A-9'])],
+    ];
+    for (const [name, call] of calls) expect(thrown(call, name).code, name).toBe('not_found');
+  });
+
+  it('an id the chart uses already is in_use, and so is a category id', () => {
+    const withS9 = addSection(club, 'ground', BALCONY, ROWS);
+    // The table T1 under another id: its seats keep the ids T1-1 and T1-2, and T1 is free.
+    const renamed = structuredClone(club) as Chart;
+    const table = renamed.levels[0]?.tables?.[0];
+    if (table) table.id = 'TT';
+    const calls: [string, () => unknown][] = [
+      ['addLevel', () => addLevel(club, { id: 'S1', name: 'Upper' })],
+      ['addCategory', () => addCategory(club, { id: 'B', name: 'Box', color: '#8250DF' })],
+      ['addSection of a table id', () => addSection(club, 'ground', { ...BALCONY, id: 'T1' }, ROWS)],
+      ['addSection whose rows take ids in use', () => addSection(withS9, 'ground', { ...BALCONY, id: 'S10', name: 'Gallery' }, ROWS)],
+      ['addSection whose rows take its own id', () => addSection(club, 'ground', { ...BALCONY, id: 'S9-R2' }, ROWS)],
+      ['addArea', () => addArea(club, 'ground', { id: 'ground', name: 'Terrace', capacity: 4, defaultCategory: 'B', shape: SQUARE })],
+      ['addTable of an area id', () => addTable(club, 'ground', { ...TABLE, id: 'GA1' })],
+      ['addTable whose seats take ids in use', () => addTable(renamed, 'ground', { ...TABLE, id: 'T1', chairs: 2 })],
+    ];
+    for (const [name, call] of calls) expect(thrown(call, name).code, name).toBe('in_use');
+    expect(thrown(() => addTable(renamed, 'ground', { ...TABLE, id: 'T1', chairs: 2 })).message).toMatch(/"T1-1"/);
+    expect(thrown(() => addSection(withS9, 'ground', { ...BALCONY, id: 'S10', name: 'Gallery' }, ROWS)).message).toMatch(/"S9-R1"/);
+  });
+
+  it('a value the format does not take is invalid, and so is a target of the wrong kind', () => {
+    const calls: [string, () => unknown][] = [
+      ['emptyChart of a name that is not printable', () => emptyChart(' Venue', 'cm')],
+      ['emptyChart of units', () => emptyChart('Venue', 'mm' as 'cm')],
+      ['addLevel of an id', () => addLevel(club, { id: 'up stairs', name: 'Upper' })],
+      ['addLevel of a key the format does not know', () => addLevel(club, { id: 'upper', name: 'Upper', sections: [] } as { id: string; name: string })],
+      ['addCategory of a colour', () => addCategory(club, { id: 'C', name: 'Box', color: 'purple' })],
+      ['addCategory of an ext', () => addCategory(club, { id: 'C', name: 'Box', color: '#8250DF', ext: { Note: 'x' } })],
+      ['addSection of a name', () => addSection(club, 'ground', { ...BALCONY, name: '' }, ROWS)],
+      ['addSection of an entrance', () => addSection(club, 'ground', { ...BALCONY, entrance: 'Door\n4' }, ROWS)],
+      ['addSection of rows', () => addSection(club, 'ground', BALCONY, { ...ROWS, rows: 0 })],
+      ['addArea of a capacity', () => addArea(club, 'ground', { id: 'GA2', name: 'Terrace', capacity: 0, defaultCategory: 'B', shape: SQUARE })],
+      ['addArea of an outline', () => addArea(club, 'ground', { id: 'GA2', name: 'Terrace', capacity: 4, defaultCategory: 'B', shape: SQUARE.slice(0, 2) })],
+      ['addTable of chairs', () => addTable(club, 'ground', { ...TABLE, chairs: 0 })],
+      ['addTable of an entrance', () => addTable(club, 'ground', { ...TABLE, entrance: ' ' })],
+      ['addShape of a kind', () => addShape(club, 'ground', { kind: 'door' as 'wall', points: SQUARE })],
+      ['addShape of a point', () => addShape(club, 'ground', { kind: 'wall', points: [[0, 0], [1, Number.NaN], [1, 1]] })],
+      ['setCategory of a row', () => setCategory(club, 'S1-A', 'A')],
+      ['setFlags of a flag', () => setFlags(club, ['S1-A-3'], ['aisle' as 'companion'])],
+      ['setFlags of a row', () => setFlags(club, ['S1-A'], [])],
+      ['relabel of a label', () => relabel(club, 'S1-A-3', '3 ')],
+      ['relabel of a section', () => relabel(club, 'S1', 'Pit')],
+      ['moveSeats by a number that is not finite', () => moveSeats(club, ['S1-A-3'], Number.POSITIVE_INFINITY, 0)],
+      // A string would be joined to the coordinate, not added to it.
+      ['moveSeats by a dx that is not a number', () => moveSeats(club, ['S1-A-3'], '1' as unknown as number, 0)],
+      ['moveSeats by a dy that is not a number', () => moveSeats(club, ['S1-A-3'], 0, '1' as unknown as number)],
+      ['moveSeats past the coordinate ceiling', () => moveSeats(club, ['S1-A-3'], 10_000_000, 0)],
+      ['moveSeats of a table', () => moveSeats(club, ['T1'], 1, 1)],
+    ];
+    for (const [name, call] of calls) expect(thrown(call, name).code, name).toBe('invalid');
+  });
+
+  it('an EditorError is an Error with a name, a code and a message', () => {
+    const error = thrown(() => removeCategory(club, 'A'));
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).toBe('EditorError');
+    expect(error.message).toMatch(/S1/);
+  });
+});
+
+describe('every operation', () => {
+  /** Each operation once, with its arguments, on a chart of the shape of club-12 or mixed-floor. */
+  const edits: [string, (chart: Chart) => Chart][] = [
+    ['addLevel', (chart) => addLevel(chart, deepFreeze({ id: 'balcony', name: 'Balcony level', ext: { note: 'upstairs' } }))],
+    ['addCategory', (chart) => addCategory(chart, deepFreeze({ id: 'Z', name: 'Box', color: '#8250DF', ext: { tier: 3 } }))],
+    ['removeCategory', (chart) => removeCategory(addCategory(chart, { id: 'Z', name: 'Box', color: '#8250DF' }), 'Z')],
+    ['addSection', (chart) => addSection(chart, chart.levels[0]?.id ?? '', deepFreeze({ ...BALCONY, entrance: 'Door 9', ext: { side: 'left' } }), deepFreeze({ ...ROWS }))],
+    ['addArea', (chart) => addArea(chart, chart.levels[0]?.id ?? '', deepFreeze({ id: 'GA9', name: 'Terrace', capacity: 4, defaultCategory: 'A', shape: SQUARE, ext: { roof: false } }))],
+    ['addTable', (chart) => addTable(chart, chart.levels[0]?.id ?? '', deepFreeze({ ...TABLE, id: 'T9', name: 'Table 9', ext: { round: true } }))],
+    ['addShape', (chart) => addShape(chart, chart.levels[0]?.id ?? '', deepFreeze({ kind: 'decor' as const, points: SQUARE, ext: { plant: true } }))],
+    ['setCategory of a section', (chart) => setCategory(chart, 'S1', 'B')],
+    ['setCategory of an area', (chart) => setCategory(chart, 'GA1', 'A')],
+    ['setCategory of a table', (chart) => setCategory(chart, 'T1', 'A')],
+    ['setFlags', (chart) => setFlags(chart, deepFreeze(seatsOf(chart).slice(-3).map((item) => item.id)), deepFreeze(['restricted_view' as const]))],
+    ['relabel of a row', (chart) => relabel(chart, rowsOf(chart)[1]?.id ?? '', 'Second')],
+    ['relabel of a seat', (chart) => relabel(chart, seatsOf(chart)[3]?.id ?? '', 'Fourth')],
+    ['moveSeats', (chart) => moveSeats(chart, deepFreeze(seatsOf(chart).map((item) => item.id)), 1, 2)],
+    ['removeItems', (chart) => removeItems(chart, deepFreeze([seatsOf(chart)[2]?.id ?? '', 'T1-1']))],
+  ];
+
+  it('changes none of its arguments: each is frozen at every depth', () => {
+    for (const name of ['club-12', 'mixed-floor']) {
+      const original = sample(name);
+      const frozen = deepFreeze(sample(name));
+      for (const [label, edit] of edits) {
+        const next = edit(frozen);
+        expect(next, label).not.toBe(frozen);
+        expect(frozen, label).toEqual(original);
+      }
+    }
+  });
+
+  /** Every `ext` of a chart, by the object that holds it. */
+  function extsOf(chart: Chart): Map<string, Ext | undefined> {
+    const found = new Map<string, Ext | undefined>([['chart', chart.ext]]);
+    for (const category of chart.categories) found.set(`category ${category.id}`, category.ext);
+    for (const level of chart.levels) {
+      found.set(`level ${level.id}`, level.ext);
+      for (const section of level.sections ?? []) {
+        found.set(`section ${section.id}`, section.ext);
+        for (const row of section.rows) {
+          found.set(`row ${row.id}`, row.ext);
+          for (const item of row.seats) found.set(`seat ${item.id}`, item.ext);
+        }
+      }
+      for (const area of level.areas ?? []) found.set(`area ${area.id}`, area.ext);
+      for (const table of level.tables ?? []) {
+        found.set(`table ${table.id}`, table.ext);
+        for (const item of table.seats) found.set(`seat ${item.id}`, item.ext);
+      }
+      (level.shapes ?? []).forEach((shape, index) => found.set(`shape ${level.id} ${index}`, shape.ext));
+    }
+    return found;
+  }
+
+  /** mixed-floor, with an ext on every kind of object, beside the ones of the chart, a seat and the area that it has. */
+  function everywhere(): Chart {
+    const chart = structuredClone(sample('mixed-floor')) as Chart;
+    const level = chart.levels[0];
+    const section = level?.sections?.[0];
+    const table = level?.tables?.[0];
+    const shape = level?.shapes?.[0];
+    if (!level || !section || !table || !shape || !chart.categories[0] || !section.rows[0] || !table.seats[0]) throw new Error('mixed-floor is not what it was');
+    chart.categories[0].ext = { kind: 'category' };
+    level.ext = { kind: 'level' };
+    section.ext = { kind: 'section' };
+    section.rows[0].ext = { kind: 'row' };
+    table.ext = { kind: 'table' };
+    table.seats[0].ext = { kind: 'seat at a table' };
+    shape.ext = { kind: 'shape' };
+    return chart;
+  }
+
+  it('drops no ext it did not edit, at any depth', () => {
+    const plain = sample('mixed-floor');
+    expect(plain.ext).toEqual({ source: 'hand-drawn' });
+    expect(plain.levels[0]?.areas?.[0]?.ext).toEqual({ covered: true });
+    expect(seat(plain, 'S1-2-8')?.ext).toEqual({ sightline: 0.8 });
+    const chart = everywhere();
+    expect(validateChart(chart)).toEqual([]);
+    const before = extsOf(chart);
+    expect([...before.values()].filter((ext) => ext !== undefined)).toHaveLength(10);
+    for (const [label, edit] of edits) {
+      const after = extsOf(edit(chart));
+      for (const [holder, ext] of before) if (after.has(holder)) expect(after.get(holder), `${label}: ${holder}`).toEqual(ext);
+    }
+  });
+
+  it('keeps the ext of the seat it edits, and the ext it is given with what it adds', () => {
+    const chart = everywhere();
+    expect(seat(setFlags(chart, ['S1-2-8'], []), 'S1-2-8')?.ext).toEqual({ sightline: 0.8 });
+    expect(seat(relabel(chart, 'S1-2-8', 'Eight'), 'S1-2-8')?.ext).toEqual({ sightline: 0.8 });
+    expect(seat(moveSeats(chart, ['T1-1'], 1, 1), 'T1-1')?.ext).toEqual({ kind: 'seat at a table' });
+    expect(relabel(chart, 'S1-1', 'Front').levels[0]?.sections?.[0]?.rows[0]?.ext).toEqual({ kind: 'row' });
+    expect(setCategory(chart, 'T1', 'A').levels[0]?.tables?.[0]?.ext).toEqual({ kind: 'table' });
+    for (const [label, edit] of edits.slice(0, 7)) {
+      const added = [...extsOf(edit(chart))].filter(([holder]) => !extsOf(chart).has(holder) && !holder.startsWith('row') && !holder.startsWith('seat'));
+      expect(added.map(([, ext]) => ext), label).not.toContain(undefined);
+    }
+  });
+
+  it('keeps a copy of an ext it is given, which a later change to the object of the caller does not reach', () => {
+    const ext: Ext = { tier: 1 };
+    const chart = addCategory(sample('club-12'), { id: 'Z', name: 'Box', color: '#8250DF', ext });
+    ext.tier = 2;
+    expect(chart.categories[2]?.ext).toEqual({ tier: 1 });
+  });
+
+  it('gives back the chart it was given when there is nothing to do', () => {
+    const club = sample('club-12');
+    expect(setFlags(club, [], ['wheelchair'])).toBe(club);
+    expect(moveSeats(club, [], 1, 1)).toBe(club);
+    expect(removeItems(club, [])).toBe(club);
+  });
+});
+
+describe('the code of the editor', () => {
+  it('reads no clock, no randomness and no network', () => {
+    const folder = new URL('./', import.meta.url);
+    const sources = readdirSync(folder).filter((name) => name.endsWith('.ts') && !name.endsWith('.test.ts'));
+    expect(sources.sort()).toEqual(['csv.ts', 'history.ts', 'index.ts', 'ops.ts', 'serialize.ts']);
+    for (const name of sources) {
+      const text = readFileSync(new URL(name, folder), 'utf8');
+      expect(text, name).not.toMatch(/\bDate\b|Math\.random|performance|crypto|fetch\(|XMLHttpRequest|WebSocket|setTimeout|setInterval|import\(/);
+    }
+  });
+});
+
+describe('a chart of 30,000 seats', () => {
+  const arena = deepFreeze(generateArena());
+  const sections = arena.levels[0]?.sections ?? [];
+  const first = sections[0] as Section;
+  const seatId = first.rows[3]?.seats[7]?.id ?? '';
+
+  it('an edit of one seat leaves every other section, row, area and shape the object it was', () => {
+    for (const next of [setFlags(arena, [seatId], ['restricted_view']), relabel(arena, seatId, '99'), moveSeats(arena, [seatId], 10, 0)]) {
+      const level = next.levels[0];
+      const after = level?.sections ?? [];
+      expect(after).toHaveLength(100);
+      expect(after[0]).not.toBe(first);
+      for (let index = 1; index < after.length; index += 1) expect(after[index]).toBe(sections[index]);
+      after[0]?.rows.forEach((row, index) => (index === 3 ? expect(row).not.toBe(first.rows[3]) : expect(row).toBe(first.rows[index])));
+      after[0]?.rows[3]?.seats.forEach((item, index) => (index === 7 ? expect(item).not.toBe(first.rows[3]?.seats[7]) : expect(item).toBe(first.rows[3]?.seats[index])));
+      expect(level?.areas).toBe(arena.levels[0]?.areas);
+      expect(level?.shapes).toBe(arena.levels[0]?.shapes);
+      expect(next.categories).toBe(arena.categories);
+    }
+  });
+
+  it('a section added to it leaves the sections that were there the objects they were', () => {
+    const next = addSection(arena, 'arena', { id: 'S999', name: 'Extra', defaultCategory: 'FLOOR' }, { ...ROWS, idPrefix: 'S999', rows: 1, seatsPerRow: 1, decimals: 0 });
+    const after = next.levels[0]?.sections ?? [];
+    expect(after).toHaveLength(101);
+    for (let index = 0; index < 100; index += 1) expect(after[index]).toBe(sections[index]);
+  });
+});

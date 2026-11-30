@@ -10,6 +10,7 @@ Nothing is released: the package is version 0.0.0 and is not on the registry.
 - **The code that reads it**, in `src/format`: the types of a chart, the reference validator, and the split of a chart into an index and one document for each section.
 - **Builders**, in `src/build`: functions that make rows, tables, labels and ranks from a few numbers, and refuse what the format would refuse.
 - **A sample arena** of 30,000 seats, in `src/samples`: the most seats the format lets a chart have. `npm run gen:arena -- --out <file>` writes it to a file.
+- **The model of a chart editor**, in `src/editor` (`open-seatmap/editor`): pure functions that edit a chart and give a new one, sharing what they did not change; an undo history; the seat list, a CSV of section, row and seat that a chart is checked against and started from; and `serializeChart`, the text a chart is saved as. It draws nothing.
 - **A mock seating service**, in `src/mock`: a service kept in memory behind the adapter interface, for a picker's tests and for a demonstration without a server.
 - **The core of a picker**, in `src/picker`: a store that holds the state a seat picker is drawn from, and talks to a seating service through an adapter that the host application supplies. The store draws nothing.
 - **The list mode of the picker**, in `src/picker/list`: `mountListView` draws a store as a list, for a purchase with a keyboard and a screen reader, best available included. Its styles are `picker.css`, the picker's only styles, and `applyTheme` hands them the host's colours.
@@ -18,7 +19,7 @@ Nothing is released: the package is version 0.0.0 and is not on the registry.
 - **Demonstration pages**, in `site`: the picker on the mock seating service, which runs in the page. A private workspace, not in the package.
 - **A benchmark**, `npm run bench`: the map on the sample arena in a browser slowed, by each host's own measure, to a processor four times slower than a reference machine's, held to a stated budget, and a budget of the built sizes. [`docs/benchmark.md`](docs/benchmark.md) says what is measured, and what the profile is not.
 
-Planned, and not in the tree: an editor for charts. `package.json` names entry points for it (`./editor`, `./adapter-examples.json`) that have no file behind them. The entry points that are built are `./format`, `./build`, `./mock`, `./picker` and `./react`, with the picker's styles at `./picker.css`, and `./spec/v1/*` is the format's folder.
+Planned, and not in the tree: the screen of the chart editor, on the model above. `package.json` names an entry point that has no file behind it yet, `./adapter-examples.json`. The entry points that are built are `./format`, `./build`, `./mock`, `./picker`, `./react` and `./editor`, with the picker's styles at `./picker.css`, and `./spec/v1/*` is the format's folder.
 
 ## What to read, in this order
 
