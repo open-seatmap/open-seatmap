@@ -9,7 +9,7 @@
 // in the editor's status region; and the focus goes to the field. A refusal
 // that names no field is described on the form's button.
 
-import { useId, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
 import type { Category } from '../../format/index';
 
 /** A text the form proposes until the person types their own: `[value, set, forget]`, `forget` going back to the proposal. */
@@ -160,6 +160,20 @@ export interface Refusal {
 /** Which field a refusal of the model names, by its words: the first whose pattern its message matches. */
 export type FieldWords = readonly (readonly [string, RegExp])[];
 
+/**
+ * Which field of a form each path of the model's arguments is (`EditorError.field`): a path, or the nearest
+ * path above it, that is a key here names the field.
+ */
+export type FieldPaths = Readonly<Record<string, string>>;
+
+/** The field of a form a path of the model names: the path itself, or the nearest path above it, that `paths` has. */
+export function fieldOfPath(path: string | undefined, paths: FieldPaths): string | undefined {
+  for (let at = path; at !== undefined && at !== ''; at = at.includes('.') ? at.slice(0, at.lastIndexOf('.')) : undefined) {
+    if (Object.prototype.hasOwnProperty.call(paths, at)) return paths[at];
+  }
+  return undefined;
+}
+
 export interface RefusalHandle {
   formRef: RefObject<HTMLFormElement | null>;
   refusal: Refusal | null;
@@ -168,8 +182,12 @@ export interface RefusalHandle {
    * the editor said it already), and gives the field the focus.
    */
   refuse(message: string, field?: string, said?: boolean): void;
-  /** A refusal of the model, which the editor said already: the field is the one its words name. */
-  refused(message: string, words: FieldWords): void;
+  /**
+   * A refusal of the model, which the editor said already. Its field is the one the model's path names (`field`, by
+   * `paths`); where the model names none, or none of this form's, the one its words name; else none, and the reason
+   * describes the form's button.
+   */
+  refused(message: string, words: FieldWords, field?: string, paths?: FieldPaths): void;
   /** Takes the refusal away: the form was accepted. */
   accept(): void;
   /** What the field `field` is told. */
@@ -184,16 +202,20 @@ export function useRefusal(say: (text: string) => void): RefusalHandle {
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const errorId = useId();
   const formRef = useRef<HTMLFormElement | null>(null);
+  // The focus goes to a refused field once it is drawn marked and described, so that it says itself whole.
+  useEffect(() => {
+    if (refusal?.field === undefined) return;
+    formRef.current?.querySelector<HTMLElement>(`[data-field="${refusal.field}"]`)?.focus();
+  }, [refusal]);
   const refuse = (message: string, field?: string, said = false): void => {
     setRefusal(field === undefined ? { message } : { message, field });
     if (!said) say(message);
-    if (field !== undefined) formRef.current?.querySelector<HTMLElement>(`[data-field="${field}"]`)?.focus();
   };
   return {
     formRef,
     refusal,
     refuse,
-    refused: (message, words) => refuse(message, words.find(([, pattern]) => pattern.test(message))?.[0], true),
+    refused: (message, words, path, paths = {}) => refuse(message, fieldOfPath(path, paths) ?? words.find(([, pattern]) => pattern.test(message))?.[0], true),
     accept: () => setRefusal(null),
     on: (field) => ({ field, invalid: refusal?.field === field, errorId }),
     button: refusal !== null && refusal.field === undefined ? { 'aria-describedby': errorId } : {},

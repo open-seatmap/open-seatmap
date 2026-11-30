@@ -6,8 +6,8 @@ import type { Category, Chart, Point } from '../../format/index';
 import type { ShapeRef } from '../index';
 import type { ItemIndex, Selection } from './selection';
 
-/** What an edit gave: the chart it made, or the reason it was refused. */
-export type EditResult = { chart: Chart } | { error: string; code?: string };
+/** What an edit gave: the chart it made, or the reason it was refused, with the model's code and the path of the argument it refused (`EditorError.field`), where it has them. */
+export type EditResult = { chart: Chart } | { error: string; code?: string; field?: string };
 
 export interface EditOptions {
   /** The selection after the edit, or what makes it of the new chart; without it, the selection is kept by the rules of `reselect`. */
@@ -55,11 +55,9 @@ export interface Tapped {
   serial: number;
 }
 
-/** The words of a refusal: the message of what was thrown. */
-export function reasonOf(error: unknown): { message: string; code?: string } {
-  if (error instanceof Error) {
-    const code = (error as { code?: unknown }).code;
-    return typeof code === 'string' ? { message: error.message, code } : { message: error.message };
-  }
-  return { message: 'it could not be done' };
+/** A refusal: the message of what was thrown, and its code and field where it is the model's `EditorError`. */
+export function reasonOf(error: unknown): { message: string; code?: string; field?: string } {
+  if (!(error instanceof Error)) return { message: 'it could not be done' };
+  const { code, field } = error as { code?: unknown; field?: unknown };
+  return { message: error.message, ...(typeof code === 'string' ? { code } : {}), ...(typeof field === 'string' ? { field } : {}) };
 }

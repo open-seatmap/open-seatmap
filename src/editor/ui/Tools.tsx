@@ -11,7 +11,7 @@ import { generateRows, generateTable, rankByDistance, type Numbering, type RowsS
 import type { Point, Shape } from '../../format/index';
 import { CATEGORY_COLORS, addArea, addCategory, addSection, addShape, addTable, removeCategory, setCategory, setOwnCategory, shapeRefs, updateCategory } from '../index';
 import type { EditorApi, Preview, Tapped } from './api';
-import { CategoryField, Choice, Field, NumberingFields, Unseen, letters, numbers, useProposal, useRefusal, type FieldWords, type NumberingText, type Refused, type RefusalHandle } from './fields';
+import { CategoryField, Choice, Field, NumberingFields, Unseen, letters, numbers, useProposal, useRefusal, type FieldPaths, type FieldWords, type NumberingText, type Refused, type RefusalHandle } from './fields';
 import { belowContent, freeId, freeName, idsOf, lengthsFor, middleOfLevel, parseCorners, parseNumber, placeNames, rectangleAt, shownCorners, shownNumber } from './names';
 import type { Selection } from './selection';
 
@@ -110,53 +110,55 @@ function refuseWith(refusal: RefusalHandle, bad: Bad): void {
   refusal.refuse(bad.bad, bad.field);
 }
 
-// Which field each refusal of the model names, by its words; the first that matches. An id the chart has already,
-// of a row or a seat the prefix makes, is the prefix's.
+// Which field a refusal names by its words, where the model names no field of the form: a refusal of a spec of rows
+// or of a table as a whole (`rows`, `table`), and the builders' own, which the rank tool calls.
 const SECTION_WORDS: FieldWords = [
-  ['idPrefix', /^the id "[^"]+-R\d|prefix/],
-  ['id', /^the id |the id of the section/],
-  ['name', /the name of the section/],
-  ['entrance', /entrance/],
-  ['category', /categor/],
-  ['rows', /number of rows/],
-  ['seatsPerRow', /seats in a row/],
   ['curvature', /curvature/],
-  ['seatPitch', /seat pitch/],
-  ['rowPitch', /row pitch/],
-  ['angle', /angle/],
-  ['rank', /\brank\b/],
   ['x', /would be at/],
 ];
-const AREA_WORDS: FieldWords = [
-  ['id', /^the id |the id of the area/],
-  ['name', /the name of the area/],
-  ['entrance', /entrance/],
-  ['capacity', /capacity/],
-  ['category', /categor/],
-  ['corners', /outline|corner|would be at/],
-];
-const TABLE_WORDS: FieldWords = [
-  ['id', /^the id |the id of the table/],
-  ['name', /the name of the table/],
-  ['entrance', /entrance/],
-  ['category', /categor/],
-  ['chairs', /chairs/],
-  ['radius', /radius/],
-  ['rank', /\brank\b/],
-  ['x', /would be at|centre/],
-];
-const SHAPE_WORDS: FieldWords = [
-  ['label', /label/],
-  ['corners', /outline|corner|would be at/],
-];
+const AREA_WORDS: FieldWords = [];
+const TABLE_WORDS: FieldWords = [['x', /would be at/]];
+const SHAPE_WORDS: FieldWords = [];
 const RANK_WORDS: FieldWords = [
   ['band', /band/],
   ['x', /focus/],
 ];
-const CATEGORY_WORDS: FieldWords = [
-  ['name', /name/],
-  ['colour', /colou?r/],
-];
+const CATEGORY_WORDS: FieldWords = [];
+
+// Which field each path of the model's arguments is (`EditorError.field`), first; the words above where it names none.
+/** The fields of a numbering rule of `what`, by the paths of its parts under `path`. */
+const numberingPaths = (path: string, what: string): Record<string, string> => ({ [`${path}.start`]: `${what}Start`, [`${path}.skip`]: `${what}Skip`, [`${path}.step`]: `${what}Step` });
+const SECTION_PATHS: FieldPaths = {
+  'section.id': 'id',
+  'section.name': 'name',
+  'section.entrance': 'entrance',
+  'section.defaultCategory': 'category',
+  'rows.idPrefix': 'idPrefix',
+  'rows.origin': 'x',
+  'rows.rows': 'rows',
+  'rows.seatsPerRow': 'seatsPerRow',
+  'rows.seatPitch': 'seatPitch',
+  'rows.rowPitch': 'rowPitch',
+  'rows.angle': 'angle',
+  'rows.curvature': 'curvature',
+  'rows.rank': 'rank',
+  ...numberingPaths('rows.rowLabels', 'row'),
+  ...numberingPaths('rows.seatLabels', 'seat'),
+};
+const AREA_PATHS: FieldPaths = { 'area.id': 'id', 'area.name': 'name', 'area.entrance': 'entrance', 'area.capacity': 'capacity', 'area.defaultCategory': 'category', 'area.shape': 'corners' };
+const TABLE_PATHS: FieldPaths = {
+  'table.id': 'id',
+  'table.name': 'name',
+  'table.entrance': 'entrance',
+  'table.defaultCategory': 'category',
+  'table.centre': 'x',
+  'table.chairs': 'chairs',
+  'table.radius': 'radius',
+  'table.rank': 'rank',
+  ...numberingPaths('table.seatLabels', 'chair'),
+};
+const SHAPE_PATHS: FieldPaths = { 'shape.label': 'label', 'shape.points': 'corners' };
+const CATEGORY_PATHS: FieldPaths = { 'category.name': 'name', 'category.color': 'colour', 'patch.name': 'name', 'patch.color': 'colour' };
 
 function SectionForm({ api, tapped, onPreview }: FormProps): ReactElement {
   const { chart, levelId, decimals } = api;
@@ -222,7 +224,7 @@ function SectionForm({ api, tapped, onPreview }: FormProps): ReactElement {
       select: { kind: 'items', ids: [section.id] },
       said: () => `Added the section ${name}: ${made.rows * made.seatsPerRow} seats.`,
     });
-    if ('error' in result) return refusal.refused(result.error, SECTION_WORDS);
+    if ('error' in result) return refusal.refused(result.error, SECTION_WORDS, result.field, SECTION_PATHS);
     refusal.accept();
     forgetId();
     forgetName();
@@ -310,7 +312,7 @@ function AreaForm({ api, tapped, onPreview }: FormProps): ReactElement {
     if (isBad(count)) return refuseWith(refusal, count);
     const area = { id: id.trim(), name, ...(entrance.trim() === '' ? {} : { entrance }), capacity: count.capacity, defaultCategory: category, shape };
     const result = api.edit('The area was not added', (current) => addArea(current, levelId, area), { select: { kind: 'items', ids: [area.id] }, said: () => `Added the standing area ${name}.` });
-    if ('error' in result) return refusal.refused(result.error, AREA_WORDS);
+    if ('error' in result) return refusal.refused(result.error, AREA_WORDS, result.field, AREA_PATHS);
     refusal.accept();
     forgetId();
     forgetName();
@@ -379,7 +381,7 @@ function TableForm({ api, tapped, onPreview }: FormProps): ReactElement {
     if (isBad(made)) return refuseWith(refusal, made);
     const table = entrance.trim() === '' ? made : { ...made, entrance };
     const result = api.edit('The table was not added', (current) => addTable(current, levelId, table), { select: { kind: 'items', ids: [made.id] }, said: () => `Added the table ${name}: ${made.chairs} chairs.` });
-    if ('error' in result) return refusal.refused(result.error, TABLE_WORDS);
+    if ('error' in result) return refusal.refused(result.error, TABLE_WORDS, result.field, TABLE_PATHS);
     refusal.accept();
     forgetId();
     forgetName();
@@ -435,7 +437,7 @@ function ShapeForm({ api, tapped, onPreview }: FormProps): ReactElement {
       },
       said: () => 'Added the shape.',
     });
-    if ('error' in result) return refusal.refused(result.error, SHAPE_WORDS);
+    if ('error' in result) return refusal.refused(result.error, SHAPE_WORDS, result.field, SHAPE_PATHS);
     refusal.accept();
     setLabel('');
     corners.forget();
@@ -516,7 +518,7 @@ function CategoryRow({ api, id, name, color }: { api: EditorApi; id: string; nam
   const save = (event: FormEvent): void => {
     event.preventDefault();
     const result = api.edit(`The category ${name} was not saved`, (chart) => updateCategory(chart, id, { name: ownName, color: ownColor }), { said: () => `Saved the category ${ownName}.` });
-    if ('error' in result) return refusal.refused(result.error, CATEGORY_WORDS);
+    if ('error' in result) return refusal.refused(result.error, CATEGORY_WORDS, result.field, CATEGORY_PATHS);
     refusal.accept();
     forgetName();
     forgetColor();
@@ -596,7 +598,7 @@ function CategoryPalette({ api }: { api: EditorApi }): ReactElement {
     event.preventDefault();
     const id = freeId(new Set(chart.categories.map((category) => category.id)), 'C');
     const result = api.edit('The category was not added', (current) => addCategory(current, { id, name, color }), { said: () => `Added the category ${name}.` });
-    if ('error' in result) return refusal.refused(result.error, CATEGORY_WORDS);
+    if ('error' in result) return refusal.refused(result.error, CATEGORY_WORDS, result.field, CATEGORY_PATHS);
     refusal.accept();
     setName('');
     forgetColor();

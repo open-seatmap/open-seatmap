@@ -146,7 +146,7 @@ test('axe finds no WCAG 2.1 A or AA violation on the editor, with a section sele
   await page.goto('/editor/?chart=theatre-50');
   const editor = page.locator('.se-editor');
   await editor.getByRole('region', { name: 'On this level' }).getByRole('button', { name: 'Section: Stalls' }).click();
-  await editor.getByLabel('Name', { exact: true }).fill('Circle');
+  await editor.getByLabel('Name of the section', { exact: true }).fill('Circle');
   await editor.getByRole('button', { name: 'Save the section' }).click();
   await expect(editor.getByRole('region', { name: 'Problems' }).getByRole('button')).toHaveCount(1);
   for (const name of ['Section with rows', 'Categories']) {

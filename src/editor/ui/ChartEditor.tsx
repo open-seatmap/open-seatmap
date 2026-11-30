@@ -18,7 +18,7 @@
 // edit one. It does not change the chart it is given, and reads it once.
 
 import { useEffect, useId, useMemo, useRef, useState, type FC, type FormEvent, type KeyboardEvent, type ReactElement } from 'react';
-import { labelKey, parseChart, validateChart, type Chart, type Problem } from '../../format/index';
+import { CEILINGS, labelKey, parseChart, validateChart, type Chart, type Problem } from '../../format/index';
 import { addLevel, createHistory, emptyChart, moveItems, moveShape, removeItems, removeShape, serializeChart, shapeRefs, type History } from '../index';
 import { reasonOf, type EditOptions, type EditResult, type EditorApi, type Preview, type Tapped } from './api';
 import { Canvas, type Hit } from './Canvas';
@@ -82,7 +82,7 @@ function textOfChart(chart: Chart): string | null {
   }
 }
 
-function LevelBar({ api, onLevel, onAdd }: { api: EditorApi; onLevel: (id: string) => void; onAdd: (name: string) => string | null }): ReactElement {
+function LevelBar({ api, onLevel, onAdd }: { api: EditorApi; onLevel: (id: string) => void; onAdd: (name: string) => { error: string; field?: string } | null }): ReactElement {
   const { chart, levelId } = api;
   const names = useMemo(() => new Set(chart.levels.map((level) => labelKey(level.name))), [chart]);
   const [name, setName, forgetName] = useProposal(freeName(names, 'Level'));
@@ -90,7 +90,7 @@ function LevelBar({ api, onLevel, onAdd }: { api: EditorApi; onLevel: (id: strin
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     const refused = onAdd(name);
-    if (refused !== null) return refusal.refused(refused, [['name', /name/]]);
+    if (refused !== null) return refusal.refused(refused.error, [], refused.field, { 'level.name': 'name' });
     refusal.accept();
     forgetName();
   };
@@ -127,7 +127,8 @@ export const ChartEditor: FC<ChartEditorProps> = function ChartEditor({ initialC
   const [tapped, setTapped] = useState<Tapped | null>(null);
   const [sayings, setSayings] = useState<{ key: number; text: string }[]>([]);
   const [offer, setOffer] = useState<Chart | null>(null);
-  const [opened, setOpened] = useState<{ name: string; problems: Problem[] } | null>(null);
+  /** A file not opened: what is said of it, and the problems the reader found in it. */
+  const [opened, setOpened] = useState<{ headline: string; problems: Problem[] } | null>(null);
   const [focusOn, setFocusOn] = useState<string | null>(null);
   const counter = useRef(0);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -174,9 +175,9 @@ export const ChartEditor: FC<ChartEditorProps> = function ChartEditor({ initialC
     try {
       next = make(current);
     } catch (error) {
-      const { message, code } = reasonOf(error);
+      const { message, code, field } = reasonOf(error);
       say(`${what}: ${message}`);
-      return code === undefined ? { error: message } : { error: message, code };
+      return { error: message, ...(code === undefined ? {} : { code }), ...(field === undefined ? {} : { field }) };
     }
     if (next === current) {
       say('Nothing changed.');
@@ -209,17 +210,17 @@ export const ChartEditor: FC<ChartEditorProps> = function ChartEditor({ initialC
   };
 
   /** Moves the selection by dx and dy, rounded to the decimals of the chart's units; the reason where it was refused. */
-  const moveSelection = (dx: number, dy: number): string | null => {
+  const moveSelection = (dx: number, dy: number): { error: string; field?: string } | null => {
     const held = selection;
-    if (held === null) return 'Nothing is selected.';
+    if (held === null) return { error: 'Nothing is selected.' };
     if (held.kind === 'shape') {
       const ref = held.ref;
       const result = edit('The shape was not moved', (current) => moveShape(current, ref, dx, dy, { decimals }), { moved: ref, said: () => `Moved ${selectionTitle(held, items)}.` });
       if ('error' in result && result.code === 'not_found') setSelection(null);
-      return 'error' in result ? result.error : null;
+      return 'error' in result ? result : null;
     }
     const result = edit('The selection was not moved', (current) => moveItems(current, [...held.ids], dx, dy, { decimals }), { said: () => `Moved ${selectionTitle(held, items)}.` });
-    return 'error' in result ? result.error : null;
+    return 'error' in result ? result : null;
   };
 
   const removeSelection = (): void => {
@@ -243,10 +244,10 @@ export const ChartEditor: FC<ChartEditorProps> = function ChartEditor({ initialC
     setFocusOn('lost:selection');
   };
 
-  const addTheLevel = (name: string): string | null => {
+  const addTheLevel = (name: string): { error: string; field?: string } | null => {
     const id = freeId(idsOf(history.current()), 'L');
     const result = edit('The level was not added', (current) => addLevel(current, { id, name }), { select: null, level: id, said: () => `Added the level ${name}, shown now.` });
-    return 'error' in result ? result.error : null;
+    return 'error' in result ? result : null;
   };
 
   const exportChart = (): void => {
@@ -268,16 +269,23 @@ export const ChartEditor: FC<ChartEditorProps> = function ChartEditor({ initialC
   };
 
   const openFile = async (file: File): Promise<void> => {
+    // A file larger than a chart may be is refused by its size, before a byte of it is read.
+    if (file.size > CEILINGS.chartBytes) {
+      const headline = `${file.name} is not read: it is ${file.size} bytes, more than the ${CEILINGS.chartBytes} a chart's file may be.`;
+      setOpened({ headline, problems: [] });
+      say(`${headline} The chart shown is as it was.`);
+      return;
+    }
     let text: string;
     try {
       text = await textOf(file);
     } catch {
-      setOpened({ name: file.name, problems: [{ rule: 'schema', path: '', message: 'the file could not be read' }] });
+      setOpened({ headline: `${file.name} is not a chart, and the chart shown is as it was:`, problems: [{ rule: 'schema', path: '', message: 'the file could not be read' }] });
       return;
     }
     const { chart: read, problems: found } = parseChart(text);
     if (read === null) {
-      setOpened({ name: file.name, problems: found });
+      setOpened({ headline: `${file.name} is not a chart, and the chart shown is as it was:`, problems: found });
       say(`${file.name} is not a chart: the chart shown is as it was.`);
       return;
     }
@@ -334,9 +342,15 @@ export const ChartEditor: FC<ChartEditorProps> = function ChartEditor({ initialC
       keeper.hold();
     }
     const hidden = (): void => keeper.flush();
+    // A phone that goes to another app hides the page and may end it without a pagehide.
+    const hiding = (): void => {
+      if (document.visibilityState === 'hidden') keeper.flush();
+    };
     window.addEventListener('pagehide', hidden);
+    document.addEventListener('visibilitychange', hiding);
     return () => {
       window.removeEventListener('pagehide', hidden);
+      document.removeEventListener('visibilitychange', hiding);
       keeper.flush();
     };
   }, [keeper, initial, key]);
@@ -428,7 +442,7 @@ export const ChartEditor: FC<ChartEditorProps> = function ChartEditor({ initialC
       </div>
       {offer === null ? null : (
         <section className="se-panel se-offer" aria-label="Draft">
-          <p>{`A draft of the chart "${offer.name}" from an earlier visit is kept in this browser.`}</p>
+          <p>{`A draft of the chart "${offer.name}" from an earlier visit is kept in this browser. Until it is restored or discarded, what is done here is not kept as a draft.`}</p>
           <div className="se-buttons">
             <button type="button" onClick={restore}>
               Restore <Unseen>the draft</Unseen>
@@ -476,12 +490,14 @@ export const ChartEditor: FC<ChartEditorProps> = function ChartEditor({ initialC
       </div>
       {opened === null ? null : (
         <div className="se-panel se-refused" role="alert">
-          <p>{`${opened.name} is not a chart, and the chart shown is as it was:`}</p>
-          <ul>
-            {opened.problems.slice(0, 20).map((problem, index) => (
-              <li key={index}>{problem.path === '' ? problem.message : `${problem.path}: ${problem.message}`}</li>
-            ))}
-          </ul>
+          <p>{opened.headline}</p>
+          {opened.problems.length === 0 ? null : (
+            <ul>
+              {opened.problems.slice(0, 20).map((problem, index) => (
+                <li key={index}>{problem.path === '' ? problem.message : `${problem.path}: ${problem.message}`}</li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
       <div className="se-body">

@@ -124,13 +124,13 @@ describe('the screen, open-seatmap/editor/react', () => {
 });
 
 describe('the build', () => {
-  it('holds no path of the machine it was built on', () => {
+  it('holds no path of the machine it was built on: no home folder, no folder of the system, no drive', () => {
     const files = filesUnder(DIST);
     expect(files.length).toBeGreaterThan(10);
     for (const file of files) {
       const text = readFileSync(file, 'latin1');
       const where = relative(DIST, file);
-      expect(text, where).not.toMatch(/\/Users\/|\/home\/|(?<![A-Za-z0-9])[A-Za-z]:[\\/]/);
+      expect(text, where).not.toMatch(/(?<![\w.-])\/(?:Users|home|private|tmp|var|opt)\/|(?<![A-Za-z0-9])[A-Za-z]:[\\/]/);
       // A module the editor reads as its own copy is named by its path in the repository.
       expect(text, where).not.toMatch(/editor-copy:\//);
     }

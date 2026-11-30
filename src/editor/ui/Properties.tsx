@@ -5,11 +5,11 @@
 // and seats of what holds the selection, so that a keyboard selects whatever
 // a pointer selects on the canvas. And the chart's own name and units.
 
-import { useMemo, useState, type FormEvent, type ReactElement } from 'react';
+import { useId, useMemo, useState, type FormEvent, type ReactElement } from 'react';
 import type { Area, Chart, Section, SeatFlag, Table } from '../../format/index';
 import { relabel, rename, renameChart, setCapacity, setCategory, setEntrance, setFlags, setOwnCategory, setUnits, shapeRefs } from '../index';
 import type { EditorApi } from './api';
-import { CategoryField, Choice, Field, useProposal, useRefusal, type FieldWords } from './fields';
+import { CategoryField, Choice, Field, useProposal, useRefusal, type FieldPaths, type FieldWords } from './fields';
 import { parseNumber } from './names';
 import { itemTitle, seatsOf, selectionTitle, shapeTitle, type Item, type Selection } from './selection';
 
@@ -42,21 +42,15 @@ function objectOf(chart: Chart, item: Item): Place | Labelled | undefined {
 
 const WORDS: Record<Item['kind'], string> = { level: 'level', section: 'section', row: 'row', seat: 'seat', area: 'area', table: 'table' };
 
-// Which field each refusal of the model names, by its words.
-const PLACE_WORDS: FieldWords = [
-  ['name', /the name/],
-  ['entrance', /entrance/],
-  ['category', /categor/],
-  ['capacity', /capacity/],
-];
-const LABEL_WORDS: FieldWords = [
-  ['label', /label/],
-  ['own', /categor/],
-];
-const CHART_WORDS: FieldWords = [
-  ['name', /name/],
-  ['units', /units/],
-];
+// The edits of these forms name the field of every refusal (`EditorError.field`): no words are needed to find it.
+const PLACE_WORDS: FieldWords = [];
+const LABEL_WORDS: FieldWords = [];
+const CHART_WORDS: FieldWords = [];
+// Which field each path of the model's arguments is (`EditorError.field`), first; the words above where it names none.
+const PLACE_PATHS: FieldPaths = { name: 'name', entrance: 'entrance', categoryId: 'category', capacity: 'capacity' };
+const LABEL_PATHS: FieldPaths = { label: 'label', categoryId: 'own' };
+const CHART_PATHS: FieldPaths = { name: 'name', units: 'units' };
+const MOVE_PATHS: FieldPaths = { dx: 'dx', dy: 'dy' };
 
 function PlaceForm({ api, item, place }: { api: EditorApi; item: Item; place: Place }): ReactElement {
   const word = WORDS[item.kind];
@@ -79,7 +73,7 @@ function PlaceForm({ api, item, place }: { api: EditorApi; item: Item; place: Pl
       },
       { said: () => `Saved the ${word} ${name}.` },
     );
-    if ('error' in result) return refusal.refused(result.error, PLACE_WORDS);
+    if ('error' in result) return refusal.refused(result.error, PLACE_WORDS, result.field, PLACE_PATHS);
     refusal.accept();
     forgetName();
     forgetEntrance();
@@ -88,10 +82,10 @@ function PlaceForm({ api, item, place }: { api: EditorApi; item: Item; place: Pl
   };
   return (
     <form ref={refusal.formRef} className="se-form" aria-label={`The ${word}`} onSubmit={submit} noValidate>
-      <Field label="Name" value={name} onChange={setName} {...refusal.on('name')} />
-      <Field label="Entrance (optional)" value={entrance} onChange={setEntranceText} {...refusal.on('entrance')} />
-      <CategoryField label="Category" categories={api.categories} value={category} onChange={setCategoryId} {...refusal.on('category')} />
-      {item.kind === 'area' ? <Field label="Capacity" number value={capacity} onChange={setCapacityText} {...refusal.on('capacity')} /> : null}
+      <Field label={`Name of the ${word}`} value={name} onChange={setName} {...refusal.on('name')} />
+      <Field label={`Entrance of the ${word} (optional)`} value={entrance} onChange={setEntranceText} {...refusal.on('entrance')} />
+      <CategoryField label={`Category of the ${word}`} categories={api.categories} value={category} onChange={setCategoryId} {...refusal.on('category')} />
+      {item.kind === 'area' ? <Field label="Capacity of the area" number value={capacity} onChange={setCapacityText} {...refusal.on('capacity')} /> : null}
       {refusal.line}
       <button type="submit" {...refusal.button}>{`Save the ${word}`}</button>
     </form>
@@ -107,15 +101,15 @@ function LabelForm({ api, item, labelled }: { api: EditorApi; item: Item; labell
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     const result = api.edit(`The ${word} was not saved`, (chart) => setOwnCategory(relabel(chart, item.id, label), [item.id], own === '' ? null : own), { said: () => `Saved the ${word} ${label}.` });
-    if ('error' in result) return refusal.refused(result.error, LABEL_WORDS);
+    if ('error' in result) return refusal.refused(result.error, LABEL_WORDS, result.field, LABEL_PATHS);
     refusal.accept();
     forgetLabel();
     forgetOwn();
   };
   return (
     <form ref={refusal.formRef} className="se-form" aria-label={`The ${word}`} onSubmit={submit} noValidate>
-      <Field label="Label" value={label} onChange={setLabel} {...refusal.on('label')} />
-      <CategoryField label="Own category" categories={api.categories} value={own} onChange={setOwn} none={`The same as ${holder}`} {...refusal.on('own')} />
+      <Field label={`Label of the ${word}`} value={label} onChange={setLabel} {...refusal.on('label')} />
+      <CategoryField label={`Own category of the ${word}`} categories={api.categories} value={own} onChange={setOwn} none={`The same as ${holder}`} {...refusal.on('own')} />
       {refusal.line}
       <button type="submit" {...refusal.button}>{`Save the ${word}`}</button>
     </form>
@@ -180,7 +174,7 @@ function FlagsForm({ api, seatIds }: { api: EditorApi; seatIds: readonly string[
   );
 }
 
-function MoveForm({ api, onMove, units }: { api: EditorApi; onMove: (dx: number, dy: number) => string | null; units: string }): ReactElement {
+function MoveForm({ api, onMove, units }: { api: EditorApi; onMove: (dx: number, dy: number) => { error: string; field?: string } | null; units: string }): ReactElement {
   const [dx, setDx] = useState('0');
   const [dy, setDy] = useState('0');
   const refusal = useRefusal(api.say);
@@ -192,7 +186,7 @@ function MoveForm({ api, onMove, units }: { api: EditorApi; onMove: (dx: number,
     if (y === undefined) return refusal.refuse('Move by y: a number is needed', 'dy');
     const refused = onMove(x, y);
     if (refused === null) refusal.accept();
-    else refusal.refused(refused, []);
+    else refusal.refused(refused.error, [], refused.field, MOVE_PATHS);
   };
   return (
     <form ref={refusal.formRef} className="se-form" aria-label="Move" onSubmit={submit} noValidate>
@@ -212,7 +206,7 @@ function MoveForm({ api, onMove, units }: { api: EditorApi; onMove: (dx: number,
 /** A key that stays the same while the same thing is selected, so that a form keeps what was typed in it; a shape keeps its place across its own move. */
 const keyOf = (selection: Selection): string => (selection === null ? 'none' : selection.kind === 'shape' ? `shape ${selection.ref.levelId} ${selection.ref.index}` : `items ${selection.ids.join(' ')}`);
 
-export function Properties({ api, onMove, onRemove, onClear, headingId }: { api: EditorApi; onMove: (dx: number, dy: number) => string | null; onRemove: () => void; onClear: () => void; headingId: string }): ReactElement {
+export function Properties({ api, onMove, onRemove, onClear, headingId }: { api: EditorApi; onMove: (dx: number, dy: number) => { error: string; field?: string } | null; onRemove: () => void; onClear: () => void; headingId: string }): ReactElement {
   const { chart, items, selection } = api;
   const key = keyOf(selection);
   const single = selection?.kind === 'items' && selection.ids.length === 1 ? items.get(selection.ids[0] as string) : undefined;
@@ -249,6 +243,7 @@ export function Properties({ api, onMove, onRemove, onClear, headingId }: { api:
 /** The outline of the level shown: its sections, areas, tables and shapes, and the rows and seats of what holds the selection. */
 export function Outline({ api }: { api: EditorApi }): ReactElement {
   const { chart, items, selection, levelId } = api;
+  const addingHint = useId();
   const level = chart.levels.find((each) => each.id === levelId);
   const ids = new Set(selection?.kind === 'items' ? selection.ids : []);
   const open = new Set<string>();
@@ -258,9 +253,15 @@ export function Outline({ api }: { api: EditorApi }): ReactElement {
     open.add(id);
     for (const holder of [item.sectionId, item.rowId, item.tableId]) if (holder !== undefined) open.add(holder);
   }
-  const pick = (id: string): void => api.select({ kind: 'items', ids: [id] }, level?.id);
+  const [adding, setAdding] = useState(false);
+  /** Selects an item; with Add to the selection pressed, or Shift held, adds it to the selection or takes it out. */
+  const pick = (id: string, shift: boolean): void => {
+    if (!(adding || shift) || selection?.kind !== 'items') return api.select({ kind: 'items', ids: [id] }, level?.id);
+    const next = ids.has(id) ? selection.ids.filter((each) => each !== id) : [...selection.ids, id];
+    api.select(next.length === 0 ? null : { kind: 'items', ids: next }, level?.id);
+  };
   const itemButton = (id: string, words: string): ReactElement => (
-    <button type="button" aria-pressed={ids.has(id)} onClick={() => pick(id)}>
+    <button type="button" aria-pressed={ids.has(id)} onClick={(event) => pick(id, event.shiftKey)}>
       {words}
     </button>
   );
@@ -275,6 +276,12 @@ export function Outline({ api }: { api: EditorApi }): ReactElement {
   return (
     <section className="se-panel" aria-label="On this level">
       <h2>On this level</h2>
+      <button type="button" className="se-adding" aria-pressed={adding} aria-describedby={addingHint} onClick={() => setAdding(!adding)}>
+        Add to the selection
+      </button>
+      <p id={addingHint} className="se-hint">
+        Pressed, a press of an item adds it to the selection or takes it out, as Shift and a tap do on the map.
+      </p>
       {level === undefined ? (
         <p>The chart has no level.</p>
       ) : (level.sections ?? []).length + (level.areas ?? []).length + (level.tables ?? []).length + shapes.length === 0 ? (
@@ -327,7 +334,7 @@ export function ChartForm({ api, nameId }: { api: EditorApi; nameId?: string }):
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     const result = api.edit('The chart was not saved', (current) => setUnits(renameChart(current, name), units === 'm' ? 'm' : 'cm'), { said: () => `Saved the chart ${name}.` });
-    if ('error' in result) return refusal.refused(result.error, CHART_WORDS);
+    if ('error' in result) return refusal.refused(result.error, CHART_WORDS, result.field, CHART_PATHS);
     refusal.accept();
     forgetName();
     forgetUnits();

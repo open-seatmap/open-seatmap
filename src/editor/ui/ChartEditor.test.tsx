@@ -12,7 +12,7 @@ import axe from 'axe-core';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { validateChart, type Chart, type Problem, type Shape } from '../../format/index';
+import { CEILINGS, validateChart, type Chart, type Problem, type Shape } from '../../format/index';
 import { RecordingContext } from '../../picker/canvas/recording-context';
 import { fit } from '../../picker/canvas/viewport';
 import { serializeChart } from '../index';
@@ -206,7 +206,7 @@ describe('ChartEditor', () => {
     fireEvent.click(buttons[0] as HTMLElement);
     expect(selected()).toBe('Seat 1, row A, Stalls');
     expect(within(region('Selection')).getByText('Id: S1-A-2')).toBeTruthy();
-    expect((within(region('Selection')).getByLabelText('Label') as HTMLInputElement).value).toBe('1');
+    expect((within(region('Selection')).getByLabelText('Label of the seat') as HTMLInputElement).value).toBe('1');
   });
 
   it('undo removes the section', () => {
@@ -307,7 +307,7 @@ describe('ChartEditor', () => {
     expect(await exported()).toBe(text);
     // An edit keeps every ext it does not touch.
     pick('Section: Front rows');
-    set('Name', 'Front');
+    set('Name of the section', 'Front');
     press('Save the section');
     const after = await exported();
     expect(after).toBe(text.replace('"name": "Front rows"', '"name": "Front"'));
@@ -331,7 +331,7 @@ describe('ChartEditor', () => {
     const chart = sample('theatre-50');
     const rig = mount(chart);
     expect(button('Auditorium', screen.getByRole('group', { name: 'Levels' })).getAttribute('aria-pressed')).toBe('true');
-    expect(within(outline()).getAllByRole('button').map((item) => item.textContent)).toEqual(['Section: Stalls', 'Section: Circle', 'Stage']);
+    expect(within(within(outline()).getByRole('list')).getAllByRole('button').map((item) => item.textContent)).toEqual(['Section: Stalls', 'Section: Circle', 'Stage']);
     expect((screen.getByLabelText('Chart name') as HTMLInputElement).value).toBe(chart.name);
     expect(rig.changes).toEqual([]);
     set('Chart name', 'Little theatre');
@@ -759,10 +759,10 @@ describe('the selection form', () => {
     const rig = mount(sample('mixed-floor'));
     pick('Section: Front rows');
     const form = region('Selection');
-    set('Entrance (optional)', 'North door', form);
+    set('Entrance of the section (optional)', 'North door', form);
     press('Save the section', form);
     expect(rig.chart().levels[0]?.sections?.[0]?.entrance).toBe('North door');
-    set('Entrance (optional)', '', form);
+    set('Entrance of the section (optional)', '', form);
     press('Save the section', form);
     expect(rig.chart().levels[0]?.sections?.[0]).not.toHaveProperty('entrance');
   });
@@ -770,7 +770,7 @@ describe('the selection form', () => {
   it("sets a standing area's capacity", () => {
     const rig = mount(sample('mixed-floor'));
     pick('Area: Standing floor');
-    set('Capacity', '120', region('Selection'));
+    set('Capacity of the area', '120', region('Selection'));
     press('Save the area', region('Selection'));
     expect(rig.chart().levels[0]?.areas?.[0]?.capacity).toBe(120);
   });
@@ -781,15 +781,15 @@ describe('the selection form', () => {
     press(/^Row Row 2$/, outline());
     press(/^Seat 3$/, outline());
     const form = region('Selection');
-    set('Own category', 'R', form);
+    set('Own category of the seat', 'R', form);
     press('Save the seat', form);
     expect(rig.chart().levels[0]?.sections?.[0]?.rows[1]?.seats[2]?.category).toBe('R');
-    set('Own category', '', form);
+    set('Own category of the seat', '', form);
     press('Save the seat', form);
     expect(rig.chart().levels[0]?.sections?.[0]?.rows[1]?.seats[2]).not.toHaveProperty('category');
     // And a row's own category.
     press(/^Row Row 1$/, outline());
-    set('Own category', '', region('Selection'));
+    set('Own category of the row', '', region('Selection'));
     press('Save the row', region('Selection'));
     expect(rig.chart().levels[0]?.sections?.[0]?.rows[0]).not.toHaveProperty('category');
   });
@@ -1000,6 +1000,7 @@ describe('the draft, kept and held', () => {
     const rig = mount();
     press('Restore the draft');
     expect(rig.chart().name).toBe(sample('theatre-50').name);
+    expect(status(rig)).toBe('Restored the draft.');
     press('Undo');
     expect(rig.chart().name).toBe('New chart');
     expect(rig.changes).toHaveLength(2);
@@ -1184,5 +1185,212 @@ describe('the canvas, more', () => {
     const plain = fills();
     expect(plain[0]?.toUpperCase()).toBe('#FFFFFF');
     expect(plain.map((fill) => fill.toUpperCase())).toContain('#1F6FEB');
+  });
+});
+
+describe('the draft after Restore, and the page hidden', () => {
+  it('after Restore, a later edit is kept as the draft again', () => {
+    localStorage.setItem(DRAFT_KEY, serializeChart(sample('theatre-50')));
+    const rig = mount();
+    press('Restore the draft');
+    set('Chart name', 'After the draft');
+    press('Save the chart');
+    act(() => {
+      vi.advanceTimersByTime(DRAFT_DELAY_MS);
+    });
+    expect(localStorage.getItem(DRAFT_KEY)).toBe(serializeChart(rig.chart()));
+    expect(localStorage.getItem(DRAFT_KEY)).toContain('"After the draft"');
+  });
+
+  it('the offer says that, until it is restored or discarded, what is done here is not kept as a draft', () => {
+    localStorage.setItem(DRAFT_KEY, serializeChart(sample('theatre-50')));
+    mount();
+    expect(region('Draft').textContent).toContain('Until it is restored or discarded, what is done here is not kept as a draft.');
+  });
+
+  it('is written at once when the page is hidden without being left, as a phone does when it goes to another app', () => {
+    const rig = mount();
+    tool('Section with rows');
+    press('Add the section');
+    const visibility = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    try {
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+    } finally {
+      delete (document as { visibilityState?: unknown }).visibilityState;
+    }
+    expect(visibility).toBeDefined();
+    expect(localStorage.getItem(DRAFT_KEY)).toBe(serializeChart(rig.chart()));
+  });
+
+  it('after Restore of a draft that has no level, the focus goes to Export', () => {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({ schemaVersion: 1, name: 'Bare', units: 'cm', categories: [{ id: 'C1', name: 'Standard', color: '#1F6FEB' }], levels: [] }));
+    mount();
+    const restoreButton = button('Restore the draft');
+    restoreButton.focus();
+    fireEvent.click(restoreButton);
+    expect(document.activeElement).toBe(button('Export'));
+  });
+});
+
+describe('a refused form, more', () => {
+  const describedBy = (field: HTMLElement): string =>
+    (field.getAttribute('aria-describedby') ?? '')
+      .split(' ')
+      .map((id) => document.getElementById(id)?.textContent ?? '')
+      .join(' | ');
+  const sectionForm = (): HTMLElement => screen.getByRole('form', { name: 'Add a section' });
+  const invalid = (label: string): string | null => within(sectionForm()).getByLabelText(label).getAttribute('aria-invalid');
+
+  it('a refusal of a numbering rule lands on the field of the part the model names', () => {
+    const rig = mount(sample('theatre-50'));
+    tool('Section with rows');
+    set('Row letters to skip', 'AB', sectionForm());
+    press('Add the section', sectionForm());
+    expect(invalid('Row letters to skip')).toBe('true');
+    expect(status(rig)).toContain('a letter to skip is one letter A to Z');
+    set('Row letters to skip', '', sectionForm());
+    set('First row label', '1', sectionForm());
+    press('Add the section', sectionForm());
+    expect(invalid('First row label')).toBe('true');
+    expect(invalid('Row letters to skip')).toBeNull();
+    set('First row label', 'A', sectionForm());
+    set('Seat label step', '3', sectionForm());
+    press('Add the section', sectionForm());
+    expect(invalid('Seat label step')).toBe('true');
+    expect(document.activeElement).toBe(within(sectionForm()).getByLabelText('Seat label step'));
+    expect(rig.changes).toEqual([]);
+  });
+
+  it('a seat pitch of 0 lands on its field, and the field keeps its hint beside the reason', () => {
+    mount(sample('theatre-50'));
+    tool('Section with rows');
+    set('Seat pitch', '0', sectionForm());
+    press('Add the section', sectionForm());
+    const pitch = within(sectionForm()).getByLabelText('Seat pitch');
+    expect(pitch.getAttribute('aria-invalid')).toBe('true');
+    // Its hint stays beside the reason.
+    expect(describedBy(pitch)).toContain('From seat to seat along a row, in cm.');
+    expect(describedBy(pitch)).toContain('the seat pitch is a finite number above 0: 0');
+  });
+
+  it('a corner the model refuses by its own path, area.shape.1, lands on Corners, the nearest field above it', () => {
+    const rig = mount(sample('theatre-50'));
+    tool('Standing area');
+    const area = screen.getByRole('form', { name: 'Add a standing area' });
+    set('Corners', '0, 700\n20000000, 700\n0, 900', area);
+    press('Add the area', area);
+    const corners = within(area).getByLabelText('Corners');
+    expect(corners.getAttribute('aria-invalid')).toBe('true');
+    expect(status(rig)).toContain('corner 2 of the outline of the area would be at 20000000');
+    expect(rig.changes).toEqual([]);
+  });
+
+  it('takes the focus to the field once it is marked and described', () => {
+    mount(sample('theatre-50'));
+    tool('Section with rows');
+    const rows = within(sectionForm()).getByLabelText('Number of rows');
+    const seen: [string | null, string][] = [];
+    rows.addEventListener('focus', () => seen.push([rows.getAttribute('aria-invalid'), describedBy(rows)]));
+    set('Number of rows', '', sectionForm());
+    press('Add the section', sectionForm());
+    expect(seen).toEqual([['true', 'Number of rows: a number is needed']]);
+  });
+
+  it('a refusal that names no field is described on the form\'s button', () => {
+    const chart = sample('theatre-50');
+    chart.levels = [];
+    mount(chart);
+    tool('Section with rows');
+    press('Add the section', sectionForm());
+    const add = button('Add the section', sectionForm());
+    expect(describedBy(add)).toBe('Add a level first: the chart has none.');
+    expect(within(sectionForm()).queryAllByRole('textbox').filter((field) => field.getAttribute('aria-invalid') === 'true')).toEqual([]);
+  });
+});
+
+describe('the view, and a preview out of sight', () => {
+  it('a preview that is not in sight brings the view to it, where the level was not moved', () => {
+    const chart = sample('theatre-50');
+    mount(chart);
+    // A frame is drawn first: the view is fitted to the level, before any form shows what it would add.
+    act(() => {
+      vi.advanceTimersByTime(50);
+    });
+    expect(contexts[contexts.length - 1]?.calls.some((call) => call.op === 'fillRect')).toBe(true);
+    tool('Section with rows');
+    // The section the form proposes is below what the level holds: its last row is 4 row pitches below its first.
+    const firstY = Number((screen.getByLabelText('First seat y') as HTMLInputElement).value);
+    const lastRowY = firstY + 4 * 80;
+    const level = drawingOf(chart).model.levels[0];
+    if (level === undefined) throw new Error('no level');
+    const before = fit(level, SIZE.width, SIZE.height);
+    expect(before.y + SIZE.height / before.scale).toBeLessThan(lastRowY);
+    // A tap at the bottom edge of the canvas: where it lands is what the canvas shows there now.
+    const canvas = document.querySelector('canvas') as HTMLCanvasElement;
+    act(() => {
+      canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 1, clientX: SIZE.width / 2, clientY: SIZE.height, bubbles: true }));
+      canvas.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 0, clientX: SIZE.width / 2, clientY: SIZE.height, bubbles: true }));
+    });
+    expect(Number((screen.getByLabelText('First seat y') as HTMLInputElement).value)).toBeGreaterThanOrEqual(lastRowY);
+  });
+});
+
+describe('the selection, more', () => {
+  it("names the selection's fields after what is selected, so that no two fields of the screen share a name", () => {
+    mount(sample('mixed-floor'));
+    const names = (): string[] =>
+      [...document.querySelectorAll<HTMLElement>('.se-editor input:not([type="radio"]):not([type="checkbox"]), .se-editor select, .se-editor textarea')].map((field) => (field as HTMLInputElement).labels?.[0]?.textContent ?? '');
+    const repeated = (list: string[]): string[] => list.filter((name, index) => list.indexOf(name) !== index);
+    for (const [toolName, item] of [
+      ['Section with rows', 'Section: Front rows'],
+      ['Standing area', 'Area: Standing floor'],
+      ['Table', 'Table: Table 1'],
+    ] as const) {
+      tool(toolName);
+      pick(item);
+      expect(repeated(names()), toolName).toEqual([]);
+    }
+    pick('Area: Standing floor');
+    expect(within(region('Selection')).getByLabelText('Capacity of the area')).toBeTruthy();
+    expect(within(region('Selection')).getByLabelText('Entrance of the area (optional)')).toBeTruthy();
+  });
+
+  it('with Add to the selection pressed, the outline adds and takes away items, as Shift does on the map', () => {
+    mount(sample('theatre-50'));
+    const toggle = button('Add to the selection', outline());
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    pick('Section: Stalls');
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    pick('Section: Circle');
+    expect(selected()).toBe('2 selected: Section: Stalls and 1 more');
+    expect(button('Section: Circle', outline()).getAttribute('aria-pressed')).toBe('true');
+    pick('Section: Stalls');
+    expect(selected()).toBe('Section: Circle');
+    fireEvent.click(toggle);
+    pick('Section: Stalls');
+    expect(selected()).toBe('Section: Stalls');
+    // Shift with a press of the outline adds too.
+    fireEvent.click(button('Section: Circle', outline()), { shiftKey: true });
+    expect(selected()).toBe('2 selected: Section: Stalls and 1 more');
+  });
+});
+
+describe('a file too large', () => {
+  it('is not read, and says the most a chart file may be', async () => {
+    const rig = mount(sample('theatre-50'));
+    const read = vi.fn(async () => '{}');
+    const file = new File(['{}'], 'huge.chart.json', { type: 'application/json' });
+    Object.defineProperty(file, 'size', { value: CEILINGS.chartBytes + 1 });
+    Object.defineProperty(file, 'text', { value: read });
+    fireEvent.change(screen.getByLabelText('Open a chart file'), { target: { files: [file] } });
+    await settle(10);
+    expect(read).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toContain(`huge.chart.json is not read: it is ${CEILINGS.chartBytes + 1} bytes, more than the ${CEILINGS.chartBytes} a chart's file may be.`);
+    expect(status(rig)).toContain('huge.chart.json is not read');
+    expect(rig.changes).toEqual([]);
   });
 });
