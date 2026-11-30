@@ -13,14 +13,15 @@ import type { StringKey } from './strings';
 
 /**
  * Reports what a host's callback or subscriber threw, and lets the store go
- * on: as a browser reports an exception of an event's listener, to the
- * console and the page's `error` event (`reportError`), or to the console
- * where the platform has no `reportError` (Node), so that nothing a host does
- * wrong is lost in silence, and nothing it does stops the store.
+ * on: in a page, as a browser reports an exception of an event's listener, to
+ * the console and the page's `error` event (`reportError`); elsewhere to the
+ * console. Outside a page `reportError` may end the process (Deno's does,
+ * where nothing prevents it), and Node has none. So nothing a host does wrong
+ * is lost in silence, and nothing it does stops the store.
  */
 export function reportThrown(error: unknown): void {
   try {
-    if (typeof reportError === 'function') reportError(error);
+    if (typeof reportError === 'function' && typeof document === 'object' && document !== null) reportError(error);
     else if (typeof console === 'object' && console !== null) console.error(error);
   } catch {
     // A report that fails is not let stop the store either.

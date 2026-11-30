@@ -428,12 +428,17 @@
  * The words of the map: what was tapped, or what is in its middle. They lie over the top edge of the canvas, so
  * that they are seen with the map and never move it under a finger. A tap on them is theirs, and does nothing: it
  * never reaches a seat they hide. A fit and a zoom to a place keep the map below them, by their measured height.
+ * They take at most half of the map, so that a long name at a large size of text never covers all of it: what does
+ * not fit scrolls inside them, and every word is also said in the status region.
  */
 .sp-list .sp-map-line {
   position: absolute;
   top: 0;
   right: 0;
   left: 0;
+  max-height: 50%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   margin: 0;
   padding: 0.25rem 0.5rem;
   font-weight: 600;

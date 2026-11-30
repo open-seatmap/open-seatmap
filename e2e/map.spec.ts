@@ -549,6 +549,38 @@ for (const font of FONTS) {
   });
 }
 
+test('at three times the size of text, a long name takes at most half of the map in the line over it, and the rest of its words scroll inside the line', async ({ page }) => {
+  await page.setViewportSize({ width: 412, height: 915 });
+  await page.addInitScript(() => {
+    const thrice = (): boolean => {
+      if (document.documentElement === null) return false;
+      document.documentElement.style.fontSize = '300%';
+      return true;
+    };
+    if (!thrice()) new MutationObserver((_, observer) => thrice() && observer.disconnect()).observe(document, { childList: true });
+  });
+  // A name of 95 code points, near the most a name may have.
+  const long = 'The stalls nearest the stage, under the overhang of the first balcony, on the left of the hall';
+  await page.goto(`/demo/?chart=theatre-50&rename=${encodeURIComponent(long)}`);
+  await ready(page);
+  await settledReads(page);
+  await canvasOf(page).scrollIntoViewIfNeeded();
+  const box = await canvasOf(page).boundingBox();
+  if (box === null) throw new Error('the canvas has no box');
+  // A tap on the stalls drawn whole says their name in the line.
+  await tapAt(page, await find(page, STALLS, { x: box.width / 2, y: box.height / 2 }));
+  await expect(line(page)).toContainText(long);
+  const sizes = await line(page).evaluate((element) => {
+    const stage = element.parentElement as HTMLElement;
+    return { line: element.getBoundingClientRect().height, stage: stage.getBoundingClientRect().height, scroll: element.scrollHeight, client: element.clientHeight };
+  });
+  // Half of the map stays in sight below it, whatever the name and the size of text.
+  expect(sizes.line).toBeLessThanOrEqual(sizes.stage / 2 + 1);
+  expect(sizes.stage - sizes.line).toBeGreaterThan(100);
+  // Nothing of the name is lost: what does not fit is in the line, and scrolls.
+  expect(sizes.scroll).toBeGreaterThan(sizes.client);
+});
+
 test('while a message lies over the canvas, a fit keeps the map clear of it', async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 800 });
   await page.goto('/demo/?chart=theatre-50');

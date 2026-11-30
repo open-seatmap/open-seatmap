@@ -1477,7 +1477,9 @@ describe('stop and start', () => {
 
   it('subscribe answers a function that ends the subscription, and a subscriber that throws stops nothing', async () => {
     const reported = vi.fn();
+    // A page: a document, and its reportError.
     vi.stubGlobal('reportError', reported);
+    vi.stubGlobal('document', {});
     onTestFinished(() => {
       vi.unstubAllGlobals();
     });
@@ -1506,6 +1508,26 @@ describe('stop and start', () => {
     expect(reported.mock.calls.every(([error]) => error instanceof Error && error.message === 'a subscriber of the host')).toBe(true);
   });
 
+  it('outside a page, where a reportError would end the process (as on Deno), what a host throws is said on the console', async () => {
+    const reported = vi.fn();
+    vi.stubGlobal('reportError', reported);
+    vi.stubGlobal('document', undefined);
+    const said = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      said.mockRestore();
+    });
+    const r = await rig();
+    r.store.subscribe(() => {
+      throw new Error('the subscriber of the host');
+    });
+    r.store.toggleSeat('S1-B-3');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    expect(reported).not.toHaveBeenCalled();
+    expect(said.mock.calls.some(([error]) => error instanceof Error && error.message === 'the subscriber of the host')).toBe(true);
+  });
+
   it('where the platform has no reportError, what a host throws is said on the console, and stops nothing', async () => {
     vi.stubGlobal('reportError', undefined);
     const said = vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -1526,7 +1548,9 @@ describe('stop and start', () => {
 
   it('a host callback that throws stops nothing, and what it threw is reported', async () => {
     const reported = vi.fn();
+    // A page: a document, and its reportError.
     vi.stubGlobal('reportError', reported);
+    vi.stubGlobal('document', {});
     onTestFinished(() => {
       vi.unstubAllGlobals();
     });

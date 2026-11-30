@@ -66,7 +66,9 @@ On a phone (VoiceOver on iOS, TalkBack on Android) the pass is not measured yet,
 ## Known limits
 
 - **The map is for the eye.** Its canvas is `aria-hidden`; a screen reader user is served by the list, which holds every seat, and the map's buttons say what they do.
-- **The line over the map has no cap of its own.** A very long name at twice the size of text or more covers much of the canvas (`docs/picker.md`, "Known limits").
+- **The line over the map** takes at most half of the canvas; at three times the size of text a long name scrolls inside it, and a tap on it does nothing. The list holds the same words, at any size.
+- **The reading order of the foot.** The foot (a notice, the question about a wheelchair space, the other hold in payment, the store's message) comes after every place in the document, so that nothing above the places moves when the store answers. A screen reader in browse mode reaches it last; the status region says what it says when it changes.
+- **The legend names no faded or sold-out place.** At the level of whole places the map draws a place fainter as less of it is free, down to a quarter of its colour where nothing is, and a place with nothing free with a dashed outline too; the legend names the marks of seats and the colours of categories, not these two. Each place's heading in the list says how many seats are free.
 - **At 412 CSS pixels and twice the size of text,** the map's zoom buttons wrap to four rows, and the canvas gives that room up.
 - **At 320 by 256 CSS pixels** the canvas begins below the first screen.
 - **The editor's words are English**, and its screen has had no pass by hand with a screen reader.
