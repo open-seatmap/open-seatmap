@@ -256,6 +256,15 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+/* What the page makes of a colour, for the canvas: an element of the canvas's that is never seen. */
+.se-editor .se-probe {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
 /* What the canvas says of a level that holds nothing, over the middle of it; a tap goes through it to the canvas. */
 .se-editor .se-empty {
   position: absolute;

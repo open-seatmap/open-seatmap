@@ -9,7 +9,7 @@ import { useMemo, useState, type FormEvent, type ReactElement } from 'react';
 import type { Area, Chart, Section, SeatFlag, Table } from '../../format/index';
 import { relabel, rename, renameChart, setCapacity, setCategory, setEntrance, setFlags, setOwnCategory, setUnits, shapeRefs } from '../index';
 import type { EditorApi } from './api';
-import { CategoryField, Choice, Field, useProposal } from './fields';
+import { CategoryField, Choice, Field, useProposal, useRefusal, type FieldWords } from './fields';
 import { parseNumber } from './names';
 import { itemTitle, seatsOf, selectionTitle, shapeTitle, type Item, type Selection } from './selection';
 
@@ -42,7 +42,21 @@ function objectOf(chart: Chart, item: Item): Place | Labelled | undefined {
 
 const WORDS: Record<Item['kind'], string> = { level: 'level', section: 'section', row: 'row', seat: 'seat', area: 'area', table: 'table' };
 
-const Errors = ({ error }: { error: string }): ReactElement | null => (error === '' ? null : <p className="se-error">{error}</p>);
+// Which field each refusal of the model names, by its words.
+const PLACE_WORDS: FieldWords = [
+  ['name', /the name/],
+  ['entrance', /entrance/],
+  ['category', /categor/],
+  ['capacity', /capacity/],
+];
+const LABEL_WORDS: FieldWords = [
+  ['label', /label/],
+  ['own', /categor/],
+];
+const CHART_WORDS: FieldWords = [
+  ['name', /name/],
+  ['units', /units/],
+];
 
 function PlaceForm({ api, item, place }: { api: EditorApi; item: Item; place: Place }): ReactElement {
   const word = WORDS[item.kind];
@@ -50,11 +64,11 @@ function PlaceForm({ api, item, place }: { api: EditorApi; item: Item; place: Pl
   const [entrance, setEntranceText, forgetEntrance] = useProposal(place.entrance ?? '');
   const [category, setCategoryId, forgetCategory] = useProposal(place.defaultCategory);
   const [capacity, setCapacityText, forgetCapacity] = useProposal('capacity' in place ? String(place.capacity) : '');
-  const [error, setError] = useState('');
+  const refusal = useRefusal(api.say);
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     const count = item.kind === 'area' ? parseNumber(capacity) : undefined;
-    if (item.kind === 'area' && count === undefined) return setError('Capacity: a number is needed');
+    if (item.kind === 'area' && count === undefined) return refusal.refuse('Capacity: a number is needed', 'capacity');
     const result = api.edit(
       `The ${word} was not saved`,
       (chart) => {
@@ -65,21 +79,21 @@ function PlaceForm({ api, item, place }: { api: EditorApi; item: Item; place: Pl
       },
       { said: () => `Saved the ${word} ${name}.` },
     );
-    if ('error' in result) return setError(result.error);
-    setError('');
+    if ('error' in result) return refusal.refused(result.error, PLACE_WORDS);
+    refusal.accept();
     forgetName();
     forgetEntrance();
     forgetCategory();
     forgetCapacity();
   };
   return (
-    <form className="se-form" aria-label={`The ${word}`} onSubmit={submit} noValidate>
-      <Field label="Name" value={name} onChange={setName} />
-      <Field label="Entrance (optional)" value={entrance} onChange={setEntranceText} />
-      <CategoryField label="Category" categories={api.categories} value={category} onChange={setCategoryId} />
-      {item.kind === 'area' ? <Field label="Capacity" number value={capacity} onChange={setCapacityText} /> : null}
-      <Errors error={error} />
-      <button type="submit">{`Save the ${word}`}</button>
+    <form ref={refusal.formRef} className="se-form" aria-label={`The ${word}`} onSubmit={submit} noValidate>
+      <Field label="Name" value={name} onChange={setName} {...refusal.on('name')} />
+      <Field label="Entrance (optional)" value={entrance} onChange={setEntranceText} {...refusal.on('entrance')} />
+      <CategoryField label="Category" categories={api.categories} value={category} onChange={setCategoryId} {...refusal.on('category')} />
+      {item.kind === 'area' ? <Field label="Capacity" number value={capacity} onChange={setCapacityText} {...refusal.on('capacity')} /> : null}
+      {refusal.line}
+      <button type="submit" {...refusal.button}>{`Save the ${word}`}</button>
     </form>
   );
 }
@@ -88,22 +102,22 @@ function LabelForm({ api, item, labelled }: { api: EditorApi; item: Item; labell
   const word = WORDS[item.kind];
   const [label, setLabel, forgetLabel] = useProposal(labelled.label);
   const [own, setOwn, forgetOwn] = useProposal(labelled.category ?? '');
-  const [error, setError] = useState('');
+  const refusal = useRefusal(api.say);
   const holder = item.kind === 'row' ? 'its section' : item.tableId !== undefined ? 'its table' : 'its row or section';
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     const result = api.edit(`The ${word} was not saved`, (chart) => setOwnCategory(relabel(chart, item.id, label), [item.id], own === '' ? null : own), { said: () => `Saved the ${word} ${label}.` });
-    if ('error' in result) return setError(result.error);
-    setError('');
+    if ('error' in result) return refusal.refused(result.error, LABEL_WORDS);
+    refusal.accept();
     forgetLabel();
     forgetOwn();
   };
   return (
-    <form className="se-form" aria-label={`The ${word}`} onSubmit={submit} noValidate>
-      <Field label="Label" value={label} onChange={setLabel} />
-      <CategoryField label="Own category" categories={api.categories} value={own} onChange={setOwn} none={`The same as ${holder}`} />
-      <Errors error={error} />
-      <button type="submit">{`Save the ${word}`}</button>
+    <form ref={refusal.formRef} className="se-form" aria-label={`The ${word}`} onSubmit={submit} noValidate>
+      <Field label="Label" value={label} onChange={setLabel} {...refusal.on('label')} />
+      <CategoryField label="Own category" categories={api.categories} value={own} onChange={setOwn} none={`The same as ${holder}`} {...refusal.on('own')} />
+      {refusal.line}
+      <button type="submit" {...refusal.button}>{`Save the ${word}`}</button>
     </form>
   );
 }
@@ -166,26 +180,31 @@ function FlagsForm({ api, seatIds }: { api: EditorApi; seatIds: readonly string[
   );
 }
 
-function MoveForm({ onMove, units }: { onMove: (dx: number, dy: number) => string | null; units: string }): ReactElement {
+function MoveForm({ api, onMove, units }: { api: EditorApi; onMove: (dx: number, dy: number) => string | null; units: string }): ReactElement {
   const [dx, setDx] = useState('0');
   const [dy, setDy] = useState('0');
-  const [error, setError] = useState('');
+  const refusal = useRefusal(api.say);
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     const x = parseNumber(dx);
     const y = parseNumber(dy);
-    if (x === undefined || y === undefined) return setError(`${x === undefined ? 'Move by x' : 'Move by y'}: a number is needed`);
-    setError(onMove(x, y) ?? '');
+    if (x === undefined) return refusal.refuse('Move by x: a number is needed', 'dx');
+    if (y === undefined) return refusal.refuse('Move by y: a number is needed', 'dy');
+    const refused = onMove(x, y);
+    if (refused === null) refusal.accept();
+    else refusal.refused(refused, []);
   };
   return (
-    <form className="se-form" aria-label="Move" onSubmit={submit} noValidate>
+    <form ref={refusal.formRef} className="se-form" aria-label="Move" onSubmit={submit} noValidate>
       <fieldset className="se-group">
         <legend>{`Move, in ${units}`}</legend>
-        <Field label="Move by x" number value={dx} onChange={setDx} />
-        <Field label="Move by y" number value={dy} onChange={setDy} />
+        <Field label="Move by x" number value={dx} onChange={setDx} {...refusal.on('dx')} />
+        <Field label="Move by y" number value={dy} onChange={setDy} {...refusal.on('dy')} />
       </fieldset>
-      <Errors error={error} />
-      <button type="submit">Move</button>
+      {refusal.line}
+      <button type="submit" {...refusal.button}>
+        Move
+      </button>
     </form>
   );
 }
@@ -193,7 +212,7 @@ function MoveForm({ onMove, units }: { onMove: (dx: number, dy: number) => strin
 /** A key that stays the same while the same thing is selected, so that a form keeps what was typed in it; a shape keeps its place across its own move. */
 const keyOf = (selection: Selection): string => (selection === null ? 'none' : selection.kind === 'shape' ? `shape ${selection.ref.levelId} ${selection.ref.index}` : `items ${selection.ids.join(' ')}`);
 
-export function Properties({ api, onMove, onRemove, headingId }: { api: EditorApi; onMove: (dx: number, dy: number) => string | null; onRemove: () => void; headingId: string }): ReactElement {
+export function Properties({ api, onMove, onRemove, onClear, headingId }: { api: EditorApi; onMove: (dx: number, dy: number) => string | null; onRemove: () => void; onClear: () => void; headingId: string }): ReactElement {
   const { chart, items, selection } = api;
   const key = keyOf(selection);
   const single = selection?.kind === 'items' && selection.ids.length === 1 ? items.get(selection.ids[0] as string) : undefined;
@@ -212,12 +231,12 @@ export function Properties({ api, onMove, onRemove, headingId }: { api: EditorAp
           {single !== undefined && object !== undefined && (single.kind === 'section' || single.kind === 'area' || single.kind === 'table') ? <PlaceForm key={`${key} place`} api={api} item={single} place={object as Place} /> : null}
           {single !== undefined && object !== undefined && (single.kind === 'row' || single.kind === 'seat') ? <LabelForm key={`${key} label`} api={api} item={single} labelled={object as Labelled} /> : null}
           {seatIds.length > 0 ? <FlagsForm key={`${key} flags`} api={api} seatIds={seatIds} /> : null}
-          <MoveForm key={`${key} move`} onMove={onMove} units={chart.units} />
+          <MoveForm key={`${key} move`} api={api} onMove={onMove} units={chart.units} />
           <div className="se-buttons">
             <button type="button" onClick={onRemove}>
               Remove the selection
             </button>
-            <button type="button" onClick={() => api.select(null)}>
+            <button type="button" onClick={onClear}>
               Clear the selection
             </button>
           </div>
@@ -304,21 +323,21 @@ export function ChartForm({ api, nameId }: { api: EditorApi; nameId?: string }):
   const { chart } = api;
   const [name, setName, forgetName] = useProposal(chart.name);
   const [units, setUnitsText, forgetUnits] = useProposal(chart.units);
-  const [error, setError] = useState('');
+  const refusal = useRefusal(api.say);
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     const result = api.edit('The chart was not saved', (current) => setUnits(renameChart(current, name), units === 'm' ? 'm' : 'cm'), { said: () => `Saved the chart ${name}.` });
-    if ('error' in result) return setError(result.error);
-    setError('');
+    if ('error' in result) return refusal.refused(result.error, CHART_WORDS);
+    refusal.accept();
     forgetName();
     forgetUnits();
   };
   return (
     <section className="se-panel" aria-label="Chart">
       <h2>Chart</h2>
-      <form className="se-form" aria-label="The chart" onSubmit={submit} noValidate>
-        <div data-field={nameId}>
-          <Field label="Chart name" value={name} onChange={setName} />
+      <form ref={refusal.formRef} className="se-form" aria-label="The chart" onSubmit={submit} noValidate>
+        <div data-chart={nameId}>
+          <Field label="Chart name" value={name} onChange={setName} {...refusal.on('name')} />
         </div>
         <Choice
           legend="Units"
@@ -330,8 +349,10 @@ export function ChartForm({ api, nameId }: { api: EditorApi; nameId?: string }):
           onChange={setUnitsText}
         />
         <p className="se-hint">A change of the units converts no coordinate: a chart drawn in metres and set to centimetres reads a hundred times smaller.</p>
-        <Errors error={error} />
-        <button type="submit">Save the chart</button>
+        {refusal.line}
+        <button type="submit" {...refusal.button}>
+          Save the chart
+        </button>
       </form>
     </section>
   );

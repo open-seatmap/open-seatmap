@@ -69,8 +69,8 @@ export function storageStore(get: () => Storage | null | undefined, key: string 
   };
 }
 
-/** The page's `localStorage`, reached at each call. */
-export const browserStore = (): DraftStore => storageStore(() => (typeof window === 'undefined' ? null : window.localStorage));
+/** The page's `localStorage`, reached at each call, under `key`. */
+export const browserStore = (key: string = DRAFT_KEY): DraftStore => storageStore(() => (typeof window === 'undefined' ? null : window.localStorage), key);
 
 
 export interface DraftKeeper {
@@ -80,12 +80,29 @@ export interface DraftKeeper {
   flush(): void;
   /** Forgets the chart a call of `schedule` is waiting with. */
   cancel(): void;
+  /** Writes nothing, not even on `flush`, until `resume`: the draft kept is offered, and must stay as it is. */
+  hold(): void;
+  /** Writes again, the last chart it was given while held first. */
+  resume(): void;
 }
 
-export function createDraftKeeper(store: DraftStore, timers: DraftTimers, delayMs: number = DRAFT_DELAY_MS): DraftKeeper {
+export interface DraftKeeperOptions {
+  delayMs?: number;
+  /**
+   * Called when the store refuses a write: a storage that is full, a chart larger than it keeps, a storage refused to
+   * the page. The draft kept before is then taken away, so that it is never offered as the chart now. Called once
+   * for a run of refusals, and again after a write is kept.
+   */
+  onRefused?: () => void;
+}
+
+export function createDraftKeeper(store: DraftStore, timers: DraftTimers, options: DraftKeeperOptions = {}): DraftKeeper {
+  const delayMs = options.delayMs ?? DRAFT_DELAY_MS;
   let waiting: Chart | undefined;
   let handle: unknown;
   let armed = false;
+  let held = false;
+  let refused = false;
   const disarm = (): void => {
     if (armed) timers.clear(handle);
     armed = false;
@@ -102,22 +119,41 @@ export function createDraftKeeper(store: DraftStore, timers: DraftTimers, delayM
       // A value no file can hold (a number that is not finite): no draft, rather than an error in a timer.
       return;
     }
-    store.write(text);
+    if (store.write(text)) {
+      refused = false;
+      return;
+    }
+    // What was kept before is older than the chart: it is taken away rather than offered later as the chart now.
+    store.clear();
+    if (!refused) options.onRefused?.();
+    refused = true;
+  };
+  const arm = (): void => {
+    disarm();
+    handle = timers.set(write, delayMs);
+    armed = true;
   };
   return {
     schedule(chart) {
       waiting = chart;
-      disarm();
-      handle = timers.set(write, delayMs);
-      armed = true;
+      if (!held) arm();
     },
     flush() {
+      if (held) return;
       disarm();
       write();
     },
     cancel() {
       disarm();
       waiting = undefined;
+    },
+    hold() {
+      held = true;
+      disarm();
+    },
+    resume() {
+      held = false;
+      if (waiting !== undefined) arm();
     },
   };
 }

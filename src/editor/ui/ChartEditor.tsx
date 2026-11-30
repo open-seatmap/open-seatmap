@@ -22,9 +22,9 @@ import { labelKey, parseChart, validateChart, type Chart, type Problem } from '.
 import { addLevel, createHistory, emptyChart, moveItems, moveShape, removeItems, removeShape, serializeChart, shapeRefs, type History } from '../index';
 import { reasonOf, type EditOptions, type EditResult, type EditorApi, type Preview, type Tapped } from './api';
 import { Canvas, type Hit } from './Canvas';
-import { browserStore, createDraftKeeper, readDraft } from './draft';
+import { DRAFT_KEY, browserStore, createDraftKeeper, readDraft, type DraftKeeper } from './draft';
 import { drawingOf, type Drawing } from './drawing';
-import { Field, Unseen, useProposal } from './fields';
+import { Field, Unseen, useProposal, useRefusal } from './fields';
 import { decimalsFor, fileNameOf, freeId, freeName, idsOf, roundTo } from './names';
 import { Problems, problemText } from './Problems';
 import { ChartForm, Outline, Properties } from './Properties';
@@ -43,7 +43,19 @@ export interface ChartEditorProps {
   initialChart?: Chart;
   /** Called with the chart after each change of it (an edit, an undo, a redo, a file opened, a draft restored), and the problems `validateChart` finds in it. */
   onChange?(chart: Chart, problems: Problem[]): void;
+  /**
+   * The key of the browser's `localStorage` the chart is kept under as a draft, read once. Default
+   * `open-seatmap.editor.draft`; a host that edits more than one chart gives each a key of its own. `null` keeps no
+   * draft, and offers none.
+   */
+  draftKey?: string | null;
 }
+
+/** A keeper that keeps nothing: the editor's, where the host wants no draft. */
+const NO_DRAFT: DraftKeeper = { schedule: () => undefined, flush: () => undefined, cancel: () => undefined, hold: () => undefined, resume: () => undefined };
+
+/** What is said when the browser would not keep the draft. */
+const NOT_KEPT = 'Draft not kept: this browser would not store the chart, which may be more than it keeps, so no draft of it is offered on return. Export saves it as a file.';
 
 // What the editor works out of a chart, once for each chart: a chart is never changed, so its object is the key.
 const problemsCache = new WeakMap<Chart, Problem[]>();
@@ -74,12 +86,13 @@ function LevelBar({ api, onLevel, onAdd }: { api: EditorApi; onLevel: (id: strin
   const { chart, levelId } = api;
   const names = useMemo(() => new Set(chart.levels.map((level) => labelKey(level.name))), [chart]);
   const [name, setName, forgetName] = useProposal(freeName(names, 'Level'));
-  const [error, setError] = useState('');
+  const refusal = useRefusal(api.say);
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     const refused = onAdd(name);
-    setError(refused ?? '');
-    if (refused === null) forgetName();
+    if (refused !== null) return refusal.refused(refused, [['name', /name/]]);
+    refusal.accept();
+    forgetName();
   };
   return (
     <div className="se-levels-bar">
@@ -90,16 +103,18 @@ function LevelBar({ api, onLevel, onAdd }: { api: EditorApi; onLevel: (id: strin
           </button>
         ))}
       </div>
-      <form className="se-inline" aria-label="Add a level" onSubmit={submit} noValidate>
-        <Field label="Name of the new level" value={name} onChange={setName} />
-        <button type="submit">Add level</button>
-        {error === '' ? null : <p className="se-error">{error}</p>}
+      <form ref={refusal.formRef} className="se-inline" aria-label="Add a level" onSubmit={submit} noValidate>
+        <Field label="Name of the new level" value={name} onChange={setName} {...refusal.on('name')} />
+        <button type="submit" {...refusal.button}>
+          Add level
+        </button>
+        {refusal.line}
       </form>
     </div>
   );
 }
 
-export const ChartEditor: FC<ChartEditorProps> = function ChartEditor({ initialChart, onChange }): ReactElement {
+export const ChartEditor: FC<ChartEditorProps> = function ChartEditor({ initialChart, onChange, draftKey }): ReactElement {
   const [initial] = useState<Chart>(() => initialChart ?? emptyChart('New chart', 'cm'));
   const historyRef = useRef<History | null>(null);
   if (historyRef.current === null) historyRef.current = createHistory(initial, { limit: HISTORY_LIMIT });
@@ -118,7 +133,9 @@ export const ChartEditor: FC<ChartEditorProps> = function ChartEditor({ initialC
   const rootRef = useRef<HTMLDivElement>(null);
   const onChangeRef = useRef(onChange);
   const ids = { why: useId(), heading: useId(), file: useId() };
-  const keeper = useMemo(() => createDraftKeeper(browserStore(), pageTimers), []);
+  const [key] = useState<string | null>(() => (draftKey === undefined ? DRAFT_KEY : draftKey));
+  const sayRef = useRef<(text: string) => void>(() => undefined);
+  const keeper = useMemo(() => (key === null ? NO_DRAFT : createDraftKeeper(browserStore(key), pageTimers, { onRefused: () => sayRef.current(NOT_KEPT) })), [key]);
 
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -132,10 +149,11 @@ export const ChartEditor: FC<ChartEditorProps> = function ChartEditor({ initialC
 
   const say = (text: string): void => {
     counter.current += 1;
-    const key = counter.current;
+    const serial = counter.current;
     // New nodes each time, so that a line said again is said again.
-    setSayings([{ key, text }]);
+    setSayings([{ key: serial, text }]);
   };
+  sayRef.current = say;
 
   /** Shows a chart the history now holds, with the selection kept or given, and tells whoever listens. */
   const show = (next: Chart, options: EditOptions): void => {
@@ -208,6 +226,8 @@ export const ChartEditor: FC<ChartEditorProps> = function ChartEditor({ initialC
     const held = selection;
     if (held === null) return say('Nothing is selected.');
     const title = selectionTitle(held, items);
+    // The control that had the focus may go with what it removed: the focus then goes to the heading of the selection.
+    setFocusOn('lost:selection');
     if (held.kind === 'shape') {
       const ref = held.ref;
       const result = edit('The shape was not removed', (current) => removeShape(current, ref), { select: null, said: () => `Removed ${title}.` });
@@ -215,6 +235,12 @@ export const ChartEditor: FC<ChartEditorProps> = function ChartEditor({ initialC
       return;
     }
     edit('The selection was not removed', (current) => removeItems(current, [...held.ids]), { select: null, said: () => `Removed ${title}.` });
+  };
+
+  /** Selects nothing; where the control that had the focus went with the selection's form, the focus goes to its heading. */
+  const clearSelection = (): void => {
+    setSelection(null);
+    setFocusOn('lost:selection');
   };
 
   const addTheLevel = (name: string): string | null => {
@@ -274,46 +300,63 @@ export const ChartEditor: FC<ChartEditorProps> = function ChartEditor({ initialC
     } else setFocusOn('chart');
   };
 
-  // The focus goes where a problem's button sent it, once that is drawn.
+  // The focus goes where an action sent it, once that is drawn: where a problem's button sends it, or, after an action
+  // that took away the control that had it (`lost:`), to a control that stays. A `lost:` target is not taken while the
+  // focus is still on a control of the page.
   useEffect(() => {
     if (focusOn === null) return;
     setFocusOn(null);
+    const lost = focusOn.startsWith('lost:');
+    const where = lost ? focusOn.slice('lost:'.length) : focusOn;
+    const active = document.activeElement;
+    if (lost && active !== null && active !== document.body && active.isConnected) return;
     const root = rootRef.current;
     let target: HTMLElement | null | undefined;
-    if (focusOn === 'selection') target = document.getElementById(ids.heading);
-    else if (focusOn === 'level') target = root?.querySelector<HTMLElement>('.se-levels [aria-pressed="true"]');
-    else if (focusOn === 'chart') target = root?.querySelector<HTMLElement>('[data-field="chart-name"] input');
-    else if (focusOn.startsWith('category ')) {
-      const id = focusOn.slice('category '.length);
+    if (where === 'selection') target = document.getElementById(ids.heading);
+    else if (where === 'level') target = root?.querySelector<HTMLElement>('.se-levels [aria-pressed="true"]') ?? root?.querySelector<HTMLElement>('[aria-describedby="' + ids.why + '"]');
+    else if (where === 'chart') target = root?.querySelector<HTMLElement>('[data-chart="chart-name"] input');
+    else if (where.startsWith('category ')) {
+      const id = where.slice('category '.length);
       const index = chart.categories.findIndex((category) => category.id === id);
       target = root?.querySelectorAll<HTMLElement>('.se-category input[type="text"]')[index];
     }
     target?.focus();
   }, [focusOn]);
 
-  // The draft of an earlier visit, offered where it is not the chart the editor was given; and the draft written when the page is hidden or the editor goes.
+  // The draft of an earlier visit, offered where it is not the chart the editor was given, and kept as it is while it
+  // is offered: nothing is written over it until it is restored or discarded. And the draft written when the page is
+  // hidden or the editor goes.
   useEffect(() => {
-    const text = browserStore().read();
+    const text = key === null ? null : browserStore(key).read();
     const draft = readDraft(text);
-    if (draft !== null && text !== textOfChart(initial)) setOffer(draft);
+    if (draft !== null && text !== textOfChart(initial)) {
+      setOffer(draft);
+      keeper.hold();
+    }
     const hidden = (): void => keeper.flush();
     window.addEventListener('pagehide', hidden);
     return () => {
       window.removeEventListener('pagehide', hidden);
       keeper.flush();
     };
-  }, [keeper, initial]);
+  }, [keeper, initial, key]);
 
+  /** The draft, in place of the chart shown, as a step an undo takes back; from then on the chart shown is kept again. */
   const restore = (): void => {
     if (offer === null) return;
     const draft = offer;
     setOffer(null);
+    setFocusOn('lost:level');
+    keeper.resume();
     edit('The draft was not restored', () => draft, { select: null, level: draft.levels[0]?.id, said: () => 'Restored the draft.' });
   };
 
+  /** The draft forgotten; from then on the chart shown is kept, with what was done to it while the draft was offered. */
   const discard = (): void => {
     setOffer(null);
-    browserStore().clear();
+    setFocusOn('lost:level');
+    if (key !== null) browserStore(key).clear();
+    keeper.resume();
     say('The draft is discarded.');
   };
 
@@ -321,19 +364,19 @@ export const ChartEditor: FC<ChartEditorProps> = function ChartEditor({ initialC
     const target = event.target as HTMLElement;
     if (target.closest('input, textarea, select, [contenteditable="true"]') !== null) return;
     const command = event.ctrlKey || event.metaKey;
-    const key = event.key.toLowerCase();
-    if (command && key === 'z') {
+    const pressed = event.key.toLowerCase();
+    if (command && pressed === 'z') {
       event.preventDefault();
       if (event.shiftKey) redo();
       else undo();
-    } else if (command && key === 'y') {
+    } else if (command && pressed === 'y') {
       event.preventDefault();
       redo();
     } else if (!command && (event.key === 'Delete' || event.key === 'Backspace') && selection !== null) {
       event.preventDefault();
       removeSelection();
     } else if (event.key === 'Escape' && selection !== null) {
-      setSelection(null);
+      clearSelection();
     }
   };
 
@@ -465,7 +508,7 @@ export const ChartEditor: FC<ChartEditorProps> = function ChartEditor({ initialC
         </div>
         <div className="se-side">
           <Tools api={api} tool={tool} onTool={setTool} tapped={tapped} onPreview={setPreview} />
-          <Properties api={api} onMove={moveSelection} onRemove={removeSelection} headingId={ids.heading} />
+          <Properties api={api} onMove={moveSelection} onRemove={removeSelection} onClear={clearSelection} headingId={ids.heading} />
           <Outline api={api} />
           <Problems chart={chart} problems={problems} items={items} onPick={pickProblem} />
           <SeatList api={api} />

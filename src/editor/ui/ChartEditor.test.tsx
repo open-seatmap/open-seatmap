@@ -16,7 +16,7 @@ import { validateChart, type Chart, type Problem, type Shape } from '../../forma
 import { RecordingContext } from '../../picker/canvas/recording-context';
 import { fit } from '../../picker/canvas/viewport';
 import { serializeChart } from '../index';
-import { ChartEditor } from './ChartEditor';
+import { ChartEditor, type ChartEditorProps } from './ChartEditor';
 import { DRAFT_DELAY_MS, DRAFT_KEY } from './draft';
 import { drawingOf } from './drawing';
 
@@ -49,13 +49,19 @@ class SizedObserver {
 
 /** What was saved through the page's URL of a file: the blobs, in order. */
 let saved: Blob[] = [];
+/** The 2D contexts the canvas was given, newest last. */
+let contexts: RecordingContext[] = [];
 
 beforeEach(() => {
   vi.useFakeTimers();
   localStorage.clear();
   saved = [];
+  contexts = [];
   HTMLCanvasElement.prototype.getContext = function getContext(kind: string) {
-    return kind === '2d' ? new RecordingContext() : null;
+    if (kind !== '2d') return null;
+    const context = new RecordingContext();
+    contexts.push(context);
+    return context;
   } as unknown as typeof realGetContext;
   vi.stubGlobal('ResizeObserver', SizedObserver);
   // jsdom has no URL of a blob, and does not follow a link: the blob is kept, and the link's click does nothing.
@@ -86,9 +92,9 @@ interface Rig {
   unmount: () => void;
 }
 
-function mount(initialChart?: Chart): Rig {
+function mount(initialChart?: Chart, more: Omit<ChartEditorProps, 'initialChart' | 'onChange'> = {}): Rig {
   const changes: { chart: Chart; problems: Problem[] }[] = [];
-  const view = render(<ChartEditor initialChart={initialChart} onChange={(chart, problems) => changes.push({ chart, problems })} />);
+  const view = render(<ChartEditor initialChart={initialChart} onChange={(chart, problems) => changes.push({ chart, problems })} {...more} />);
   const root = view.container.querySelector<HTMLElement>('.se-editor');
   if (root === null) throw new Error('no editor was drawn');
   return {
@@ -678,5 +684,505 @@ describe('ChartEditor', () => {
     await open('broken.chart.json', '{');
     found.push(...(await violations('a file that is not a chart')));
     expect(found).toEqual([]);
+  });
+});
+
+describe('the tool forms', () => {
+  it('the standing area form adds an area with its name, entrance, capacity, category and corners', () => {
+    const rig = mount(sample('theatre-50'));
+    tool('Standing area');
+    const form = screen.getByRole('form', { name: 'Add a standing area' });
+    set('Area name', 'Pit', form);
+    set('Entrance (optional)', 'Door 4', form);
+    set('Capacity', '250', form);
+    set('Category', 'B', form);
+    set('Corners', '0, 700\n400, 700\n400, 900', form);
+    press('Add the area', form);
+    expect(rig.chart().levels[0]?.areas).toEqual([{ id: 'GA1', name: 'Pit', entrance: 'Door 4', capacity: 250, defaultCategory: 'B', shape: [[0, 700], [400, 700], [400, 900]] }]);
+    expect(selected()).toBe('Area: Pit');
+    expect(validateChart(rig.chart())).toEqual([]);
+  });
+
+  it('the table form adds a table of its chairs, at its centre, with its entrance', () => {
+    const rig = mount(sample('theatre-50'));
+    tool('Table');
+    const form = screen.getByRole('form', { name: 'Add a table' });
+    set('Table name', 'Table 9', form);
+    set('Entrance (optional)', 'Door 2', form);
+    set('Centre x', '300', form);
+    set('Centre y', '900', form);
+    set('Chairs', '6', form);
+    set('Radius', '60', form);
+    press('Add the table', form);
+    const table = rig.chart().levels[0]?.tables?.[0];
+    expect(table?.seats).toHaveLength(6);
+    expect(table).toMatchObject({ id: 'T1', name: 'Table 9', entrance: 'Door 2' });
+    // The first chair is straight above the centre, one radius away.
+    expect(table?.seats[0]).toMatchObject({ x: 300, y: 840, label: '1' });
+    expect(validateChart(rig.chart())).toEqual([]);
+  });
+
+  it('the shape form adds a shape of the kind chosen, with its label', () => {
+    const rig = mount(sample('theatre-50'));
+    tool('Shape');
+    const form = screen.getByRole('form', { name: 'Add a shape' });
+    fireEvent.click(within(form).getByRole('radio', { name: 'Wall' }));
+    set('Label (optional)', 'Rail', form);
+    set('Corners', '0, -50\n500, -50\n500, -40\n0, -40', form);
+    press('Add the shape', form);
+    const shapes = rig.chart().levels[0]?.shapes ?? [];
+    expect(shapes[shapes.length - 1]).toEqual({ kind: 'wall', label: 'Rail', points: [[0, -50], [500, -50], [500, -40], [0, -40]] });
+    expect(selected()).toBe('Wall: Rail');
+  });
+
+  it('the flags form sets the flags of the seats of the selection', () => {
+    const rig = mount(sample('theatre-50'));
+    pick('Section: Stalls');
+    press(/^Row A$/, outline());
+    press(/^Seat 3$/, outline());
+    const flags = screen.getByRole('form', { name: 'Flags' });
+    fireEvent.click(within(flags).getByRole('checkbox', { name: 'Restricted view' }));
+    press('Set the flags', flags);
+    expect(rig.chart().levels[0]?.sections?.[0]?.rows[0]?.seats[2]?.flags).toEqual(['restricted_view']);
+    // A row selected: every seat of it.
+    press(/^Row B$/, outline());
+    const ofRow = screen.getByRole('form', { name: 'Flags' });
+    expect(within(ofRow).getByRole('group', { name: 'Flags of 10 seats' })).toBeTruthy();
+    fireEvent.click(within(ofRow).getByRole('checkbox', { name: 'Restricted view' }));
+    press('Set the flags', ofRow);
+    expect(rig.chart().levels[0]?.sections?.[0]?.rows[1]?.seats.every((seat) => seat.flags.join() === 'restricted_view')).toBe(true);
+  });
+});
+
+describe('the selection form', () => {
+  it("sets and takes away a section's entrance", () => {
+    const rig = mount(sample('mixed-floor'));
+    pick('Section: Front rows');
+    const form = region('Selection');
+    set('Entrance (optional)', 'North door', form);
+    press('Save the section', form);
+    expect(rig.chart().levels[0]?.sections?.[0]?.entrance).toBe('North door');
+    set('Entrance (optional)', '', form);
+    press('Save the section', form);
+    expect(rig.chart().levels[0]?.sections?.[0]).not.toHaveProperty('entrance');
+  });
+
+  it("sets a standing area's capacity", () => {
+    const rig = mount(sample('mixed-floor'));
+    pick('Area: Standing floor');
+    set('Capacity', '120', region('Selection'));
+    press('Save the area', region('Selection'));
+    expect(rig.chart().levels[0]?.areas?.[0]?.capacity).toBe(120);
+  });
+
+  it("gives a seat a category of its own, and takes it away again", () => {
+    const rig = mount(sample('mixed-floor'));
+    pick('Section: Front rows');
+    press(/^Row Row 2$/, outline());
+    press(/^Seat 3$/, outline());
+    const form = region('Selection');
+    set('Own category', 'R', form);
+    press('Save the seat', form);
+    expect(rig.chart().levels[0]?.sections?.[0]?.rows[1]?.seats[2]?.category).toBe('R');
+    set('Own category', '', form);
+    press('Save the seat', form);
+    expect(rig.chart().levels[0]?.sections?.[0]?.rows[1]?.seats[2]).not.toHaveProperty('category');
+    // And a row's own category.
+    press(/^Row Row 1$/, outline());
+    set('Own category', '', region('Selection'));
+    press('Save the row', region('Selection'));
+    expect(rig.chart().levels[0]?.sections?.[0]?.rows[0]).not.toHaveProperty('category');
+  });
+});
+
+describe('the keyboard', () => {
+  it('Ctrl or Cmd with Z undoes, with Shift redoes, and Ctrl with Y redoes', () => {
+    const rig = mount(sample('theatre-50'));
+    set('Chart name', 'Renamed');
+    press('Save the chart');
+    const on = button('Export');
+    fireEvent.keyDown(on, { key: 'z', ctrlKey: true });
+    expect(rig.chart().name).toBe(sample('theatre-50').name);
+    fireEvent.keyDown(on, { key: 'Z', metaKey: true, shiftKey: true });
+    expect(rig.chart().name).toBe('Renamed');
+    fireEvent.keyDown(on, { key: 'z', metaKey: true });
+    expect(rig.chart().name).toBe(sample('theatre-50').name);
+    fireEvent.keyDown(on, { key: 'y', ctrlKey: true });
+    expect(rig.chart().name).toBe('Renamed');
+    // In a field the browser's own undo stays the field's.
+    fireEvent.keyDown(screen.getByLabelText('Chart name'), { key: 'z', ctrlKey: true });
+    expect(rig.chart().name).toBe('Renamed');
+  });
+
+  it('Escape clears the selection', () => {
+    mount(sample('theatre-50'));
+    pick('Section: Stalls');
+    fireEvent.keyDown(button('Section: Stalls', outline()), { key: 'Escape' });
+    expect(within(region('Selection')).getByText('Nothing is selected.')).toBeTruthy();
+  });
+
+  it('a line said again is a new line of the status region, so that it is heard again', () => {
+    const rig = mount(sample('theatre-50'));
+    press('Undo');
+    const first = rig.root.querySelector('[role="status"] p');
+    press('Undo');
+    const second = rig.root.querySelector('[role="status"] p');
+    expect(first?.textContent).toBe('There is nothing to undo.');
+    expect(second?.textContent).toBe('There is nothing to undo.');
+    expect(second).not.toBe(first);
+  });
+});
+
+describe('the focus', () => {
+  const heading = (): HTMLElement => within(region('Selection')).getByRole('heading');
+  const levelButton = (name: string): HTMLElement => button(name, screen.getByRole('group', { name: 'Levels' }));
+  /** Gives the focus to a control and presses it, as a keyboard does. */
+  const pressWithFocus = (target: HTMLElement): void => {
+    target.focus();
+    fireEvent.click(target);
+  };
+
+  it('after Remove goes to the heading of the selection, never to the page', () => {
+    mount(sample('theatre-50'));
+    pick('Section: Stalls');
+    pressWithFocus(button('Remove the selection'));
+    expect(document.activeElement).toBe(heading());
+  });
+
+  it('after the Delete key on an item of the outline goes to the heading of the selection', () => {
+    mount(sample('theatre-50'));
+    pick('Section: Circle');
+    const item = button('Section: Circle', outline());
+    item.focus();
+    fireEvent.keyDown(item, { key: 'Delete' });
+    expect(document.activeElement).toBe(heading());
+  });
+
+  it('after Clear goes to the heading of the selection', () => {
+    mount(sample('theatre-50'));
+    pick('Section: Stalls');
+    pressWithFocus(button('Clear the selection'));
+    expect(document.activeElement).toBe(heading());
+  });
+
+  it("after the Escape key on the selection's form goes to its heading, and elsewhere stays where it is", () => {
+    mount(sample('theatre-50'));
+    pick('Section: Stalls');
+    const move = button('Move');
+    move.focus();
+    fireEvent.keyDown(move, { key: 'Escape' });
+    expect(document.activeElement).toBe(heading());
+    pick('Section: Stalls');
+    const toolButton = button('Table', screen.getByRole('group', { name: 'Tools' }));
+    toolButton.focus();
+    fireEvent.keyDown(toolButton, { key: 'Escape' });
+    expect(within(region('Selection')).getByText('Nothing is selected.')).toBeTruthy();
+    expect(document.activeElement).toBe(toolButton);
+  });
+
+  it('after Restore and after Discard goes to the button of the level shown', () => {
+    localStorage.setItem(DRAFT_KEY, serializeChart(sample('balcony-2-levels')));
+    const first = mount();
+    pressWithFocus(button('Restore the draft'));
+    expect(document.activeElement).toBe(levelButton('Stalls'));
+    first.unmount();
+    localStorage.setItem(DRAFT_KEY, serializeChart(sample('balcony-2-levels')));
+    mount();
+    pressWithFocus(button('Discard the draft'));
+    expect(document.activeElement).toBe(levelButton('Level 1'));
+  });
+
+  it("a problem's button takes the focus to what it names: a seat's form, a category's name, a level", () => {
+    const chart = sample('theatre-50');
+    const row = chart.levels[0]?.sections?.[0]?.rows[0];
+    if (row?.seats[1] === undefined || row.seats[0] === undefined) throw new Error('theatre-50 has no first row');
+    row.seats[1].label = row.seats[0].label;
+    mount(chart);
+    const problems = (): HTMLElement[] => within(region('Problems')).getAllByRole('button');
+    pressWithFocus(problems()[0] as HTMLElement);
+    expect(document.activeElement).toBe(heading());
+    cleanup();
+    // A category's name that is not printable text: the problem names the category.
+    const named = sample('theatre-50');
+    const category = named.categories[1];
+    if (category === undefined) throw new Error('theatre-50 has no second category');
+    category.name = 'Band\u0007B';
+    mount(named);
+    expect(problems().map((item) => item.textContent?.slice(0, 15))).toEqual(['Category Band\u0007B']);
+    pressWithFocus(problems()[0] as HTMLElement);
+    expect(document.activeElement).toBe(screen.getByLabelText('Name of the category Band\u0007B'));
+    cleanup();
+    mount();
+    pressWithFocus(problems()[0] as HTMLElement);
+    expect(document.activeElement).toBe(levelButton('Level 1'));
+  });
+});
+
+describe('a refused form', () => {
+  const describedBy = (field: HTMLElement): string =>
+    (field.getAttribute('aria-describedby') ?? '')
+      .split(' ')
+      .map((id) => document.getElementById(id)?.textContent ?? '')
+      .join(' | ');
+
+  it('marks the field it refuses, describes it by the reason, says the reason, and takes the focus there', () => {
+    const rig = mount(sample('theatre-50'));
+    tool('Section with rows');
+    const form = screen.getByRole('form', { name: 'Add a section' });
+    set('Number of rows', 'many', form);
+    press('Add the section', form);
+    const rows = within(form).getByLabelText('Number of rows');
+    expect(rows.getAttribute('aria-invalid')).toBe('true');
+    expect(describedBy(rows)).toContain('Number of rows: a number is needed');
+    expect(status(rig)).toContain('Number of rows: a number is needed');
+    expect(document.activeElement).toBe(rows);
+    expect(rig.changes).toEqual([]);
+    // Put right, it is no longer marked.
+    set('Number of rows', '2', form);
+    press('Add the section', form);
+    expect(rows.getAttribute('aria-invalid')).toBeNull();
+    expect(rig.changes).toHaveLength(1);
+  });
+
+  it("marks the field of a refusal of the model: an id the chart has", () => {
+    const rig = mount(sample('theatre-50'));
+    tool('Section with rows');
+    const form = screen.getByRole('form', { name: 'Add a section' });
+    set('Section id', 'S1', form);
+    press('Add the section', form);
+    const id = within(form).getByLabelText('Section id');
+    expect(id.getAttribute('aria-invalid')).toBe('true');
+    expect(describedBy(id)).toContain('the id "S1" is the id of a section of the chart already');
+    expect(status(rig)).toContain('The section was not added: the id "S1" is the id of a section of the chart already');
+    expect(document.activeElement).toBe(id);
+  });
+
+  it('marks a corner that is not one, and a move by what is not a number', () => {
+    const rig = mount(sample('theatre-50'));
+    tool('Standing area');
+    const area = screen.getByRole('form', { name: 'Add a standing area' });
+    set('Corners', '0, 0\nnorth', area);
+    press('Add the area', area);
+    const corners = within(area).getByLabelText('Corners');
+    expect(corners.getAttribute('aria-invalid')).toBe('true');
+    expect(describedBy(corners)).toContain('Corners: line 2 is not a corner, x and y');
+    expect(status(rig)).toContain('Corners: line 2 is not a corner');
+    pick('Section: Stalls');
+    const move = screen.getByRole('form', { name: 'Move' });
+    set('Move by x', 'left', move);
+    press('Move', move);
+    const x = within(move).getByLabelText('Move by x');
+    expect(x.getAttribute('aria-invalid')).toBe('true');
+    expect(status(rig)).toContain('Move by x: a number is needed');
+    expect(within(move).getByLabelText('Move by y').getAttribute('aria-invalid')).toBeNull();
+    expect(rig.changes).toEqual([]);
+  });
+});
+
+describe('the draft, kept and held', () => {
+  it('is written at once when the page is hidden, and when the editor goes', () => {
+    const first = mount();
+    tool('Section with rows');
+    press('Add the section');
+    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    expect(localStorage.getItem(DRAFT_KEY)).toBe(serializeChart(first.chart()));
+    set('Chart name', 'Later');
+    press('Save the chart');
+    first.unmount();
+    expect(localStorage.getItem(DRAFT_KEY)).toBe(serializeChart(first.chart()));
+  });
+
+  it('Restore is a step that Undo takes back', () => {
+    localStorage.setItem(DRAFT_KEY, serializeChart(sample('theatre-50')));
+    const rig = mount();
+    press('Restore the draft');
+    expect(rig.chart().name).toBe(sample('theatre-50').name);
+    press('Undo');
+    expect(rig.chart().name).toBe('New chart');
+    expect(rig.changes).toHaveLength(2);
+  });
+
+  it('is not written over while it is offered; Discard keeps the chart as it is now, Restore the draft', () => {
+    const early = serializeChart(sample('theatre-50'));
+    localStorage.setItem(DRAFT_KEY, early);
+    const first = mount();
+    tool('Section with rows');
+    press('Add the section');
+    act(() => {
+      vi.advanceTimersByTime(DRAFT_DELAY_MS * 2);
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    expect(localStorage.getItem(DRAFT_KEY)).toBe(early);
+    press('Discard the draft');
+    act(() => {
+      vi.advanceTimersByTime(DRAFT_DELAY_MS);
+    });
+    expect(localStorage.getItem(DRAFT_KEY)).toBe(serializeChart(first.chart()));
+    first.unmount();
+    // Leaving while it is offered keeps it as it was: the going editor writes nothing over it.
+    localStorage.setItem(DRAFT_KEY, early);
+    const second = mount();
+    tool('Section with rows');
+    press('Add the section');
+    second.unmount();
+    expect(localStorage.getItem(DRAFT_KEY)).toBe(early);
+    const third = mount();
+    press('Restore the draft');
+    act(() => {
+      vi.advanceTimersByTime(DRAFT_DELAY_MS);
+    });
+    expect(localStorage.getItem(DRAFT_KEY)).toBe(early);
+    expect(third.chart().name).toBe(sample('theatre-50').name);
+  });
+
+  it('a draft the storage refuses is said, and the older one is taken away, so that it is never offered as the chart now', () => {
+    const rig = mount(sample('theatre-50'));
+    set('Chart name', 'Kept');
+    press('Save the chart');
+    act(() => {
+      vi.advanceTimersByTime(DRAFT_DELAY_MS);
+    });
+    expect(localStorage.getItem(DRAFT_KEY)).toContain('"Kept"');
+    const quota = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('the quota is exceeded', 'QuotaExceededError');
+    });
+    set('Chart name', 'Too large');
+    press('Save the chart');
+    act(() => {
+      vi.advanceTimersByTime(DRAFT_DELAY_MS);
+    });
+    expect(status(rig)).toContain('Draft not kept');
+    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+    quota.mockRestore();
+    rig.unmount();
+    mount(sample('theatre-50'));
+    expect(screen.queryByRole('region', { name: 'Draft' })).toBeNull();
+  });
+
+  it('is kept under the key a host gives, and with none, not at all', () => {
+    const keyed = mount(undefined, { draftKey: 'my-venue.draft' });
+    tool('Section with rows');
+    press('Add the section');
+    act(() => {
+      vi.advanceTimersByTime(DRAFT_DELAY_MS);
+    });
+    expect(localStorage.getItem('my-venue.draft')).toBe(serializeChart(keyed.chart()));
+    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+    keyed.unmount();
+    mount(undefined, { draftKey: 'my-venue.draft' });
+    expect(region('Draft')).toBeTruthy();
+    cleanup();
+    localStorage.clear();
+    localStorage.setItem(DRAFT_KEY, serializeChart(sample('theatre-50')));
+    const none = mount(undefined, { draftKey: null });
+    expect(screen.queryByRole('region', { name: 'Draft' })).toBeNull();
+    tool('Section with rows');
+    press('Add the section');
+    act(() => {
+      vi.advanceTimersByTime(DRAFT_DELAY_MS);
+    });
+    none.unmount();
+    expect(Object.keys(localStorage)).toEqual([DRAFT_KEY]);
+    expect(localStorage.getItem(DRAFT_KEY)).toBe(serializeChart(sample('theatre-50')));
+  });
+});
+
+describe('the canvas, more', () => {
+  const pointer = (target: HTMLElement, type: string, id: number, x: number, y: number): void => {
+    target.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', isPrimary: id === 1, button: 0, buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+  };
+  const canvasOf = (rig: Rig): HTMLCanvasElement => rig.root.querySelector('canvas') as HTMLCanvasElement;
+  const at = (chart: Chart, x: number, y: number): { x: number; y: number; scale: number; viewport: { x: number; y: number; scale: number } } => {
+    const level = drawingOf(chart).model.levels[0];
+    if (level === undefined) throw new Error('no level');
+    const viewport = fit(level, SIZE.width, SIZE.height);
+    return { x: (x - viewport.x) * viewport.scale, y: (y - viewport.y) * viewport.scale, scale: viewport.scale, viewport };
+  };
+
+  it('a second finger ends a drag of the selection: the fingers pinch the view, and nothing moves', () => {
+    const chart = sample('theatre-50');
+    const rig = mount(chart);
+    pick('Section: Stalls');
+    const seat = chart.levels[0]?.sections?.[0]?.rows[1]?.seats[4];
+    if (seat === undefined) throw new Error('no seat');
+    const p = at(chart, seat.x, seat.y);
+    const canvas = canvasOf(rig);
+    act(() => {
+      pointer(canvas, 'pointerdown', 1, p.x, p.y);
+      pointer(canvas, 'pointermove', 1, p.x + 20, p.y);
+      pointer(canvas, 'pointerdown', 2, p.x + 100, p.y);
+      pointer(canvas, 'pointermove', 1, p.x + 40, p.y);
+      pointer(canvas, 'pointermove', 2, p.x + 140, p.y);
+      pointer(canvas, 'pointerup', 2, p.x + 140, p.y);
+      pointer(canvas, 'pointermove', 1, p.x + 60, p.y);
+      pointer(canvas, 'pointerup', 1, p.x + 60, p.y);
+    });
+    expect(rig.changes).toEqual([]);
+  });
+
+  it('Zoom in doubles the scale about the middle: a tap away from it lands half as far from the middle', () => {
+    const chart = sample('theatre-50');
+    mount(chart);
+    tool('Rank by distance');
+    const canvas = document.querySelector('canvas') as HTMLCanvasElement;
+    const { viewport } = at(chart, 0, 0);
+    const middle = { x: viewport.x + SIZE.width / 2 / viewport.scale, y: viewport.y + SIZE.height / 2 / viewport.scale };
+    const tapAt = (x: number, y: number): number => {
+      act(() => {
+        pointer(canvas, 'pointerdown', 1, x, y);
+        pointer(canvas, 'pointerup', 1, x, y);
+      });
+      return Number((screen.getByLabelText('Focus x') as HTMLInputElement).value);
+    };
+    const before = tapAt(100, 300);
+    press('Zoom in');
+    const after = tapAt(100, 300);
+    expect(after - middle.x).toBeCloseTo((before - middle.x) / 2, 0);
+    press('Zoom out');
+    expect(tapAt(100, 300)).toBeCloseTo(before, 0);
+  });
+
+  it('under forced colours draws in the system colours and without the colours of categories, and follows a change of them', () => {
+    let forced = true;
+    const listeners = new Set<() => void>();
+    vi.stubGlobal('matchMedia', (media: string) => ({
+      get matches() {
+        return media === '(forced-colors: active)' && forced;
+      },
+      media,
+      addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
+    }));
+    mount(sample('theatre-50'));
+    const fills = (): string[] => {
+      act(() => {
+        vi.advanceTimersByTime(50);
+      });
+      const context = contexts[contexts.length - 1];
+      const calls = context?.calls ?? [];
+      const lastFrame = calls.map((call) => call.op).lastIndexOf('setTransform');
+      return calls.slice(lastFrame).filter((call) => call.op === 'fill' || call.op === 'fillRect').map((call) => call.fillStyle);
+    };
+    // The system's colour of a canvas, as the page computes it.
+    const probe = document.createElement('span');
+    document.body.append(probe);
+    probe.style.color = 'Canvas';
+    const canvasColour = getComputedStyle(probe).color;
+    probe.remove();
+    expect(canvasColour).not.toBe('');
+    const forcedFills = fills();
+    expect(forcedFills.length).toBeGreaterThan(0);
+    expect(forcedFills[0]).toBe(canvasColour);
+    expect(forcedFills.map((fill) => fill.toUpperCase())).not.toContain('#1F6FEB');
+    forced = false;
+    act(() => {
+      for (const listener of listeners) listener();
+    });
+    const plain = fills();
+    expect(plain[0]?.toUpperCase()).toBe('#FFFFFF');
+    expect(plain.map((fill) => fill.toUpperCase())).toContain('#1F6FEB');
   });
 });

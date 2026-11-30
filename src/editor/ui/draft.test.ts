@@ -110,6 +110,65 @@ describe('the draft keeper', () => {
   });
 });
 
+describe('the draft keeper, held and refused', () => {
+  it('writes nothing while held, not even on flush, and on resume writes the last chart it was given', () => {
+    const storage = memory();
+    const timers = handTimers();
+    const keeper = createDraftKeeper(storageStore(() => storage), timers);
+    keeper.hold();
+    keeper.schedule(emptyChart('A', 'cm'));
+    timers.advance(DRAFT_DELAY_MS * 2);
+    keeper.flush();
+    expect(storage.values.size).toBe(0);
+    keeper.schedule(emptyChart('B', 'cm'));
+    keeper.resume();
+    expect(storage.values.size).toBe(0);
+    timers.advance(DRAFT_DELAY_MS);
+    expect(storage.values.get(DRAFT_KEY)).toBe(serializeChart(emptyChart('B', 'cm')));
+    // Resumed with nothing waiting, it writes nothing.
+    keeper.hold();
+    keeper.resume();
+    timers.advance(DRAFT_DELAY_MS);
+    expect(storage.values.get(DRAFT_KEY)).toBe(serializeChart(emptyChart('B', 'cm')));
+  });
+
+  it('a write refused takes the older draft away and is told, once until a write is kept again', () => {
+    const storage = memory();
+    const timers = handTimers();
+    let refusals = 0;
+    const keeper = createDraftKeeper(storageStore(() => storage), timers, { onRefused: () => (refusals += 1) });
+    keeper.schedule(emptyChart('Early', 'cm'));
+    keeper.flush();
+    expect(storage.values.has(DRAFT_KEY)).toBe(true);
+    const rules = { setItem: true };
+    const full = memory(rules);
+    full.values.set(DRAFT_KEY, 'older');
+    const refusing = createDraftKeeper(storageStore(() => full), timers, { onRefused: () => (refusals += 1) });
+    refusing.schedule(emptyChart('Large', 'cm'));
+    refusing.flush();
+    expect(full.values.has(DRAFT_KEY)).toBe(false);
+    expect(refusals).toBe(1);
+    refusing.schedule(emptyChart('Larger', 'cm'));
+    refusing.flush();
+    expect(refusals).toBe(1);
+    // Kept once more, and refused again: told again.
+    rules.setItem = false;
+    refusing.schedule(emptyChart('Small', 'cm'));
+    refusing.flush();
+    expect(full.values.has(DRAFT_KEY)).toBe(true);
+    rules.setItem = true;
+    refusing.schedule(emptyChart('Large again', 'cm'));
+    refusing.flush();
+    expect(refusals).toBe(2);
+    expect(full.values.has(DRAFT_KEY)).toBe(false);
+    // A storage that cannot even be reached refuses as well.
+    const unreachable = createDraftKeeper(storageStore(() => null), timers, { onRefused: () => (refusals += 1) });
+    unreachable.schedule(emptyChart('A', 'cm'));
+    unreachable.flush();
+    expect(refusals).toBe(3);
+  });
+});
+
 describe('readDraft', () => {
   it('reads a chart, and one that is still being made', () => {
     expect(readDraft(serializeChart(sample('mixed-floor')))).toEqual(sample('mixed-floor'));

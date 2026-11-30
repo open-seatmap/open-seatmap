@@ -47,8 +47,13 @@ export interface CanvasProps {
   empty: boolean;
 }
 
-/** The most a level is zoomed in: a seat pitch of this many CSS pixels, as the picker's map. */
-const MAX_PITCH_PX = 64;
+/**
+ * The most a level is zoomed in: a seat pitch of this many CSS pixels, or 16 times its fit, whichever is more. An
+ * editor places things more finely than a buyer chooses them, and a small venue on a large canvas is past the picker's
+ * own limit (64 pixels) at its fit already.
+ */
+const MAX_PITCH_PX = 256;
+const MAX_OF_FIT = 16;
 const ZOOM_STEP = 2;
 const NONE: ReadonlySet<string> = new Set();
 
@@ -64,14 +69,38 @@ const CUSTOM: readonly (readonly [keyof PickerTheme, string])[] = [
   ['font', '--sp-font'],
 ];
 
-/** The picker's theme, with each colour and the font a custom property of the page sets on the canvas, as `picker.css` reads them. */
-function themeOf(element: Element): PickerTheme {
+/** The colours the picker's map draws in under forced colours: the system's, which tell every state by its shape. */
+const SYSTEM_COLOURS: Readonly<Pick<PickerTheme, 'background' | 'text' | 'seatFree' | 'seatTaken' | 'seatYours' | 'seatPending' | 'sectionStroke' | 'focusRing'>> = Object.freeze({
+  background: 'Canvas',
+  text: 'CanvasText',
+  seatFree: 'CanvasText',
+  seatTaken: 'GrayText',
+  seatYours: 'Highlight',
+  seatPending: 'Highlight',
+  sectionStroke: 'CanvasText',
+  focusRing: 'Highlight',
+});
+export const FORCED_COLOURS = '(forced-colors: active)';
+
+/**
+ * The theme the canvas draws in, as the picker's map makes it. Under forced colours: the system's colours, and no
+ * colours of categories. Otherwise: the picker's default theme, with each colour and the font a custom property of the
+ * page sets on the canvas, as `picker.css` reads them. A colour is handed to the renderer as the page computes it
+ * (`resolve`), so that one the canvas cannot read, such as a system colour, is drawn as the page shows it.
+ */
+function themeOf(element: Element, forced: boolean, resolve: (colour: string) => string): PickerTheme {
   const theme: PickerTheme = { ...defaultTheme };
+  const colours = theme as unknown as Record<string, string>;
+  if (forced) {
+    for (const [key, colour] of Object.entries(SYSTEM_COLOURS)) colours[key] = resolve(colour);
+    theme.noCategoryColors = true;
+    return theme;
+  }
   try {
     const style = element.ownerDocument.defaultView?.getComputedStyle(element);
     for (const [key, property] of CUSTOM) {
       const value = style?.getPropertyValue(property).trim() ?? '';
-      if (value !== '') (theme as unknown as Record<string, string>)[key] = value;
+      if (value !== '') colours[key] = key === 'font' ? value : resolve(value);
     }
   } catch {
     // The default theme.
@@ -106,6 +135,18 @@ function edgeDistance(points: readonly number[], x: number, y: number): number {
 
 const flat = (points: readonly (readonly [number, number])[]): number[] => points.flatMap((point) => [point[0], point[1]]);
 
+/** Whether every point of a preview is in the part of the chart a viewport shows. */
+function inSight(viewport: Viewport, preview: Preview | null): boolean {
+  if (preview === null) return true;
+  const [x0, y0, x1, y1] = [viewport.x, viewport.y, viewport.x + viewport.width / viewport.scale, viewport.y + viewport.height / viewport.scale];
+  const points = [...preview.dots, ...(preview.outline ?? []), ...(preview.cross ?? [])];
+  for (let at = 0; at + 1 < points.length; at += 2) {
+    const [x, y] = [points[at] as number, points[at + 1] as number];
+    if (x < x0 || x > x1 || y < y0 || y > y1) return false;
+  }
+  return true;
+}
+
 /** The box of a level, grown to hold what a form would add; on a level that holds nothing, the box of that alone. */
 function withPreview(level: ModelLevel, preview: Preview | null): [number, number, number, number] {
   const points = preview === null ? [] : [...preview.dots, ...(preview.outline ?? []), ...(preview.cross ?? [])];
@@ -134,6 +175,7 @@ interface Held {
 
 export function Canvas(props: CanvasProps): ReactElement {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const probeRef = useRef<HTMLSpanElement>(null);
   const latest = useRef(props);
   const held = useRef<Held>({ size: { width: 0, height: 0, ratio: 1 }, views: new Map(), lods: new Map(), drag: null, additive: false, frame: undefined, context: null, theme: defaultTheme });
   // The functions below read the props of the last drawing, from the handlers of events too.
@@ -155,11 +197,15 @@ export function Canvas(props: CanvasProps): ReactElement {
     const model = drawing.model;
     const views = held.current.views;
     const entry = views.get(level.id);
-    if (entry === undefined || (!entry.touched && (entry.fittedTo !== model || entry.previewFrom !== preview || entry.viewport.width !== width || entry.viewport.height !== height))) {
+    // A new preview fits the view again only where it is not in sight: a tap, which puts the preview where it was
+    // tapped, never moves the view under the pointer.
+    const previewMoved = entry !== undefined && entry.previewFrom !== preview && !inSight(entry.viewport, preview);
+    if (entry === undefined || (!entry.touched && (entry.fittedTo !== model || previewMoved || entry.viewport.width !== width || entry.viewport.height !== height))) {
       const viewport = fit({ ...level, bounds: withPreview(level, preview) }, width, height);
       views.set(level.id, { viewport, touched: false, fittedTo: model, previewFrom: preview });
       return viewport;
     }
+    entry.previewFrom = preview;
     if (entry.viewport.width !== width || entry.viewport.height !== height) {
       const before = entry.viewport;
       const middleX = before.x + before.width / 2 / before.scale;
@@ -176,8 +222,8 @@ export function Canvas(props: CanvasProps): ReactElement {
   }
 
   const limitsOf = (level: ModelLevel): { min: number; max: number } => {
-    const min = fit(level, held.current.size.width, held.current.size.height).scale / 4;
-    return { min, max: Math.max(min, MAX_PITCH_PX / level.pitch) };
+    const fitted = fit(level, held.current.size.width, held.current.size.height).scale;
+    return { min: fitted / 4, max: Math.max(fitted * MAX_OF_FIT, MAX_PITCH_PX / level.pitch) };
   };
 
   function invalidate(): void {
@@ -307,7 +353,25 @@ export function Canvas(props: CanvasProps): ReactElement {
     } catch {
       state.context = null;
     }
-    state.theme = themeOf(canvas);
+    // Forced colours, as the page says them now and as they change.
+    const view = canvas.ownerDocument.defaultView;
+    const forcedQuery = typeof view?.matchMedia === 'function' ? view.matchMedia(FORCED_COLOURS) : undefined;
+    const probe = probeRef.current;
+    /** A colour as the page computes it, read from an element of the canvas's that is never seen. */
+    const resolve = (colour: string): string => {
+      if (probe === null || view === null) return colour;
+      probe.style.color = '';
+      probe.style.color = colour;
+      if (probe.style.color === '') return colour;
+      const computed = view.getComputedStyle(probe).color;
+      probe.style.color = '';
+      return computed !== '' ? computed : colour;
+    };
+    const readTheme = (): void => {
+      state.theme = themeOf(canvas, forcedQuery?.matches === true, resolve);
+      invalidate();
+    };
+    readTheme();
     const listening = new AbortController();
     const listen = { signal: listening.signal };
     const local = (event: { clientX: number; clientY: number }): [number, number] => {
@@ -406,8 +470,11 @@ export function Canvas(props: CanvasProps): ReactElement {
       measure();
     }
 
+    forcedQuery?.addEventListener('change', readTheme, listen);
+
     return () => {
       listening.abort();
+      forcedQuery?.removeEventListener('change', readTheme);
       endGestures();
       observer?.disconnect();
       if (state.frame !== undefined && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(state.frame);
@@ -437,6 +504,7 @@ export function Canvas(props: CanvasProps): ReactElement {
       </div>
       <div className="se-stage">
         <canvas ref={canvasRef} className="se-canvas-element" aria-hidden="true" />
+        <span ref={probeRef} className="se-probe" aria-hidden="true" />
         {props.empty && props.preview === null ? <p className="se-empty">This level holds nothing yet: a section, a standing area or a table is added with its tool.</p> : null}
       </div>
     </div>

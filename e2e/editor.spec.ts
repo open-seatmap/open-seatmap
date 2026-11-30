@@ -155,3 +155,17 @@ test('axe finds no WCAG 2.1 A or AA violation on the editor, with a section sele
     expect(results.violations.map((violation) => `${name}: ${violation.id}: ${violation.nodes.map((node) => String(node.target[0])).join(', ')}`)).toEqual([]);
   }
 });
+
+test('a refused field is marked invalid, described by its reason, given the focus, and the reason is said', async ({ page }) => {
+  await page.goto('/editor/');
+  const editor = page.locator('.se-editor');
+  await editor.getByRole('group', { name: 'Tools' }).getByRole('button', { name: 'Section with rows' }).click();
+  const form = editor.getByRole('form', { name: 'Add a section' });
+  const rows = form.getByLabel('Number of rows', { exact: true });
+  await rows.fill('');
+  await form.getByRole('button', { name: 'Add the section' }).click();
+  await expect(rows).toHaveAttribute('aria-invalid', 'true');
+  await expect(rows).toHaveAccessibleDescription(/Number of rows: a number is needed/);
+  await expect(rows).toBeFocused();
+  await expect(editor.locator('[role="status"]')).toContainText('Number of rows: a number is needed');
+});

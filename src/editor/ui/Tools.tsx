@@ -6,12 +6,12 @@
 // the edit, once. What a form would add is shown faintly on the canvas while
 // it is filled in.
 
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { generateRows, generateTable, rankByDistance, type Numbering, type RowsSpec } from '../../build/index';
 import type { Point, Shape } from '../../format/index';
 import { PALETTE, addArea, addCategory, addSection, addShape, addTable, removeCategory, setCategory, setOwnCategory, shapeRefs, updateCategory } from '../index';
 import type { EditorApi, Preview, Tapped } from './api';
-import { CategoryField, Choice, Field, NumberingFields, Unseen, letters, numbers, useProposal, type NumberingText } from './fields';
+import { CategoryField, Choice, Field, NumberingFields, Unseen, letters, numbers, useProposal, useRefusal, type FieldWords, type NumberingText, type Refused, type RefusalHandle } from './fields';
 import { belowContent, freeId, freeName, idsOf, lengthsFor, middleOfLevel, parseCorners, parseNumber, placeNames, rectangleAt, shownCorners, shownNumber } from './names';
 import type { Selection } from './selection';
 
@@ -58,20 +58,28 @@ function usePreview(preview: Preview | null, onPreview: (preview: Preview | null
   useEffect(() => () => latest.current(null), []);
 }
 
-/** Numbers typed into fields, each by its label: the numbers, or the words of the first field that holds none. */
-function numbersOf<K extends string>(fields: Record<K, [string, string]>): Record<K, number> | string {
+/** What a form was given and refuses: its reason, and the field it names. */
+interface Bad {
+  bad: string;
+  field?: string;
+}
+const isBad = (value: unknown): value is Bad => typeof value === 'object' && value !== null && 'bad' in value;
+
+/** Numbers typed into fields, each by its label: the numbers, or the field of the first that holds none. */
+function numbersOf<K extends string>(fields: Record<K, [string, string]>): Record<K, number> | Bad {
   const values = {} as Record<K, number>;
   for (const key of Object.keys(fields) as K[]) {
     const [label, text] = fields[key];
     const value = parseNumber(text);
-    if (value === undefined) return `${label}: a number is needed`;
+    if (value === undefined) return { bad: `${label}: a number is needed`, field: key };
     values[key] = value;
   }
   return values;
 }
 
-/** A numbering rule as typed, or the words of what is missing. */
-function numberingOf(text: NumberingText, what: string): Numbering | string {
+/** A numbering rule as typed, or the field of what is missing: `${what}Start` or `${what}Step`. */
+function numberingOf(text: NumberingText, what: 'row' | 'seat' | 'chair'): Numbering | Bad {
+  const words = `${what.charAt(0).toUpperCase()}${what.slice(1)} labels`;
   if (text.kind === 'letter') {
     const skip = text.skip
       .split(',')
@@ -81,8 +89,8 @@ function numberingOf(text: NumberingText, what: string): Numbering | string {
   }
   const start = parseNumber(text.start);
   const step = parseNumber(text.step);
-  if (start === undefined) return `${what}: the first label is a number`;
-  if (step === undefined) return `${what}: the step is a number`;
+  if (start === undefined) return { bad: `${words}: the first label is a number`, field: `${what}Start` };
+  if (step === undefined) return { bad: `${words}: the step is a number`, field: `${what}Step` };
   return { kind: 'number', start, step: step as 1 | -1 | 2 | -2 };
 }
 
@@ -95,14 +103,60 @@ function dotsOf(make: () => { x: number; y: number }[]): Preview | null {
   }
 }
 
-const Errors = ({ error }: { error: string }): ReactElement | null =>
-  error === '' ? null : (
-    <p className="se-error" aria-live="off">
-      {error}
-    </p>
-  );
-
 const levelNeeded = 'Add a level first: the chart has none.';
+
+/** Refuses with what a form found wrong, or with what the model refused, by the words that name the field. */
+function refuseWith(refusal: RefusalHandle, bad: Bad): void {
+  refusal.refuse(bad.bad, bad.field);
+}
+
+// Which field each refusal of the model names, by its words; the first that matches. An id the chart has already,
+// of a row or a seat the prefix makes, is the prefix's.
+const SECTION_WORDS: FieldWords = [
+  ['idPrefix', /^the id "[^"]+-R\d|prefix/],
+  ['id', /^the id |the id of the section/],
+  ['name', /the name of the section/],
+  ['entrance', /entrance/],
+  ['category', /categor/],
+  ['rows', /number of rows/],
+  ['seatsPerRow', /seats in a row/],
+  ['curvature', /curvature/],
+  ['seatPitch', /seat pitch/],
+  ['rowPitch', /row pitch/],
+  ['angle', /angle/],
+  ['rank', /\brank\b/],
+  ['x', /would be at/],
+];
+const AREA_WORDS: FieldWords = [
+  ['id', /^the id |the id of the area/],
+  ['name', /the name of the area/],
+  ['entrance', /entrance/],
+  ['capacity', /capacity/],
+  ['category', /categor/],
+  ['corners', /outline|corner|would be at/],
+];
+const TABLE_WORDS: FieldWords = [
+  ['id', /^the id |the id of the table/],
+  ['name', /the name of the table/],
+  ['entrance', /entrance/],
+  ['category', /categor/],
+  ['chairs', /chairs/],
+  ['radius', /radius/],
+  ['rank', /\brank\b/],
+  ['x', /would be at|centre/],
+];
+const SHAPE_WORDS: FieldWords = [
+  ['label', /label/],
+  ['corners', /outline|corner|would be at/],
+];
+const RANK_WORDS: FieldWords = [
+  ['band', /band/],
+  ['x', /focus/],
+];
+const CATEGORY_WORDS: FieldWords = [
+  ['name', /name/],
+  ['colour', /colou?r/],
+];
 
 function SectionForm({ api, tapped, onPreview }: FormProps): ReactElement {
   const { chart, levelId, decimals } = api;
@@ -125,13 +179,13 @@ function SectionForm({ api, tapped, onPreview }: FormProps): ReactElement {
   const [rank, setRank] = useState('1');
   const [rowLabels, setRowLabels] = useState<NumberingText>(letters());
   const [seatLabels, setSeatLabels] = useState<NumberingText>(numbers());
-  const [error, setError] = useState('');
+  const refusal = useRefusal(api.say);
   useTapped(tapped, (at) => {
     setX(shownNumber(at[0]));
     setY(shownNumber(at[1]));
   });
 
-  const spec = (prefix: string): RowsSpec | string => {
+  const spec = (prefix: string): RowsSpec | Bad => {
     const values = numbersOf({
       x: ['First seat x', x],
       y: ['First seat y', y],
@@ -143,33 +197,33 @@ function SectionForm({ api, tapped, onPreview }: FormProps): ReactElement {
       curvature: ['Curvature', curvature],
       rank: ['Rank', rank],
     });
-    if (typeof values === 'string') return values;
-    const rowRule = numberingOf(rowLabels, 'Row labels');
-    if (typeof rowRule === 'string') return rowRule;
-    const seatRule = numberingOf(seatLabels, 'Seat labels');
-    if (typeof seatRule === 'string') return seatRule;
+    if (isBad(values)) return values;
+    const rowRule = numberingOf(rowLabels, 'row');
+    if (isBad(rowRule)) return rowRule;
+    const seatRule = numberingOf(seatLabels, 'seat');
+    if (isBad(seatRule)) return seatRule;
     const { x: ox, y: oy, ...rest } = values;
     return { idPrefix: prefix, origin: [ox, oy], ...rest, rowLabels: rowRule, seatLabels: seatRule, decimals };
   };
   const preview = useMemo(() => {
     const made = spec('P');
-    return typeof made === 'string' ? null : dotsOf(() => generateRows(made).flatMap((row) => row.seats));
+    return isBad(made) ? null : dotsOf(() => generateRows(made).flatMap((row) => row.seats));
     // The fields the spec is made of.
   }, [x, y, rows, seatsPerRow, seatPitch, rowPitch, angle, curvature, rank, rowLabels, seatLabels, decimals]);
   usePreview(preview, onPreview);
 
   const submit = (event: FormEvent): void => {
     event.preventDefault();
-    if (levelId === undefined) return setError(levelNeeded);
+    if (levelId === undefined) return refusal.refuse(levelNeeded);
     const made = spec(idPrefix.trim());
-    if (typeof made === 'string') return setError(made);
+    if (isBad(made)) return refuseWith(refusal, made);
     const section = { id: id.trim(), name, defaultCategory: category, ...(entrance.trim() === '' ? {} : { entrance }) };
     const result = api.edit('The section was not added', (current) => addSection(current, levelId, section, made), {
       select: { kind: 'items', ids: [section.id] },
       said: () => `Added the section ${name}: ${made.rows * made.seatsPerRow} seats.`,
     });
-    if ('error' in result) return setError(result.error);
-    setError('');
+    if ('error' in result) return refusal.refused(result.error, SECTION_WORDS);
+    refusal.accept();
     forgetId();
     forgetName();
     forgetPrefix();
@@ -177,30 +231,33 @@ function SectionForm({ api, tapped, onPreview }: FormProps): ReactElement {
     forgetY();
   };
 
+  const on = refusal.on;
   return (
-    <form className="se-form" aria-label="Add a section" onSubmit={submit} noValidate>
+    <form ref={refusal.formRef} className="se-form" aria-label="Add a section" onSubmit={submit} noValidate>
       <p className="se-hint">A tap on the map puts the first seat of the first row there.</p>
-      <Field label="Section id" value={id} onChange={setId} />
-      <Field label="Section name" value={name} onChange={setName} />
-      <Field label="Entrance (optional)" value={entrance} onChange={setEntrance} />
-      <CategoryField label="Category" categories={chart.categories} value={category} onChange={setCategoryId} />
+      <Field label="Section id" value={id} onChange={setId} {...on('id')} />
+      <Field label="Section name" value={name} onChange={setName} {...on('name')} />
+      <Field label="Entrance (optional)" value={entrance} onChange={setEntrance} {...on('entrance')} />
+      <CategoryField label="Category" categories={chart.categories} value={category} onChange={setCategoryId} {...on('category')} />
       <fieldset className="se-group">
         <legend>Rows</legend>
-        <Field label="Id prefix" value={idPrefix} onChange={setIdPrefix} hint="Rows are named prefix-R1, prefix-R2 and on, and seats row-1, row-2 and on." />
-        <Field label="First seat x" number value={x} onChange={setX} />
-        <Field label="First seat y" number value={y} onChange={setY} />
-        <Field label="Number of rows" number value={rows} onChange={setRows} />
-        <Field label="Seats in each row" number value={seatsPerRow} onChange={setSeatsPerRow} />
-        <Field label="Seat pitch" number value={seatPitch} onChange={setSeatPitch} hint={`From seat to seat along a row, in ${chart.units}.`} />
-        <Field label="Row pitch" number value={rowPitch} onChange={setRowPitch} hint={`From row to row, in ${chart.units}.`} />
-        <Field label="Angle" number value={angle} onChange={setAngle} hint="In degrees, clockwise, about the first seat." />
-        <Field label="Curvature" number value={curvature} onChange={setCurvature} hint={`The radius of the first row's arc, in ${chart.units}; 0 for straight rows.`} />
+        <Field label="Id prefix" value={idPrefix} onChange={setIdPrefix} hint="Rows are named prefix-R1, prefix-R2 and on, and seats row-1, row-2 and on." {...on('idPrefix')} />
+        <Field label="First seat x" number value={x} onChange={setX} {...on('x')} />
+        <Field label="First seat y" number value={y} onChange={setY} {...on('y')} />
+        <Field label="Number of rows" number value={rows} onChange={setRows} {...on('rows')} />
+        <Field label="Seats in each row" number value={seatsPerRow} onChange={setSeatsPerRow} {...on('seatsPerRow')} />
+        <Field label="Seat pitch" number value={seatPitch} onChange={setSeatPitch} hint={`From seat to seat along a row, in ${chart.units}.`} {...on('seatPitch')} />
+        <Field label="Row pitch" number value={rowPitch} onChange={setRowPitch} hint={`From row to row, in ${chart.units}.`} {...on('rowPitch')} />
+        <Field label="Angle" number value={angle} onChange={setAngle} hint="In degrees, clockwise, about the first seat." {...on('angle')} />
+        <Field label="Curvature" number value={curvature} onChange={setCurvature} hint={`The radius of the first row's arc, in ${chart.units}; 0 for straight rows.`} {...on('curvature')} />
       </fieldset>
-      <NumberingFields what="row" value={rowLabels} onChange={setRowLabels} />
-      <NumberingFields what="seat" value={seatLabels} onChange={setSeatLabels} />
-      <Field label="Rank" number value={rank} onChange={setRank} hint="1 is the best. Rank by distance gives each seat its own." />
-      <Errors error={error} />
-      <button type="submit">Add the section</button>
+      <NumberingFields what="row" value={rowLabels} onChange={setRowLabels} on={on} />
+      <NumberingFields what="seat" value={seatLabels} onChange={setSeatLabels} on={on} />
+      <Field label="Rank" number value={rank} onChange={setRank} hint="1 is the best. Rank by distance gives each seat its own." {...on('rank')} />
+      {refusal.line}
+      <button type="submit" {...refusal.button}>
+        Add the section
+      </button>
     </form>
   );
 }
@@ -222,6 +279,12 @@ function outlinePreview(text: string): Preview | null {
   return { dots: outline, outline };
 }
 
+/** The corners typed, or the field of the first line that is not one. */
+function cornersOf(text: string): Point[] | Bad {
+  const parsed = parseCorners(text);
+  return 'line' in parsed ? { bad: `Corners: line ${parsed.line} is not a corner, x and y`, field: 'corners' } : parsed.corners;
+}
+
 function AreaForm({ api, tapped, onPreview }: FormProps): ReactElement {
   const { chart, levelId, decimals } = api;
   const lengths = lengthsFor(chart.units);
@@ -232,7 +295,7 @@ function AreaForm({ api, tapped, onPreview }: FormProps): ReactElement {
   const [capacity, setCapacity] = useState('100');
   const [category, setCategoryId] = useProposal(chart.categories[0]?.id ?? '');
   const corners = useCorners(rectangleAt(belowContent(chart, levelId, lengths.rowPitch * 2, decimals), lengths.area, decimals), tapped);
-  const [error, setError] = useState('');
+  const refusal = useRefusal(api.say);
   usePreview(
     useMemo(() => outlinePreview(corners.text), [corners.text]),
     onPreview,
@@ -240,34 +303,37 @@ function AreaForm({ api, tapped, onPreview }: FormProps): ReactElement {
 
   const submit = (event: FormEvent): void => {
     event.preventDefault();
-    if (levelId === undefined) return setError(levelNeeded);
-    const parsed = parseCorners(corners.text);
-    if ('line' in parsed) return setError(`Corners: line ${parsed.line} is not a corner, x and y`);
-    const count = parseNumber(capacity);
-    if (count === undefined) return setError('Capacity: a number is needed');
-    const area = { id: id.trim(), name, ...(entrance.trim() === '' ? {} : { entrance }), capacity: count, defaultCategory: category, shape: parsed.corners };
+    if (levelId === undefined) return refusal.refuse(levelNeeded);
+    const shape = cornersOf(corners.text);
+    if (isBad(shape)) return refuseWith(refusal, shape);
+    const count = numbersOf({ capacity: ['Capacity', capacity] });
+    if (isBad(count)) return refuseWith(refusal, count);
+    const area = { id: id.trim(), name, ...(entrance.trim() === '' ? {} : { entrance }), capacity: count.capacity, defaultCategory: category, shape };
     const result = api.edit('The area was not added', (current) => addArea(current, levelId, area), { select: { kind: 'items', ids: [area.id] }, said: () => `Added the standing area ${name}.` });
-    if ('error' in result) return setError(result.error);
-    setError('');
+    if ('error' in result) return refusal.refused(result.error, AREA_WORDS);
+    refusal.accept();
     forgetId();
     forgetName();
     corners.forget();
   };
 
+  const on = refusal.on;
   return (
-    <form className="se-form" aria-label="Add a standing area" onSubmit={submit} noValidate>
+    <form ref={refusal.formRef} className="se-form" aria-label="Add a standing area" onSubmit={submit} noValidate>
       <p className="se-hint">Each tap on the map adds a corner. Clear the corners to start again.</p>
-      <Field label="Area id" value={id} onChange={setId} />
-      <Field label="Area name" value={name} onChange={setName} />
-      <Field label="Entrance (optional)" value={entrance} onChange={setEntrance} />
-      <Field label="Capacity" number value={capacity} onChange={setCapacity} hint="How many people stand in it." />
-      <CategoryField label="Category" categories={chart.categories} value={category} onChange={setCategoryId} />
-      <Field label="Corners" multiline value={corners.text} onChange={corners.set} hint={`A corner on each line: x, y, in ${chart.units}.`} />
+      <Field label="Area id" value={id} onChange={setId} {...on('id')} />
+      <Field label="Area name" value={name} onChange={setName} {...on('name')} />
+      <Field label="Entrance (optional)" value={entrance} onChange={setEntrance} {...on('entrance')} />
+      <Field label="Capacity" number value={capacity} onChange={setCapacity} hint="How many people stand in it." {...on('capacity')} />
+      <CategoryField label="Category" categories={chart.categories} value={category} onChange={setCategoryId} {...on('category')} />
+      <Field label="Corners" multiline value={corners.text} onChange={corners.set} hint={`A corner on each line: x, y, in ${chart.units}.`} {...on('corners')} />
       <button type="button" onClick={corners.clear}>
         Clear the corners
       </button>
-      <Errors error={error} />
-      <button type="submit">Add the area</button>
+      {refusal.line}
+      <button type="submit" {...refusal.button}>
+        Add the area
+      </button>
     </form>
   );
 }
@@ -287,7 +353,7 @@ function TableForm({ api, tapped, onPreview }: FormProps): ReactElement {
   const [radius, setRadius] = useState(shownNumber(lengths.radius));
   const [rank, setRank] = useState('1');
   const [labels, setLabels] = useState<NumberingText>(numbers());
-  const [error, setError] = useState('');
+  const refusal = useRefusal(api.say);
   useTapped(tapped, (at) => {
     setX(shownNumber(at[0]));
     setY(shownNumber(at[1]));
@@ -295,47 +361,50 @@ function TableForm({ api, tapped, onPreview }: FormProps): ReactElement {
 
   const spec = (tableId: string) => {
     const values = numbersOf({ x: ['Centre x', x], y: ['Centre y', y], chairs: ['Chairs', chairs], radius: ['Radius', radius], rank: ['Rank', rank] });
-    if (typeof values === 'string') return values;
-    const seatLabels = numberingOf(labels, 'Chair labels');
-    if (typeof seatLabels === 'string') return seatLabels;
+    if (isBad(values)) return values;
+    const seatLabels = numberingOf(labels, 'chair');
+    if (isBad(seatLabels)) return seatLabels;
     return { id: tableId, name, defaultCategory: category, centre: [values.x, values.y] as Point, chairs: values.chairs, radius: values.radius, seatLabels, rank: values.rank, decimals };
   };
   const preview = useMemo(() => {
     const made = spec('P');
-    return typeof made === 'string' ? null : dotsOf(() => generateTable(made).seats);
+    return isBad(made) ? null : dotsOf(() => generateTable(made).seats);
   }, [x, y, chairs, radius, rank, labels, name, category, decimals]);
   usePreview(preview, onPreview);
 
   const submit = (event: FormEvent): void => {
     event.preventDefault();
-    if (levelId === undefined) return setError(levelNeeded);
+    if (levelId === undefined) return refusal.refuse(levelNeeded);
     const made = spec(id.trim());
-    if (typeof made === 'string') return setError(made);
+    if (isBad(made)) return refuseWith(refusal, made);
     const table = entrance.trim() === '' ? made : { ...made, entrance };
     const result = api.edit('The table was not added', (current) => addTable(current, levelId, table), { select: { kind: 'items', ids: [made.id] }, said: () => `Added the table ${name}: ${made.chairs} chairs.` });
-    if ('error' in result) return setError(result.error);
-    setError('');
+    if ('error' in result) return refusal.refused(result.error, TABLE_WORDS);
+    refusal.accept();
     forgetId();
     forgetName();
     forgetX();
     forgetY();
   };
 
+  const on = refusal.on;
   return (
-    <form className="se-form" aria-label="Add a table" onSubmit={submit} noValidate>
+    <form ref={refusal.formRef} className="se-form" aria-label="Add a table" onSubmit={submit} noValidate>
       <p className="se-hint">A tap on the map puts the table's centre there.</p>
-      <Field label="Table id" value={id} onChange={setId} />
-      <Field label="Table name" value={name} onChange={setName} />
-      <Field label="Entrance (optional)" value={entrance} onChange={setEntrance} />
-      <CategoryField label="Category" categories={chart.categories} value={category} onChange={setCategoryId} />
-      <Field label="Centre x" number value={x} onChange={setX} />
-      <Field label="Centre y" number value={y} onChange={setY} />
-      <Field label="Chairs" number value={chairs} onChange={setChairs} />
-      <Field label="Radius" number value={radius} onChange={setRadius} hint={`From the centre to each chair, in ${chart.units}.`} />
-      <NumberingFields what="chair" value={labels} onChange={setLabels} />
-      <Field label="Rank" number value={rank} onChange={setRank} />
-      <Errors error={error} />
-      <button type="submit">Add the table</button>
+      <Field label="Table id" value={id} onChange={setId} {...on('id')} />
+      <Field label="Table name" value={name} onChange={setName} {...on('name')} />
+      <Field label="Entrance (optional)" value={entrance} onChange={setEntrance} {...on('entrance')} />
+      <CategoryField label="Category" categories={chart.categories} value={category} onChange={setCategoryId} {...on('category')} />
+      <Field label="Centre x" number value={x} onChange={setX} {...on('x')} />
+      <Field label="Centre y" number value={y} onChange={setY} {...on('y')} />
+      <Field label="Chairs" number value={chairs} onChange={setChairs} {...on('chairs')} />
+      <Field label="Radius" number value={radius} onChange={setRadius} hint={`From the centre to each chair, in ${chart.units}.`} {...on('radius')} />
+      <NumberingFields what="chair" value={labels} onChange={setLabels} on={on} />
+      <Field label="Rank" number value={rank} onChange={setRank} {...on('rank')} />
+      {refusal.line}
+      <button type="submit" {...refusal.button}>
+        Add the table
+      </button>
     </form>
   );
 }
@@ -346,7 +415,7 @@ function ShapeForm({ api, tapped, onPreview }: FormProps): ReactElement {
   const [kind, setKind] = useState<Shape['kind']>('stage');
   const [label, setLabel] = useState('');
   const corners = useCorners(rectangleAt(belowContent(chart, levelId, lengths.rowPitch * 2, decimals), lengths.area, decimals), tapped);
-  const [error, setError] = useState('');
+  const refusal = useRefusal(api.say);
   usePreview(
     useMemo(() => outlinePreview(corners.text), [corners.text]),
     onPreview,
@@ -354,10 +423,10 @@ function ShapeForm({ api, tapped, onPreview }: FormProps): ReactElement {
 
   const submit = (event: FormEvent): void => {
     event.preventDefault();
-    if (levelId === undefined) return setError(levelNeeded);
-    const parsed = parseCorners(corners.text);
-    if ('line' in parsed) return setError(`Corners: line ${parsed.line} is not a corner, x and y`);
-    const shape: Shape = { kind, ...(label.trim() === '' ? {} : { label }), points: parsed.corners };
+    if (levelId === undefined) return refusal.refuse(levelNeeded);
+    const points = cornersOf(corners.text);
+    if (isBad(points)) return refuseWith(refusal, points);
+    const shape: Shape = { kind, ...(label.trim() === '' ? {} : { label }), points };
     const result = api.edit('The shape was not added', (current) => addShape(current, levelId, shape), {
       select: (next): Selection => {
         const refs = shapeRefs(next, levelId);
@@ -366,14 +435,14 @@ function ShapeForm({ api, tapped, onPreview }: FormProps): ReactElement {
       },
       said: () => 'Added the shape.',
     });
-    if ('error' in result) return setError(result.error);
-    setError('');
+    if ('error' in result) return refusal.refused(result.error, SHAPE_WORDS);
+    refusal.accept();
     setLabel('');
     corners.forget();
   };
 
   return (
-    <form className="se-form" aria-label="Add a shape" onSubmit={submit} noValidate>
+    <form ref={refusal.formRef} className="se-form" aria-label="Add a shape" onSubmit={submit} noValidate>
       <p className="se-hint">Each tap on the map adds a corner. Clear the corners to start again.</p>
       <Choice
         legend="Kind"
@@ -385,13 +454,15 @@ function ShapeForm({ api, tapped, onPreview }: FormProps): ReactElement {
         value={kind}
         onChange={setKind}
       />
-      <Field label="Label (optional)" value={label} onChange={setLabel} />
-      <Field label="Corners" multiline value={corners.text} onChange={corners.set} hint={`A corner on each line: x, y, in ${chart.units}.`} />
+      <Field label="Label (optional)" value={label} onChange={setLabel} {...refusal.on('label')} />
+      <Field label="Corners" multiline value={corners.text} onChange={corners.set} hint={`A corner on each line: x, y, in ${chart.units}.`} {...refusal.on('corners')} />
       <button type="button" onClick={corners.clear}>
         Clear the corners
       </button>
-      <Errors error={error} />
-      <button type="submit">Add the shape</button>
+      {refusal.line}
+      <button type="submit" {...refusal.button}>
+        Add the shape
+      </button>
     </form>
   );
 }
@@ -402,7 +473,7 @@ function RankForm({ api, tapped, onPreview }: FormProps): ReactElement {
   const [x, setX] = useProposal(shownNumber(middle[0]));
   const [y, setY] = useProposal(shownNumber(middle[1]));
   const [band, setBand] = useState(shownNumber(lengthsFor(chart.units).band));
-  const [error, setError] = useState('');
+  const refusal = useRefusal(api.say);
   useTapped(tapped, (at) => {
     setX(shownNumber(at[0]));
     setY(shownNumber(at[1]));
@@ -417,19 +488,22 @@ function RankForm({ api, tapped, onPreview }: FormProps): ReactElement {
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     const values = numbersOf({ x: ['Focus x', x], y: ['Focus y', y], band: ['Band width', band] });
-    if (typeof values === 'string') return setError(values);
+    if (isBad(values)) return refuseWith(refusal, values);
     const result = api.edit('The seats were not ranked', (current) => rankByDistance(current, [values.x, values.y], values.band), { said: () => 'Every seat is ranked by its distance from the focus.' });
-    setError('error' in result ? result.error : '');
+    if ('error' in result) return refusal.refused(result.error, RANK_WORDS);
+    refusal.accept();
   };
 
   return (
-    <form className="se-form" aria-label="Rank by distance" onSubmit={submit} noValidate>
+    <form ref={refusal.formRef} className="se-form" aria-label="Rank by distance" onSubmit={submit} noValidate>
       <p className="se-hint">Every seat gets the rank of its distance from the focus: 1 within one band of it, 2 within the next, and so on. A tap on the map puts the focus there; nothing changes until Rank every seat.</p>
-      <Field label="Focus x" number value={x} onChange={setX} />
-      <Field label="Focus y" number value={y} onChange={setY} />
-      <Field label="Band width" number value={band} onChange={setBand} hint={`In ${chart.units}.`} />
-      <Errors error={error} />
-      <button type="submit">Rank every seat</button>
+      <Field label="Focus x" number value={x} onChange={setX} {...refusal.on('x')} />
+      <Field label="Focus y" number value={y} onChange={setY} {...refusal.on('y')} />
+      <Field label="Band width" number value={band} onChange={setBand} hint={`In ${chart.units}.`} {...refusal.on('band')} />
+      {refusal.line}
+      <button type="submit" {...refusal.button}>
+        Rank every seat
+      </button>
     </form>
   );
 }
@@ -438,17 +512,18 @@ function RankForm({ api, tapped, onPreview }: FormProps): ReactElement {
 function CategoryRow({ api, id, name, color }: { api: EditorApi; id: string; name: string; color: string }): ReactElement {
   const [ownName, setName, forgetName] = useProposal(name);
   const [ownColor, setColor, forgetColor] = useProposal(color);
+  const refusal = useRefusal(api.say);
   const save = (event: FormEvent): void => {
     event.preventDefault();
     const result = api.edit(`The category ${name} was not saved`, (chart) => updateCategory(chart, id, { name: ownName, color: ownColor }), { said: () => `Saved the category ${ownName}.` });
-    if (!('error' in result)) {
-      forgetName();
-      forgetColor();
-    }
+    if ('error' in result) return refusal.refused(result.error, CATEGORY_WORDS);
+    refusal.accept();
+    forgetName();
+    forgetColor();
   };
   return (
     <li>
-      <form className="se-category" aria-label={`Category ${name}`} onSubmit={save} noValidate>
+      <form ref={refusal.formRef} className="se-category" aria-label={`Category ${name}`} onSubmit={save} noValidate>
         <Field
           label={
             <>
@@ -457,10 +532,12 @@ function CategoryRow({ api, id, name, color }: { api: EditorApi; id: string; nam
           }
           value={ownName}
           onChange={setName}
+          {...refusal.on('name')}
         />
-        <ColourField name={name} value={ownColor} onChange={setColor} />
+        <ColourField label={<>Colour <Unseen>of the category {name}</Unseen></>} value={ownColor} onChange={setColor} {...refusal.on('colour')} />
+        {refusal.line}
         <div className="se-buttons">
-          <button type="submit">
+          <button type="submit" {...refusal.button}>
             Save <Unseen>{name}</Unseen>
           </button>
           <button type="button" onClick={() => giveCategory(api, id, name)}>
@@ -475,14 +552,12 @@ function CategoryRow({ api, id, name, color }: { api: EditorApi; id: string; nam
   );
 }
 
-function ColourField({ name, value, onChange }: { name: string; value: string; onChange: (value: string) => void }): ReactElement {
+function ColourField({ label, value, onChange, field, invalid = false, errorId }: { label: ReactNode; value: string; onChange: (value: string) => void } & Refused): ReactElement {
   const id = useId();
   return (
     <div className="se-field se-colour">
-      <label htmlFor={id}>
-        Colour <Unseen>of the category {name}</Unseen>
-      </label>
-      <input id={id} type="color" value={value} onChange={(event) => onChange(event.target.value.toUpperCase())} />
+      <label htmlFor={id}>{label}</label>
+      <input id={id} type="color" value={value} data-field={field} aria-invalid={invalid ? 'true' : undefined} aria-describedby={invalid ? errorId : undefined} onChange={(event) => onChange(event.target.value.toUpperCase())} />
     </div>
   );
 }
@@ -516,17 +591,16 @@ function CategoryPalette({ api }: { api: EditorApi }): ReactElement {
   const { chart } = api;
   const [name, setName] = useState('');
   const [color, setColor, forgetColor] = useProposal(PALETTE[chart.categories.length % PALETTE.length] ?? '#1F6FEB');
-  const [error, setError] = useState('');
+  const refusal = useRefusal(api.say);
   const add = (event: FormEvent): void => {
     event.preventDefault();
     const id = freeId(new Set(chart.categories.map((category) => category.id)), 'C');
     const result = api.edit('The category was not added', (current) => addCategory(current, { id, name, color }), { said: () => `Added the category ${name}.` });
-    if ('error' in result) return setError(result.error);
-    setError('');
+    if ('error' in result) return refusal.refused(result.error, CATEGORY_WORDS);
+    refusal.accept();
     setName('');
     forgetColor();
   };
-  const colourId = useId();
   return (
     <div className="se-palette">
       <p className="se-hint">Use gives the selected sections, areas and tables the category as theirs, and the selected rows and seats as their own.</p>
@@ -538,14 +612,13 @@ function CategoryPalette({ api }: { api: EditorApi }): ReactElement {
       <button type="button" onClick={() => giveCategory(api, null, '')}>
         Give the selected rows and seats their section&apos;s category
       </button>
-      <form className="se-form" aria-label="Add a category" onSubmit={add} noValidate>
-        <Field label="Name of the new category" value={name} onChange={setName} />
-        <div className="se-field se-colour">
-          <label htmlFor={colourId}>Colour of the new category</label>
-          <input id={colourId} type="color" value={color} onChange={(event) => setColor(event.target.value.toUpperCase())} />
-        </div>
-        <Errors error={error} />
-        <button type="submit">Add the category</button>
+      <form ref={refusal.formRef} className="se-form" aria-label="Add a category" onSubmit={add} noValidate>
+        <Field label="Name of the new category" value={name} onChange={setName} {...refusal.on('name')} />
+        <ColourField label="Colour of the new category" value={color} onChange={setColor} {...refusal.on('colour')} />
+        {refusal.line}
+        <button type="submit" {...refusal.button}>
+          Add the category
+        </button>
       </form>
     </div>
   );
