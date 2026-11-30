@@ -20,14 +20,21 @@ export interface RecordedPhase {
   draws: number;
 }
 
+/**
+ * Why a launch's sequence did not finish: no answer from the page within its time limit, the page crashed, it or
+ * its browser closed, it answered no result, or the launch failed otherwise (`UNFINISHED` of `scripts/bench.mjs`).
+ */
+export type Unfinished = 'timeout' | 'crashed' | 'closed' | 'no-result' | 'failed';
+
 /** What the page records of a run: `window.__benchResult`. `still` is a second in which nothing moved, the vsync's. */
 export interface RawRun {
   error?: string;
   /** The exceptions the page threw, where it threw: one its sequence's own handler caught, or one the browser reported. */
   pageErrors?: string[];
-  /** Set by `scripts/bench.mjs`: whether the run was on a device (`--cdp`), and why its profile was refused, where it was. */
+  /** Set by `scripts/bench.mjs`: whether the run was on a device (`--cdp`), why its profile was refused, and why its sequence did not finish, where so. */
   cdp?: boolean;
   profileRefused?: string;
+  unfinished?: Unfinished;
   load?: { ms: number };
   phases?: Partial<Record<PhaseName | 'still', RecordedPhase>>;
   tap?: { ms?: number; shown: boolean };
@@ -57,8 +64,8 @@ export interface StillSpread {
   maxMs: number;
 }
 
-/** `threw`: the exceptions the page threw; `judged`: whether the run is neither refused nor thrown, and counts in the medians. */
-export type Measures = Record<Rule, number> & { vsyncMs: number; still: StillSpread; phases: Record<PhaseName, MeasuredPhase>; problems: string[]; refused: string[]; threw: string[]; judged: boolean };
+/** `threw`: the exceptions the page threw; `unfinished`: why its sequence did not finish; `judged`: whether the run is neither refused, thrown nor unfinished, and counts in the medians. */
+export type Measures = Record<Rule, number> & { vsyncMs: number; still: StillSpread; phases: Record<PhaseName, MeasuredPhase>; problems: string[]; refused: string[]; threw: string[]; unfinished: string | undefined; judged: boolean };
 
 export interface Verdict {
   pass: boolean;

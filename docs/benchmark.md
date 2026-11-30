@@ -12,7 +12,7 @@ npm run bench
 
 `npm run bench` serves the built site on 127.0.0.1 itself and stops the server when it ends. It launches a browser of its own for each run until three runs are judged, at most five launches, prints one line of JSON for each launch, says the medians in words on stderr, and exits:
 - 0 when the median of the runs judged is within the budget in every rule;
-- 1 when it is over in one, when a run judged measured nothing, or when the page threw an exception in any launch, whether its own handler caught it or not;
+- 1 when it is over in one, when a run judged measured nothing, when the page threw an exception in any launch, whether its own handler caught it or not, or when the sequence of any launch did not finish (a hang, a crash, a page or browser that closed);
 - 2 when fewer than three runs were judged in five launches, each of the others refused as no valid measurement: its profile could not be set, its host is slower than the profile, or its vsync is not to be trusted (all below); or when the arguments are wrong, the site is not built, or `dist/` is older than a source it was built from.
 
 Exit 2 is a failure as 1 is: CI's job fails on it, and it is never read as a warning.
@@ -101,7 +101,7 @@ A headless browser keeps its display's rate through the phases, so their frames 
 - **a phase came faster than the vsync**: more than a tenth of its intervals are shorter than three quarters of it. At the display's true vsync none is: the shortest read here is 0.99 of it. Frames faster than the still second's came at another rate, as on a display that runs slower while nothing moves, and the vsync was read too long for them;
 - **a phase almost never kept the vsync**: fewer than one in twenty of its intervals are one frame. On a device, from its frames alone, a map that slow cannot be told from a vsync read too short, as on a display that runs faster while nothing moves.
 
-**A phase measures the map only if the map drew in it.** The page counts the frames in which the map drew, by the call of the canvas's `setTransform` that each draw of the map begins with: a scale by the canvas's pixel ratio, with no turn and no shift, counted once in its frame however often it comes. A phase in which the map drew in fewer than 90% of its frames, or that lasted less than ten seconds, counts as over the budget, and so does a tap whose frame was not seen to show the seat pending. A page that threw an exception fails the bench outright, whatever the other runs measured: an exception is a fault of the picker, not noise. That holds for an exception the page's own handler of its sequence caught, which it hands on as one it threw, as for one the browser reported; such a run is never judged.
+**A phase measures the map only if the map drew in it.** The page counts the frames in which the map drew, by the call of the canvas's `setTransform` that each draw of the map begins with: a scale by the canvas's pixel ratio, with no turn and no shift, counted once in its frame however often it comes. A phase in which the map drew in fewer than 90% of its frames, or that lasted less than ten seconds, counts as over the budget, and so does a tap whose frame was not seen to show the seat pending. A page that threw an exception fails the bench outright, whatever the other runs measured: an exception is a fault of the picker, not noise. That holds for an exception the page's own handler of its sequence caught, which it hands on as one it threw, as for one the browser reported; such a run is never judged. So does a launch whose sequence did not finish, for the same reason ("Launches and the verdict", rule 6).
 
 ### Launches and the verdict
 
@@ -110,11 +110,18 @@ A headless browser keeps its display's rate through the phases, so their frames 
 1. Launches are made until three runs are judged (`--runs`), at most five.
 2. A launch whose profile could not be set first sets it again in its own browser, the host timed again, up to twice (above).
 3. Only what the map cannot cause refuses a launch: a profile that could not be set, a host slower than the profile, a still second too short or unsteady, a headless vsync over 20 ms, and on a device the two checks of its phases.
-4. The verdict is **the median of each rule over the runs judged**, held to the budget. A refused launch has no part in it, nor has a launch whose page threw. A run judged that measured nothing counts as over in each rule it did not measure, so one bad run of three does not decide and two do.
+4. The verdict is **the median of each rule over the runs judged**, held to the budget. A refused launch has no part in it, nor has a launch whose page threw or whose sequence did not finish. A run judged is one that finished its sequence; where it measured nothing in a rule (a tap whose frame was never seen to show the seat, a phase in which the map drew in too few frames), it counts as over in that rule, so one such run of three does not decide and two do.
 5. Fewer than three runs judged after five launches is no verdict: the bench exits 2, and that fails CI's job as an over-budget run does.
-6. A page exception in any launch exits 1, ahead of the rules above, whatever the other launches measured: one the page's own handler of its sequence caught as one the browser reported, in a launch refused or not. A launch whose page threw is never judged, and another is made in its place, as for a refused one; so a picker that throws in one launch of three fails, though the median of the other runs passes.
+6. A page exception in any launch exits 1, ahead of the rules above, whatever the other launches measured: one the page's own handler of its sequence caught as one the browser reported, in a launch refused or not. So does a launch whose sequence did not finish, and its line says why (`unfinished`):
+   - `timeout`: the page gave no answer within 150 s of being opened. A map that never draws ends so, and so does a page whose `show()`, which puts the numbers on the page after the sequence, threw before the answer was handed, whether or not the browser reports that exception too;
+   - `crashed`: the page crashed;
+   - `closed`: the page, its context or its browser closed;
+   - `no-result`: the page answered with no record (it has no `window.__benchDone`);
+   - `failed`: the launch failed otherwise before the answer: its browser did not start, a page did not load, or the profile's timing threw.
 
-Each line says which launch it was (`launch`, of at most `launches`), whether it was judged (`judged`), and which of the runs judged it is (`run`, of `of`); stderr says how many runs were judged in how many launches, why each refused launch was refused, and the first exception of each launch whose page threw (each line has them all, `pageErrors`).
+   A launch whose page threw, or whose sequence did not finish, is never judged, and another is made in its place, as for a refused one; so a picker that throws, or never finishes, in one launch of three fails, though the median of the other runs passes. A hang or a crash is a fault the map can cause, not noise, and the median is there to absorb noise, not faults. A runner whose browser dies for reasons of its own fails the job too, and a run again clears it.
+
+Each line says which launch it was (`launch`, of at most `launches`), whether it was judged (`judged`), and which of the runs judged it is (`run`, of `of`); stderr says how many runs were judged in how many launches, why each refused launch was refused, the first exception of each launch whose page threw (each line has them all, `pageErrors`), and why each launch that did not finish did not, with its error.
 
 ## The budget
 

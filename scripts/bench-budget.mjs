@@ -194,18 +194,24 @@ function spreadOf(intervals, vsync) {
  * seen to show the seat as pending; `refused`, why the run is no
  * measurement: its profile could not be set, or its vsync cannot be trusted;
  * `threw`, the exceptions its page threw, whether the page's own handler of
- * its sequence caught them or the browser reported them; and whether the run
- * is `judged`: neither refused nor thrown. A refused run has every rule in
- * frames over. A run whose page threw is a fault of the picker, never noise:
- * it has no part in the medians, and fails the bench (`exitCodeOf`).
- * `raw.cdp` says that the run was on a device, whose display may change its
- * rate (see the header).
+ * its sequence caught them or the browser reported them; `unfinished`, why
+ * its sequence did not finish, where it did not (the cause its launch gives,
+ * `raw.unfinished`, or `failed` for a record with an error that is no
+ * exception of the page's); and whether the run is `judged`: neither
+ * refused, thrown nor unfinished. A refused run has every rule in frames
+ * over. A run whose page threw, or whose sequence did not finish, is a
+ * fault the map can cause, never noise: it has no part in the medians, and
+ * fails the bench (`exitCodeOf`). A run that finished its sequence and
+ * measured nothing in a rule is judged, over in that rule. `raw.cdp` says
+ * that the run was on a device, whose display may change its rate (see the
+ * header).
  */
 export function measuresOf(raw) {
   const problems = [];
   const failed = typeof raw?.error === 'string';
   if (failed) problems.push(raw.error);
   const threw = Array.isArray(raw?.pageErrors) ? [...raw.pageErrors] : [];
+  const unfinished = typeof raw?.unfinished === 'string' ? raw.unfinished : failed && threw.length === 0 ? 'failed' : undefined;
   const onDevice = raw?.cdp === true;
   // A run on a profile that could not be set ran nothing: its refusal is all there is to say of it.
   const profileRefused = typeof raw?.profileRefused === 'string';
@@ -268,7 +274,8 @@ export function measuresOf(raw) {
     problems,
     refused,
     threw,
-    judged: refused.length === 0 && threw.length === 0,
+    unfinished,
+    judged: refused.length === 0 && threw.length === 0 && unfinished === undefined,
   };
 }
 
@@ -280,12 +287,13 @@ export function verdictOf(measures) {
 
 /**
  * The runs decided: the measures of each; the runs judged, which are those
- * neither refused nor thrown (`measuresOf`), and the runs refused with why,
- * each by its number from 1; the median of each rule across the runs judged,
- * and the verdict on the medians. A refused run is no measurement, and a run
- * whose page threw is a fault, not a measurement: neither has a part in the
- * medians. A run judged that measured nothing counts as over the budget in
- * each rule it did not measure.
+ * neither refused, thrown nor unfinished (`measuresOf`), and the runs
+ * refused with why, each by its number from 1; the median of each rule
+ * across the runs judged, and the verdict on the medians. A refused run is
+ * no measurement, and a run whose page threw or whose sequence did not
+ * finish is a fault, not a measurement: none has a part in the medians. A
+ * run judged that measured nothing counts as over the budget in each rule it
+ * did not measure.
  */
 export function decide(raws) {
   const runs = raws.map((raw) => measuresOf(raw));
@@ -299,15 +307,16 @@ export function decide(raws) {
 /**
  * The exit code of runs, of which `runs` were to be judged (all of them,
  * unless told): 1 when the page threw in any of them, refused or not, caught
- * by its own handler or not, whatever was measured (an exception is a fault
- * of the picker, not noise);
+ * by its own handler or not, or when the sequence of any of them did not
+ * finish, whatever was measured (an exception, a hang or a crash is a fault
+ * the map can cause, not noise, which the median is to absorb);
  * else 2 when fewer than `runs` were judged, which is no verdict; else 0 when
  * the median of each rule over the runs judged is within the budget, and 1
  * when one is over.
  */
 export function exitCodeOf(raws, { runs = raws.length } = {}) {
-  if (raws.some((raw) => Array.isArray(raw?.pageErrors) && raw.pageErrors.length > 0)) return 1;
   const decided = decide(raws);
+  if (decided.runs.some((measures) => measures.threw.length > 0 || measures.unfinished !== undefined)) return 1;
   if (decided.judged.length < runs) return 2;
   return decided.verdict.pass ? 0 : 1;
 }

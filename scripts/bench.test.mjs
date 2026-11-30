@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { BUDGET, CORRECTIONS, CORRECTION_STEP, DRAWN_SHARE, EXTRA_LAUNCHES, FAST_SHARE, HEADLESS_VSYNC_MS, ONE_FRAME_SHARE, PHASE_MS, PROFILE, PROFILE_TOLERANCE, RECALIBRATIONS, REFERENCE, STEADY_BAND, STEADY_SHARE, STILL_INTERVALS, calibrate, calibrateLaunch, correctedRate, decide, exitCodeOf, framesIn, graphicsFrom, intervalsOf, main, measuresOf, median, parseArguments, percentile, rateFor, verdictOf, vsyncOf, withPageErrors } from './bench.mjs';
+import { BUDGET, CORRECTIONS, CORRECTION_STEP, DRAWN_SHARE, EXTRA_LAUNCHES, FAST_SHARE, HEADLESS_VSYNC_MS, ONE_FRAME_SHARE, PHASE_MS, PROFILE, PROFILE_TOLERANCE, RECALIBRATIONS, REFERENCE, STEADY_BAND, STEADY_SHARE, STILL_INTERVALS, UNFINISHED, calibrate, calibrateLaunch, correctedRate, decide, exitCodeOf, framesIn, graphicsFrom, intervalsOf, main, measuresOf, median, parseArguments, percentile, rateFor, verdictOf, vsyncOf, withPageErrors } from './bench.mjs';
 
 /** Frames a browser recorded: see its `about`. */
 const recorded = JSON.parse(readFileSync(new URL('./bench-frames.json', import.meta.url), 'utf8'));
@@ -326,11 +326,32 @@ describe('the runs', () => {
     expect(decide([slowLoad, slowTap, run()]).verdict.pass).toBe(true);
   });
 
-  it('a run that measured nothing counts as over the budget in the median', () => {
-    const broken = { error: 'the page did not answer' };
-    expect(exitCodeOf([broken, run(), run()])).toBe(0);
-    expect(exitCodeOf([broken, broken, run()])).toBe(1);
+  it('a run that finished its sequence and measured nothing in a rule counts as over in that rule, in the median', () => {
+    // The tap's frame was never seen to show the seat: its rule is over, and the run is judged.
+    const unseen = run({ tap: { shown: false } });
+    expect(measuresOf(unseen)).toMatchObject({ tapMs: Infinity, judged: true });
+    expect(exitCodeOf([unseen, run(), run()])).toBe(0);
+    expect(decide([unseen, unseen, run()]).verdict.failures).toEqual(['tapMs']);
+    expect(exitCodeOf([unseen, unseen, run()])).toBe(1);
     expect(exitCodeOf([])).toBe(1);
+  });
+
+  it('a launch whose sequence did not finish is never judged, and the bench exits 1 whatever the others measured', () => {
+    for (const unfinished of ['timeout', 'crashed', 'closed']) {
+      const cut = { error: 'the page did not finish', unfinished };
+      expect(measuresOf(cut)).toMatchObject({ unfinished, judged: false, refused: [], threw: [] });
+      // Three runs judged beside it, each within the budget: the median passes, and still the bench fails.
+      expect(decide([run(), cut, run(), run()])).toMatchObject({ judged: [1, 3, 4], verdict: { pass: true } });
+      expect(exitCodeOf([run(), cut, run(), run()], { runs: 3 })).toBe(1);
+      // Ahead of too few runs judged, as an exception is.
+      expect(exitCodeOf([cut, run()], { runs: 3 })).toBe(1);
+    }
+    // A record with an error and no other word of why did not finish either.
+    expect(measuresOf({ error: 'the page did not answer' })).toMatchObject({ unfinished: 'failed', judged: false });
+    expect(exitCodeOf([{ error: 'the page did not answer' }, run(), run()], { runs: 2 })).toBe(1);
+    // A run that finished has no such word, and a refused one neither.
+    expect(measuresOf(run()).unfinished).toBeUndefined();
+    expect(measuresOf({ profileRefused: 'slower than the profile' }).unfinished).toBeUndefined();
   });
 
   it('an exception the page caught in its own sequence is one the page threw: its run is never judged, and the bench exits 1 whatever the others measured', () => {
@@ -543,10 +564,10 @@ const sizes = async () => ({ picker: { bytes: 1, gzip: 1 }, listOnly: { bytes: 1
 const noServer = async () => ({ origin: 'http://127.0.0.1:1', close: async () => undefined });
 
 /** What `main` prints and says, and its exit code, with no browser: each launch answered by `runOne`, or by the pages `open` makes. */
-async function commandWith(argv, { runOne, open }) {
+async function commandWith(argv, { runOne, open, pageLimitMs }) {
   const printed = [];
   const said = [];
-  const code = await main(argv, { runOne, open, measure: sizes, serveSite: noServer, print: (line) => printed.push(JSON.parse(line)), say: (text) => said.push(text) });
+  const code = await main(argv, { runOne, open, pageLimitMs, measure: sizes, serveSite: noServer, print: (line) => printed.push(JSON.parse(line)), say: (text) => said.push(text) });
   return { code, printed, said };
 }
 
@@ -604,6 +625,16 @@ describe('the command', () => {
     // What the page says of itself does not decide which it is.
     const claimed = await command(['--runs', '1'], [{ raw: { ...slow, cdp: true }, errors: [] }]);
     expect(claimed.code).toBe(1);
+  });
+
+  it('a launch that gave no answer did not finish: it is not judged, and the bench exits 1', async () => {
+    const { code, printed } = await command(['--runs', '1'], [{ errors: [] }, { raw: run(), errors: [] }]);
+    expect(printed.map((line) => [line.judged, line.unfinished])).toEqual([
+      [false, 'no-result'],
+      [true, null],
+    ]);
+    expect(printed[0].problems).toEqual(['the launch gave no answer']);
+    expect(code).toBe(1);
   });
 
   it("the page threw: its error is kept as the run's error, and its exceptions with it", () => {
@@ -783,8 +814,9 @@ describe('the launches', () => {
   /**
    * Browsers for `main` with no browser, one for each launch, each as it is set up: a workload that takes `hostMs` at
    * full speed (430 by default), and slowed takes the profile's 860 ms times the next of `slowed` (1 once they are
-   * used up); a benchmark that answers `raw`; the exceptions `errors`; the browser's version. `opened` says what was
-   * done with each.
+   * used up); a benchmark that answers `raw`, or what `bench()` gives where it is set; how the page ended, where it
+   * did (`ended`); the exceptions `errors`; the browser's version; a browser that does not start (`fails`). `opened`
+   * says what was done with each.
    */
   function browsers(setups) {
     const opened = [];
@@ -792,6 +824,7 @@ describe('the launches', () => {
       const setup = setups[opened.length] ?? {};
       const seen = { rates: [], benched: false, closed: false };
       opened.push(seen);
+      if (setup.fails !== undefined) throw new Error(setup.fails);
       const slowed = [...(setup.slowed ?? [])];
       let rate = 1;
       errors.push(...(setup.errors ?? []));
@@ -805,8 +838,9 @@ describe('the launches', () => {
         },
         bench: async () => {
           seen.benched = true;
-          return setup.raw ?? run();
+          return setup.bench === undefined ? (setup.raw ?? run()) : setup.bench();
         },
+        ended: () => setup.ended,
         close: async () => {
           seen.closed = true;
         },
@@ -911,6 +945,56 @@ describe('the launches', () => {
     expect(said).toContain('bench: the page threw, launch 2: TypeError: the picker threw');
     expect(said.at(-1)).toBe('bench: failed: the page threw an exception');
     expect(code).toBe(1);
+  });
+
+  it('a picker that never finishes in launch 1 of three exits 1: no answer within the time limit, the launch is not judged, and another is made in its place', { timeout: 5000 }, async () => {
+    // The page's answer never comes, as where the map never draws, or `show()` threw before the answer was given.
+    const { open, opened } = browsers([{ bench: () => new Promise(() => undefined) }, {}, {}, {}, {}]);
+    const { code, printed, said } = await commandWith([], { open, pageLimitMs: 20 });
+    expect(opened).toHaveLength(4);
+    expect(printed.map((line) => [line.launch, line.run, line.judged, line.unfinished])).toEqual([
+      [1, null, false, 'timeout'],
+      [2, 1, true, null],
+      [3, 2, true, null],
+      [4, 3, true, null],
+    ]);
+    expect(printed[0]).toMatchObject({ refused: [], pageErrors: [], problems: ['the page took more than 0.02 s'] });
+    expect(opened[0].closed).toBe(true);
+    expect(said).toContain('bench: 3 of the 3 runs asked for were judged, in 4 launches');
+    expect(said).toContain('bench: launch 1 did not finish (timeout): the page took more than 0.02 s');
+    expect(said.at(-1)).toBe('bench: failed: a launch did not finish its sequence');
+    expect(code).toBe(1);
+  });
+
+  it('a launch that did not finish says why: the page crashed, it or its browser closed, it gave no result, or the browser did not start', async () => {
+    const throws = (message) => async () => {
+      throw new Error(message);
+    };
+    const { open, opened } = browsers([
+      { bench: throws('page.evaluate: Target crashed') },
+      { bench: throws('page.evaluate: Target page, context or browser has been closed') },
+      // What the page itself saw comes first, whatever the error says.
+      { bench: throws('Protocol error (Runtime.callFunctionOn): Session closed'), ended: 'crashed' },
+      { bench: async () => undefined },
+      { fails: 'browserType.launch: Executable does not exist' },
+    ]);
+    const { code, printed, said } = await commandWith([], { open });
+    expect(printed.map((line) => [line.judged, line.unfinished])).toEqual([
+      [false, 'crashed'],
+      [false, 'closed'],
+      [false, 'crashed'],
+      [false, 'no-result'],
+      [false, 'failed'],
+    ]);
+    expect(printed[3].problems).toEqual(['the page made no result: it has no window.__benchDone']);
+    expect(opened.slice(0, 4).every((seen) => seen.closed)).toBe(true);
+    // No run judged in five launches, and still 1, not 2: a launch that did not finish decides first.
+    expect(said.at(-1)).toBe('bench: failed: a launch did not finish its sequence');
+    expect(code).toBe(1);
+    // Each cause the docs name, and no other.
+    expect(UNFINISHED).toEqual(['timeout', 'crashed', 'closed', 'no-result', 'failed']);
+    const docs = readFileSync(new URL('../docs/benchmark.md', import.meta.url), 'utf8');
+    for (const cause of UNFINISHED) expect(docs).toContain(`\`${cause}\``);
   });
 
   it("CI's bench job has time for the bench's worst case, five launches each calibrated three times, so that it ends in its exit code and reasons, not a cancelled job", () => {
