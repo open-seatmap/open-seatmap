@@ -157,7 +157,8 @@ describe("the screen's copy of the picker's modules", () => {
       if (ts.isLiteralExpression(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isPrefixUnaryExpression(node)) return true;
       if (node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword || node.kind === ts.SyntaxKind.NullKeyword) return true;
       if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node) || ts.isBinaryExpression(node) || ts.isTemplateExpression(node)) return true;
-      if (ts.isCallExpression(node)) return node.expression.getText() === 'Object.freeze' || !ts.isNewExpression(node.expression);
+      // A call may make anything, a map or a cache among them: only a freeze is known to make nothing that changes.
+      if (ts.isCallExpression(node)) return node.expression.getText() === 'Object.freeze';
       return false;
     };
     for (const statement of file.statements) {
@@ -178,6 +179,7 @@ describe("the screen's copy of the picker's modules", () => {
           if (declaration.type !== undefined && /^(?:readonly\b|Readonly(?:Array)?<)/.test(declaration.type.getText()) && !ts.isNewExpression(value)) continue;
           if (ts.isNewExpression(value)) found.push(`${line(declaration)} a value made by new`);
           else if ((ts.isArrayLiteralExpression(value) || ts.isObjectLiteralExpression(value)) && !fixed(value)) found.push(`${line(declaration)} a list or an object that is not frozen`);
+          else if (ts.isCallExpression(value) && !fixed(value)) found.push(`${line(declaration)} a value made by a call`);
           else if (!fixed(value) && !ts.isArrayLiteralExpression(value) && !ts.isObjectLiteralExpression(value)) found.push(`${line(declaration)} a value that may change`);
         }
         continue;
@@ -202,8 +204,8 @@ describe("the screen's copy of the picker's modules", () => {
     const folder = mkdtempSync(join(tmpdir(), 'state-'));
     try {
       const path = relative(ROOT, join(folder, 'held.ts'));
-      writeFileSync(join(folder, 'held.ts'), ['let count = 0;', 'const cache = new Map<string, number>();', 'const list = [1, 2];', 'const frozen = Object.freeze([1, 2]);', 'const fixedList = [1, 2] as const;', 'const typed: readonly number[] = [1, 2];', 'const twice = (n: number): number => n * 2;', 'console.log(count);', 'export class Store { static last = 0; }'].join('\n'));
-      expect(stateOf(path).map((found) => found.replace(/^[^:]*:/, ''))).toEqual(['1 a let or a var', '2 a value made by new', '3 a list or an object that is not frozen', '8 a statement that runs as the module loads', '9 a static field']);
+      writeFileSync(join(folder, 'held.ts'), ['let count = 0;', 'const cache = new Map<string, number>();', 'const list = [1, 2];', 'const frozen = Object.freeze([1, 2]);', 'const fixedList = [1, 2] as const;', 'const typed: readonly number[] = [1, 2];', 'const twice = (n: number): number => n * 2;', 'console.log(count);', 'export class Store { static last = 0; }', 'export const made = ((): Map<string, number> => new Map())();', 'const kept = memo(twice);', 'const sealed = Object.freeze({ a: 1 });'].join('\n'));
+      expect(stateOf(path).map((found) => found.replace(/^[^:]*:/, ''))).toEqual(['1 a let or a var', '2 a value made by new', '3 a list or an object that is not frozen', '8 a statement that runs as the module loads', '9 a static field', '10 a value made by a call', '11 a value made by a call']);
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }

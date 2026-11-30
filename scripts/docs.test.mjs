@@ -38,6 +38,10 @@ describe('docs/picker.md', () => {
       expect(texts, key).toMatch(new RegExp(`\\n\\| \`${escape(key)}\` \\| ${escape(shown)} \\| ${escape(placeholders)} \\|\\n`));
     }
     expect(read('CHANGELOG.md')).toContain(`the ${STRING_KEYS.length} that \`docs/picker.md\` lists`);
+    // And no row for a key the picker does not have.
+    const rows = [...texts.matchAll(/^\| `([^`]+)` \|/gm)].map((match) => match[1]);
+    expect(rows.filter((key) => !STRING_KEYS.includes(key))).toEqual([]);
+    expect(rows).toHaveLength(STRING_KEYS.length);
   });
 
   it('lists every field of the theme, with its custom property and its default', () => {
@@ -47,6 +51,11 @@ describe('docs/picker.md', () => {
       expect(theme, field).toMatch(new RegExp(`\\n\\| \`${field}\` \\| \`${escape(property)}\` \\| \`${escape(String(value))}\` \\|`));
     }
     for (const field of ['categoryColors', 'noCategoryColors']) expect(theme).toContain(`| \`${field}\` |`);
+    // And no row for a field the theme does not have.
+    const fields = [...Object.keys(defaultTheme), 'categoryColors', 'noCategoryColors'];
+    const rows = [...theme.matchAll(/^\| `([^`]+)` \|/gm)].map((match) => match[1]);
+    expect(rows.filter((field) => !fields.includes(field))).toEqual([]);
+    expect(rows).toHaveLength(fields.length);
   });
 
   it('says what the picker never does, and how a chart is shown with no server', () => {

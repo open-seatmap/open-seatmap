@@ -103,7 +103,8 @@ test("the demonstration's panel, set to each code a service answers, shows that 
 
 test('no page asks a host other than its own for anything', async ({ page, baseURL }) => {
   const own = new URL('/', baseURL).host;
-  for (const path of PAGES.filter((path) => path !== '/bench/')) {
+  // The benchmark's page among them: it starts its sequence once loaded, and is left half a second into it.
+  for (const path of PAGES) {
     const asked = requestsOf(page);
     await page.goto(path, { waitUntil: 'load' });
     await expect(page.locator('h1')).toHaveCount(1);
@@ -134,9 +135,11 @@ test('the page of a chart shown with no server shows mixed-floor, and a press on
   const calls = await page.evaluate(() => (window as unknown as { demo: { service: { calls: { method: string }[] } } }).demo.service.calls.map((call) => call.method));
   expect(calls.length).toBeGreaterThan(0);
   expect(calls.filter((method) => /hold/i.test(method))).toEqual([]);
-  // The seats the page shows as taken are taken.
+  // The seats the page shows as taken are taken, and drawn so; the one beside them is free.
   const taken = await page.evaluate(() => (window as unknown as { demo: { othersTook: string[] } }).demo.othersTook);
-  expect(taken.length).toBeGreaterThan(0);
+  expect(taken).toEqual(['S1-1-5', 'S1-1-6', 'T2-1', 'T2-2']);
+  for (const seatId of ['S1-1-5', 'S1-1-6']) await expect(list.locator(`button[data-seat="${seatId}"]`)).toHaveClass(/sp-seat--taken/);
+  await expect(list.locator('button[data-seat="S1-1-4"]')).not.toHaveClass(/sp-seat--taken/);
 });
 
 test('the README links what a contributor reads, and each is there', () => {

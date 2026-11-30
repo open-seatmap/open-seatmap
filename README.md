@@ -35,13 +35,15 @@ npm install ./open-seatmap-X.Y.Z.tgz
 ## A picker on a page, on the mock
 
 ```ts
+import type { Chart } from 'open-seatmap/format';
 import { createMockService } from 'open-seatmap/mock';
 import { createPicker } from 'open-seatmap/picker';
 import 'open-seatmap/picker.css'; // or a <link rel="stylesheet"> of the file
-import chart from 'open-seatmap/spec/v1/samples/theatre-50.chart.json';
+import theatre from 'open-seatmap/spec/v1/samples/theatre-50.chart.json';
 
 // A seating service in the page. A real one is reached through an adapter of yours (docs/adapter.md).
-const service = createMockService({ chart, now: Date.now });
+// A JSON import is typed loosely (its schemaVersion a number, not 1); the mock validates the chart it is given.
+const service = createMockService({ chart: theatre as unknown as Chart, now: Date.now });
 
 const picker = createPicker(document.getElementById('seats')!, {
   adapter: service.adapter('buyer'),

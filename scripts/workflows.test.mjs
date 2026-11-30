@@ -6,6 +6,7 @@
 // from its `on:` block, which is held here as text, line for line, so that
 // no other trigger can be added without this test saying so.
 
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
@@ -22,6 +23,34 @@ function triggersOf(text) {
     .map((line) => line.replace(/\s+#.*$/, '').trimEnd())
     .filter((line) => line.trim() !== '' && !/^\s*#/.test(line))
     .join('\n');
+}
+
+/**
+ * Every `permissions:` block of a workflow, where it stands (`workflow` at the
+ * top level, else the job it is in) and what it grants, line by line.
+ */
+function permissionsOf(text) {
+  const blocks = [];
+  let job = 'workflow';
+  const lines = text.split('\n');
+  lines.forEach((line, index) => {
+    const named = /^ {2}([\w-]+):$/.exec(line);
+    if (named !== null && lines.slice(0, index).some((before) => before === 'jobs:')) job = named[1];
+    const block = /^( *)permissions:\s*(.*)$/.exec(line);
+    if (block === null) return;
+    const grants = [];
+    if (block[2] !== '' && !block[2].startsWith('#')) grants.push(block[2]);
+    for (const next of lines.slice(index + 1)) {
+      const grant = new RegExp(`^${block[1]} {2}([\\w-]+: \\w+)`).exec(next);
+      if (grant === null) {
+        if (/^\s*#/.test(next)) continue;
+        break;
+      }
+      grants.push(grant[1]);
+    }
+    blocks.push({ at: block[1] === '' ? 'workflow' : job, grants });
+  });
+  return blocks;
 }
 
 /**
@@ -79,6 +108,41 @@ describe('the workflows that publish', () => {
     // And the package refuses a publish of itself.
     const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     expect(manifest.private).toBe(true);
+  });
+
+  it('every action of both is pinned to the commit of a release, with the release named beside it', () => {
+    for (const name of ['pages.yml', 'release.yml']) {
+      const uses = [...workflow(name).matchAll(/^\s*(?:- )?uses: (.+)$/gm)].map((match) => match[1]);
+      expect(uses.length, name).toBeGreaterThan(1);
+      for (const use of uses) expect(use, `${name}: ${use}`).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/);
+    }
+  });
+
+  it('each job has only the permissions it needs: read by default, Pages and an identity token to deploy, contents to make a release', () => {
+    expect(permissionsOf(workflow('pages.yml'))).toEqual([
+      { at: 'workflow', grants: ['contents: read'] },
+      { at: 'deploy', grants: ['pages: write', 'id-token: write'] },
+    ]);
+    expect(permissionsOf(workflow('release.yml'))).toEqual([
+      { at: 'workflow', grants: ['contents: read'] },
+      { at: 'release', grants: ['contents: write'] },
+    ]);
+  });
+
+  it("a release is made only from a tag that names package.json's version", () => {
+    const text = workflow('release.yml');
+    const check = /^ {6}- run: (test "v\$\(node -p .+\)" = "\$GITHUB_REF_NAME")$/m.exec(text)?.[1];
+    expect(check).toBeDefined();
+    // It comes before anything is packed or released.
+    expect(text.indexOf('- run: npm pack')).toBeGreaterThan(0);
+    expect(text.indexOf(check)).toBeLessThan(text.indexOf('- run: npm pack'));
+    expect(text.indexOf(check)).toBeLessThan(text.indexOf('- run: gh release create'));
+    // And it does what it says, run as the workflow runs it.
+    const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+    const run = (tag) => spawnSync('bash', ['-c', check], { cwd: new URL('../', import.meta.url), env: { ...process.env, GITHUB_REF_NAME: tag }, encoding: 'utf8' }).status;
+    expect(run(`v${version}`)).toBe(0);
+    expect(run(`v${version}.1`)).toBe(1);
+    expect(run('v999.0.0')).toBe(1);
   });
 
   it('the reading of triggers above tells a push to a working branch from one it runs on', () => {
