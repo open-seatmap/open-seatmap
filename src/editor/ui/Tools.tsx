@@ -9,7 +9,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { generateRows, generateTable, rankByDistance, type Numbering, type RowsSpec } from '../../build/index';
 import type { Point, Shape } from '../../format/index';
-import { PALETTE, addArea, addCategory, addSection, addShape, addTable, removeCategory, setCategory, setOwnCategory, shapeRefs, updateCategory } from '../index';
+import { CATEGORY_COLORS, addArea, addCategory, addSection, addShape, addTable, removeCategory, setCategory, setOwnCategory, shapeRefs, updateCategory } from '../index';
 import type { EditorApi, Preview, Tapped } from './api';
 import { CategoryField, Choice, Field, NumberingFields, Unseen, letters, numbers, useProposal, useRefusal, type FieldWords, type NumberingText, type Refused, type RefusalHandle } from './fields';
 import { belowContent, freeId, freeName, idsOf, lengthsFor, middleOfLevel, parseCorners, parseNumber, placeNames, rectangleAt, shownCorners, shownNumber } from './names';
@@ -590,7 +590,7 @@ function giveCategory(api: EditorApi, categoryId: string | null, name: string): 
 function CategoryPalette({ api }: { api: EditorApi }): ReactElement {
   const { chart } = api;
   const [name, setName] = useState('');
-  const [color, setColor, forgetColor] = useProposal(PALETTE[chart.categories.length % PALETTE.length] ?? '#1F6FEB');
+  const [color, setColor, forgetColor] = useProposal(CATEGORY_COLORS[chart.categories.length % CATEGORY_COLORS.length] ?? '#1F6FEB');
   const refusal = useRefusal(api.say);
   const add = (event: FormEvent): void => {
     event.preventDefault();

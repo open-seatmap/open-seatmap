@@ -4,6 +4,7 @@ import type { RowsSpec } from '../build/index';
 import { parseChartBytes, seatCategory, validateChart, type Chart, type Ext, type Row, type Seat, type Section } from '../format/index';
 import { generateArena } from '../samples/arena';
 import {
+  CATEGORY_COLORS,
   EditorError,
   addArea,
   addCategory,
@@ -12,6 +13,7 @@ import {
   addShape,
   addTable,
   chartFromSeatList,
+  createHistory,
   emptyChart,
   moveItems,
   moveSeats,
@@ -883,5 +885,111 @@ describe('a chart of 30,000 seats', () => {
     const after = next.levels[0]?.sections ?? [];
     expect(after).toHaveLength(101);
     for (let index = 0; index < 100; index += 1) expect(after[index]).toBe(sections[index]);
+  });
+});
+
+describe('a refusal names the argument it refuses', () => {
+  const club = sample('club-12');
+  const LETTERS = { kind: 'letter', start: 'A' } as const;
+  const NUMBERS = { kind: 'number', start: 1, step: 1 } as const;
+  const rows = (change: Record<string, unknown>): RowsSpec => ({ ...ROWS, ...change }) as RowsSpec;
+  const withS9 = addSection(club, 'ground', BALCONY, ROWS);
+  const list = [{ section: 'Stalls', row: 'A', seat: '1' }];
+
+  it('by its path in the arguments of the edit, where the edit knows which one it is', () => {
+    const calls: [string, () => unknown, string][] = [
+      ['emptyChart, name', () => emptyChart('', 'cm'), 'name'],
+      ['emptyChart, units', () => emptyChart('Hall', 'ft' as 'cm'), 'units'],
+      ['renameChart', () => renameChart(club, ''), 'name'],
+      ['setUnits', () => setUnits(club, 'ft' as 'cm'), 'units'],
+      ['addLevel, an id in use', () => addLevel(club, { id: 'S1', name: 'Upper' }), 'level.id'],
+      ['addLevel, an id that is none', () => addLevel(club, { id: 'a b', name: 'Upper' }), 'level.id'],
+      ['addLevel, a name', () => addLevel(club, { id: 'L9', name: '' }), 'level.name'],
+      ['addLevel, a key it does not take', () => addLevel(club, { id: 'L9', name: 'Upper', floor: 2 } as never), 'level.floor'],
+      ['addCategory, an id in use', () => addCategory(club, { id: 'A', name: 'Again', color: '#000000' }), 'category.id'],
+      ['addCategory, a name', () => addCategory(club, { id: 'Z', name: '', color: '#000000' }), 'category.name'],
+      ['addCategory, a colour', () => addCategory(club, { id: 'Z', name: 'Box', color: 'red' }), 'category.color'],
+      ['updateCategory, a colour', () => updateCategory(club, 'A', { color: 'red' }), 'patch.color'],
+      ['updateCategory, a key it does not take', () => updateCategory(club, 'A', { colour: '#000000' } as never), 'patch.colour'],
+      ['updateCategory, a category the chart has not', () => updateCategory(club, 'Z', { name: 'Box' }), 'id'],
+      ['removeCategory, one in use', () => removeCategory(club, 'A'), 'id'],
+      ['addSection, a level the chart has not', () => addSection(club, 'roof', BALCONY, ROWS), 'levelId'],
+      ['addSection, an id in use', () => addSection(club, 'ground', { ...BALCONY, id: 'S1' }, ROWS), 'section.id'],
+      ['addSection, a name', () => addSection(club, 'ground', { ...BALCONY, name: '' }, ROWS), 'section.name'],
+      ['addSection, an entrance', () => addSection(club, 'ground', { ...BALCONY, entrance: ' ' }, ROWS), 'section.entrance'],
+      ['addSection, a category the chart has not', () => addSection(club, 'ground', { ...BALCONY, defaultCategory: 'Z' }, ROWS), 'section.defaultCategory'],
+      ['addSection, a key of the rows it does not take', () => addSection(club, 'ground', BALCONY, rows({ decimal: 2 })), 'rows.decimal'],
+      ['addSection, a key of a numbering it does not take', () => addSection(club, 'ground', BALCONY, rows({ rowLabels: { ...LETTERS, skips: ['I'] } })), 'rows.rowLabels.skips'],
+      ['addSection, a letter to skip that is two', () => addSection(club, 'ground', BALCONY, rows({ rowLabels: { ...LETTERS, skip: ['AB'] } })), 'rows.rowLabels.skip'],
+      ['addSection, a step of 3', () => addSection(club, 'ground', BALCONY, rows({ seatLabels: { ...NUMBERS, step: 3 } })), 'rows.seatLabels.step'],
+      ['addSection, a letter rule from 1', () => addSection(club, 'ground', BALCONY, rows({ rowLabels: { kind: 'letter', start: '1' } })), 'rows.rowLabels.start'],
+      ['addSection, a number rule from 0', () => addSection(club, 'ground', BALCONY, rows({ seatLabels: { ...NUMBERS, start: 0 } })), 'rows.seatLabels.start'],
+      ['addSection, ids the prefix makes that the chart has', () => addSection(withS9, 'ground', { ...BALCONY, id: 'S10', name: 'Gallery' }, ROWS), 'rows.idPrefix'],
+      ['addSection, a number of rows', () => addSection(club, 'ground', BALCONY, rows({ rows: 0 })), 'rows.rows'],
+      ['addSection, seats in a row', () => addSection(club, 'ground', BALCONY, rows({ seatsPerRow: 1.5 })), 'rows.seatsPerRow'],
+      ['addSection, a seat pitch', () => addSection(club, 'ground', BALCONY, rows({ seatPitch: 0 })), 'rows.seatPitch'],
+      ['addSection, a row pitch', () => addSection(club, 'ground', BALCONY, rows({ rowPitch: -1 })), 'rows.rowPitch'],
+      ['addSection, an angle', () => addSection(club, 'ground', BALCONY, rows({ angle: Number.NaN })), 'rows.angle'],
+      ['addSection, an origin', () => addSection(club, 'ground', BALCONY, rows({ origin: [0] })), 'rows.origin'],
+      ['addSection, a rank', () => addSection(club, 'ground', BALCONY, rows({ rank: 0 })), 'rows.rank'],
+      ['addSection, decimals', () => addSection(club, 'ground', BALCONY, rows({ decimals: 4 })), 'rows.decimals'],
+      ['addSection, a prefix that makes no id', () => addSection(club, 'ground', BALCONY, rows({ idPrefix: 'a b' })), 'rows.idPrefix'],
+      ['addSection, a refusal of the spec as a whole', () => addSection(club, 'ground', BALCONY, rows({ rows: 500, seatsPerRow: 500 })), 'rows'],
+      ['addArea, a capacity', () => addArea(club, 'ground', { id: 'GA9', name: 'Pit', capacity: 0, defaultCategory: 'B', shape: SQUARE }), 'area.capacity'],
+      ['addArea, an outline of two corners', () => addArea(club, 'ground', { id: 'GA9', name: 'Pit', capacity: 5, defaultCategory: 'B', shape: SQUARE.slice(0, 2) }), 'area.shape'],
+      ['addArea, a corner that is none', () => addArea(club, 'ground', { id: 'GA9', name: 'Pit', capacity: 5, defaultCategory: 'B', shape: [[0, 0], [1, Number.NaN], [1, 1]] }), 'area.shape.1'],
+      ['addTable, a key it does not take', () => addTable(club, 'ground', { id: 'T9', name: 'Nine', defaultCategory: 'A', centre: [0, 0], chairs: 4, radius: 1, seatLabels: NUMBERS, rank: 1, seats: 4 } as never), 'table.seats'],
+      ['addTable, a step of 3', () => addTable(club, 'ground', { id: 'T9', name: 'Nine', defaultCategory: 'A', centre: [0, 0], chairs: 4, radius: 1, seatLabels: { ...NUMBERS, step: 3 }, rank: 1 } as never), 'table.seatLabels.step'],
+      ['addTable, an entrance', () => addTable(club, 'ground', { id: 'T9', name: 'Nine', defaultCategory: 'A', centre: [0, 0], chairs: 4, radius: 1, seatLabels: NUMBERS, rank: 1, entrance: ' ' }), 'table.entrance'],
+      ['addTable, chairs', () => addTable(club, 'ground', { id: 'T9', name: 'Nine', defaultCategory: 'A', centre: [0, 0], chairs: 0, radius: 1, seatLabels: NUMBERS, rank: 1 }), 'table.chairs'],
+      ['addTable, a radius', () => addTable(club, 'ground', { id: 'T9', name: 'Nine', defaultCategory: 'A', centre: [0, 0], chairs: 4, radius: 0, seatLabels: NUMBERS, rank: 1 }), 'table.radius'],
+      ['addTable, a centre', () => addTable(club, 'ground', { id: 'T9', name: 'Nine', defaultCategory: 'A', centre: [0, Number.NaN], chairs: 4, radius: 1, seatLabels: NUMBERS, rank: 1 }), 'table.centre'],
+      ['addTable, a name', () => addTable(club, 'ground', { id: 'T9', name: '', defaultCategory: 'A', centre: [0, 0], chairs: 4, radius: 1, seatLabels: NUMBERS, rank: 1 }), 'table.name'],
+      ['addTable, an id that is none', () => addTable(club, 'ground', { id: 'a b', name: 'Nine', defaultCategory: 'A', centre: [0, 0], chairs: 4, radius: 1, seatLabels: NUMBERS, rank: 1 }), 'table.id'],
+      ['addTable, an id in use', () => addTable(club, 'ground', { id: 'T1', name: 'Nine', defaultCategory: 'A', centre: [0, 0], chairs: 4, radius: 1, seatLabels: NUMBERS, rank: 1 }), 'table.id'],
+      ['addShape, a kind', () => addShape(club, 'ground', { kind: 'pillar' as 'stage', points: SQUARE }), 'shape.kind'],
+      ['addShape, a label', () => addShape(club, 'ground', { kind: 'stage', label: ' ', points: SQUARE }), 'shape.label'],
+      ['rename, a name', () => rename(club, 'S1', ''), 'name'],
+      ['rename, a target the chart has not', () => rename(club, 'S99', 'Gallery'), 'targetId'],
+      ['rename, a target of another kind', () => rename(club, 'S1-A', 'Gallery'), 'targetId'],
+      ['setEntrance', () => setEntrance(club, 'S1', ' '), 'entrance'],
+      ['setCapacity', () => setCapacity(club, 'GA1', 0), 'capacity'],
+      ['setCategory', () => setCategory(club, 'S1', 'Z'), 'categoryId'],
+      ['setOwnCategory, a category', () => setOwnCategory(club, ['S1-A-1'], 'Z'), 'categoryId'],
+      ['setOwnCategory, an id', () => setOwnCategory(club, ['S1-A-9'], 'A'), 'ids'],
+      ['setFlags, a flag', () => setFlags(club, ['S1-A-1'], ['loud' as 'wheelchair']), 'flags'],
+      ['setFlags, a seat', () => setFlags(club, ['S1'], ['wheelchair']), 'seatIds'],
+      ['relabel, a label', () => relabel(club, 'S1-A-1', ''), 'label'],
+      ['moveItems, dx', () => moveItems(club, ['S1'], Number.NaN, 0), 'dx'],
+      ['moveItems, dy', () => moveItems(club, ['S1'], 0, Number.POSITIVE_INFINITY), 'dy'],
+      ['moveItems, decimals', () => moveItems(club, ['S1'], 1, 0, { decimals: 9 }), 'options.decimals'],
+      ['moveSeats, an id', () => moveSeats(club, ['S1'], 1, 0), 'seatIds'],
+      ['moveShape, a reference', () => moveShape(club, { ...ref(club, 'ground', 0), index: 5 }, 1, 0), 'ref'],
+      ['removeItems', () => removeItems(club, ['S99']), 'ids'],
+      ['removeShape', () => removeShape(club, { ...ref(club, 'ground', 0), shape: { kind: 'wall', points: SQUARE } }), 'ref'],
+      ['createHistory, a key', () => createHistory(club, { limt: 1 } as never), 'options.limt'],
+      ['createHistory, a limit', () => createHistory(club, { limit: 0 }), 'options.limit'],
+      ['chartFromSeatList, a name', () => chartFromSeatList('', list, { seatPitch: 1, rowPitch: 1 }), 'name'],
+      ['chartFromSeatList, a pitch', () => chartFromSeatList('Hall', list, { seatPitch: 0, rowPitch: 1 }), 'layout.seatPitch'],
+      ['chartFromSeatList, an empty list', () => chartFromSeatList('Hall', [], { seatPitch: 1, rowPitch: 1 }), 'list'],
+      ['chartFromSeatList, an item', () => chartFromSeatList('Hall', [{ section: '', row: 'A', seat: '1' }], { seatPitch: 1, rowPitch: 1 }), 'list.0.section'],
+      ['chartFromSeatList, decimals', () => chartFromSeatList('Hall', list, { seatPitch: 1, rowPitch: 1 }, { decimals: 9 }), 'options.decimals'],
+    ];
+    const found = calls.map(([name, call]) => [name, thrown(call, name).field]);
+    expect(found).toEqual(calls.map(([name, , field]) => [name, field]));
+  });
+
+  it('keeps its code and message, and has no field where no one argument is at fault', () => {
+    const error = thrown(() => addSection(club, 'ground', BALCONY, rows({ rowLabels: { ...LETTERS, skip: ['AB'] } })));
+    expect(error.code).toBe('invalid');
+    expect(error.message).toBe('a letter to skip is one letter A to Z: "AB"');
+    expect(new EditorError('invalid', 'a message').field).toBeUndefined();
+    expect(Object.keys(new EditorError('invalid', 'a message'))).not.toContain('field');
+  });
+
+  it('exports the colours it gives the categories it makes as CATEGORY_COLORS, frozen', async () => {
+    expect(CATEGORY_COLORS[0]).toBe(emptyChart('Hall', 'cm').categories[0]?.color);
+    expect(Object.isFrozen(CATEGORY_COLORS)).toBe(true);
+    expect('PALETTE' in (await import('./index'))).toBe(false);
   });
 });

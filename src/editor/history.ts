@@ -12,7 +12,7 @@
 // not one step for each move of the pointer.
 
 import type { Chart } from '../format/model';
-import { checkKeys, invalid } from './ops';
+import { at, checkKeys, invalid } from './ops';
 
 /** The charts an editor has passed through, and the one it shows. */
 export interface History {
@@ -56,10 +56,10 @@ export interface HistoryOptions {
 export function createHistory(chart: Chart, options?: HistoryOptions): History {
   let limit = Number.POSITIVE_INFINITY;
   if (options !== undefined) {
-    checkKeys(options, ['limit'], 'the options of a history');
+    at('options', () => checkKeys(options, ['limit'], 'the options of a history'));
     const given: unknown = options.limit;
     if (given !== undefined) {
-      if (typeof given !== 'number' || !Number.isInteger(given) || given < 1) throw invalid(`the limit of a history is a whole number from 1 up: ${String(given)}`);
+      if (typeof given !== 'number' || !Number.isInteger(given) || given < 1) throw invalid(`the limit of a history is a whole number from 1 up: ${String(given)}`, 'options.limit');
       limit = given;
     }
   }

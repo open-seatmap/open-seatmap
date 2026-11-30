@@ -6,8 +6,8 @@
 // `open-seatmap/editor/react`; this entry draws nothing.
 
 export {
+  CATEGORY_COLORS,
   EditorError,
-  PALETTE,
   addArea,
   addCategory,
   addLevel,

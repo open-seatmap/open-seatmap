@@ -10,7 +10,7 @@
 import { checkPositive, onePointEach, shown } from '../build/checks';
 import { seatCategory, type Category, type Chart, type Row, type Seat, type Section } from '../format/model';
 import { labelKey, textProblem } from '../format/text';
-import { FIRST_LEVEL, PALETTE, STANDARD, checkLabel, invalid, placer, refusing, type Rounding } from './ops';
+import { CATEGORY_COLORS, FIRST_LEVEL, STANDARD, at, checkLabel, invalid, placer, refusing, type Rounding } from './ops';
 
 /** One seat of a seat list: the names its section, row and category print, and its label. */
 export interface SeatListRow {
@@ -279,34 +279,35 @@ interface Gathered {
  * point.
  */
 export function chartFromSeatList(name: string, list: SeatListRow[], layout: { seatPitch: number; rowPitch: number }, options?: Rounding): Chart {
-  checkLabel(name, 'the name of the chart');
-  if (layout === null || typeof layout !== 'object') throw invalid('the layout is an object with a seat pitch and a row pitch');
+  at('name', () => checkLabel(name, 'the name of the chart'));
+  if (layout === null || typeof layout !== 'object') throw invalid('the layout is an object with a seat pitch and a row pitch', 'layout');
   const { seatPitch, rowPitch } = layout;
-  refusing(() => checkPositive(seatPitch, 'the seat pitch'));
-  refusing(() => checkPositive(rowPitch, 'the row pitch'));
+  at('layout.seatPitch', () => checkPositive(seatPitch, 'the seat pitch'));
+  at('layout.rowPitch', () => checkPositive(rowPitch, 'the row pitch'));
   const place = placer(options);
   // With decimals, each seat claims its point once rounded; without them no two products of a pitch meet.
   const claim = options?.decimals === undefined ? undefined : onePointEach(options.decimals);
-  if (!Array.isArray(list) || list.length === 0) throw invalid('the seat list has no seat');
+  if (!Array.isArray(list) || list.length === 0) throw invalid('the seat list has no seat', 'list');
 
   const categories = new Map<string, Category>();
   const categoryOf = (named: string): string => {
     const key = labelKey(named);
     let category = categories.get(key);
     if (category === undefined) {
-      category = { id: `C${categories.size + 1}`, name: named, color: PALETTE[categories.size % PALETTE.length] as string };
+      category = { id: `C${categories.size + 1}`, name: named, color: CATEGORY_COLORS[categories.size % CATEGORY_COLORS.length] as string };
       categories.set(key, category);
     }
     return category.id;
   };
   const sections = new Map<string, Gathered>();
   list.forEach((item, index) => {
-    const at = `item ${index + 1} of the seat list`;
-    if (item === null || typeof item !== 'object') throw invalid(`${at} is an object`);
-    checkLabel(item.section, `the section of ${at}`);
-    checkLabel(item.row, `the row of ${at}`);
-    checkLabel(item.seat, `the seat of ${at}`);
-    if (item.category !== undefined) checkLabel(item.category, `the category of ${at}`);
+    const where = `item ${index + 1} of the seat list`;
+    const path = `list.${index}`;
+    if (item === null || typeof item !== 'object') throw invalid(`${where} is an object`, path);
+    at(`${path}.section`, () => checkLabel(item.section, `the section of ${where}`));
+    at(`${path}.row`, () => checkLabel(item.row, `the row of ${where}`));
+    at(`${path}.seat`, () => checkLabel(item.seat, `the seat of ${where}`));
+    if (item.category !== undefined) at(`${path}.category`, () => checkLabel(item.category, `the category of ${where}`));
     let section = sections.get(labelKey(item.section));
     if (section === undefined) {
       section = { name: item.section, rows: new Map() };
@@ -317,7 +318,7 @@ export function chartFromSeatList(name: string, list: SeatListRow[], layout: { s
       row = { label: item.row, seats: new Map() };
       section.rows.set(labelKey(item.row), row);
     }
-    if (row.seats.has(labelKey(item.seat))) throw invalid(`${at} names a seat an earlier item names: ${shown(item.section)}, row ${shown(item.row)}, seat ${shown(item.seat)}`);
+    if (row.seats.has(labelKey(item.seat))) throw invalid(`${where} names a seat an earlier item names: ${shown(item.section)}, row ${shown(item.row)}, seat ${shown(item.seat)}`, `${path}.seat`);
     row.seats.set(labelKey(item.seat), { label: item.seat, category: categoryOf(item.category ?? STANDARD) });
   });
 

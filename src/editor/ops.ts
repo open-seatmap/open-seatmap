@@ -22,8 +22,8 @@
 // An edit that would change no value gives back the chart it was given, the
 // same object, so that a history given it takes no step.
 
-import { checkFinite, checkId, checkPoint, checkText, checkWhole, decimalsOf, rounded, shown } from '../build/checks';
-import { generateRows, generateTable, type Numbering, type RowsSpec } from '../build/index';
+import { checkFinite, checkId, checkMadeId, checkPoint, checkPositive, checkText, checkWhole, decimalsOf, rounded, shown } from '../build/checks';
+import { generateRows, generateTable, labels, type Numbering, type RowsSpec } from '../build/index';
 import { CEILINGS } from '../format/ceilings';
 import type { Area, Category, Chart, Ext, Level, Point, Row, Seat, SeatFlag, Section, Shape, Table } from '../format/model';
 import { loneSurrogate, noncharacter } from '../format/text';
@@ -48,11 +48,21 @@ export type EditorErrorCode = 'not_found' | 'in_use' | 'invalid';
 /** What an edit throws when it refuses. The chart it was given is unchanged. */
 export class EditorError extends Error {
   readonly code: EditorErrorCode;
+  /**
+   * Which argument the edit refuses, where it knows: a path into its
+   * arguments, by their names in the edit's signature and the keys of the
+   * objects they are, joined by dots. For example `name`, `section.entrance`,
+   * `rows.rowLabels.skip`, `area.shape.1`, `options.decimals`. Absent where
+   * no one argument is at fault (two seats a move puts beyond the ceiling,
+   * say), and on an error made without one. A screen marks the field it names.
+   */
+  declare readonly field?: string;
 
-  constructor(code: EditorErrorCode, message: string) {
+  constructor(code: EditorErrorCode, message: string, field?: string) {
     super(message);
     this.name = 'EditorError';
     this.code = code;
+    if (field !== undefined) Object.defineProperty(this, 'field', { value: field, enumerable: true });
   }
 }
 
@@ -87,7 +97,7 @@ export const ENUMS = Object.freeze({
 export const EXT_BOUNDS = Object.freeze({ keys: 16, key: /^[a-z][a-z0-9_]{0,31}$/, stringCodePoints: 256 });
 
 /** The colours the categories an editor makes are given, in turn: the first is the one of `emptyChart`. */
-export const PALETTE: readonly string[] = Object.freeze(['#1F6FEB', '#D29922', '#8250DF', '#CF222E', '#1A7F37', '#6E7781', '#BF3989', '#0A7EA4']);
+export const CATEGORY_COLORS: readonly string[] = Object.freeze(['#1F6FEB', '#D29922', '#8250DF', '#CF222E', '#1A7F37', '#6E7781', '#BF3989', '#0A7EA4']);
 
 /** The name of the category of a seat that nothing else prices. */
 export const STANDARD = 'Standard';
@@ -97,8 +107,8 @@ export const FIRST_LEVEL = Object.freeze({ id: 'L1', name: 'Level 1' });
 
 const COLOR = /^#[0-9A-Fa-f]{6}$/;
 
-/** A refusal of a value, as an `EditorError`. */
-export const invalid = (message: string): EditorError => new EditorError('invalid', message);
+/** A refusal of a value, as an `EditorError`; `field` names the value, as `EditorError.field` does. */
+export const invalid = (message: string, field?: string): EditorError => new EditorError('invalid', message, field);
 
 /** Runs a check of the builders, and makes its refusal an `EditorError` with its message. */
 export function refusing<T>(check: () => T): T {
@@ -106,6 +116,22 @@ export function refusing<T>(check: () => T): T {
     return check();
   } catch (error) {
     if (error instanceof RangeError || error instanceof TypeError) throw invalid(error.message);
+    throw error;
+  }
+}
+
+/**
+ * Runs a check of the argument at `path`, and gives its refusal that path as
+ * its field: before the field the check named itself, which is a path inside
+ * the argument (a key it does not take, a part of a numbering rule). A
+ * refusal of the builders becomes an `EditorError` as in `refusing`.
+ */
+export function at<T>(path: string, check: () => T): T {
+  try {
+    return check();
+  } catch (error) {
+    if (error instanceof EditorError) throw new EditorError(error.code, error.message, error.field === undefined ? path : `${path}.${error.field}`);
+    if (error instanceof RangeError || error instanceof TypeError) throw invalid(error.message, path);
     throw error;
   }
 }
@@ -124,7 +150,7 @@ export function checkCoordinate(value: number, what: string): void {
 export function checkKeys(value: unknown, keys: readonly string[], what: string): void {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw invalid(`${what} is an object`);
   for (const key of Object.keys(value)) {
-    if (!keys.includes(key)) throw invalid(`${what} has the key ${shown(key)}, which this edit does not take`);
+    if (!keys.includes(key)) throw invalid(`${what} has the key ${shown(key)}, which this edit does not take`, key);
   }
 }
 
@@ -160,9 +186,9 @@ function exact(value: number, what: string): number {
  */
 export function placer(options: Rounding | undefined): (value: number, what: string) => number {
   if (options === undefined) return exact;
-  checkKeys(options, ['decimals'], 'the options');
+  at('options', () => checkKeys(options, ['decimals'], 'the options'));
   if (options.decimals === undefined) return exact;
-  const decimals = refusing(() => decimalsOf(options.decimals));
+  const decimals = at('options.decimals', () => decimalsOf(options.decimals));
   return (value, what) => refusing(() => rounded(value, decimals, what));
 }
 
@@ -198,10 +224,12 @@ function checkOutline(points: unknown, what: string): Point[] {
     throw invalid(`${what} is a list of 3 to ${CEILINGS.pointsPerShape} corners`);
   }
   return points.map((point: unknown, index): Point => {
-    refusing(() => checkPoint(point, `corner ${index + 1} of ${what}`));
+    at(String(index), () => {
+      checkPoint(point, `corner ${index + 1} of ${what}`);
+      checkCoordinate((point as Point)[0], `corner ${index + 1} of ${what}`);
+      checkCoordinate((point as Point)[1], `corner ${index + 1} of ${what}`);
+    });
     const [x, y] = point as Point;
-    checkCoordinate(x, `corner ${index + 1} of ${what}`);
-    checkCoordinate(y, `corner ${index + 1} of ${what}`);
     return [x, y];
   });
 }
@@ -242,16 +270,16 @@ function idsOf(chart: Chart): Map<string, Kind> {
   return ids;
 }
 
-/** Refuses ids an edit would add when the chart has one of them already, or when two of them are one. */
-function checkUnused(chart: Chart, ids: readonly string[]): void {
+/** Refuses ids an edit would add when the chart has one of them already, or when two of them are one; `fieldOf` names the argument an id comes from. */
+function checkUnused(chart: Chart, ids: readonly string[], fieldOf: (id: string, index: number) => string): void {
   const used = idsOf(chart);
   const seen = new Set<string>();
-  for (const id of ids) {
+  ids.forEach((id, index) => {
     const kind = used.get(id);
-    if (kind !== undefined) throw new EditorError('in_use', `the id ${shown(id)} is the id of a ${kind} of the chart already`);
-    if (seen.has(id)) throw new EditorError('in_use', `the id ${shown(id)} would be the id of two things that this edit adds`);
+    if (kind !== undefined) throw new EditorError('in_use', `the id ${shown(id)} is the id of a ${kind} of the chart already`, fieldOf(id, index));
+    if (seen.has(id)) throw new EditorError('in_use', `the id ${shown(id)} would be the id of two things that this edit adds`, fieldOf(id, index));
     seen.add(id);
-  }
+  });
 }
 
 /** The ids an edit is given, as a set; refused unless they are a list of strings. */
@@ -383,13 +411,13 @@ function rewrite(chart: Chart, edits: Edits): Chart {
  * @throws {EditorError} `invalid` for a name that is not printable text, or units other than `cm` and `m`.
  */
 export function emptyChart(name: string, units: 'cm' | 'm'): Chart {
-  checkLabel(name, 'the name of the chart');
-  if (!ENUMS.units.includes(units)) throw invalid(`the units of a chart are "cm" or "m": ${shown(units)}`);
+  at('name', () => checkLabel(name, 'the name of the chart'));
+  if (!ENUMS.units.includes(units)) throw invalid(`the units of a chart are "cm" or "m": ${shown(units)}`, 'units');
   return {
     schemaVersion: 1,
     name,
     units,
-    categories: [{ id: 'C1', name: STANDARD, color: PALETTE[0] as string }],
+    categories: [{ id: 'C1', name: STANDARD, color: CATEGORY_COLORS[0] as string }],
     levels: [{ ...FIRST_LEVEL }],
   };
 }
@@ -401,11 +429,11 @@ export function emptyChart(name: string, units: 'cm' | 'm'): Chart {
  * @throws {EditorError} `in_use` for an id the chart has; `invalid` for an id, a name or an ext the format refuses.
  */
 export function addLevel(chart: Chart, level: { id: string; name: string; ext?: Ext }): Chart {
-  checkObject(level, 'level', 'the level', ['sections', 'areas', 'tables', 'shapes']);
-  refusing(() => checkId(level.id, 'the id of the level'));
-  checkLabel(level.name, 'the name of the level');
-  checkExt(level.ext, 'the level');
-  checkUnused(chart, [level.id]);
+  at('level', () => checkObject(level, 'level', 'the level', ['sections', 'areas', 'tables', 'shapes']));
+  at('level.id', () => checkId(level.id, 'the id of the level'));
+  at('level.name', () => checkLabel(level.name, 'the name of the level'));
+  at('level.ext', () => checkExt(level.ext, 'the level'));
+  checkUnused(chart, [level.id], () => 'level.id');
   return { ...chart, levels: [...chart.levels, copyOf(level)] };
 }
 
@@ -415,12 +443,12 @@ export function addLevel(chart: Chart, level: { id: string; name: string; ext?: 
  * @throws {EditorError} `in_use` for the id of a category the chart has; `invalid` for an id, a name, a colour or an ext the format refuses.
  */
 export function addCategory(chart: Chart, category: Category): Chart {
-  checkObject(category, 'category', 'the category');
-  refusing(() => checkId(category.id, 'the id of the category'));
-  checkLabel(category.name, 'the name of the category');
-  checkColor(category.color);
-  checkExt(category.ext, 'the category');
-  if (chart.categories.some((item) => item.id === category.id)) throw new EditorError('in_use', `the chart has a category with the id ${shown(category.id)} already`);
+  at('category', () => checkObject(category, 'category', 'the category'));
+  at('category.id', () => checkId(category.id, 'the id of the category'));
+  at('category.name', () => checkLabel(category.name, 'the name of the category'));
+  at('category.color', () => checkColor(category.color));
+  at('category.ext', () => checkExt(category.ext, 'the category'));
+  if (chart.categories.some((item) => item.id === category.id)) throw new EditorError('in_use', `the chart has a category with the id ${shown(category.id)} already`, 'category.id');
   return { ...chart, categories: [...chart.categories, copyOf(category)] };
 }
 
@@ -450,9 +478,9 @@ function categoryUser(chart: Chart, id: string): string | undefined {
  * @throws {EditorError} `not_found` for a category the chart does not have; `in_use` for one something names.
  */
 export function removeCategory(chart: Chart, id: string): Chart {
-  if (!chart.categories.some((category) => category.id === id)) throw new EditorError('not_found', `no category of the chart has the id ${shown(id)}`);
+  if (!chart.categories.some((category) => category.id === id)) throw new EditorError('not_found', `no category of the chart has the id ${shown(id)}`, 'id');
   const user = categoryUser(chart, id);
-  if (user !== undefined) throw new EditorError('in_use', `the category ${shown(id)} is the category of ${user}, and of anything else that names it: give them another first`);
+  if (user !== undefined) throw new EditorError('in_use', `the category ${shown(id)} is the category of ${user}, and of anything else that names it: give them another first`, 'id');
   return { ...chart, categories: chart.categories.filter((category) => category.id !== id) };
 }
 
@@ -469,18 +497,20 @@ export function removeCategory(chart: Chart, id: string): Chart {
  * refused, not read as absent), and a spec `generateRows` refuses.
  */
 export function addSection(chart: Chart, levelId: string, section: Omit<Section, 'rows'>, rows: RowsSpec): Chart {
-  const index = levelIndex(chart, levelId);
-  checkObject(section, 'section', 'the section', ['rows']);
-  refusing(() => checkId(section.id, 'the id of the section'));
-  checkLabel(section.name, 'the name of the section');
-  if (section.entrance !== undefined) checkLabel(section.entrance, 'the entrance of the section');
-  checkExt(section.ext, 'the section');
-  checkCategory(chart, section.defaultCategory, 'the section');
-  checkKeys(rows, Object.keys(ROWS_KEYS), 'the spec of the rows');
-  checkNumbering(rows.rowLabels, 'the numbering of the rows');
-  checkNumbering(rows.seatLabels, 'the numbering of the seats');
-  const made = refusing(() => generateRows(rows));
-  checkUnused(chart, [section.id, ...made.flatMap((row) => [row.id, ...row.seats.map((seat) => seat.id)])]);
+  const index = at('levelId', () => levelIndex(chart, levelId));
+  at('section', () => checkObject(section, 'section', 'the section', ['rows']));
+  at('section.id', () => checkId(section.id, 'the id of the section'));
+  at('section.name', () => checkLabel(section.name, 'the name of the section'));
+  if (section.entrance !== undefined) at('section.entrance', () => checkLabel(section.entrance, 'the entrance of the section'));
+  at('section.ext', () => checkExt(section.ext, 'the section'));
+  at('section.defaultCategory', () => checkCategory(chart, section.defaultCategory, 'the section'));
+  at('rows', () => checkKeys(rows, Object.keys(ROWS_KEYS), 'the spec of the rows'));
+  at('rows.rowLabels', () => checkNumbering(rows.rowLabels, 'the numbering of the rows', rows.rows, CEILINGS.rowsPerSection));
+  at('rows.seatLabels', () => checkNumbering(rows.seatLabels, 'the numbering of the seats', rows.seatsPerRow, CEILINGS.seatsPerRow));
+  checkRowsFields(rows);
+  const made = at('rows', () => generateRows(rows));
+  // The section's own id, or one of the ids its prefix makes for the rows and the seats.
+  checkUnused(chart, [section.id, ...made.flatMap((row) => [row.id, ...row.seats.map((seat) => seat.id)])], (_id, at) => (at === 0 ? 'section.id' : 'rows.idPrefix'));
   const level = chart.levels[index] as Level;
   return withLevel(chart, index, { ...level, sections: [...(level.sections ?? []), { ...copyOf(section), rows: made }] });
 }
@@ -493,16 +523,16 @@ export function addSection(chart: Chart, levelId: string, section: Omit<Section,
  * entrance, a capacity, an outline or an ext the format refuses.
  */
 export function addArea(chart: Chart, levelId: string, area: Area): Chart {
-  const index = levelIndex(chart, levelId);
-  checkObject(area, 'area', 'the area');
-  refusing(() => checkId(area.id, 'the id of the area'));
-  checkLabel(area.name, 'the name of the area');
-  if (area.entrance !== undefined) checkLabel(area.entrance, 'the entrance of the area');
-  refusing(() => checkWhole(area.capacity, 1, CEILINGS.placesPerArea, 'the capacity of the area'));
-  const shape = checkOutline(area.shape, 'the outline of the area');
-  checkExt(area.ext, 'the area');
-  checkCategory(chart, area.defaultCategory, 'the area');
-  checkUnused(chart, [area.id]);
+  const index = at('levelId', () => levelIndex(chart, levelId));
+  at('area', () => checkObject(area, 'area', 'the area'));
+  at('area.id', () => checkId(area.id, 'the id of the area'));
+  at('area.name', () => checkLabel(area.name, 'the name of the area'));
+  if (area.entrance !== undefined) at('area.entrance', () => checkLabel(area.entrance, 'the entrance of the area'));
+  at('area.capacity', () => checkWhole(area.capacity, 1, CEILINGS.placesPerArea, 'the capacity of the area'));
+  const shape = at('area.shape', () => checkOutline(area.shape, 'the outline of the area'));
+  at('area.ext', () => checkExt(area.ext, 'the area'));
+  at('area.defaultCategory', () => checkCategory(chart, area.defaultCategory, 'the area'));
+  checkUnused(chart, [area.id], () => 'area.id');
   const level = chart.levels[index] as Level;
   return withLevel(chart, index, { ...level, areas: [...(level.areas ?? []), { ...copyOf(area), shape }] });
 }
@@ -538,11 +568,65 @@ const NUMBERING_KEYS: { readonly [Kind in Numbering['kind']]: { readonly [Key in
   letter: { kind: true, start: true, skip: true },
 };
 
-/** Refuses a numbering rule of a kind it knows with a key that kind does not take. A rule of another kind is left to `labels`, which refuses it. */
-function checkNumbering(rule: unknown, what: string): void {
+/**
+ * Refuses a numbering rule of a kind it knows with a key that kind does not
+ * take, and a part of it that `labels` refuses, naming the part: its start,
+ * the letters it skips, its step. Then the rule over the `count` labels it
+ * gives, where that is a whole number up to `most`: a rule that runs out, or
+ * counts down below 1, is the rule's as a whole. A rule of another kind is
+ * left to `labels`, which refuses it.
+ */
+function checkNumbering(rule: unknown, what: string, count: unknown, most: number): void {
   if (rule === null || typeof rule !== 'object') return;
   const kind: unknown = (rule as { kind?: unknown }).kind;
-  if (kind === 'number' || kind === 'letter') checkKeys(rule, Object.keys(NUMBERING_KEYS[kind]), what);
+  if (kind !== 'number' && kind !== 'letter') return;
+  checkKeys(rule, Object.keys(NUMBERING_KEYS[kind]), what);
+  const { start, step, skip } = rule as { start?: unknown; step?: unknown; skip?: unknown };
+  // Part by part, each with the parts after it left out or made harmless: the first part refused is the one named.
+  if (kind === 'letter') {
+    at('start', () => labels({ kind, start } as Numbering, 1));
+    if (skip !== undefined) at('skip', () => labels({ kind, start, skip } as Numbering, 1));
+  } else {
+    at('start', () => labels({ kind, start, step: 1 } as Numbering, 1));
+    at('step', () => labels({ kind, start, step } as Numbering, 1));
+  }
+  if (typeof count === 'number' && Number.isInteger(count) && count >= 1 && count <= most) labels(rule as Numbering, count);
+}
+
+/**
+ * Each field of a spec of rows held by the very checks `generateRows` holds it
+ * by (`build/checks`), so that a refusal names the field: the counts, the
+ * pitches, the angle, the origin, the rank, the decimals and the prefix of
+ * the ids. What `generateRows` refuses after them is of the spec as a whole:
+ * more seats than a section holds, a curvature that does not fit the pitch,
+ * two seats on one point.
+ */
+function checkRowsFields(rows: RowsSpec): void {
+  at('rows.rows', () => checkWhole(rows.rows, 1, CEILINGS.rowsPerSection, 'the number of rows'));
+  at('rows.seatsPerRow', () => checkWhole(rows.seatsPerRow, 1, CEILINGS.seatsPerRow, 'the number of seats in a row'));
+  at('rows.seatPitch', () => checkPositive(rows.seatPitch, 'the seat pitch'));
+  at('rows.rowPitch', () => checkPositive(rows.rowPitch, 'the row pitch'));
+  at('rows.angle', () => checkFinite(rows.angle, 'the angle'));
+  at('rows.origin', () => checkPoint(rows.origin, 'the origin'));
+  at('rows.rank', () => checkWhole(rows.rank, 1, CEILINGS.rank, 'the rank'));
+  if (rows.decimals !== undefined) at('rows.decimals', () => decimalsOf(rows.decimals));
+  at('rows.idPrefix', () => {
+    if (typeof rows.idPrefix !== 'string') throw invalid(`the prefix of the ids is a string: ${shown(rows.idPrefix)}`);
+    checkMadeId(`${rows.idPrefix}-R${rows.rows}-${rows.seatsPerRow}`, `the prefix ${shown(rows.idPrefix)}`);
+  });
+}
+
+/** Each field of a table held by the very checks `generateTable` holds it by, so that a refusal names the field. */
+function checkTableFields(table: TableToAdd): void {
+  at('table.chairs', () => checkWhole(table.chairs, 1, CEILINGS.seatsPerTable, 'the number of chairs'));
+  at('table.id', () => checkId(table.id, 'the id of the table'));
+  at('table.id', () => checkMadeId(`${table.id}-${table.chairs}`, `the id ${shown(table.id)} of the table`));
+  at('table.name', () => checkText(table.name, 'the name of the table'));
+  at('table.defaultCategory', () => checkId(table.defaultCategory, 'the category of the table'));
+  at('table.centre', () => checkPoint(table.centre, 'the centre'));
+  at('table.radius', () => checkPositive(table.radius, 'the radius'));
+  at('table.rank', () => checkWhole(table.rank, 1, CEILINGS.rank, 'the rank'));
+  if (table.decimals !== undefined) at('table.decimals', () => decimalsOf(table.decimals));
 }
 
 /** What `addTable` takes: the spec of `generateTable`, and the entrance and the ext of the table, which a spec does not have. */
@@ -579,14 +663,16 @@ const TABLE_KEYS: { readonly [Key in keyof Required<TableToAdd>]: true } = {
  * refuses.
  */
 export function addTable(chart: Chart, levelId: string, table: TableToAdd): Chart {
-  const index = levelIndex(chart, levelId);
-  checkKeys(table, Object.keys(TABLE_KEYS), 'the table');
-  checkNumbering(table.seatLabels, 'the numbering of the chairs');
-  const made = refusing(() => generateTable(table));
-  if (table.entrance !== undefined) checkLabel(table.entrance, 'the entrance of the table');
-  checkExt(table.ext, 'the table');
-  checkCategory(chart, made.defaultCategory, 'the table');
-  checkUnused(chart, [made.id, ...made.seats.map((seat) => seat.id)]);
+  const index = at('levelId', () => levelIndex(chart, levelId));
+  at('table', () => checkKeys(table, Object.keys(TABLE_KEYS), 'the table'));
+  at('table.seatLabels', () => checkNumbering(table.seatLabels, 'the numbering of the chairs', table.chairs, CEILINGS.seatsPerTable));
+  checkTableFields(table);
+  const made = at('table', () => generateTable(table));
+  if (table.entrance !== undefined) at('table.entrance', () => checkLabel(table.entrance, 'the entrance of the table'));
+  at('table.ext', () => checkExt(table.ext, 'the table'));
+  at('table.defaultCategory', () => checkCategory(chart, made.defaultCategory, 'the table'));
+  // The table's id, and the ids of its seats, which are made of it.
+  checkUnused(chart, [made.id, ...made.seats.map((seat) => seat.id)], () => 'table.id');
   const added: Table = {
     id: made.id,
     name: made.name,
@@ -606,12 +692,12 @@ export function addTable(chart: Chart, levelId: string, table: TableToAdd): Char
  * @throws {EditorError} `not_found` for a level the chart does not have; `invalid` for a kind, a label, an outline or an ext the format refuses.
  */
 export function addShape(chart: Chart, levelId: string, shape: Shape): Chart {
-  const index = levelIndex(chart, levelId);
-  checkObject(shape, 'shape', 'the shape');
-  if (!ENUMS.kind.includes(shape.kind)) throw invalid(`the kind of a shape is "stage", "wall" or "decor": ${shown(shape.kind)}`);
-  if (shape.label !== undefined) checkLabel(shape.label, 'the label of the shape');
-  const points = checkOutline(shape.points, 'the outline of the shape');
-  checkExt(shape.ext, 'the shape');
+  const index = at('levelId', () => levelIndex(chart, levelId));
+  at('shape', () => checkObject(shape, 'shape', 'the shape'));
+  if (!ENUMS.kind.includes(shape.kind)) throw invalid(`the kind of a shape is "stage", "wall" or "decor": ${shown(shape.kind)}`, 'shape.kind');
+  if (shape.label !== undefined) at('shape.label', () => checkLabel(shape.label, 'the label of the shape'));
+  const points = at('shape.points', () => checkOutline(shape.points, 'the outline of the shape'));
+  at('shape.ext', () => checkExt(shape.ext, 'the shape'));
   const level = chart.levels[index] as Level;
   return withLevel(chart, index, { ...level, shapes: [...(level.shapes ?? []), { ...copyOf(shape), points }] });
 }
@@ -631,7 +717,7 @@ function editPlace(chart: Chart, targetId: string, takes: string, change: (place
     return change(place) as T;
   };
   const next = rewrite(chart, areasOnly ? { area: edit } : { section: edit, area: edit, table: edit });
-  checkFound(chart, [targetId], found, takes);
+  at(areasOnly ? 'areaId' : 'targetId', () => checkFound(chart, [targetId], found, takes));
   return next;
 }
 
@@ -643,7 +729,7 @@ function editPlace(chart: Chart, targetId: string, takes: string, change: (place
  * @throws {EditorError} `not_found` for a target or a category the chart does not have; `invalid` for a target that is a level, a row or a seat.
  */
 export function setCategory(chart: Chart, targetId: string, categoryId: string): Chart {
-  checkCategory(chart, categoryId, 'the edit');
+  at('categoryId', () => checkCategory(chart, categoryId, 'the edit'));
   return editPlace(chart, targetId, 'the category of a section, an area or a table', (place) =>
     place.defaultCategory === categoryId ? place : { ...place, defaultCategory: categoryId },
   );
@@ -662,10 +748,10 @@ export function setCategory(chart: Chart, targetId: string, categoryId: string):
  */
 export function setOwnCategory(chart: Chart, ids: string[], categoryId: string | null): Chart {
   if (categoryId !== null) {
-    if (typeof categoryId !== 'string') throw invalid(`the category is the id of one, or null to take it away: ${shown(categoryId)}`);
-    checkCategory(chart, categoryId, 'the edit');
+    if (typeof categoryId !== 'string') throw invalid(`the category is the id of one, or null to take it away: ${shown(categoryId)}`, 'categoryId');
+    at('categoryId', () => checkCategory(chart, categoryId, 'the edit'));
   }
-  const wanted = idSet(ids, 'the rows and seats');
+  const wanted = at('ids', () => idSet(ids, 'the rows and seats'));
   const found = new Set<string>();
   const set = <T extends Row | Seat>(item: T): T => {
     if (!wanted.has(item.id)) return item;
@@ -677,7 +763,7 @@ export function setOwnCategory(chart: Chart, ids: string[], categoryId: string |
     return without;
   };
   const next = rewrite(chart, { row: set, seat: set });
-  checkFound(chart, wanted, found, 'the category of rows and seats');
+  at('ids', () => checkFound(chart, wanted, found, 'the category of rows and seats'));
   return next;
 }
 
@@ -690,13 +776,13 @@ const sameFlags = (a: readonly SeatFlag[], b: readonly SeatFlag[]): boolean => a
  * @throws {EditorError} `not_found` for a seat the chart does not have; `invalid` for a flag the format does not know, and an id that is not of a seat.
  */
 export function setFlags(chart: Chart, seatIds: string[], flags: SeatFlag[]): Chart {
-  if (!Array.isArray(flags)) throw invalid('the flags are a list');
+  if (!Array.isArray(flags)) throw invalid('the flags are a list', 'flags');
   const unique: SeatFlag[] = [];
   for (const flag of flags) {
-    if (!ENUMS.flags.includes(flag)) throw invalid(`a flag is "wheelchair", "companion" or "restricted_view": ${shown(flag)}`);
+    if (!ENUMS.flags.includes(flag)) throw invalid(`a flag is "wheelchair", "companion" or "restricted_view": ${shown(flag)}`, 'flags');
     if (!unique.includes(flag)) unique.push(flag);
   }
-  const wanted = idSet(seatIds, 'the seats');
+  const wanted = at('seatIds', () => idSet(seatIds, 'the seats'));
   const found = new Set<string>();
   const next = rewrite(chart, {
     seat: (seat) => {
@@ -705,7 +791,7 @@ export function setFlags(chart: Chart, seatIds: string[], flags: SeatFlag[]): Ch
       return sameFlags(seat.flags, unique) ? seat : { ...seat, flags: unique.slice() };
     },
   });
-  checkFound(chart, wanted, found, 'seats');
+  at('seatIds', () => checkFound(chart, wanted, found, 'seats'));
   return next;
 }
 
@@ -715,7 +801,7 @@ export function setFlags(chart: Chart, seatIds: string[], flags: SeatFlag[]): Ch
  * @throws {EditorError} `not_found` for a target the chart does not have; `invalid` for a label that is not printable text, and a target that is not a row or a seat.
  */
 export function relabel(chart: Chart, targetId: string, label: string): Chart {
-  checkLabel(label, 'the label');
+  at('label', () => checkLabel(label, 'the label'));
   const found = new Set<string>();
   const set = <T extends Row | Seat>(item: T): T => {
     if (item.id !== targetId) return item;
@@ -723,7 +809,7 @@ export function relabel(chart: Chart, targetId: string, label: string): Chart {
     return item.label === label ? item : { ...item, label };
   };
   const next = rewrite(chart, { row: set, seat: set });
-  checkFound(chart, [targetId], found, 'the label of a row or a seat');
+  at('targetId', () => checkFound(chart, [targetId], found, 'the label of a row or a seat'));
   return next;
 }
 
@@ -745,10 +831,10 @@ function movedOutline(points: Point[], dx: number, dy: number, place: (value: nu
  * whether it is named itself or by what holds it, or both.
  */
 function move(chart: Chart, ids: unknown, dx: number, dy: number, options: Rounding | undefined, seatsOnly: boolean): Chart {
-  refusing(() => checkFinite(dx, 'dx'));
-  refusing(() => checkFinite(dy, 'dy'));
+  at('dx', () => checkFinite(dx, 'dx'));
+  at('dy', () => checkFinite(dy, 'dy'));
   const place = placer(options);
-  const wanted = idSet(ids, 'the ids to move');
+  const wanted = at(seatsOnly ? 'seatIds' : 'ids', () => idSet(ids, 'the ids to move'));
   const found = new Set<string>();
   const mark = <T extends { id: string }>(item: T): T => {
     if (wanted.has(item.id)) found.add(item.id);
@@ -778,7 +864,7 @@ function move(chart: Chart, ids: unknown, dx: number, dy: number, options: Round
           },
         }),
   });
-  checkFound(chart, wanted, found, seatsOnly ? 'seats' : 'sections, rows, seats, areas and tables');
+  at(seatsOnly ? 'seatIds' : 'ids', () => checkFound(chart, wanted, found, seatsOnly ? 'seats' : 'sections, rows, seats, areas and tables'));
   return next;
 }
 
@@ -821,7 +907,7 @@ export function moveSeats(chart: Chart, seatIds: string[], dx: number, dy: numbe
  * @throws {EditorError} `not_found` for an id the chart does not have.
  */
 export function removeItems(chart: Chart, ids: string[]): Chart {
-  const wanted = idSet(ids, 'the ids to remove');
+  const wanted = at('ids', () => idSet(ids, 'the ids to remove'));
   const found = new Set<string>();
   const drop = <T extends { id: string }>(item: T): T | null => {
     if (!wanted.has(item.id)) return item;
@@ -829,7 +915,7 @@ export function removeItems(chart: Chart, ids: string[]): Chart {
     return null;
   };
   const next = rewrite(chart, { level: drop, section: drop, row: drop, seat: drop, area: drop, table: drop });
-  checkFound(chart, wanted, found, 'levels, sections, rows, seats, areas and tables');
+  at('ids', () => checkFound(chart, wanted, found, 'levels, sections, rows, seats, areas and tables'));
   return next;
 }
 
@@ -898,16 +984,16 @@ function shapeAt(chart: Chart, ref: ShapeRef): { at: number; level: Level; shape
  * for what `moveItems` refuses of a move.
  */
 export function moveShape(chart: Chart, ref: ShapeRef, dx: number, dy: number, options?: Rounding): Chart {
-  refusing(() => checkFinite(dx, 'dx'));
-  refusing(() => checkFinite(dy, 'dy'));
+  at('dx', () => checkFinite(dx, 'dx'));
+  at('dy', () => checkFinite(dy, 'dy'));
   const place = placer(options);
-  const { at, level, shapes, index } = shapeAt(chart, ref);
+  const { at: levelAt, level, shapes, index } = at('ref', () => shapeAt(chart, ref));
   const shape = shapes[index] as Shape;
   const points = movedOutline(shape.points, dx, dy, place, `the shape at the place ${index} of the level ${shown(level.id)}`);
   if (points === shape.points) return chart;
   const list = shapes.slice();
   list[index] = { ...shape, points };
-  return withLevel(chart, at, { ...level, shapes: list });
+  return withLevel(chart, levelAt, { ...level, shapes: list });
 }
 
 /**
@@ -920,10 +1006,10 @@ export function moveShape(chart: Chart, ref: ShapeRef, dx: number, dy: number, o
  * reference's; `invalid` for a reference without its place or its shape.
  */
 export function removeShape(chart: Chart, ref: ShapeRef): Chart {
-  const { at, level, shapes, index } = shapeAt(chart, ref);
+  const { at: levelAt, level, shapes, index } = at('ref', () => shapeAt(chart, ref));
   const next: Level = { ...level, shapes: shapes.filter((_, place) => place !== index) };
   if (next.shapes?.length === 0) delete next.shapes;
-  return withLevel(chart, at, next);
+  return withLevel(chart, levelAt, next);
 }
 
 /**
@@ -934,7 +1020,7 @@ export function removeShape(chart: Chart, ref: ShapeRef): Chart {
  * @throws {EditorError} `not_found` for a target the chart does not have; `invalid` for a name that is not printable text, and a target that is not a section, an area or a table.
  */
 export function rename(chart: Chart, targetId: string, name: string): Chart {
-  checkLabel(name, 'the name');
+  at('name', () => checkLabel(name, 'the name'));
   return editPlace(chart, targetId, 'the name of a section, an area or a table', (place) => (place.name === name ? place : { ...place, name }));
 }
 
@@ -947,7 +1033,7 @@ export function rename(chart: Chart, targetId: string, name: string): Chart {
  * target that is not a section, an area or a table.
  */
 export function setEntrance(chart: Chart, targetId: string, entrance: string | null): Chart {
-  if (entrance !== null) checkLabel(entrance, 'the entrance');
+  if (entrance !== null) at('entrance', () => checkLabel(entrance, 'the entrance'));
   return editPlace(chart, targetId, 'the entrance of a section, an area or a table', (place) => {
     if (entrance !== null) return place.entrance === entrance ? place : { ...place, entrance };
     if (place.entrance === undefined) return place;
@@ -964,7 +1050,7 @@ export function setEntrance(chart: Chart, targetId: string, entrance: string | n
  * @throws {EditorError} `not_found` for an area the chart does not have; `invalid` for a capacity the format refuses, and a target that is not an area.
  */
 export function setCapacity(chart: Chart, areaId: string, capacity: number): Chart {
-  refusing(() => checkWhole(capacity, 1, CEILINGS.placesPerArea, 'the capacity of the area'));
+  at('capacity', () => checkWhole(capacity, 1, CEILINGS.placesPerArea, 'the capacity of the area'));
   return editPlace(chart, areaId, 'the capacity of a standing area', (area) => ((area as Area).capacity === capacity ? area : { ...(area as Area), capacity }), true);
 }
 
@@ -983,11 +1069,11 @@ export interface CategoryPatch {
  * #RRGGBB, and a key other than `name` and `color`.
  */
 export function updateCategory(chart: Chart, id: string, patch: CategoryPatch): Chart {
-  checkKeys(patch, ['name', 'color'], 'the change of the category');
-  if (patch.name !== undefined) checkLabel(patch.name, 'the name of the category');
-  if (patch.color !== undefined) checkColor(patch.color);
+  at('patch', () => checkKeys(patch, ['name', 'color'], 'the change of the category'));
+  if (patch.name !== undefined) at('patch.name', () => checkLabel(patch.name, 'the name of the category'));
+  if (patch.color !== undefined) at('patch.color', () => checkColor(patch.color));
   const index = chart.categories.findIndex((category) => category.id === id);
-  if (index === -1) throw new EditorError('not_found', `no category of the chart has the id ${shown(id)}`);
+  if (index === -1) throw new EditorError('not_found', `no category of the chart has the id ${shown(id)}`, 'id');
   const category = chart.categories[index] as Category;
   const name = patch.name ?? category.name;
   const color = patch.color ?? category.color;
@@ -1003,7 +1089,7 @@ export function updateCategory(chart: Chart, id: string, patch: CategoryPatch): 
  * @throws {EditorError} `invalid` for a name that is not printable text.
  */
 export function renameChart(chart: Chart, name: string): Chart {
-  checkLabel(name, 'the name of the chart');
+  at('name', () => checkLabel(name, 'the name of the chart'));
   return chart.name === name ? chart : { ...chart, name };
 }
 
@@ -1016,6 +1102,6 @@ export function renameChart(chart: Chart, name: string): Chart {
  * @throws {EditorError} `invalid` for units other than `cm` and `m`.
  */
 export function setUnits(chart: Chart, units: 'cm' | 'm'): Chart {
-  if (!ENUMS.units.includes(units)) throw invalid(`the units of a chart are "cm" or "m": ${shown(units)}`);
+  if (!ENUMS.units.includes(units)) throw invalid(`the units of a chart are "cm" or "m": ${shown(units)}`, 'units');
   return chart.units === units ? chart : { ...chart, units };
 }
