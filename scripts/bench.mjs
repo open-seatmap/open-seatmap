@@ -1,0 +1,229 @@
+#!/usr/bin/env node
+// The benchmark of the map: the page `site/bench/` in a browser, run after
+// run, each printed as one line of JSON, and the median of the runs held to
+// the budget of `scripts/bench-budget.mjs`.
+//
+//   node scripts/bench.mjs [--throttle 4] [--runs 3] [--cdp <url>]
+//
+// Build the package and the site first (`npm run build && npm run site:build`):
+// the script serves `site/dist` itself, on 127.0.0.1, and stops the server
+// when it ends. Each run is a browser of its own: Chromium as Playwright
+// installs it, its processor slowed `--throttle` times (4 by default), with a
+// viewport of 412 by 915 CSS pixels at a device pixel ratio of 2.625, a
+// mobile one with touch. The page loads the sample arena of 30,000 seats,
+// runs its sequence by itself and hands back the frames it recorded, which
+// are measured here again: `docs/benchmark.md` says what is measured and how.
+//
+// `--cdp <url>` drives a browser that is open already, by the Chrome DevTools
+// Protocol at that address: a phone's Chrome over USB among them. The page is
+// then opened in a new tab of it, at the size of that browser's own screen,
+// and the processor is slowed only when `--throttle` says so. The page is
+// served on port 4174 for it, which a phone reaches through
+// `adb reverse tcp:4174 tcp:4174`.
+//
+// The exit code is 0 when the median of the runs is within the budget in
+// every rule, 1 when it is over in one or when a run could not be made, 2
+// when the arguments are wrong. Every line on stdout is a run's JSON; what is
+// said to a person goes to stderr.
+
+import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { arch, cpus, loadavg, platform, release, totalmem } from 'node:os';
+import { extname, join, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { BUDGET, decide } from './bench-budget.mjs';
+import { measureSizes } from './sizes.mjs';
+
+export { BUDGET, DRAWN_SHARE, PHASES, PHASE_MS, decide, intervalsOf, measuresOf, median, percentile, phaseOf, verdictOf } from './bench-budget.mjs';
+
+const USAGE = 'usage: node scripts/bench.mjs [--throttle 4] [--runs 3] [--cdp <url>]';
+const SITE = fileURLToPath(new URL('../site/dist/', import.meta.url));
+/** The page of the scripted profile: a phone's screen in CSS pixels, and its ratio of device pixels. */
+export const PROFILE = Object.freeze({ viewport: Object.freeze({ width: 412, height: 915 }), deviceScaleFactor: 2.625 });
+/** The port the page is served on for `--cdp`, so that a phone can be pointed at it. */
+const CDP_PORT = 4174;
+/** The longest a run may take, from opening the page to its answer. */
+const RUN_TIMEOUT_MS = 150_000;
+
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml' };
+
+class Failure extends Error {}
+
+/** The exit code for runs: 0 when the median of each rule is within the budget, else 1. */
+export function exitCodeOf(raws) {
+  return decide(raws).verdict.pass ? 0 : 1;
+}
+
+/** The options of the command line. */
+export function parseArguments(argv) {
+  const options = { throttle: undefined, runs: 3, cdp: undefined };
+  for (let index = 0; index < argv.length; index += 1) {
+    const name = argv[index];
+    const value = argv[index + 1];
+    if (name !== '--throttle' && name !== '--runs' && name !== '--cdp') throw new Failure(`unknown option ${name}\n${USAGE}`);
+    if (value === undefined || value === '') throw new Failure(`${name} needs a value\n${USAGE}`);
+    index += 1;
+    if (name === '--cdp') {
+      options.cdp = value;
+      continue;
+    }
+    const number = Number(value);
+    if (name === '--runs' && !(Number.isInteger(number) && number >= 1)) throw new Failure(`--runs is a whole number from 1 up\n${USAGE}`);
+    if (name === '--throttle' && !(Number.isFinite(number) && number >= 1)) throw new Failure(`--throttle is a number from 1 up\n${USAGE}`);
+    options[name.slice(2)] = number;
+  }
+  // A browser of this machine is slowed to stand for a phone; a phone is not.
+  options.throttle ??= options.cdp === undefined ? 4 : 1;
+  return options;
+}
+
+/** Serves the built site on 127.0.0.1: a file of `site/dist`, or `index.html` of a folder. */
+function serve(port) {
+  const root = resolve(SITE);
+  const server = createServer((request, response) => {
+    const path = decodeURIComponent(new URL(request.url ?? '/', 'http://localhost').pathname);
+    let file = resolve(join(root, path));
+    if (file !== root && !file.startsWith(root + sep)) file = '';
+    else if (existsSync(file) && statSync(file).isDirectory()) file = join(file, 'index.html');
+    if (file === '' || !existsSync(file) || !statSync(file).isFile()) {
+      response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('not found');
+      return;
+    }
+    response.writeHead(200, { 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' });
+    createReadStream(file).pipe(response);
+  });
+  return new Promise((resolveServer, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => {
+      const address = server.address();
+      resolveServer({ origin: `http://127.0.0.1:${address.port}`, close: () => new Promise((done) => server.close(() => done())) });
+    });
+  });
+}
+
+/** `promise`, or a rejection after `ms`. */
+function within(ms, promise, what) {
+  let timer;
+  const late = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} took more than ${ms / 1000} s`)), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+/** One run: a browser, the page, its answer. A run that fails answers its error, which counts as over the budget. */
+async function runOnce(origin, options) {
+  const { chromium } = await import('@playwright/test');
+  let browser;
+  let page;
+  const answer = { raw: undefined, browser: undefined };
+  try {
+    if (options.cdp === undefined) {
+      // Precise heap figures, and `gc()` for the page to read the heap after a collection.
+      browser = await chromium.launch({ args: ['--enable-precise-memory-info', '--js-flags=--expose-gc'] });
+      const context = await browser.newContext({ viewport: PROFILE.viewport, deviceScaleFactor: PROFILE.deviceScaleFactor, isMobile: true, hasTouch: true });
+      page = await context.newPage();
+    } else {
+      browser = await chromium.connectOverCDP(options.cdp);
+      const context = browser.contexts()[0] ?? (await browser.newContext());
+      page = await context.newPage();
+    }
+    answer.browser = browser.version();
+    const session = await page.context().newCDPSession(page);
+    await session.send('Emulation.setCPUThrottlingRate', { rate: options.throttle });
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.goto(`${origin}/bench/`, { waitUntil: 'load', timeout: RUN_TIMEOUT_MS });
+    const raw = await within(
+      RUN_TIMEOUT_MS,
+      page.evaluate(() => window.__benchDone),
+      'the page',
+    );
+    answer.raw = typeof raw === 'object' && raw !== null ? raw : { error: 'the page made no result: it has no window.__benchDone' };
+    // An exception of the page's is a fault of the run, whatever it measured.
+    if (errors.length > 0 && answer.raw.error === undefined) answer.raw = { ...answer.raw, error: `the page threw: ${errors[0]}` };
+  } catch (error) {
+    answer.raw = { error: error instanceof Error ? error.message : String(error) };
+  } finally {
+    await page?.close().catch(() => undefined);
+    // A browser of its own is ended; one that was open already is only let go.
+    await browser?.close().catch(() => undefined);
+  }
+  return answer;
+}
+
+/** What this machine is, for the record. */
+function machine() {
+  const processors = cpus();
+  return { platform: `${platform()} ${release()} ${arch()}`, cpu: processors[0]?.model ?? 'unknown', cores: processors.length, memoryGiB: Math.round(totalmem() / 2 ** 30), node: process.versions.node };
+}
+
+const round = (value, places = 1) => (Number.isFinite(value) ? Math.round(value * 10 ** places) / 10 ** places : value === Infinity ? 'over' : null);
+
+/** The JSON line of a run: its measures, its phases without their frames, what it recorded beside them, and the record. */
+function lineOf(index, options, answer, measures, verdict, sizes, before, after, seconds) {
+  const raw = answer.raw ?? {};
+  const phases = {};
+  for (const [name, phase] of Object.entries(measures.phases)) phases[name] = { frames: phase.frames, draws: phase.draws, lastedMs: round(phase.lastedMs), p95Ms: round(phase.p95Ms), worstMs: round(phase.worstMs) };
+  const ruled = {};
+  for (const rule of Object.keys(BUDGET)) ruled[rule] = round(measures[rule]);
+  return {
+    run: index + 1,
+    of: options.runs,
+    throttle: options.throttle,
+    browser: answer.browser ?? null,
+    cdp: options.cdp !== undefined,
+    device: raw.device ?? null,
+    measures: ruled,
+    withinBudget: verdict.pass,
+    over: verdict.failures,
+    problems: measures.problems,
+    phases,
+    load: raw.load ?? null,
+    tap: raw.tap ?? null,
+    unbudgeted: raw.unbudgeted ?? null,
+    sizes: { picker: sizes.picker, listOnly: { bytes: sizes.listOnly.bytes, gzip: sizes.listOnly.gzip }, entries: sizes.entries },
+    machine: machine(),
+    loadAverage: { before: before.map((value) => round(value, 2)), after: after.map((value) => round(value, 2)) },
+    seconds: round(seconds),
+  };
+}
+
+async function main() {
+  const options = parseArguments(process.argv.slice(2));
+  if (!existsSync(join(SITE, 'bench', 'index.html'))) throw new Failure(`${join(SITE, 'bench', 'index.html')} is not there: run npm run build && npm run site:build first`);
+  const sizes = await measureSizes();
+  const server = await serve(options.cdp === undefined ? 0 : CDP_PORT);
+  const raws = [];
+  try {
+    if (options.cdp !== undefined) console.error(`bench: the page is served at ${server.origin}/bench/ (on a phone: adb reverse tcp:${CDP_PORT} tcp:${CDP_PORT})`);
+    for (let index = 0; index < options.runs; index += 1) {
+      const before = loadavg();
+      const started = Date.now();
+      const answer = await runOnce(server.origin, options);
+      const {
+        runs: [measures],
+        verdict,
+      } = decide([answer.raw]);
+      raws.push(answer.raw);
+      console.log(JSON.stringify(lineOf(index, options, answer, measures, verdict, sizes, before, loadavg(), (Date.now() - started) / 1000)));
+    }
+  } finally {
+    await server.close();
+  }
+  const { median: medians, verdict } = decide(raws);
+  const said = Object.keys(BUDGET).map((rule) => `${rule} ${round(medians[rule])} (at most ${BUDGET[rule]})`);
+  console.error(`bench: the median of ${raws.length} run${raws.length === 1 ? '' : 's'} at a throttle of ${options.throttle}: ${said.join(', ')}`);
+  console.error(verdict.pass ? 'bench: within the budget' : `bench: over the budget in ${verdict.failures.join(', ')}`);
+  return exitCodeOf(raws);
+}
+
+const invoked = process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+if (invoked) {
+  try {
+    process.exitCode = await main();
+  } catch (error) {
+    if (!(error instanceof Failure)) throw error;
+    console.error(`bench: ${error.message}`);
+    process.exitCode = 2;
+  }
+}

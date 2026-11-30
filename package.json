@@ -57,6 +57,7 @@
     "spec:check": "node scripts/build-manifest.mjs --check",
     "check:public": "node scripts/check-public.mjs --tree",
     "gen:arena": "node scripts/gen-arena.mjs",
+    "bench": "node scripts/bench.mjs",
     "prepublishOnly": "node -e \"console.error('not published to the registry yet'); process.exit(1)\""
   },
   "peerDependencies": {

@@ -24,7 +24,8 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: npm run lint
-      # Before the tests: a test reads the built react entry.
+      # Before the tests: tests read the build, the react entry and the sizes
+      # that scripts/sizes.test.mjs holds to their budget (docs/benchmark.md).
       - run: npm run build
       - run: npm test
       # Every file of spec/v1 has the hash its manifest lists, and no file is unlisted.
@@ -62,3 +63,26 @@ jobs:
             playwright-report/
             test-results/
           retention-days: 14
+
+  # The benchmark of the map: the built site's page site/bench/ on the sample
+  # arena of 30,000 seats, in Chromium with the processor slowed four times,
+  # three runs. The median of the runs is held to the budget of
+  # scripts/bench-budget.mjs; each run's numbers are a line of JSON in the log.
+  # docs/benchmark.md says what is measured and what this machine is not.
+  bench:
+    name: A benchmark with a stated budget on a 30,000-seat venue
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: npm run site:build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run bench

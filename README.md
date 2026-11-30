@@ -16,6 +16,7 @@ Nothing is released: the package is version 0.0.0 and is not on the registry.
 - **The map mode of the picker**, in `src/picker/canvas`: `mountMapView` draws a store on a canvas a buyer drags, pinches and taps, with the list's cart, messages and forms around it, a legend, and the words of what was tapped.
 - **A picker on a page**: `createPicker`, in `src/picker`, puts a store and both its modes in a container, the map first and the list one button away, and ends them with one call; `SeatPicker`, in `src/react`, is the same as a React component (`open-seatmap/react`, with React as an optional peer dependency). The range is React 19 (`^19.0.0`), the one version the tests run: it widens to React 18 once CI runs the tests on 18 too.
 - **Demonstration pages**, in `site`: the picker on the mock seating service, which runs in the page. A private workspace, not in the package.
+- **A benchmark**, `npm run bench`: the map on the sample arena in a browser slowed to stand for a phone's processor, held to a stated budget, and a budget of the built sizes. [`docs/benchmark.md`](docs/benchmark.md) says what is measured, and what the profile is not.
 
 Planned, and not in the tree: an editor for charts. `package.json` names entry points for it (`./editor`, `./adapter-examples.json`) that have no file behind them. The entry points that are built are `./format`, `./build`, `./mock`, `./picker` and `./react`, with the picker's styles at `./picker.css`, and `./spec/v1/*` is the format's folder.
 
@@ -29,9 +30,9 @@ Planned, and not in the tree: an editor for charts. `package.json` names entry p
 
 ## Working on it
 
-Use the Node.js version that `.node-version` names and run `npm ci`, then `npm run typecheck`, `npm run lint`, `npm run build`, `npm test` and `npm run check:public`. The build comes before the tests: a test reads the built react entry.
+Use the Node.js version that `.node-version` names and run `npm ci`, then `npm run typecheck`, `npm run lint`, `npm run build`, `npm test` and `npm run check:public`. The build comes before the tests: tests read the build, the react entry and the sizes held to a budget.
 
-The demonstration pages import the package by its published names, from what `npm run build` wrote: `npm run build && npm run site:dev` serves them, and `site/shared.ts` lists the switches of their addresses. The browser tests, in `e2e`, run the built site in Chromium and in WebKit: `npx playwright install chromium webkit` once, then `npm run build && npm run site:build && npm run e2e`. The run starts the site's server and stops it.
+The demonstration pages import the package by its published names, from what `npm run build` wrote: `npm run build && npm run site:dev` serves them, and `site/shared.ts` lists the switches of their addresses. The browser tests, in `e2e`, run the built site in Chromium and in WebKit: `npx playwright install chromium webkit` once, then `npm run build && npm run site:build && npm run e2e`. The run starts the site's server and stops it. The benchmark runs the built site too: `npm run build && npm run site:build && npm run bench` (`docs/benchmark.md`).
 
 ## What the checks read
 

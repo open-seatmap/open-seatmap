@@ -1,4 +1,5 @@
-// The site: three pages that show the picker on the mock seating service.
+// The site: the pages that show the picker on the mock seating service, and
+// the page of its benchmark.
 // It is a workspace of its own and no part of the package. Its pages import
 // the package by its published names, which point here at what
 // `npm run build` wrote, so the pages run the built code a host would run:
@@ -50,6 +51,7 @@ export default defineConfig({
         embed: here('embed/index.html'),
         two: here('two/index.html'),
         react: here('react/index.html'),
+        bench: here('bench/index.html'),
       },
     },
   },
