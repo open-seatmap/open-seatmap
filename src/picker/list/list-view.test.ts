@@ -461,6 +461,57 @@ describe('what the buyer asks for', () => {
     expect(summary.querySelector('.sp-summary-count')?.textContent).toBe('');
   });
 
+  it('while the foot holds more than it shows and has no control of its own, it is a stop of Tab itself, named, and stops being one once it fits or has a control', async () => {
+    const r = await listRig();
+    await r.open('Stalls');
+    const foot = r.container.querySelector<HTMLElement>('.sp-foot');
+    const summary = foot?.querySelector<HTMLElement>('.sp-summary');
+    const heading = r.container.querySelector<HTMLElement>('.sp-cart .sp-heading');
+    if (foot === null || summary === null || summary === undefined || heading === null) throw new Error('no view');
+    // What the foot holds: 130 px for a message, 60 for the line of the hold; it shows at most 100 of it.
+    const holds = (): number => ((foot.querySelector('.sp-message')?.textContent ?? '') === '' ? 0 : 130) + (summary.hidden ? 0 : 60);
+    Object.defineProperty(foot, 'scrollHeight', { get: holds, configurable: true });
+    Object.defineProperty(foot, 'clientHeight', { get: () => Math.min(100, holds()), configurable: true });
+    const stop = (): { tabindex: string | null; name: string | null } => ({ tabindex: foot.getAttribute('tabindex'), name: foot.getAttribute('aria-label') });
+    const none = { tabindex: null, name: null };
+    expect(stop()).toEqual(none);
+    // A refusal with no hold: more than the foot shows, and nothing in it takes the focus.
+    await r.user.click(r.seat('S1-A-2'));
+    expect(holds()).toBe(130);
+    expect(stop()).toEqual({ tabindex: '0', name: text('status.messages') });
+    expect(within(r.container).getByRole('group', { name: text('status.messages') })).toBe(foot);
+    // The buyer is on it when a hold comes, by the store's own call: the line's button is a control of the foot's, and
+    // the focus goes to the cart's heading.
+    foot.focus();
+    r.store.toggleSeat('S1-B-3');
+    await r.settle();
+    expect(summary.hidden).toBe(false);
+    expect(stop()).toEqual(none);
+    expect(document.activeElement).toBe(heading);
+    // A refusal with the hold: more than the foot shows, and the line's button to scroll it with.
+    await r.user.click(r.seat('S1-A-2'));
+    expect(holds()).toBe(190);
+    expect(stop()).toEqual(none);
+  });
+
+  it("a notice shown in the foot, which only the view itself puts the focus on, is no control of the foot's: a foot that holds more than it shows is still a stop of Tab", async () => {
+    const r = await listRig();
+    const foot = r.container.querySelector<HTMLElement>('.sp-foot');
+    const notice = foot?.querySelector<HTMLElement>('.sp-notice');
+    if (foot === null || notice === null || notice === undefined) throw new Error('no view');
+    const holds = (): number => (notice.hidden ? 0 : 130);
+    Object.defineProperty(foot, 'scrollHeight', { get: holds, configurable: true });
+    Object.defineProperty(foot, 'clientHeight', { get: () => Math.min(100, holds()), configurable: true });
+    // Holds paused: seats cannot be chosen, which the notice says, with no hold and no button.
+    r.service.setState('paused_holds');
+    await r.advance(6 * SECOND);
+    expect(r.state().selectable).toBe(false);
+    expect(notice.hidden).toBe(false);
+    expect(notice.getAttribute('tabindex')).toBe('-1');
+    expect([foot.getAttribute('tabindex'), foot.getAttribute('aria-label')]).toEqual(['0', text('status.messages')]);
+    r.forget();
+  });
+
   it('the question, when it opens, is scrolled to the top of the foot, which scrolls inside itself, and is left where the buyer scrolls it after', async () => {
     const r = await listRig();
     await r.open('Stalls');

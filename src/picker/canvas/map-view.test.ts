@@ -972,6 +972,24 @@ describe('the picker on a page', () => {
     expect(none[0]).toEqual(['.sp-list .sp-foot', '.sp-list .sp-foot button', '.sp-list .sp-foot input', '.sp-list .sp-foot select', '.sp-list .sp-foot [tabindex]']);
   });
 
+  it("whether the foot is a stop of Tab follows what it holds as the observer reports its size, with no draw of the view", async () => {
+    const { container } = await picker();
+    const foot = [...container.querySelectorAll<HTMLElement>('.sp-foot')].find((element) => element.closest('[hidden]') === null);
+    if (foot === undefined) throw new Error('no foot shown');
+    const observer = StandInObserver.made.find((made) => made.targets.has(foot));
+    if (observer === undefined) throw new Error('nothing observes the foot');
+    // What it holds changes with the width or the size of text, which the view does not draw: only the observer tells.
+    let holds = 0;
+    Object.defineProperty(foot, 'scrollHeight', { get: () => holds, configurable: true });
+    Object.defineProperty(foot, 'clientHeight', { get: () => Math.min(100, holds), configurable: true });
+    holds = 130;
+    observer.size(412, 100);
+    expect([foot.getAttribute('tabindex'), foot.getAttribute('aria-label')]).toEqual(['0', text('status.messages')]);
+    holds = 90;
+    observer.size(412, 90);
+    expect([foot.getAttribute('tabindex'), foot.getAttribute('aria-label')]).toEqual([null, null]);
+  });
+
   it('the level switch is hidden while the list is shown, and shown with the map', async () => {
     const { container } = await picker({ chart: BALCONY });
     const group = container.querySelector(`[role="group"][aria-label="${text('level.switch')}"]`);

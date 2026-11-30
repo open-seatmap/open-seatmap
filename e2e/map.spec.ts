@@ -288,13 +288,38 @@ test('the embed page still raises no policy violation with the map shown', async
   await expect.poll(() => page.evaluate(() => window.violations?.length)).toBe(1);
 });
 
-/** A press of the mouse that does not move, as fast as the page takes it. */
-async function tapRaw(page: Page, point: { x: number; y: number }): Promise<void> {
-  const box = await canvasOf(page).boundingBox();
-  if (box === null) throw new Error('the canvas has no box');
-  await page.mouse.move(box.x + point.x, box.y + point.y);
-  await page.mouse.down();
-  await page.mouse.up();
+/**
+ * Two taps of a mouse at a point of the canvas, sent from inside the page, each a press and its release as pointer
+ * events: the second at the first frame at which `gap` ms have passed by the page's own clock, or at once for a gap of
+ * 0. The answer is how far apart they came. The frames between them are drawn, so a zoom the first tap started moves
+ * on as it does under a real finger. The harness's own press and release are separate calls, which a busy machine
+ * may deliver far more than `gap` apart.
+ */
+function doubleTap(page: Page, point: { x: number; y: number }, gap: number): Promise<number> {
+  return canvasOf(page).evaluate(
+    (canvas, [x, y, wait]) =>
+      new Promise<number>((done) => {
+        const box = canvas.getBoundingClientRect();
+        const init = { bubbles: true, cancelable: true, composed: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, clientX: box.left + x, clientY: box.top + y };
+        const tap = (): void => {
+          canvas.dispatchEvent(new PointerEvent('pointerdown', { ...init, buttons: 1 }));
+          canvas.dispatchEvent(new PointerEvent('pointerup', { ...init, buttons: 0 }));
+        };
+        tap();
+        const start = performance.now();
+        const second = (): void => {
+          const apart = performance.now() - start;
+          if (apart < wait) {
+            requestAnimationFrame(second);
+            return;
+          }
+          tap();
+          done(apart);
+        };
+        second();
+      }),
+    [point.x, point.y, gap] as const,
+  );
 }
 
 for (const gap of [0, 60, 120, 180]) {
@@ -316,9 +341,10 @@ for (const gap of [0, 60, 120, 180]) {
       if (box === null) throw new Error('the canvas has no box');
       const before = await canvasOf(page).screenshot();
       const place = await find(page, LOWER, aims(box)[at] as { x: number; y: number });
-      await tapRaw(page, place);
-      if (gap > 0) await page.waitForTimeout(gap);
-      await tapRaw(page, place);
+      const apart = await doubleTap(page, place, gap);
+      // The two taps came the gap apart, or a frame more, within the 300 ms in which a second tap holds nothing.
+      expect(apart, `aim ${at}`).toBeGreaterThanOrEqual(gap);
+      expect(apart, `aim ${at}`).toBeLessThan(300);
       await page.waitForTimeout(1_200);
       const calls = await page.evaluate(() => (window.demo?.service.calls ?? []).map((call) => call.method).filter((method) => /Hold$/.test(method) && method !== 'readCurrentHold'));
       expect(calls, `aim ${at}`).toEqual([]);
@@ -372,7 +398,7 @@ test("a refusal moves neither the map nor the list's first row of seats", async 
   const companion = await companionOf(page);
   if (companion === undefined) throw new Error('no companion seat found');
   const mapTop = await topOf(canvasOf(page));
-  await tapRaw(page, companion);
+  await tapAt(page, companion);
   await expect(message).toHaveText(refused);
   await expect(message).toBeVisible();
   expect(await topOf(canvasOf(page))).toBe(mapTop);
@@ -496,7 +522,7 @@ test('while a message lies over the canvas, a fit keeps the map clear of it', as
   // A refusal puts its message in the foot, at the bottom of the screen, over the bottom of the canvas.
   const companion = await companionOf(page);
   if (companion === undefined) throw new Error('no companion seat found');
-  await tapRaw(page, companion);
+  await tapAt(page, companion);
   await expect(page.locator('#picker [role="status"] .sp-message')).toHaveText(text('companion.needsWheelchair'));
   const over = await page.evaluate(() => {
     const canvas = document.querySelector('#picker canvas')?.getBoundingClientRect();
@@ -540,7 +566,7 @@ test('at the least zoom, a message that goes and a turn of the wheel outward do 
   await canvasOf(page).scrollIntoViewIfNeeded();
   const companion = await companionOf(page);
   if (companion === undefined) throw new Error('no companion seat found');
-  await tapRaw(page, companion);
+  await tapAt(page, companion);
   const message = page.locator('#picker [role="status"] .sp-message');
   await expect(message).toHaveText(text('companion.needsWheelchair'));
   // The canvas's bottom at the screen's, under the message.

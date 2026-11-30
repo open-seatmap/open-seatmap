@@ -125,6 +125,15 @@
 }
 
 /*
+ * The foot takes the focus itself while it holds more than it shows and has no control (the view sets its
+ * `tabindex`). It lies at the bottom of the view, where a ring outside it would be cut by the screen's edge: its ring
+ * is drawn inside it.
+ */
+.sp-list .sp-foot:focus-visible {
+  outline-offset: -3px;
+}
+
+/*
  * At the very bottom of the foot, while the hold has seats: one line of how many, the time left and a button that
  * takes the focus to the cart, in sight while the buyer goes through the places. It wraps, rather than cut the time
  * off, only where the text is larger than a line holds.

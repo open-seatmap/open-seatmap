@@ -34,7 +34,7 @@ import { formatString } from '../strings';
 import { createAnnouncer } from './announce';
 import { applyTheme, keepTheme } from './apply-theme';
 import { createCart, createHoldSummary, createOtherHold } from './cart';
-import { button, clockValues, holdsFocus, label, make, setText, show, type ListContext } from './dom';
+import { button, clockValues, holdsFocus, label, make, setAttribute, setText, show, type ListContext } from './dom';
 import { createBestForm, createQuestion } from './forms';
 import { createPlaces, type Places } from './section';
 
@@ -50,6 +50,9 @@ export type PlacesMaker = (ctx: ListContext, tap: (seatId: string) => void) => P
 
 /** The room kept above an element scrolled to the top of the foot, in CSS px: a focus ring reaches 5 px out (`picker.css`). */
 const RING_ROOM = 6;
+
+/** What in the foot takes the keyboard's focus in the order of Tab, where it is shown. */
+const CONTROLS = 'button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])';
 
 /** The store's texts that say already that the buyer's seats are gone: no empty cart is said after them. */
 const GONE = new Set<string>(['countdown.ended', 'hold.booked', 'code.HOLD_ENDED', 'code.HOLD_NOT_FOUND', 'code.HOLD_NOT_YOURS']);
@@ -167,7 +170,9 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
   // canvas, its places being three buttons of Tab. Then the cart, which grows and shrinks with the hold; and at the
   // foot, below everything a buyer presses in a row, what a store's answer brings or takes away, and one line of the
   // hold.
-  const foot = make(doc, 'div', 'sp-foot');
+  // A group, so that it can be named while it is a stop of Tab itself (`keepFootReachable`): its role stays, and only
+  // its name and its place in the order of Tab come and go, so that the status region in it is never made anew.
+  const foot = make(doc, 'div', 'sp-foot', { role: 'group' });
   foot.append(notice, question.element, other.element, announcer.region, summary.element);
   root.append(...(kind === 'map' ? [places.element, best.element] : [best.element, places.element]), cart.element, foot);
   container.append(root);
@@ -180,7 +185,13 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
     root.style.setProperty('--sp-foot-height', `${Math.ceil(Number.isFinite(height) ? height : 0)}px`);
   };
   const Observer = doc.defaultView?.ResizeObserver;
-  const footObserver = typeof Observer === 'function' ? new Observer((entries) => entries.forEach((entry) => footHeight(entry.contentRect.height))) : undefined;
+  const footObserver =
+    typeof Observer === 'function'
+      ? new Observer((entries) => {
+          entries.forEach((entry) => footHeight(entry.contentRect.height));
+          keepFootReachable();
+        })
+      : undefined;
   footObserver?.observe(foot);
   controller.signal.addEventListener(
     'abort',
@@ -276,6 +287,7 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
     summary.update(state);
     // All that is in the foot is drawn: its height is the margin of a control the focus moves to from now on.
     footHeight(foot.getBoundingClientRect().height);
+    keepFootReachable();
     // A question that opens is scrolled to the top of the foot, which may be shorter than what it holds: its first line
     // is in sight. Only as it opens: the buyer scrolls the foot from there.
     if (asked) toTopOfFoot(question.element);
@@ -318,6 +330,23 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
     const active = doc.activeElement;
     const hidden = active !== null && root.contains(active) && active.closest('[hidden]') !== null;
     if ((focused && !holdsFocus(root, doc)) || hidden) cart.heading.focus();
+  }
+
+  /**
+   * The foot shows at most 40% of the view's height and scrolls inside itself (`picker.css`). While it holds more than
+   * it shows and has no control of its own, which the keyboard would scroll it with, it is a stop of Tab itself, named
+   * by `status.messages`: the arrows, Page Down and End scroll it to the end of what it says. It stops being one, and
+   * loses the name, once it shows all it holds or has a control; where it had the focus then, the focus goes to the
+   * cart's heading, as where any control that had it goes away. Asked at each draw, and when the observer says that
+   * the foot's size changed (the view's height, the width, the size of text).
+   */
+  function keepFootReachable(): void {
+    const more = foot.scrollHeight > foot.clientHeight + 1;
+    const control = [...foot.querySelectorAll(CONTROLS)].some((element) => element.closest('[hidden]') === null);
+    const stop = more && !control;
+    setAttribute(foot, 'tabindex', stop ? '0' : null);
+    setAttribute(foot, 'aria-label', stop ? text('status.messages') : null);
+    if (!stop && doc.activeElement === foot) cart.heading.focus();
   }
 
   /**
