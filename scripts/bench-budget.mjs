@@ -184,6 +184,8 @@ export function measuresOf(raw) {
   if (!failed && !timed) problems.push(`the vsync was not measured: fewer than ${STILL_INTERVALS} intervals of still frames`);
   const stillSpread = spreadOf(intervalsOf(still), vsyncMs);
   const refused = [];
+  // A run on a profile that could not be set measured nothing of the profile's.
+  if (typeof raw?.profileRefused === 'string') refused.push(raw.profileRefused);
   if (!failed && timed && stillSpread.steady < STEADY_SHARE * stillSpread.intervals) {
     refused.push(`the still second is unsteady: ${stillSpread.steady} of its ${stillSpread.intervals} intervals are within a tenth of their median, ${vsyncMs} ms, where two thirds must be`);
   }

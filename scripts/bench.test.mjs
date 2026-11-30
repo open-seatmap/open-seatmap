@@ -8,7 +8,7 @@
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { BUDGET, DRAWN_SHARE, FAST_SHARE, ONE_FRAME_SHARE, PHASE_MS, PROFILE, STEADY_BAND, STEADY_SHARE, STILL_INTERVALS, decide, exitCodeOf, framesIn, graphicsFrom, intervalsOf, main, measuresOf, median, parseArguments, percentile, throttleProblem, verdictOf, vsyncOf, withPageErrors } from './bench.mjs';
+import { BUDGET, CORRECTIONS, DRAWN_SHARE, FAST_SHARE, ONE_FRAME_SHARE, PHASE_MS, PROFILE, PROFILE_TOLERANCE, REFERENCE, STEADY_BAND, STEADY_SHARE, STILL_INTERVALS, calibrate, decide, exitCodeOf, framesIn, graphicsFrom, intervalsOf, main, measuresOf, median, parseArguments, percentile, rateFor, verdictOf, vsyncOf, withPageErrors } from './bench.mjs';
 
 /** Frames a browser recorded: see its `about`. */
 const recorded = JSON.parse(readFileSync(new URL('./bench-frames.json', import.meta.url), 'utf8'));
@@ -348,16 +348,6 @@ describe('the command line', () => {
 });
 
 describe('the record of a run', () => {
-  it('a throttle asked for and not seen fails the run: a fixed loop must take at least half as many times longer', () => {
-    expect(throttleProblem(4, 9, 36)).toBeUndefined();
-    expect(throttleProblem(4, 9, 18)).toBeUndefined();
-    expect(throttleProblem(4, 9, 17.9)).toMatch(/throttle of 4 was asked for, and a loop took 2\.0 times as long/);
-    expect(throttleProblem(4, 9, 9.5)).toMatch(/throttle/);
-    // Nothing is asked of a browser that is not slowed.
-    expect(throttleProblem(1, 9, 9)).toBeUndefined();
-    expect(throttleProblem(4, 0, 36)).toMatch(/throttle/);
-  });
-
   it('says what the browser draws with, from what it answers of SystemInfo', () => {
     // Part of what Chromium as Playwright starts it answered on the machine of docs/benchmark.md.
     const info = {
@@ -519,5 +509,101 @@ describe('the command', () => {
     expect(threw.error).toBe('the page threw: RangeError: x');
     expect(threw.pageErrors).toEqual(['RangeError: x', 'TypeError: y']);
     expect(withPageErrors({ error: 'the page made no result' }, ['TypeError: y']).error).toBe('the page made no result');
+  });
+});
+
+describe('the profile, set by the host', () => {
+  /**
+   * A host whose workload takes `hostMs` at full speed, and `hostMs * rate * gives` once the browser is slowed by
+   * `rate`, with the rates it was set to.
+   */
+  function host(hostMs, gives = 1) {
+    let rate = 1;
+    const set = [];
+    return {
+      set,
+      measure: async () => hostMs * rate * (rate === 1 ? 1 : gives),
+      setRate: async (next) => {
+        rate = next;
+        set.push(next);
+      },
+    };
+  }
+
+  it('the reference is the one docs/benchmark.md states: the reference machine, the day it was recorded, and its time', () => {
+    expect(REFERENCE).toEqual({ machine: expect.stringContaining('Apple M6'), recorded: '2026-11-30', workloadMs: 215 });
+    expect(PROFILE_TOLERANCE).toBe(0.15);
+    expect(CORRECTIONS).toBe(2);
+  });
+
+  it('the rate is the profile times the reference over the host: about 4 here, about 2 on a host twice as slow', () => {
+    expect(rateFor(4, 215, 215)).toBe(4);
+    expect(rateFor(4, 215, 430)).toBe(2);
+    expect(rateFor(4, 215, 107.5)).toBe(8);
+    expect(rateFor(2, 100, 50)).toBe(4);
+  });
+
+  it('the reference is used as it is: a host of 430 ms is slowed by 2, and its 860 ms are the profile', async () => {
+    const twice = host(430);
+    const profile = await calibrate(4, twice);
+    expect(twice.set).toEqual([2]);
+    expect(profile).toEqual({ target: 4, referenceMs: 215, targetMs: 860, hostMs: 430, rates: [2], rate: 2, verifiedMs: 860, ratio: 1, calibrated: true });
+  });
+
+  it('a verification within 15% of the profile is kept, and one outside is set again, the rate times the profile over the time measured', async () => {
+    // A throttle that gives 10% more than it is set to: within the tolerance, kept.
+    const over = host(430, 1.1);
+    expect(await calibrate(4, over)).toMatchObject({ rates: [2], ratio: expect.closeTo(1.1, 9), calibrated: true });
+    // One that gives 30% more: set again, to 2 * 860 / 1118, which gives the profile.
+    const far = host(430, 1.3);
+    const profile = await calibrate(4, far);
+    expect(far.set).toEqual([2, expect.closeTo((2 * 860) / 1118, 9)]);
+    expect(profile).toMatchObject({ verifiedMs: expect.closeTo(860, 6), ratio: expect.closeTo(1, 9), calibrated: true });
+  });
+
+  it('a verification that stays outside 15% is refused: the profile could not be set', async () => {
+    // A throttle that does nothing whatever it is set to: every verification is a quarter of the profile.
+    const stuck = { set: [], measure: async () => 215, setRate: async (rate) => stuck.set.push(rate) };
+    const profile = await calibrate(4, stuck);
+    expect(stuck.set).toHaveLength(1 + CORRECTIONS);
+    expect(profile.calibrated).toBe(false);
+    expect(profile.refused).toMatch(/^the profile could not be set: at a rate of [\d.]+, the workload took 215 ms, 0\.25 of the profile's 860 ms/);
+    // 16% over the profile at every rate: refused; 14%: kept.
+    const fixed = (factor) => ({ measure: async () => (fixed.rate === undefined ? 430 : 860 * factor), setRate: async (rate) => (fixed.rate = rate) });
+    expect((await calibrate(4, fixed(1.16))).refused).toMatch(/could not be set/);
+    fixed.rate = undefined;
+    expect((await calibrate(4, fixed(1.14))).refused).toBeUndefined();
+  });
+
+  it('a host already slower than the profile is refused, and never slowed', async () => {
+    const slow = host(861);
+    const profile = await calibrate(4, slow);
+    expect(slow.set).toEqual([]);
+    expect(profile.refused).toBe("slower than the profile: the workload took 861 ms at full speed, more than the profile's 860 ms, 4 times the reference's 215 ms");
+    // One at the profile exactly is set to 1, which it is already.
+    expect((await calibrate(4, host(860))).refused).toBeUndefined();
+  });
+
+  it('with a throttle of 1, the host is measured as it is: not slowed, not verified, its time beside the reference', async () => {
+    const asItIs = host(300);
+    expect(await calibrate(1, asItIs)).toEqual({ target: 1, referenceMs: 215, targetMs: 215, hostMs: 300, rates: [], rate: 1, verifiedMs: null, ratio: 300 / 215, calibrated: false });
+    expect(asItIs.set).toEqual([]);
+  });
+
+  it('a run whose profile was refused is refused: the bench exits 2, and its line says why', async () => {
+    const printed = [];
+    const said = [];
+    const refusal = "slower than the profile: the workload took 900 ms at full speed, more than the profile's 860 ms, 4 times the reference's 215 ms";
+    const code = await main(['--runs', '1'], {
+      runOne: async () => ({ raw: {}, errors: [], profile: { refused: refusal } }),
+      measure: async () => ({ picker: { bytes: 1, gzip: 1 }, listOnly: { bytes: 1, gzip: 1 }, entries: {} }),
+      serveSite: async () => ({ origin: 'http://127.0.0.1:1', close: async () => undefined }),
+      print: (line) => printed.push(JSON.parse(line)),
+      say: (text) => said.push(text),
+    });
+    expect(code).toBe(2);
+    expect(printed[0].refused).toEqual([refusal]);
+    expect(printed[0].profile).toEqual({ refused: refusal });
+    expect(measuresOf({ profileRefused: refusal }).refused).toEqual([refusal]);
   });
 });

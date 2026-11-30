@@ -31,7 +31,7 @@ import { createServer } from 'node:http';
 import { arch, cpus, loadavg, platform, release, totalmem } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { BUDGET, decide, exitCodeOf } from './bench-budget.mjs';
+import { BUDGET, decide, exitCodeOf, median } from './bench-budget.mjs';
 import { measureSizes } from './sizes.mjs';
 
 export { BUDGET, DRAWN_SHARE, FAST_RATIO, FAST_SHARE, ONE_FRAME_SHARE, PHASES, PHASE_MS, STEADY_BAND, STEADY_SHARE, STILL_INTERVALS, decide, exitCodeOf, framesIn, intervalsOf, measuresOf, median, percentile, phaseOf, verdictOf, vsyncOf } from './bench-budget.mjs';
@@ -44,6 +44,29 @@ export const PROFILE = Object.freeze({ viewport: Object.freeze({ width: 412, hei
 const CDP_PORT = 4174;
 /** The longest a run may take, from opening the page to its answer. */
 const RUN_TIMEOUT_MS = 150_000;
+
+/**
+ * The reference machine of the profile: the median time, in milliseconds,
+ * of the page's workload (`site/bench/workload.ts`) at full speed, in the
+ * browser this script starts, on the machine and the day named. The profile
+ * of a throttle of 4 is a processor on which that workload takes four times
+ * as long. It is recorded again only when the workload changes, or the
+ * profile is to stand for another machine.
+ */
+export const REFERENCE = Object.freeze({
+  machine: 'Apple M6 (12 cores), macOS 27.2, Chromium 159.0.8154.6 headless as Playwright 1.65.1 starts it',
+  recorded: '2026-11-30',
+  workloadMs: 215,
+});
+
+/** How far from the profile the workload may take, slowed, as a share of the profile's time, either way. */
+export const PROFILE_TOLERANCE = 0.15;
+
+/** How many times the rate is set again when the workload, slowed, is outside the tolerance. */
+export const CORRECTIONS = 2;
+
+/** How many times the workload is timed for each measure, after one that is not counted; the median is taken. */
+const WORKLOAD_RUNS = 5;
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml' };
 
@@ -85,31 +108,59 @@ async function graphicsOf(browser) {
   }
 }
 
-/**
- * Why a run is no run of the throttle it asked for, or `undefined`: with a
- * throttle of 2 or more, a fixed loop that took `baseMs` before the throttle
- * was set must take at least half that many times as long after it
- * (`slowedMs`).
- */
-export function throttleProblem(asked, baseMs, slowedMs) {
-  if (!(asked >= 2)) return undefined;
-  const seen = slowedMs / baseMs;
-  if (baseMs > 0 && seen >= asked / 2) return undefined;
-  return `a throttle of ${asked} was asked for, and a loop took ${Number.isFinite(seen) ? seen.toFixed(1) : 'no number of'} times as long with it`;
+/** The rate to slow the browser by for a profile `target` times the reference: `target × referenceMs / hostMs`. */
+export function rateFor(target, referenceMs, hostMs) {
+  return (target * referenceMs) / hostMs;
 }
 
-/** The time of a fixed loop on the page, the least of three tries, in milliseconds. */
-async function loopMs(page) {
-  return page.evaluate(() => {
-    let least = Infinity;
-    for (let tries = 0; tries < 3; tries += 1) {
-      const started = performance.now();
-      let sum = 0;
-      for (let index = 0; index < 2e7; index += 1) sum += index % 7;
-      least = Math.min(least, performance.now() - started + (sum < 0 ? 1 : 0));
+const two = (value) => Math.round(value * 100) / 100;
+
+/**
+ * Sets the profile on a host, with `measure()`, the median time of the
+ * workload as the browser runs it now, and `setRate(rate)`, which slows the
+ * browser. The profile is a processor `target` times slower than the
+ * reference's: the workload taking `target × referenceMs`.
+ *
+ * The workload is timed at full speed (`hostMs`). A host on which it takes
+ * longer than the profile already is refused, and not slowed: "slower than
+ * the profile". Else the browser is slowed by `rateFor(target, referenceMs,
+ * hostMs)`, and the workload timed again. Where that is within
+ * `PROFILE_TOLERANCE` of the profile's time, the profile is set. Where it is
+ * not (a browser's throttle gives a little more or less than it is set to,
+ * and not the same on every host), the rate is set again, to itself times
+ * the profile's time over the time measured, at most `CORRECTIONS` times,
+ * and the run is refused when the workload is still outside: "the profile
+ * could not be set".
+ *
+ * With a `target` of 1, the host is measured as it is: not slowed, nothing
+ * verified, its time beside the reference's.
+ */
+export async function calibrate(target, { measure, setRate, referenceMs = REFERENCE.workloadMs }) {
+  const hostMs = await measure();
+  const targetMs = target * referenceMs;
+  const profile = { target, referenceMs, targetMs, hostMs, rates: [], rate: 1, verifiedMs: null, ratio: null, calibrated: false };
+  if (target === 1) return { ...profile, ratio: hostMs / referenceMs };
+  if (!(hostMs > 0)) return { ...profile, refused: 'the profile could not be set: the workload took no time' };
+  if (hostMs > targetMs) {
+    return { ...profile, refused: `slower than the profile: the workload took ${two(hostMs)} ms at full speed, more than the profile's ${two(targetMs)} ms, ${target} times the reference's ${referenceMs} ms` };
+  }
+  let rate = rateFor(target, referenceMs, hostMs);
+  for (let set = 0; ; set += 1) {
+    await setRate(rate);
+    profile.rates.push(rate);
+    const verifiedMs = await measure();
+    const ratio = verifiedMs / targetMs;
+    if (Math.abs(ratio - 1) <= PROFILE_TOLERANCE) return { ...profile, rate, verifiedMs, ratio, calibrated: true };
+    if (set === CORRECTIONS) {
+      return { ...profile, rate, verifiedMs, ratio, refused: `the profile could not be set: at a rate of ${two(rate)}, the workload took ${two(verifiedMs)} ms, ${two(ratio)} of the profile's ${two(targetMs)} ms` };
     }
-    return least;
-  });
+    rate = Math.max(1, rate * (targetMs / verifiedMs));
+  }
+}
+
+/** A run's record with the refusal of its profile, where it was refused. */
+function withProfile(raw, profile) {
+  return typeof profile?.refused === 'string' ? { ...raw, profileRefused: profile.refused } : raw;
 }
 
 /** The options of the command line. */
@@ -178,7 +229,7 @@ async function runOnce(origin, options) {
   const { chromium } = await import('@playwright/test');
   let browser;
   let page;
-  const answer = { raw: undefined, errors: [], browser: undefined, graphics: undefined, throttleSeen: undefined };
+  const answer = { raw: undefined, errors: [], browser: undefined, graphics: undefined, profile: undefined };
   try {
     if (options.cdp === undefined) {
       // Precise heap figures, and `gc()` for the page to read the heap after a collection.
@@ -193,15 +244,19 @@ async function runOnce(origin, options) {
     answer.browser = browser.version();
     answer.graphics = await graphicsOf(browser);
     page.on('pageerror', (error) => answer.errors.push(error.message));
-    // A page of the site's own origin first, where the throttle is set and seen to take: the benchmark follows in it.
-    await page.goto(`${origin}/`, { waitUntil: 'load', timeout: RUN_TIMEOUT_MS });
-    const baseMs = await loopMs(page);
+    // The page in its calibrating state first, where the workload is timed and the profile set: the benchmark follows
+    // in the same page of the same origin, which the browser keeps slowed.
+    await page.goto(`${origin}/bench/?calibrate`, { waitUntil: 'load', timeout: RUN_TIMEOUT_MS });
     const session = await page.context().newCDPSession(page);
-    await session.send('Emulation.setCPUThrottlingRate', { rate: options.throttle });
-    const slowedMs = await loopMs(page);
-    answer.throttleSeen = Math.round((slowedMs / baseMs) * 100) / 100;
-    const unthrottled = throttleProblem(options.throttle, baseMs, slowedMs);
-    if (unthrottled !== undefined) throw new Error(unthrottled);
+    answer.profile = await calibrate(options.throttle, {
+      measure: async () => median(await page.evaluate((runs) => window.__benchWorkload(runs), WORKLOAD_RUNS)),
+      setRate: (rate) => session.send('Emulation.setCPUThrottlingRate', { rate }),
+    });
+    if (answer.profile.refused !== undefined) {
+      // No benchmark on a profile that could not be set: the run is refused (`withProfile`).
+      answer.raw = {};
+      return answer;
+    }
     await page.goto(`${origin}/bench/`, { waitUntil: 'load', timeout: RUN_TIMEOUT_MS });
     const raw = await within(
       RUN_TIMEOUT_MS,
@@ -227,6 +282,24 @@ function machine() {
 
 const round = (value, places = 1) => (Number.isFinite(value) ? Math.round(value * 10 ** places) / 10 ** places : value === Infinity ? 'over' : null);
 
+/** The profile of a run on its line: the reference, the host's time, the rates set, and the time and ratio verified. */
+function profileLine(profile) {
+  if (profile === undefined) return null;
+  if (profile.target === undefined) return profile;
+  return {
+    target: profile.target,
+    referenceMs: profile.referenceMs,
+    reference: REFERENCE.recorded,
+    hostMs: round(profile.hostMs),
+    rates: profile.rates.map((rate) => round(rate, 3)),
+    rate: round(profile.rate, 3),
+    verifiedMs: profile.verifiedMs === null ? null : round(profile.verifiedMs),
+    ratio: profile.ratio === null ? null : round(profile.ratio, 3),
+    calibrated: profile.calibrated,
+    ...(profile.refused === undefined ? {} : { refused: profile.refused }),
+  };
+}
+
 /** The JSON line of a run: its measures, its phases without their frames, what it recorded beside them, and the record. */
 function lineOf(index, options, answer, raw, measures, verdict, sizes, before, after, seconds) {
   const phases = {};
@@ -239,7 +312,7 @@ function lineOf(index, options, answer, raw, measures, verdict, sizes, before, a
     run: index + 1,
     of: options.runs,
     throttle: options.throttle,
-    throttleSeen: answer.throttleSeen ?? null,
+    profile: profileLine(answer.profile),
     browser: answer.browser ?? null,
     graphics: answer.graphics ?? null,
     cdp: options.cdp !== undefined,
@@ -289,7 +362,7 @@ export async function main(argv, { runOne = runOnce, measure = measureSizes, ser
       const before = loadavg();
       const started = Date.now();
       const answer = await runOne(server.origin, options);
-      const raw = withPageErrors(answer.raw ?? { error: 'the run gave no answer' }, answer.errors ?? []);
+      const raw = withProfile(withPageErrors(answer.raw ?? { error: 'the run gave no answer' }, answer.errors ?? []), answer.profile);
       const {
         runs: [measures],
         verdict,
