@@ -273,8 +273,8 @@ for (const font of FONTS) {
     const { forward } = keysOf(browserName);
     const list = await visit(page, '/react/?chart=balcony-2-levels', '#seats');
     // Every section open and a seat held: every kind of control is drawn. Each section is opened once the one before
-    // shows its seats: a section grows from its loading line to its rows when its taken seats are read, and moves the
-    // headings below it, so that a press on the next heading made in that moment is released elsewhere.
+    // shows its seats, so that what is measured is every section open and drawn. (A section on its way keeps the height
+    // of its rows, so their coming moves no heading below it: a spec of its own holds that.)
     for (const button of await list.locator('button[data-place]').all()) {
       await button.click();
       await expect(button).toHaveAttribute('aria-expanded', 'true');
@@ -799,6 +799,45 @@ test("at a phone's width a hold moves none of the list's rows of seats", async (
     expect(await Promise.all(rows.map(topOf)), seatId).toEqual(tops);
   }
 });
+
+for (const font of FONTS) {
+  test(`a section's seats coming once its taken seats are read move nothing below it: to the pixel for a whole chart, and for a split chart within the line of the flags its index does not give${font.name}`, async ({ page }) => {
+    await inFont(page, font.family);
+    for (const split of [false, true]) {
+      const list = await visit(page, `/demo/?chart=theatre-50${split ? '&split=on' : ''}`);
+      // From inside the page, at every frame from the press on the stalls' heading for a second and a half: where the
+      // circle's heading is in the document, whether the stalls show that they are loading, and how many of their
+      // seats are drawn. The mock answers each read after 80 ms, the section's document first where the chart is split.
+      const frames = await page.evaluate(async () => {
+        const stalls = document.querySelector('#picker button[data-place="S1"]') as HTMLButtonElement;
+        const circle = document.querySelector('#picker button[data-place="S2"]') as HTMLElement;
+        const seen: { top: number; loading: boolean; seats: number; unseen: boolean }[] = [];
+        stalls.click();
+        const end = performance.now() + 1_500;
+        while (performance.now() < end) {
+          // The rows it keeps meanwhile are not seen.
+          const unseen = [...document.querySelectorAll('#picker .sp-row--reserve')].every((row) => getComputedStyle(row).visibility === 'hidden');
+          seen.push({ top: circle.getBoundingClientRect().top + window.scrollY, loading: document.querySelector('#picker .sp-loading') !== null, seats: document.querySelectorAll('#picker button[data-seat^="S1-"]').length, unseen });
+          await new Promise((done) => requestAnimationFrame(done));
+        }
+        return seen;
+      });
+      const first = frames[0];
+      const last = frames[frames.length - 1];
+      if (first === undefined || last === undefined) throw new Error('no frame');
+      // Seen on its way, and then with its thirty seats.
+      expect(frames.some((frame) => frame.loading && frame.seats === 0), `split ${split}`).toBe(true);
+      expect(last, `split ${split}`).toMatchObject({ loading: false, seats: 30 });
+      expect(frames.every((frame) => frame.unseen), `split ${split}`).toBe(true);
+      // A whole chart: the rows it keeps are its own, and nothing moves. A split chart: the rows its index gives are
+      // as tall as its own but by the line of a flag's words (0.75rem at a line height of 1.4: 7.2 px of a seat's 44
+      // at this size of text), in each row with a flagged seat.
+      const flagged = split ? await list.locator('[data-place="S1"]').locator('xpath=ancestor::section[1]').locator('.sp-row:has(.sp-seat-flag)').count() : 0;
+      const most = flagged * 7.2 + (split ? 0.5 : 0);
+      for (const frame of frames) expect(Math.abs(frame.top - first.top), `split ${split}: ${JSON.stringify(frame)}`).toBeLessThanOrEqual(most);
+    }
+  });
+}
 
 test('from the List button, the first control of the best-seats form is at most three presses of Tab away, on the arena', async ({ page, browserName }) => {
   const { forward } = keysOf(browserName);

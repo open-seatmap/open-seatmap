@@ -15,8 +15,10 @@
 // open place whose taken seats the store does not keep (not read yet, or not
 // read again since the store was started again) shows that it is loading and
 // no seat: a seat is never shown free, nor pressed, before it is known to be.
+// It keeps the height its rows take meanwhile (`drawReserve`), so that the
+// seats' coming moves nothing below it under the buyer's finger.
 
-import { seatCategory, type Area, type ChartIndex, type Row, type Seat, type SeatFlag, type Section, type Table } from '../../format/index';
+import { seatCategory, type Area, type ChartIndex, type IndexSection, type Row, type Seat, type SeatFlag, type Section, type Table } from '../../format/index';
 import { isCompanion, isWheelchair } from '../accessible';
 import type { PickerState } from '../api';
 import { overlayCategory } from '../documents';
@@ -91,6 +93,8 @@ interface PlaceView {
   body: HTMLElement;
   /** What the rows were drawn from, while the place is open. */
   drawnFrom: Section | Table | undefined;
+  /** What the rows the place keeps the height of while it loads were drawn from: its own, or its entry in the index. */
+  reservedFrom: Section | Table | IndexSection | undefined;
   rows: SeatView[][];
   /** The seat of the place in the tab order. */
   active: string | undefined;
@@ -171,7 +175,7 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
     const body = make(doc, 'div', 'sp-body', { id: bodyId });
     body.hidden = true;
     element.append(title, body);
-    const view: PlaceView = { id, kind, name, table, element, toggle, free, body, drawnFrom: undefined, rows: [], active: undefined, drawn: [], freeFrom: [] };
+    const view: PlaceView = { id, kind, name, table, element, toggle, free, body, drawnFrom: undefined, reservedFrom: undefined, rows: [], active: undefined, drawn: [], freeFrom: [] };
     views.set(id, view);
     return view;
   }
@@ -213,6 +217,12 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
     setAttribute(view.toggle, 'aria-label', ctx.join([view.name, ...parts.flat()]));
   }
 
+  /** A section's entry in a chart's index, where the index has one. */
+  function indexSection(index: ChartIndex | null, sectionId: string): IndexSection | undefined {
+    for (const level of index?.levels ?? []) for (const section of level.sections ?? []) if (section.id === sectionId) return section;
+    return undefined;
+  }
+
   /** The rows of an open place: a section's own, or the one row of a table, which is named by the table. */
   function drawRows(view: PlaceView, from: Section | Table): void {
     // The seat of these rows that has the focus has it again once they are drawn. Only one of these rows: a seat of
@@ -223,6 +233,7 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
     view.body.replaceChildren();
     view.rows = [];
     view.drawnFrom = from;
+    view.reservedFrom = undefined;
     view.drawn = [];
     const lines: { row: Row | undefined; name: string; seats: Seat[] }[] =
       'rows' in from ? from.rows.map((row) => ({ row, name: ctx.text('row.name', { name: row.label }), seats: row.seats })) : [{ row: undefined, name: view.name, seats: from.seats }];
@@ -232,7 +243,7 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
       const buttons = make(doc, 'div', 'sp-seats');
       const drawn: SeatView[] = line.seats.map((seat, index) => {
         const button = make(doc, 'button', 'sp-seat', { type: 'button', 'data-seat': seat.id, tabindex: '-1', 'aria-pressed': 'false' });
-        button.append(...spaced([label(doc, 'span', 'sp-seat-label', seat.label), ...flagWords(ctx, seat.flags).map((word) => label(doc, 'span', 'sp-seat-flag', word))]));
+        seatFace(button, seat.label, seat.flags);
         buttons.append(button);
         const made: SeatView = { seat, row: line.row, button, rowIndex, index };
         seats.set(seat.id, { view, seat: made });
@@ -244,6 +255,46 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
     });
     if (view.active === undefined || seats.get(view.active)?.view !== view) view.active = view.rows[0]?.[0]?.seat.id;
     if (focused !== null) seats.get(focused)?.seat.button.focus();
+  }
+
+  /** A seat's button with its words: its label, and its flags in words. */
+  function seatFace(button: HTMLElement, seatLabel: string, flags: readonly SeatFlag[]): void {
+    button.append(...spaced([label(doc, 'span', 'sp-seat-label', seatLabel), ...flagWords(ctx, flags).map((word) => label(doc, 'span', 'sp-seat-flag', word))]));
+  }
+
+  /**
+   * The rows of a place that is on its way, as tall as its rows will be once its taken seats are read, so that their
+   * coming moves nothing below it: the same rows, row names and seat buttons, with the class of each seat's state where
+   * it is known already (the buyer's, or on its way) and else that of a free seat, which a taken one is as large as;
+   * unseen, out of reach of the keys and the pointer (`inert`), out of what a screen reader reads, and no seat's
+   * (no `data-seat`). The loading line lies over them. A place of a split chart whose document is not read yet is
+   * drawn from its entry in the index: each row's name and number of seats, the seats numbered from 1, with no flags.
+   * That is the height to the pixel for rows of seats numbered so and with no flag; a row with a flagged seat is
+   * taller, by the line of the flag's words (`.sp-seat-flag`, 0.75rem at a line height of 1.4: 7.2 px of a seat's
+   * 44 at the default size), and more where the flags' words make the row take one more line of seats.
+   */
+  function drawReserve(view: PlaceView, from: Section | Table | IndexSection, current: PickerState): void {
+    const lines: { name: string; seats: { label: string; flags: readonly SeatFlag[]; status: SeatStatus }[] }[] =
+      'seats' in from
+        ? [{ name: view.name, seats: from.seats.map((seat) => ({ label: seat.label, flags: seat.flags ?? [], status: knownStatus(current, held, seat.id, view.id) ?? 'free' })) }]
+        : 'seatCount' in from
+          ? from.rows.map((row) => ({ name: ctx.text('row.name', { name: row.label }), seats: Array.from({ length: row.seatCount }, (_, index) => ({ label: String(index + 1), flags: [], status: 'free' as const })) }))
+          : from.rows.map((row) => ({ name: ctx.text('row.name', { name: row.label }), seats: row.seats.map((seat) => ({ label: seat.label, flags: seat.flags ?? [], status: knownStatus(current, held, seat.id, view.id) ?? 'free' })) }));
+    view.reservedFrom = from;
+    view.body.replaceChildren(
+      label(doc, 'p', 'sp-loading', ctx.text('status.loading')),
+      ...lines.map((line) => {
+        const group = make(doc, 'div', 'sp-row sp-row--reserve', { 'aria-hidden': 'true', inert: '' });
+        const buttons = make(doc, 'div', 'sp-seats');
+        for (const seat of line.seats) {
+          const button = make(doc, 'button', `sp-seat sp-seat--${seat.status}`, { type: 'button', tabindex: '-1' });
+          seatFace(button, seat.label, seat.flags);
+          buttons.append(button);
+        }
+        group.append(label(doc, 'span', 'sp-row-label', line.name), buttons);
+        return group;
+      }),
+    );
   }
 
   function seatNameOf(view: PlaceView, seat: SeatView, current: PickerState, status: SeatStatus): string {
@@ -286,6 +337,7 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
         for (const row of view.rows) for (const seat of row) seats.delete(seat.seat.id);
         view.rows = [];
         view.drawnFrom = undefined;
+        view.reservedFrom = undefined;
         view.drawn = [];
         view.body.replaceChildren();
       }
@@ -294,16 +346,22 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
     const from = view.table ?? current.sections[view.id];
     if (from === undefined || !takenKnown(current, view.id)) {
       // A section of a split chart on its way, or a place whose taken seats are not known: on its way too. The focus
-      // does not go with the seats: it stays on the heading of the place.
-      if (view.drawnFrom !== undefined || view.body.firstChild === null) {
+      // does not go with the seats: it stays on the heading of the place. The place keeps the height of its rows.
+      const reserve = from ?? indexSection(current.index, view.id);
+      const entering = view.drawnFrom !== undefined || view.body.firstChild === null;
+      if (entering || reserve !== view.reservedFrom) {
         if (view.body.contains(doc.activeElement)) view.toggle.focus();
         for (const row of view.rows) for (const seat of row) seats.delete(seat.seat.id);
         view.rows = [];
         view.drawnFrom = undefined;
         view.drawn = [];
-        view.body.replaceChildren(label(doc, 'p', 'sp-loading', ctx.text('status.loading')));
-        // Said too, once: a keyboard user who goes on at once does not pass the line.
-        loadingOwed = true;
+        if (reserve === undefined) {
+          view.reservedFrom = undefined;
+          view.body.replaceChildren(label(doc, 'p', 'sp-loading', ctx.text('status.loading')));
+        } else drawReserve(view, reserve, current);
+        // Said too, once: a keyboard user who goes on at once does not pass the line. Not again for the exact rows that
+        // take the place of the index's, when a split chart's section is read.
+        if (entering) loadingOwed = true;
       }
       return;
     }

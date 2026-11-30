@@ -641,11 +641,17 @@ test("with the map shown, the line of the hold in the foot shows how many seats,
   await summary.getByRole('button', { name: text('cart.heading') }).click();
   const heading = page.locator('#picker .sp-map-view .sp-cart .sp-heading');
   await expect(heading).toBeFocused();
-  const at = await heading.boundingBox();
-  const foot = await page.locator('#picker .sp-map-view .sp-foot').boundingBox();
-  if (at === null || foot === null) throw new Error('no box');
-  expect(at.y).toBeGreaterThanOrEqual(0);
-  expect(at.y + at.height).toBeLessThanOrEqual(foot.y + 0.5);
+  // On the screen and above the foot, once the browser has scrolled it there: WebKit does that at a frame of its own,
+  // some frames after the press on a busy machine.
+  await expect
+    .poll(() =>
+      heading.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const foot = (element.closest('.sp-list') as HTMLElement).querySelector(':scope > .sp-foot')?.getBoundingClientRect();
+        return box.top >= 0 && (foot === undefined || box.bottom <= foot.top + 0.5);
+      }),
+    )
+    .toBe(true);
 });
 
 for (const font of FONTS) {

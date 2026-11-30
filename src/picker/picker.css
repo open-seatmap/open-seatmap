@@ -234,6 +234,26 @@
   margin: 0.5rem 0;
 }
 
+/*
+ * A place on its way keeps the height of its rows: they are drawn unseen (`section.ts`), and the loading line lies
+ * over them, at the top of the place, so that the seats' coming changes no height and moves nothing below.
+ */
+.sp-list .sp-body {
+  position: relative;
+}
+
+.sp-list .sp-row--reserve {
+  visibility: hidden;
+}
+
+.sp-list .sp-body > .sp-loading:not(:only-child) {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  margin: 0.5rem 0;
+}
+
 .sp-list .sp-row-label {
   display: block;
   font-weight: 600;

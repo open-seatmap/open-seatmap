@@ -146,6 +146,105 @@ describe('the levels, the sections, the tables and the standing areas', () => {
     expect(said(r).filter((line) => line.includes(text('seat.name', { name: '3' })))).toEqual([]);
   });
 
+  /**
+   * What makes the rows of a place as tall as they are: each row's name, and each seat's classes (a taken seat's box
+   * is a free one's) and words. A place on its way draws them unseen; it is to be the same once its seats are read.
+   */
+  const rowsShape = (body: Element): { name: string; seats: string[] }[] =>
+    [...body.querySelectorAll(':scope > .sp-row')].map((row) => ({
+      name: row.querySelector('.sp-row-label')?.textContent ?? '',
+      seats: [...row.querySelectorAll('.sp-seat')].map((seat) =>
+        [[...seat.classList].sort().join(' ').replace('sp-seat--taken', 'sp-seat--free'), ...[...seat.children].map((part) => `${part.className}:${part.textContent}`)].join('|'),
+      ),
+    }));
+
+  it('an open section whose taken seats are not known keeps the rows it will show, unseen, out of reach and no seats, so that their coming changes no height', async () => {
+    let fail = true;
+    const r = await listRig({ wrap: failing('readSectionTaken', 'NETWORK', () => fail) });
+    r.service.takeAsOther(['S1-B-3']);
+    await r.open('Stalls');
+    await r.advance(3 * SECOND);
+    const body = r.container.querySelector<HTMLElement>(`#${r.toggle('Stalls').getAttribute('aria-controls') ?? ''}`);
+    if (body === null) throw new Error('no body');
+    expect(body.querySelector('.sp-loading')?.textContent).toBe(text('status.loading'));
+    const reserved = rowsShape(body);
+    // The stalls' rows: A with the wheelchair space and the companion seat, B and C.
+    expect(reserved.map((row) => row.name)).toEqual(['Row A', 'Row B', 'Row C']);
+    expect(reserved.every((row) => row.seats.length === 10)).toBe(true);
+    // Unseen, out of a screen reader's reach and the keyboard's, and no seat: nothing to press.
+    for (const row of body.querySelectorAll('.sp-row')) {
+      expect(row.classList.contains('sp-row--reserve')).toBe(true);
+      expect(row.getAttribute('aria-hidden')).toBe('true');
+      expect(row.hasAttribute('inert')).toBe(true);
+    }
+    for (const seat of body.querySelectorAll('.sp-seat')) {
+      expect(seat.hasAttribute('data-seat')).toBe(false);
+      expect(seat.getAttribute('tabindex')).toBe('-1');
+    }
+    expect(within(body).queryAllByRole('button')).toEqual([]);
+    // Read at last: the same rows, seen.
+    fail = false;
+    await r.advance(10 * SECOND);
+    expect(body.querySelector('.sp-loading')).toBeNull();
+    expect(body.querySelector('.sp-row--reserve')).toBeNull();
+    expect(rowsShape(body)).toEqual(reserved);
+  });
+
+  it("a seat of the hold keeps its own box in the rows its section keeps while it goes back to loading", async () => {
+    const r = await listRig();
+    await r.open('Stalls');
+    await r.user.click(r.seat('S1-B-4'));
+    await r.settle();
+    expect(r.seat('S1-B-4').classList.contains('sp-seat--yours')).toBe(true);
+    const body = r.container.querySelector<HTMLElement>(`#${r.toggle('Stalls').getAttribute('aria-controls') ?? ''}`);
+    if (body === null) throw new Error('no body');
+    const shown = rowsShape(body);
+    // The store no longer keeps its taken seats: on its way again, its rows kept, the buyer's seat as the buyer's.
+    r.store.closeSection('S1');
+    await r.settle();
+    expect(body.querySelector('.sp-row--reserve')).not.toBeNull();
+    expect(rowsShape(body)).toEqual(shown);
+  });
+
+  it("a section of a split chart not read yet keeps the rows its index gives, numbered seats with no flags, and its own rows once its document is read", async () => {
+    let failSection = true;
+    let failTaken = true;
+    const r = await listRig({
+      mock: { split: true },
+      wrap: (inner) => failing('readSectionTaken', 'NETWORK', () => failTaken)(failing('readChartSection', 'NETWORK', () => failSection)(inner)),
+    });
+    const lines = heard(r);
+    await r.open('Stalls');
+    await r.advance(3 * SECOND);
+    const body = r.container.querySelector<HTMLElement>(`#${r.toggle('Stalls').getAttribute('aria-controls') ?? ''}`);
+    if (body === null) throw new Error('no body');
+    expect(body.querySelector('.sp-loading')).not.toBeNull();
+    // From the index: the rows' names and numbers of seats, the seats numbered, and no flags: row A's wheelchair space
+    // and companion seat are not known yet.
+    const numbered = Array.from({ length: 10 }, (_, index) => `sp-seat sp-seat--free|sp-seat-label:${index + 1}`);
+    expect(rowsShape(body)).toEqual([
+      { name: 'Row A', seats: numbered },
+      { name: 'Row B', seats: numbered },
+      { name: 'Row C', seats: numbered },
+    ]);
+    // The section's document read, its taken seats not yet: its own rows, still unseen, the flags of row A among them;
+    // then seen.
+    failSection = false;
+    await r.advance(10 * SECOND);
+    expect(body.querySelector('.sp-row--reserve')).not.toBeNull();
+    const own = rowsShape(body);
+    expect(own[0]?.seats.slice(0, 2)).toEqual([
+      `sp-seat sp-seat--free|sp-seat-label:1|sp-seat-flag:${text('seat.wheelchair')}`,
+      `sp-seat sp-seat--free|sp-seat-label:2|sp-seat-flag:${text('seat.companion')}`,
+    ]);
+    failTaken = false;
+    await r.advance(10 * SECOND);
+    expect(body.querySelector('.sp-row--reserve')).toBeNull();
+    expect(rowsShape(body)).toEqual(own);
+    // The loading line was said once, for both.
+    expect(lines().filter((line) => line === text('status.loading'))).toEqual([text('status.loading')]);
+  });
+
   it('an open section whose taken seats are not known shows that it is loading and no seat, until they are read', async () => {
     let fail = true;
     const r = await listRig({ wrap: failing('readSectionTaken', 'NETWORK', () => fail) });
