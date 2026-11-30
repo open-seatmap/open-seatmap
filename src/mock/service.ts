@@ -434,7 +434,7 @@ interface Session {
  *   though others may be taken too. More places than are free:
  *   `SEAT_NOT_AVAILABLE` with `area`, the id of the area. A best available
  *   that finds no seats (`bestAvailable` of this module): `SEAT_NOT_AVAILABLE`
- *   with no `seats`.
+ *   with `seats` an empty list.
  * - **`changeHold`**, in this order: a body that is not one of the shapes,
  *   `BAD_REQUEST`; no such hold, `HOLD_NOT_FOUND`; another buyer's hold,
  *   `HOLD_NOT_YOURS`; a hold that has ended (released, lapsed or booked),
@@ -459,8 +459,8 @@ interface Session {
  *   Seats asked for by id, on a create or an add, and a remove of seats are
  *   refused with `COMPANION_NEEDS_WHEELCHAIR` when the hold as the request
  *   would leave it has a companion seat without such a space that the hold
- *   as it is has not: `seats` names those seats, in the order of the
- *   chart. So a hold that breaks the rule already, made while the
+ *   as it is has not: `seats` names one of those seats, the first in the
+ *   order of the chart, in a list of one. So a hold that breaks the rule already, made while the
  *   rule was `released`, can be changed in every way that leaves no further
  *   companion seat alone. The rule is of the request and the hold alone, and
  *   is said before anything is looked up that another buyer can change:
@@ -772,7 +772,9 @@ export function createMockService(options: MockOptions): MockService {
     if (accessibleSeats === 'released') return undefined;
     const alone = companionsNewlyAlone(before, after, (id) => seats.get(id));
     if (alone.length === 0) return undefined;
-    return { ok: false, code: 'COMPANION_NEEDS_WHEELCHAIR', seats: alone.sort((a, b) => seatInfo(a).order - seatInfo(b).order) };
+    // One seat is named, the first of them in the order of the chart, though there may be others.
+    const first = alone.sort((a, b) => seatInfo(a).order - seatInfo(b).order)[0] as string;
+    return { ok: false, code: 'COMPANION_NEEDS_WHEELCHAIR', seats: [first] };
   };
 
   /** What `content` holds once `ask` is added to it, or why not. `taken` holds what is not free to it. */
@@ -799,7 +801,8 @@ export function createMockService(options: MockOptions): MockService {
       // companion rule by the way it is chosen, so the rule is not asked again here.
       const takesFlagged = accessibleSeats === 'released';
       const chosen = bestAvailable(chart, taken.seats, ask.category, ask.quantity, ask.wheelchair === undefined ? { takesFlagged } : { takesFlagged, accessible: { wheelchair: ask.wheelchair } });
-      if (chosen === null) return { ok: false, code: 'SEAT_NOT_AVAILABLE' };
+      // No seat is named: none was refused, there were too few to choose from.
+      if (chosen === null) return { ok: false, code: 'SEAT_NOT_AVAILABLE', seats: [] };
       for (const id of chosen) next.seats.add(id);
     }
     return { ok: true, content: next };

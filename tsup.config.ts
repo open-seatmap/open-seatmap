@@ -19,6 +19,9 @@ if (Object.keys(entry).length === 0) console.log('build: no entry has a source f
 // The styles of the picker and of the editor's screen are files of their own, `./picker.css` and `./editor.css` of
 // package.json: copied as they are, and never imported by the code, which injects no style.
 const styles = ['picker', 'editor'].map((name) => [`src/${name}/${name}.css`, `dist/${name}.css`] as const);
+// The examples of the adapter's documents, requests and refusals, `./adapter-examples.json` of package.json: data,
+// copied as they are, byte for byte.
+const data = [['src/picker/adapter.examples.json', 'dist/adapter-examples.json']] as const;
 
 // The React component imports the picker from its sources, `../picker/index`. In the build that import is the
 // picker's own entry, `dist/picker.js`, and is left to it: the react entry carries no copy of the picker, so that a
@@ -87,7 +90,7 @@ export default defineConfig(
         clean: true,
         esbuildPlugins: [pickerEntry, editorCopy],
         onSuccess: async () => {
-          for (const [from, to] of styles) if (existsSync(from)) await copyFile(from, to);
+          for (const [from, to] of [...styles, ...data]) if (existsSync(from)) await copyFile(from, to);
         },
       },
 );

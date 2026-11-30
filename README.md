@@ -22,7 +22,7 @@ The picker draws a chart as a map a buyer drags, pinches and taps, and as a list
 | `open-seatmap/editor` | the model of a chart editor, which needs no library |
 | `open-seatmap/editor/react` | `ChartEditor`, the editor's screen, a React component. Styles: `open-seatmap/editor.css` |
 
-`./react` and `./editor/react` need React `^19.0.0`, an optional peer dependency the other entries never import. `./adapter-examples.json` is named in `package.json` and has no file yet.
+`./react` and `./editor/react` need React `^19.0.0`, an optional peer dependency the other entries never import. `open-seatmap/adapter-examples.json` is data, not code: an example of every document, answer, request body and refusal of [`docs/adapter.md`](docs/adapter.md), as it is on the wire.
 
 ## Install
 

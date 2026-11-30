@@ -2,14 +2,11 @@
 
 The picker makes no network call of its own. Everything it asks of a seating service, it asks through an adapter: an object with the methods of `SeatingAdapter`, which the host application supplies. This text is for whoever writes that object for a service that speaks the documents and routes below. It names every document and every call with all their fields, the codes a refusal carries, and what an adapter must do.
 
-No adapter for a real service is part of this package. The types are in `src/picker/adapter.ts` and the table of codes in `src/picker/codes.ts`.
+No adapter for a real service is part of this package. The types are in `src/picker/adapter.ts` and the table of codes in `src/picker/codes.ts`. An example of every document, answer, request body and refusal below, as it is on the wire, is the package's `open-seatmap/adapter-examples.json`: data a host's tests can hold the shapes they meet to. Each example in it is `{ "source", "value" }`: `value` is the body, and `source` says where it was taken from, `recorded` for an answer a service gave and `published` for one written from a service's published description of its shapes. Every id, hash and time in it is made up.
 
 ## How to read this
 
-**The marks.** Every field and route here carries one of two marks.
-
-- `provisional`: it may still change before the first release of this package.
-- `reserved`: the name and the shape are set aside, a service may leave the field out, and the picker never requires it.
+**The mark.** A field marked `reserved` is set aside: its name and its shape are kept for it, a service may leave it out, and the picker never requires it. Every other field, route and code here is the adapter of this version, and a change to one is a change of the package's major version (`docs/versioning.md`).
 
 **Absent.** A field that may be absent is absent as a key. No document here holds a `null`.
 
@@ -72,11 +69,11 @@ Every method but `refreshSession` answers an `AdapterResult`, and **an adapter n
 - **The service refused.** A refusal is an answer with any other status. Its body is a JSON object whose `detail` is the code, a string, and it may carry fields beside it. The adapter answers `{ ok: false, code }`, where `code` is `detail` unchanged, and copies those of the eight fields below that the body has, under the same names.
 - **No answer came.** The request failed, timed out, or was given up through `options.signal`. The adapter answers `{ ok: false, code: 'NETWORK' }`. `NETWORK` is the adapter's own word: no service answers it.
 
-The fields a refusal may carry, all `provisional`:
+The fields a refusal may carry:
 
 | Field | Type | Comes with | What it is |
 |---|---|---|---|
-| `seats` | list of strings | `SEAT_NOT_AVAILABLE`, `COMPANION_NEEDS_WHEELCHAIR` | with `SEAT_NOT_AVAILABLE`: ids of seats that could not be had. The list may name only the first seat that was refused. A picker may conclude that the seats named are taken, and nothing of the other seats of the request: they may be taken too, which is why the picker reads the section again. With `COMPANION_NEEDS_WHEELCHAIR`: the ids of the companion seats the request would newly leave in the hold without a wheelchair space of their row or table, in the order of the chart: those that are without one after the request and were not before it ("Accessible seats"). Those seats are not taken, and a picker marks none of them |
+| `seats` | list of strings | `SEAT_NOT_AVAILABLE`, `COMPANION_NEEDS_WHEELCHAIR` | with `SEAT_NOT_AVAILABLE`: ids of seats that could not be had. The list may name only the first seat that was refused. A picker may conclude that the seats named are taken, and nothing of the other seats of the request: they may be taken too, which is why the picker reads the section again. For a request for the best seats that found none to hold, the list is empty. With `COMPANION_NEEDS_WHEELCHAIR`: a list of one, the id of a companion seat the request would newly leave in the hold without a wheelchair space of its row or table: one that is without one after the request and was not before it ("Accessible seats"). Where the request would leave more than one so, it names the first of them in the order of the chart. That seat is not taken, and a picker marks none |
 | `area` | string | `SEAT_NOT_AVAILABLE`, when places were asked for | the `id` of the standing area whose places could not be had: the one the request named as `areaId`. This is not the `area` of a hold, which is the printed name |
 | `holdId` | string | `HOLD_IN_PAYMENT` | the buyer's other hold, the one that is in payment |
 | `expiresAt` | number | `HOLD_IN_PAYMENT` | when that hold ends, in epoch seconds |
@@ -87,7 +84,7 @@ The fields a refusal may carry, all `provisional`:
 
 Each may be absent, and is absent for every other code.
 
-**An answer with no code that can be read** (`provisional`). An answer may come and be neither of the first two: a refusal whose body is not JSON, or has no `detail`, or whose `detail` is not a string; or a success whose body is not JSON. A proxy or a gateway in front of a service, and a server of static files, answer with a status of their own and no `detail`. The chart file is such a static file, so a refusal of it never carries a code. The adapter still does not throw, and still answers `{ ok: false, code }`. For an answer with no code that can be read:
+**An answer with no code that can be read.** An answer may come and be neither of the first two: a refusal whose body is not JSON, or has no `detail`, or whose `detail` is not a string; or a success whose body is not JSON. A proxy or a gateway in front of a service, and a server of static files, answer with a status of their own and no `detail`. The chart file is such a static file, so a refusal of it never carries a code. The adapter still does not throw, and still answers `{ ok: false, code }`. For an answer with no code that can be read:
 
 1. a status of 500 or more, or 429, is answered as `NETWORK`: the call may or may not have been carried out, as when no answer came;
 2. otherwise, a refused chart file is answered as `NOT_FOUND`;
@@ -103,7 +100,7 @@ Their addresses hold a tenant and an event key. The picker holds neither. **The 
 
 ### The map
 
-`GET /v1/{tenant}/events/{eventKey}/map` (`provisional`)
+`GET /v1/{tenant}/events/{eventKey}/map`
 
 ```json
 {
@@ -111,23 +108,23 @@ Their addresses hold a tenant and an event key. The picker holds neither. **The 
   "chartHash": "07b06b1383aa636aa9b3a58594cc361393cb92420162836cda1a520c68130491",
   "chartPath": "/charts/07b06b1383aa636aa9b3a58594cc361393cb92420162836cda1a520c68130491.json",
   "categories": { "stalls": { "priceRef": "stalls-evening" }, "balcony": { "priceRef": "balcony-evening" } },
-  "rules": { "holdSeconds": 600, "maxSeatsPerOrder": 8 },
+  "rules": { "holdSeconds": 600, "maxSeatsPerOrder": 8, "accessibleSeats": "reserved" },
   "pollSeconds": 5
 }
 ```
 
 | Field | Type | May be absent | Mark | What it is |
 |---|---|---|---|---|
-| `state` | string | no | `provisional` | one of `on_sale`, `paused_admissions`, `paused_holds`, `paused_payments`, `closed`. What the picker does in each state is in `docs/picker.md`, "The states of a map". A later release may add a value; an adapter hands on whatever it reads |
-| `chartHash` | string | no | `provisional` | the SHA-256 of the bytes of the chart file, as 64 lower-case hexadecimal digits. Another value means another chart. An adapter may check the file against it, and the picker may use it as a cache key |
-| `chartPath` | string | no | `provisional` | where the chart file is: a path that begins with `/`, on the origin the map was read from, for example `/charts/<chartHash>.json`. "The chart" says how an adapter resolves it |
-| `categories` | object | no | `provisional` | the seller's categories for the event: for each category id, an object with `priceRef` |
-| `categories.<id>.priceRef` | string | no | `provisional` | the host application's own reference to what it sells in that category. The host application resolves it; this package holds no price and no currency |
-| `rules` | object | no | `provisional` | the rules below |
-| `rules.holdSeconds` | number | no | `provisional` | how long a hold lasts, in seconds |
-| `rules.maxSeatsPerOrder` | number | no | `provisional` | the most one order may have, seats and places counted together: a place in a standing area counts as one seat. A service refuses with `HOLD_LIMIT_REACHED` a request that would take a hold's seats and places together over it, and a picker counts the two together as well |
-| `rules.accessibleSeats` | string | yes | `provisional` | `reserved` or `released`: whether the seats the chart flags `wheelchair` and `companion` are kept for the buyers who need them, or sold like any seat. "Accessible seats" says what a service does for each. A map without it is taken as `reserved`, and so is a value the picker does not know. A later release may add a value; an adapter hands on whatever it reads |
-| `pollSeconds` | number | yes | `provisional` | the interval at which the picker polls, in seconds. After `SEAT_NOT_AVAILABLE` it reads the section again no sooner than this. When it is absent, the picker uses an interval of its own |
+| `state` | string | no | | one of `on_sale`, `paused_admissions`, `paused_holds`, `paused_payments`, `closed`. What the picker does in each state is in `docs/picker.md`, "The states of a map". A later release may add a value; an adapter hands on whatever it reads |
+| `chartHash` | string | no | | the SHA-256 of the bytes of the chart file, as 64 lower-case hexadecimal digits. Another value means another chart. An adapter may check the file against it, and the picker may use it as a cache key |
+| `chartPath` | string | no | | where the chart file is: a path that begins with `/`, on the origin the map was read from, for example `/charts/<chartHash>.json`. "The chart" says how an adapter resolves it |
+| `categories` | object | no | | the seller's categories for the event: for each category id, an object with `priceRef` |
+| `categories.<id>.priceRef` | string | no | | the host application's own reference to what it sells in that category. The host application resolves it; this package holds no price and no currency |
+| `rules` | object | no | | the rules below |
+| `rules.holdSeconds` | number | no | | how long a hold lasts, in seconds |
+| `rules.maxSeatsPerOrder` | number | no | | the most one order may have, seats and places counted together: a place in a standing area counts as one seat. A service refuses with `HOLD_LIMIT_REACHED` a request that would take a hold's seats and places together over it, and a picker counts the two together as well |
+| `rules.accessibleSeats` | string | yes | | `reserved` or `released`: whether the seats the chart flags `wheelchair` and `companion` are kept for the buyers who need them, or sold like any seat. "Accessible seats" says what a service does for each. A map without it is taken as `reserved`, and so is a value the picker does not know. A later release may add a value; an adapter hands on whatever it reads |
+| `pollSeconds` | number | yes | | the interval at which the picker polls, in seconds: a number from 1 to 30 is used as it is, and any other value, or none, is 2 (`POLL_SECONDS`). After `SEAT_NOT_AVAILABLE` the picker reads the section again no sooner than this |
 | `chartIndexPath` | string | yes | `reserved` | where the index of the chart is, for a chart that is split (`spec/v1/SPEC.md`, "Splitting a chart"). A path like `chartPath`, resolved the same way |
 | `overlay` | object | yes | `reserved` | for an event that sells part of the chart in another category than the chart gives it. Its two fields may each be absent |
 | `overlay.sections` | object | yes | `reserved` | for a section id, the seller's category id its seats are sold in |
@@ -139,7 +136,7 @@ Their addresses hold a tenant and an event key. The picker holds neither. **The 
 
 ### Availability
 
-`GET /v1/{tenant}/events/{eventKey}/availability` (`provisional`)
+`GET /v1/{tenant}/events/{eventKey}/availability`
 
 ```json
 {
@@ -151,24 +148,24 @@ Their addresses hold a tenant and an event key. The picker holds neither. **The 
 }
 ```
 
-| Field | Type | May be absent | Mark | What it is |
-|---|---|---|---|---|
-| `sections` | object | no | `provisional` | one entry for each section, each table and each standing area of the chart, under its id. All three kinds are under this one key |
-| `sections.<id>.free` | object | no | `provisional` | for each of the seller's category ids, how many places of it are free there |
-| `sections.<id>.v` | string | yes | `provisional` | a string that changes when the taken set of that section changes. An opaque string: compare it for equality only |
+| Field | Type | May be absent | What it is |
+|---|---|---|---|
+| `sections` | object | no | one entry for each section, each table and each standing area of the chart, under its id. All three kinds are under this one key |
+| `sections.<id>.free` | object | no | for each of the seller's category ids, how many places of it are free there |
+| `sections.<id>.v` | string | yes | a string that changes when the taken set of that section changes. An opaque string: compare it for equality only. A picker takes a service that never sends it, and then goes by the free counts |
 
 ### The taken seats of one section
 
-`GET /v1/{tenant}/events/{eventKey}/sections/{sectionId}/taken` (`provisional`)
+`GET /v1/{tenant}/events/{eventKey}/sections/{sectionId}/taken`
 
 ```json
 { "v": "9f2c41ab", "taken": ["S1-A-1", "S1-A-2", "S1-C-14"] }
 ```
 
-| Field | Type | May be absent | Mark | What it is |
-|---|---|---|---|---|
-| `taken` | list of strings | no | `provisional` | the ids of the seats that are taken. Their order is not promised |
-| `v` | string | yes | `provisional` | a string that changes when the taken set of the section changes. An opaque string: compare it for equality only |
+| Field | Type | May be absent | What it is |
+|---|---|---|---|
+| `taken` | list of strings | no | the ids of the seats that are taken. A picker counts on no order of them |
+| `v` | string | yes | a string that changes when the taken set of the section changes. An opaque string: compare it for equality only |
 
 **The two `v` of a section are one value.** The `v` that availability gives a section and the `v` of that section's document of taken seats are the same string for the same taken set. So they can be compared with each other, for equality: where they differ, one of the two documents is older than the other. Neither says which, and neither has an order.
 
@@ -207,24 +204,24 @@ The four hold routes carry the token of the adapter's session as `Authorization:
 }
 ```
 
-| Field | Type | May be absent | Mark | What it is |
-|---|---|---|---|---|
-| `holdId` | string | no | `provisional` | the hold |
-| `state` | string | no | `provisional` | `active` or `locked` while the hold holds its seats. A hold that is read after it ended has another value (`released`, `lapsed` or `booked`), and nothing of it can be changed. An adapter hands on whatever it reads |
-| `version` | number | no | `provisional` | the version of the hold. A whole number from 0 up: a new hold has version 0. A change names the version it changes |
-| `expiresAt` | number | no | `provisional` | when the hold ends, in epoch seconds |
-| `now` | number | no | `provisional` | the service's clock when it answered, in epoch seconds. The picker shows a countdown from `expiresAt` and `now` |
-| `seats` | list of objects | no | `provisional` | the seats of the hold. An empty list when it has none |
-| `seats[].seatId` | string | no | `provisional` | the `id` of the seat in the chart |
-| `seats[].section` | string | no | `provisional` | printed text: the name of the section the seat is in, or of its table |
-| `seats[].row` | string | yes | `provisional` | printed text: the label of its row. Left out for a seat at a table |
-| `seats[].seat` | string | no | `provisional` | printed text: the label of the seat |
-| `seats[].category` | string | no | `provisional` | the seller's category the seat is held in |
-| `places` | list of objects | yes | `provisional` | the places of the hold in standing areas. Left out when it has none |
-| `places[].areaId` | string | no | `provisional` | the `id` of the standing area in the chart |
-| `places[].area` | string | no | `provisional` | printed text: the name of the standing area |
-| `places[].category` | string | no | `provisional` | the seller's category the places are held in |
-| `places[].quantity` | number | no | `provisional` | how many places |
+| Field | Type | May be absent | What it is |
+|---|---|---|---|
+| `holdId` | string | no | the hold |
+| `state` | string | no | `active` or `locked` while the hold holds its seats. A hold that is read after it ended has another value (`released`, `lapsed` or `booked`), and nothing of it can be changed. An adapter hands on whatever it reads |
+| `version` | number | no | the version of the hold. A whole number from 0 up: a new hold has version 0. A change names the version it changes |
+| `expiresAt` | number | no | when the hold ends, in epoch seconds |
+| `now` | number | no | the service's clock when it answered, in epoch seconds. The picker shows a countdown from `expiresAt` and `now` |
+| `seats` | list of objects | no | the seats of the hold. An empty list when it has none |
+| `seats[].seatId` | string | no | the `id` of the seat in the chart |
+| `seats[].section` | string | no | printed text: the name of the section the seat is in, or of its table |
+| `seats[].row` | string | yes | printed text: the label of its row. Left out for a seat at a table |
+| `seats[].seat` | string | no | printed text: the label of the seat |
+| `seats[].category` | string | no | the seller's category the seat is held in |
+| `places` | list of objects | yes | the places of the hold in standing areas. Left out when it has none |
+| `places[].areaId` | string | no | the `id` of the standing area in the chart |
+| `places[].area` | string | no | printed text: the name of the standing area |
+| `places[].category` | string | no | the seller's category the places are held in |
+| `places[].quantity` | number | no | how many places |
 
 `category` here is the seller's category for the event, what the seat is sold as, which may differ from the category the chart gives that seat when an event prices seats otherwise.
 
@@ -232,7 +229,7 @@ The four hold routes carry the token of the adapter's session as `Authorization:
 
 ### Making a hold
 
-`createHold(request, options)` sends `POST /v1/holds` (`provisional`). The body is `request`, which is **exactly one of** three objects:
+`createHold(request, options)` sends `POST /v1/holds`. The body is `request`, which is **exactly one of** three objects:
 
 | Body | Asks for |
 |---|---|
@@ -241,15 +238,15 @@ The four hold routes carry the token of the adapter's session as `Authorization:
 | `{ "bestAvailable": { "category": "stalls", "quantity": 2 } }` | this many of the best free seats of one of the seller's categories |
 | `{ "bestAvailable": { "category": "stalls", "quantity": 2, "accessible": { "wheelchair": 1 } } }` | the same, of which this many are wheelchair spaces ("Accessible seats") |
 
-| Field | Type | Mark |
-|---|---|---|
-| `seats` | list of strings: seat ids of the chart | `provisional` |
-| `places.areaId` | string: the id of a standing area of the chart | `provisional` |
-| `places.quantity` | number | `provisional` |
-| `bestAvailable.category` | string: a category id of the seller's | `provisional` |
-| `bestAvailable.quantity` | number | `provisional` |
-| `bestAvailable.accessible` | object, sent only when wheelchair spaces are asked for: it holds `wheelchair` and nothing else | `provisional` |
-| `bestAvailable.accessible.wheelchair` | number: how many of the `quantity` are to be wheelchair spaces, a whole number from 1 to `quantity` | `provisional` |
+| Field | Type |
+|---|---|
+| `seats` | list of strings: seat ids of the chart |
+| `places.areaId` | string: the id of a standing area of the chart |
+| `places.quantity` | number |
+| `bestAvailable.category` | string: a category id of the seller's |
+| `bestAvailable.quantity` | number |
+| `bestAvailable.accessible` | object, sent only when wheelchair spaces are asked for: it holds `wheelchair` and nothing else |
+| `bestAvailable.accessible.wheelchair` | number: how many of the `quantity` are to be wheelchair spaces, a whole number from 1 to `quantity` |
 
 A body has one of the keys `seats`, `places` and `bestAvailable`, and never two. The TypeScript type refuses a value with two of them. An adapter in another language has only this sentence, and sends the one key it was given.
 
@@ -266,7 +263,7 @@ A service that sells to many buyers at once should therefore keep one live hold 
 
 ### Changing a hold
 
-`changeHold(holdId, request, options)` sends `PATCH /v1/holds/{holdId}` (`provisional`). The body is `request`: a `version` and **exactly one of** `add` and `remove`.
+`changeHold(holdId, request, options)` sends `PATCH /v1/holds/{holdId}`. The body is `request`: a `version` and **exactly one of** `add` and `remove`.
 
 | Body | What it does |
 |---|---|
@@ -274,11 +271,11 @@ A service that sells to many buyers at once should therefore keep one live hold 
 | `{ "version": 2, "remove": { "seats": ["S1-A-2"] } }` | takes these seats out of the hold |
 | `{ "version": 2, "remove": { "places": { "areaId": "pit", "quantity": 1 } } }` | takes this many places of one standing area out of the hold |
 
-| Field | Type | May be absent | Mark | What it is |
-|---|---|---|---|---|
-| `version` | number | no | `provisional` | the version of the hold that the picker last read |
-| `add` | object | when `remove` is there | `provisional` | exactly one of the three bodies of "Making a hold" |
-| `remove` | object | when `add` is there | `provisional` | exactly one of `seats` and `places`, with the shapes they have in "Making a hold" |
+| Field | Type | May be absent | What it is |
+|---|---|---|---|
+| `version` | number | no | the version of the hold that the picker last read |
+| `add` | object | when `remove` is there | exactly one of the three bodies of "Making a hold" |
+| `remove` | object | when `add` is there | exactly one of `seats` and `places`, with the shapes they have in "Making a hold" |
 
 A body has `add` or `remove`, never both and never neither. Inside `add` there is exactly one of `seats`, `places` and `bestAvailable`. Inside `remove` there is exactly one of `seats` and `places`. The TypeScript types refuse a value with two keys in any of the three places.
 
@@ -290,7 +287,7 @@ A hold is never left empty: a `remove` that would leave it with no seat and no p
 
 ### Accessible seats
 
-A chart flags a seat `wheelchair`, a space for a wheelchair user, or `companion`, a seat for the person who comes with them (`spec/v1/SPEC.md`, "A chart"). Whether those seats are kept for the buyers who need them is a rule of the event, which the seller sets: `rules.accessibleSeats` of the map, `reserved` or `released`. A service that never sends the rule is taken as `reserved`. Everything in this section is `provisional`.
+A chart flags a seat `wheelchair`, a space for a wheelchair user, or `companion`, a seat for the person who comes with them (`spec/v1/SPEC.md`, "A chart"). Whether those seats are kept for the buyers who need them is a rule of the event, which the seller sets: `rules.accessibleSeats` of the map, `reserved` or `released`. A service that never sends the rule is taken as `reserved`.
 
 | | While `reserved`, and for a map without the rule | While `released` |
 |---|---|---|
@@ -299,7 +296,7 @@ A chart flags a seat `wheelchair`, a space for a wheelchair user, or `companion`
 | A wheelchair space asked for by its id | is held like any seat | the same |
 | A companion seat | is held only with a wheelchair space of its row or table: "The companion rule" | is held like any seat |
 
-**Asking for wheelchair spaces.** A `bestAvailable` request may carry `accessible: { "wheelchair": n }`, where `n` is a whole number from 1 to `quantity`. The service then chooses `n` free wheelchair spaces, and takes the rest of the quantity from the companion seats beside them first and then from the seats next to those. Every seat of the answer is free, of the category asked, and in one row or at one table. A seat with both flags is a wheelchair space for the `n`. For the rest of the quantity it is the last to be taken, after the companion seats and after every seat with no flag of the row, and only when the row has nothing else: to take it is to use up a wheelchair space for a seat that was not asked for as one. A seat flagged `wheelchair` only is never taken for the rest. Which row, and which of its seats, is the service's own ranking, as for any request for the best seats. When no row and no table can give all of it, the service answers `SEAT_NOT_AVAILABLE`: it does not gather the seats across rows. What it answers keeps the companion rule, so such a request is never refused with `COMPANION_NEEDS_WHEELCHAIR`. An `accessible` whose `wheelchair` is not a whole number from 1 to `quantity`, or that holds any other key, is `BAD_REQUEST`. `bestAvailable` of `src/mock/best-available.ts` is one way of choosing, written out in words in its comment.
+**Asking for wheelchair spaces.** A `bestAvailable` request may carry `accessible: { "wheelchair": n }`, where `n` is a whole number from 1 to `quantity`. The service then chooses `n` free wheelchair spaces, and takes the rest of the quantity from the companion seats beside them first and then from the seats next to those. Every seat of the answer is free, of the category asked, and in one row or at one table. A seat with both flags is a wheelchair space for the `n`. For the rest of the quantity it is the last to be taken, after the companion seats and after every seat with no flag of the row, and only when the row has nothing else: to take it is to use up a wheelchair space for a seat that was not asked for as one. A seat flagged `wheelchair` only is never taken for the rest. Which row, and which of its seats, is the service's own ranking, as for any request for the best seats. When no row and no table can give all of it, the service answers `SEAT_NOT_AVAILABLE` with an empty `seats`, as for any request for the best seats that found none to hold: it does not gather the seats across rows. What it answers keeps the companion rule, so such a request is never refused with `COMPANION_NEEDS_WHEELCHAIR`. An `accessible` whose `wheelchair` is not a whole number from 1 to `quantity`, or that holds any other key, is `BAD_REQUEST`. `bestAvailable` of `src/mock/best-available.ts` is one way of choosing, written out in words in its comment.
 
 **A wheelchair space is taken by its id like any seat.** A service asks for no proof and stores nothing about the buyer, and no request says who the seat is for. Telling the buyer what the space is for, and asking them to confirm before the request is sent, is the picker's (`docs/picker.md`, "Accessible seats"), in words the host application supplies.
 
@@ -312,9 +309,9 @@ A service refuses with `COMPANION_NEEDS_WHEELCHAIR`, status 409, a request that 
 - a new hold of seats by their ids, and an `add` of seats by their ids, where a companion seat among them would have no wheelchair space of its row or table in the hold as the request would leave it. The space may be in the same request, or in the hold already;
 - a `remove` of seats that takes a wheelchair space from beside a companion seat the hold keeps. A `remove` of both in one request is allowed, and so is a `remove` of one of two wheelchair spaces of the row, which leaves the companion seat with the other.
 
-The refusal carries `seats`: the ids of the companion seats the request would leave without a wheelchair space, in the order of the chart. Nothing is written: the hold's seats, its places and its version are as they were, and no seat is taken from another buyer.
+The refusal carries `seats`, a list of one: a companion seat the request would leave without a wheelchair space, the first of them in the order of the chart where there are more. Nothing is written: the hold's seats, its places and its version are as they were, and no seat is taken from another buyer.
 
-A hold may break the rule already: it was made while the rule was `released`, and the seller has set it to `reserved` since. A service leaves such a hold as it is, and refuses only what a request would newly leave alone: `seats` names the companion seats that are without a wheelchair space after the request and were not before it. So such a hold can be changed in every way that leaves no further companion seat alone, and every seat of it can be removed.
+A hold may break the rule already: it was made while the rule was `released`, and the seller has set it to `reserved` since. A service leaves such a hold as it is, and refuses only what a request would newly leave alone: the seat `seats` names is without a wheelchair space after the request and was not before it. So such a hold can be changed in every way that leaves no further companion seat alone, and every seat of it can be removed.
 
 **Where the rule stands among the refusals.** A request may break more than one rule. A service answers `COMPANION_NEEDS_WHEELCHAIR` after every refusal that is of the request's shape, of the sale, of the hold and its version, and of the limit, and before the one that is of what is free:
 
@@ -330,21 +327,21 @@ The law on selling accessible seats differs from place to place, and it is the s
 
 ### Releasing a hold
 
-`releaseHold(holdId, options)` sends `DELETE /v1/holds/{holdId}` (`provisional`), with no body. Both answers below are answers and not refusals: each comes with a success status and is handed on as `{ ok: true, value }`.
+`releaseHold(holdId, options)` sends `DELETE /v1/holds/{holdId}`, with no body. Both answers below are answers and not refusals: each comes with a success status and is handed on as `{ ok: true, value }`.
 
 | Answer | What it means |
 |---|---|
 | `{ "released": true }` | the hold is ended and holds no seat any more. This is also the answer when the hold had already ended |
 | `{ "released": false, "state": "booked" }` | nothing was released and nothing changed: the seats of the hold have been sold to its buyer, so there is no hold left to release. `state` says what the hold is, and `booked` is the one value this text knows |
 
-| Field | Type | May be absent | Mark |
-|---|---|---|---|
-| `released` | boolean | no | `provisional` |
-| `state` | string | yes: it is there when `released` is `false` | `provisional` |
+| Field | Type | May be absent |
+|---|---|---|
+| `released` | boolean | no |
+| `state` | string | yes: it is there when `released` is `false` |
 
 ### Reading a hold
 
-`readHold(holdId)` sends `GET /v1/holds/{holdId}` (`provisional`) and answers the hold. The picker calls it after `HOLD_CHANGED`, to learn the version it must name, and when it starts again with the id of a hold it had (after the page was loaded again).
+`readHold(holdId)` sends `GET /v1/holds/{holdId}` and answers the hold. The picker calls it after `HOLD_CHANGED`, to learn the version it must name, and when it starts again with the id of a hold it had (after the page was loaded again).
 
 A read answers the hold in whatever state it is. The record of a hold outlives the hold for a while, so a hold that ended is still read, with the state `released`, `lapsed` or `booked`, and nothing of it can be changed. A read is never refused with `HOLD_ENDED`.
 
@@ -352,7 +349,7 @@ The picker also reads the hold it shows from time to time, so that a hold which 
 
 ### The buyer's live hold
 
-`readCurrentHold()` (`provisional`, and optional) answers the buyer's live hold for the event of the adapter's session: the one hold of that buyer whose state is `active` or `locked`. It takes nothing: the session says who the buyer is and which event it is.
+`readCurrentHold()` (optional) answers the buyer's live hold for the event of the adapter's session: the one hold of that buyer whose state is `active` or `locked`. It takes nothing: the session says who the buyer is and which event it is.
 
 | Answer | What it means |
 |---|---|
@@ -370,7 +367,7 @@ The picker calls it when it starts with no hold to resume, so that a second wind
 
 ### The header `Idempotency-Key`
 
-The picker makes one key for every write and hands it over as `options.idempotencyKey`. The key is an opaque string of printable ASCII (`provisional`). **The adapter sends it unchanged as the header `Idempotency-Key`** on `POST`, `PATCH` and `DELETE`. It makes none of its own and changes none. When the picker sends a call again, it hands over the same key.
+The picker makes one key for every write and hands it over as `options.idempotencyKey`. The key is an opaque string of printable ASCII. **The adapter sends it unchanged as the header `Idempotency-Key`** on `POST`, `PATCH` and `DELETE`. It makes none of its own and changes none. When the picker sends a call again, it hands over the same key.
 
 A service may accept the header without acting on it. So neither the picker nor an adapter may count on it: a call that is sent twice may be carried out twice.
 
@@ -386,7 +383,7 @@ An adapter whose host application has no way to renew a session leaves the metho
 
 ## The codes
 
-The table is `provisional`. A refusal's code is the `detail` of its body. "Carries" names the fields that come beside the code, which the adapter copies into its answer. "Action" is the value of `PICKER_CODES` in `src/picker/codes.ts` for the code, which `actionFor` answers. `SERVICE_CODES` there lists the seventeen codes a service answers: every code of the table but `NETWORK`.
+A refusal's code is the `detail` of its body. "Carries" names the fields that come beside the code, which the adapter copies into its answer. "Action" is the value of `PICKER_CODES` in `src/picker/codes.ts` for the code, which `actionFor` answers. `SERVICE_CODES` there lists the seventeen codes a service answers: every code of the table but `NETWORK`.
 
 | Code | Carries | Action | What the picker does |
 |---|---|---|---|
@@ -394,7 +391,7 @@ The table is `provisional`. A refusal's code is the `detail` of its body. "Carri
 | `NOT_ON_SALE` | | `view-only` | shows the map as view-only; a hold that exists can still be released |
 | `HOLD_IN_PAYMENT` | `holdId`, `expiresAt`, `now` | `show-other-hold` | shows that hold's countdown, from `expiresAt` and `now`, and offers to release it |
 | `HOLD_LIMIT_REACHED` | `max` | `revert` | undoes the pending change and says how many seats and places together one buyer may hold |
-| `COMPANION_NEEDS_WHEELCHAIR` | `seats`, the companion seats the request would newly leave alone | `reread-map` | undoes the pending change, says that a companion seat goes with a wheelchair space, marks no seat taken, and reads the map again, so that `rules.accessibleSeats` is what the service has now |
+| `COMPANION_NEEDS_WHEELCHAIR` | `seats`, a companion seat the request would newly leave alone | `reread-map` | undoes the pending change, says that a companion seat goes with a wheelchair space, marks no seat taken, and reads the map again, so that `rules.accessibleSeats` is what the service has now |
 | `HOLD_LOCKED` | | `freeze` | keeps the hold as it is and sends no further change |
 | `HOLD_ENDED` | | `restart` | drops the hold and sends the refused addition once as a new hold, or, where the adapter has `readCurrentHold` and the buyer has a live hold, into that hold; a second one in a row only shows the message |
 | `HOLD_CHANGED` | `version` | `reread-and-repeat` | reads the hold with `GET` and repeats the change once at the version it read |

@@ -96,7 +96,7 @@ describe('a request for the best seats and the flagged seats', () => {
     // Row 1 of P has eight seats: a wheelchair space, its companion, five more of P and one of A. Six of P are not to be had.
     const mixed = rig(MIXED, rules === undefined ? {} : { rules });
     expect(seatIds(ok(await mixed.one.createHold(best('P', 2), fresh())))).toStrictEqual(['S1-1-3', 'S1-1-4']);
-    expect(await mixed.two.createHold(best('P', 6), fresh())).toStrictEqual({ ok: false, code: 'SEAT_NOT_AVAILABLE' });
+    expect(await mixed.two.createHold(best('P', 6), fresh())).toStrictEqual({ ok: false, code: 'SEAT_NOT_AVAILABLE', seats: [] });
     // Asked for by their ids, the space and its companion may be held.
     expect(seatIds(ok(await mixed.two.createHold(seats('S1-1-1', 'S1-1-2'), fresh())))).toStrictEqual(['S1-1-1', 'S1-1-2']);
   });
@@ -122,7 +122,7 @@ describe('a request for the best seats and the flagged seats', () => {
   it('accessible with two wheelchair spaces: a row that has two, and SEAT_NOT_AVAILABLE on a chart where no row has', async () => {
     expect(seatIds(ok(await rig(TWO).one.createHold(best('A', 3, { wheelchair: 2 }), fresh())))).toStrictEqual(['S1-B-4', 'S1-B-5', 'S1-B-6']);
     const theatre = rig();
-    expect(await theatre.one.createHold(best('A', 2, { wheelchair: 2 }), fresh())).toStrictEqual({ ok: false, code: 'SEAT_NOT_AVAILABLE' });
+    expect(await theatre.one.createHold(best('A', 2, { wheelchair: 2 }), fresh())).toStrictEqual({ ok: false, code: 'SEAT_NOT_AVAILABLE', seats: [] });
     expect(await current(theatre.one)).toBeNull();
   });
 
@@ -136,7 +136,7 @@ describe('a request for the best seats and the flagged seats', () => {
     service.takeAsOther(['S1-A-2']);
     expect(seatIds(ok(await one.createHold(best('A', 2, { wheelchair: 1 }), fresh())))).toStrictEqual(['S1-A-1', 'S1-A-3']);
     // The space is this buyer's now, and the chart has no other.
-    expect(await two.createHold(best('A', 1, { wheelchair: 1 }), fresh())).toStrictEqual({ ok: false, code: 'SEAT_NOT_AVAILABLE' });
+    expect(await two.createHold(best('A', 1, { wheelchair: 1 }), fresh())).toStrictEqual({ ok: false, code: 'SEAT_NOT_AVAILABLE', seats: [] });
   });
 
   it('accessible is honoured under released too', async () => {
@@ -233,9 +233,9 @@ describe('a companion seat is held only with a wheelchair space of its row or ta
     expect(await tables.one.createHold(seats('S1-1-2', 'T2-3'), fresh())).toStrictEqual(alone('S1-1-2'));
   });
 
-  it('the refusal names every companion seat that would be left without one, in the order of the chart', async () => {
+  it('the refusal names one companion seat that would be left without one, the first in the order of the chart, in a list of one', async () => {
     const { one } = rig(TWO);
-    expect(await one.createHold(seats('S1-B-5', 'S1-C-1', 'S1-A-2'), fresh())).toStrictEqual(alone('S1-A-2', 'S1-B-5'));
+    expect(await one.createHold(seats('S1-B-5', 'S1-C-1', 'S1-A-2'), fresh())).toStrictEqual(alone('S1-A-2'));
     // One of the two has its space: only the other is named.
     expect(await one.createHold(seats('S1-B-5', 'S1-A-2', 'S1-A-1'), fresh())).toStrictEqual(alone('S1-B-5'));
   });

@@ -1,0 +1,175 @@
+{
+  "documents": {
+    "map": {
+      "source": "published",
+      "value": {
+        "state": "on_sale",
+        "chartHash": "5b0e4c2a9d817f36e2c4a1b09d7e3f5a6c8b2d4e1f0a3c5e7b9d2f4a6c8e0b1d",
+        "chartPath": "/charts/5b0e4c2a9d817f36e2c4a1b09d7e3f5a6c8b2d4e1f0a3c5e7b9d2f4a6c8e0b1d.json",
+        "categories": { "stalls": { "priceRef": "stalls-evening" }, "balcony": { "priceRef": "balcony-evening" }, "standing": { "priceRef": "standing-evening" } },
+        "rules": { "holdSeconds": 600, "maxSeatsPerOrder": 8, "accessibleSeats": "reserved" },
+        "pollSeconds": 2
+      }
+    },
+    "availability": {
+      "source": "published",
+      "value": {
+        "sections": {
+          "S1": { "v": "9f2c41ab", "free": { "stalls": 112, "balcony": 0 } },
+          "T4": { "v": "03d7e6b0", "free": { "stalls": 6 } },
+          "pit": { "v": "c48a1f52", "free": { "standing": 240 } }
+        }
+      }
+    },
+    "sectionTaken": {
+      "source": "published",
+      "value": { "v": "9f2c41ab", "taken": ["S1-A-1", "S1-A-2", "S1-C-14"] }
+    }
+  },
+  "holds": {
+    "withSeats": {
+      "source": "published",
+      "value": {
+        "holdId": "hold-example-1",
+        "state": "active",
+        "version": 2,
+        "expiresAt": 1800000600,
+        "now": 1800000000,
+        "seats": [
+          { "seatId": "S1-A-3", "section": "Stalls", "row": "A", "seat": "3", "category": "stalls" },
+          { "seatId": "T4-2", "section": "Table 4", "seat": "2", "category": "stalls" }
+        ]
+      }
+    },
+    "withPlaces": {
+      "source": "published",
+      "value": {
+        "holdId": "hold-example-2",
+        "state": "active",
+        "version": 0,
+        "expiresAt": 1800000600,
+        "now": 1800000000,
+        "seats": [],
+        "places": [{ "areaId": "pit", "area": "Pit", "category": "standing", "quantity": 2 }]
+      }
+    }
+  },
+  "requests": {
+    "createHold.seats": {
+      "source": "published",
+      "value": { "seats": ["S1-A-3", "S1-A-4"] }
+    },
+    "createHold.places": {
+      "source": "published",
+      "value": { "places": { "areaId": "pit", "quantity": 2 } }
+    },
+    "createHold.bestAvailable": {
+      "source": "published",
+      "value": { "bestAvailable": { "category": "stalls", "quantity": 2 } }
+    },
+    "createHold.bestAvailableWithWheelchairSpaces": {
+      "source": "published",
+      "value": { "bestAvailable": { "category": "stalls", "quantity": 2, "accessible": { "wheelchair": 1 } } }
+    },
+    "changeHold.add": {
+      "source": "published",
+      "value": { "version": 2, "add": { "seats": ["S1-A-5"] } }
+    },
+    "changeHold.removeSeats": {
+      "source": "published",
+      "value": { "version": 2, "remove": { "seats": ["S1-A-3"] } }
+    },
+    "changeHold.removePlaces": {
+      "source": "published",
+      "value": { "version": 0, "remove": { "places": { "areaId": "pit", "quantity": 1 } } }
+    }
+  },
+  "releases": {
+    "released": {
+      "source": "published",
+      "value": { "released": true }
+    },
+    "booked": {
+      "source": "published",
+      "value": { "released": false, "state": "booked" }
+    }
+  },
+  "refusals": {
+    "SEAT_NOT_AVAILABLE": {
+      "source": "published",
+      "value": { "detail": "SEAT_NOT_AVAILABLE", "seats": ["S1-A-4"] }
+    },
+    "SEAT_NOT_AVAILABLE.places": {
+      "source": "published",
+      "value": { "detail": "SEAT_NOT_AVAILABLE", "area": "pit" }
+    },
+    "SEAT_NOT_AVAILABLE.bestAvailable": {
+      "source": "published",
+      "value": { "detail": "SEAT_NOT_AVAILABLE", "seats": [] }
+    },
+    "NOT_ON_SALE": {
+      "source": "published",
+      "value": { "detail": "NOT_ON_SALE" }
+    },
+    "HOLD_IN_PAYMENT": {
+      "source": "published",
+      "value": { "detail": "HOLD_IN_PAYMENT", "holdId": "hold-example-0", "expiresAt": 1800000420, "now": 1800000000 }
+    },
+    "HOLD_LIMIT_REACHED": {
+      "source": "published",
+      "value": { "detail": "HOLD_LIMIT_REACHED", "max": 8 }
+    },
+    "COMPANION_NEEDS_WHEELCHAIR": {
+      "source": "published",
+      "value": { "detail": "COMPANION_NEEDS_WHEELCHAIR", "seats": ["S1-C-2"] }
+    },
+    "HOLD_LOCKED": {
+      "source": "published",
+      "value": { "detail": "HOLD_LOCKED" }
+    },
+    "HOLD_ENDED": {
+      "source": "published",
+      "value": { "detail": "HOLD_ENDED" }
+    },
+    "HOLD_CHANGED": {
+      "source": "published",
+      "value": { "detail": "HOLD_CHANGED", "version": 3 }
+    },
+    "HOLD_RATE_LIMITED": {
+      "source": "published",
+      "value": { "detail": "HOLD_RATE_LIMITED", "retryAfterSec": 20 }
+    },
+    "SESSION_INVALID": {
+      "source": "published",
+      "value": { "detail": "SESSION_INVALID" }
+    },
+    "HOLD_NOT_FOUND": {
+      "source": "published",
+      "value": { "detail": "HOLD_NOT_FOUND" }
+    },
+    "HOLD_NOT_YOURS": {
+      "source": "published",
+      "value": { "detail": "HOLD_NOT_YOURS" }
+    },
+    "SEATING_BUSY": {
+      "source": "published",
+      "value": { "detail": "SEATING_BUSY" }
+    },
+    "BAD_REQUEST": {
+      "source": "published",
+      "value": { "detail": "BAD_REQUEST" }
+    },
+    "NOT_FOUND": {
+      "source": "published",
+      "value": { "detail": "NOT_FOUND" }
+    },
+    "ORIGIN_REFUSED": {
+      "source": "published",
+      "value": { "detail": "ORIGIN_REFUSED" }
+    },
+    "INTERNAL_ERROR": {
+      "source": "published",
+      "value": { "detail": "INTERNAL_ERROR" }
+    }
+  }
+}

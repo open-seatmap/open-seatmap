@@ -945,15 +945,15 @@ describe('best available, in a hold', () => {
     expect(seatIds(ok(await one.changeHold(second.holdId, add(0, { bestAvailable: { category: 'A', quantity: 1 } }), fresh())))).toStrictEqual(['S1-A-3', 'S1-A-4', 'S1-A-5']);
   });
 
-  it('bestAvailable that finds no seats answers SEAT_NOT_AVAILABLE with no seats', async () => {
+  it('bestAvailable that finds no seats answers SEAT_NOT_AVAILABLE naming no seat: an empty list', async () => {
     const { service, one, two } = rig({ rules: { holdSeconds: 600, maxSeatsPerOrder: 20 }, lifetimesMs: FRESH });
     // Row C taken: S1 has 18 seats of A that may be chosen, and rows of ten.
     service.takeAsOther(range('S1-C-', 1, 10));
     const refused = await one.createHold({ bestAvailable: { category: 'A', quantity: 19 } }, fresh());
-    expect(refused).toStrictEqual({ ok: false, code: 'SEAT_NOT_AVAILABLE' });
+    expect(refused).toStrictEqual({ ok: false, code: 'SEAT_NOT_AVAILABLE', seats: [] });
     expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual([...range('S1-C-', 1, 10)].sort());
     expect(seatIds(ok(await one.createHold({ bestAvailable: { category: 'A', quantity: 18 } }, fresh())))).toHaveLength(18);
-    expect(await two.createHold({ bestAvailable: { category: 'A', quantity: 1 } }, fresh())).toStrictEqual({ ok: false, code: 'SEAT_NOT_AVAILABLE' });
+    expect(await two.createHold({ bestAvailable: { category: 'A', quantity: 1 } }, fresh())).toStrictEqual({ ok: false, code: 'SEAT_NOT_AVAILABLE', seats: [] });
   });
 
   it('best available never chooses a seat flagged wheelchair or companion; where the rule of the event releases them it chooses them like any seat', async () => {
