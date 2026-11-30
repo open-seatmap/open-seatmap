@@ -166,7 +166,7 @@ export const TICK_WIDTH = 2;
 /** The most parts of a standing area clear of its shapes that are kept, the largest, while they are worked out. */
 const FREE_PARTS = 64;
 /** The dash of the outline of a place or a standing area that has nothing free, in CSS pixels. */
-const SOLD_OUT_DASH = [4, 3];
+const SOLD_OUT_DASH: readonly number[] = [4, 3];
 /** How far the ring of a seat being given up stands off it, and the bar of a restricted view above it, in CSS pixels. */
 const OFFSET = 2.5;
 
@@ -494,7 +494,7 @@ const takes = (context: Pick<CanvasRenderingContext2D, 'fillStyle'>, colour: str
  * keeps whatever fill it held for a colour it refuses (black, on a new one),
  * so a background written wrongly would otherwise be painted black.
  */
-function themeOn(context: Pick<CanvasRenderingContext2D, 'fillStyle'>, theme: PickerTheme): PickerTheme {
+export function themeOn(context: Pick<CanvasRenderingContext2D, 'fillStyle'>, theme: PickerTheme): PickerTheme {
   let mended: PickerTheme | undefined;
   for (const key of THEME_COLOURS) {
     if (typeof theme[key] === 'string' && takes(context, theme[key])) continue;
@@ -688,11 +688,12 @@ class Pen {
     if (this.width !== value) this.context.lineWidth = this.width = value;
   }
 
-  lineDash(value: number[]): void {
+  lineDash(value: readonly number[]): void {
     const key = value.join(',');
     if (this.dash === key) return;
     this.dash = key;
-    this.context.setLineDash(value);
+    // The context copies the list it is given: it never writes to it.
+    this.context.setLineDash(value as number[]);
   }
 
   fontOf(value: string): void {

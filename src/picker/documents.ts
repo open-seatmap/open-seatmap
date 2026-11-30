@@ -199,7 +199,7 @@ export const holdsSeats = (state: string): boolean => state === 'active' || stat
  * and no more than `MAX_HOLD_SECONDS` after it. One that ends at its `now`
  * has no time left, which the store takes as such. A hold that has ended may
  * end before its `now`. And a hold that holds its seats holds something: a
- * seat or a place, because a hold is never left empty.
+ * seat, or places of a quantity from 1, because a hold is never left empty.
  */
 export function readHoldDocument(value: unknown): Hold | undefined {
   return guarded(() => {
@@ -209,7 +209,7 @@ export function readHoldDocument(value: unknown): Hold | undefined {
     if (holdsSeats(value.state) && !(left >= 0 && left <= MAX_HOLD_SECONDS)) return undefined;
     if (!isList(value.seats) || !value.seats.every(isHeldSeat)) return undefined;
     if (value.places !== undefined && (!isList(value.places) || !value.places.every(isHeldPlaces))) return undefined;
-    if (holdsSeats(value.state) && value.seats.length === 0 && (value.places === undefined || value.places.length === 0)) return undefined;
+    if (holdsSeats(value.state) && value.seats.length === 0 && !(value.places ?? []).some((places) => places.quantity > 0)) return undefined;
     return value as unknown as Hold;
   });
 }

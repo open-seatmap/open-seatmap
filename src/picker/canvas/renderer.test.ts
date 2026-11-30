@@ -9,7 +9,7 @@ import { around, arena, built, chartOf, drawState, drawn, expectSound, fitPhone,
 import { detailOf, lodFor } from './lod';
 import { addSection, buildModel, type ModelLevel, type ModelSection } from './model';
 import { ADVANCE, RecordingContext as RecordingContextClass, type Recorded, type RecordingContext } from './recording-context';
-import { NAME_PX, TICK_WIDTH, colourOn, draw, overlayOf, parseColour, textDirection, type DrawState } from './renderer';
+import { NAME_PX, TICK_WIDTH, colourOn, draw, overlayOf, parseColour, textDirection, themeOn, type DrawState } from './renderer';
 import { inConvex, seatAt, sectionAt } from './seat-index';
 import { fit, type Viewport } from './viewport';
 
@@ -1008,6 +1008,28 @@ describe('the colours a theme may hold', () => {
     expect(colourOn(context, 'nonsense')).toBeUndefined();
     expect(colourOn(context, 'hsl(0 0% 0%)')).toEqual([0, 0, 0, 1]);
     expect(context.fillStyle).toBe('#123456');
+  });
+
+  it("each of the eight colours of the theme, refused by the context, is the default theme's, and the other seven are kept", () => {
+    // A stand-in that, like a browser's context, keeps its value for a colour it cannot read.
+    const refusing = (): Pick<CanvasRenderingContext2D, 'fillStyle'> => {
+      let style = '#000000';
+      return {
+        get fillStyle(): string {
+          return style;
+        },
+        set fillStyle(value: string | CanvasGradient | CanvasPattern) {
+          if (parseColour(String(value)) !== undefined) style = String(value);
+        },
+      };
+    };
+    const keys = ['background', 'text', 'seatFree', 'seatTaken', 'seatYours', 'seatPending', 'sectionStroke', 'focusRing'] as const;
+    const own = { ...defaultTheme, background: '#101010', text: '#202020', seatFree: '#303030', seatTaken: '#404040', seatYours: '#505050', seatPending: '#606060', sectionStroke: '#707070', focusRing: '#808080' };
+    expect(themeOn(refusing(), own)).toBe(own);
+    for (const key of keys) {
+      const mended = themeOn(refusing(), { ...own, [key]: 'not-a-colour' });
+      for (const other of keys) expect(mended[other], `${key} refused: ${other}`).toBe(other === key ? defaultTheme[key] : own[other]);
+    }
   });
 
   it("a colour of the theme the context refuses is drawn as the default theme's, the background first", () => {

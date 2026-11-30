@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import type { RowsSpec } from '../build/index';
-import { parseChartBytes, seatCategory, validateChart, type Chart, type Ext, type Row, type Seat, type Section } from '../format/index';
+import { generateRows, generateTable, type RowsSpec } from '../build/index';
+import { CEILINGS, parseChartBytes, seatCategory, validateChart, type Chart, type Ext, type Row, type Seat, type Section } from '../format/index';
 import { generateArena } from '../samples/arena';
 import {
   CATEGORY_COLORS,
@@ -36,6 +36,8 @@ import {
 } from './index';
 
 const SPEC = new URL('../../spec/v1/', import.meta.url);
+/** The longest list of labels a chart holds, which `labels` of the builders refuses a count above. */
+const MOST_LABELS = Math.max(CEILINGS.rowsPerSection, CEILINGS.seatsPerRow, CEILINGS.seatsPerTable);
 
 function sample(name: string): Chart {
   const read = parseChartBytes(readFileSync(new URL(`samples/${name}.chart.json`, SPEC)));
@@ -935,6 +937,12 @@ describe('a refusal names the argument it refuses', () => {
       ['addSection, decimals', () => addSection(club, 'ground', BALCONY, rows({ decimals: 4 })), 'rows.decimals'],
       ['addSection, a prefix that makes no id', () => addSection(club, 'ground', BALCONY, rows({ idPrefix: 'a b' })), 'rows.idPrefix'],
       ['addSection, a refusal of the spec as a whole', () => addSection(club, 'ground', BALCONY, rows({ rows: 500, seatsPerRow: 500 })), 'rows'],
+      // A numbering rule refused as a whole, by its count and not by one part: it is the rule that is named.
+      ['addSection, a count-down of the seats that falls below 1', () => addSection(club, 'ground', BALCONY, rows({ seatLabels: { kind: 'number', start: 3, step: -1 } })), 'rows.seatLabels'],
+      ['addSection, a count-down of the rows that falls below 1', () => addSection(club, 'ground', BALCONY, rows({ rowLabels: { kind: 'number', start: 2, step: -2 } })), 'rows.rowLabels'],
+      // A count above every list of labels a chart holds is the count's fault, not the rule's.
+      ['addSection, more rows than any list of labels', () => addSection(club, 'ground', BALCONY, rows({ rows: MOST_LABELS + 1 })), 'rows.rows'],
+      ['addSection, more seats in a row than any list of labels', () => addSection(club, 'ground', BALCONY, rows({ seatsPerRow: MOST_LABELS + 1 })), 'rows.seatsPerRow'],
       ['addArea, a capacity', () => addArea(club, 'ground', { id: 'GA9', name: 'Pit', capacity: 0, defaultCategory: 'B', shape: SQUARE }), 'area.capacity'],
       ['addArea, an outline of two corners', () => addArea(club, 'ground', { id: 'GA9', name: 'Pit', capacity: 5, defaultCategory: 'B', shape: SQUARE.slice(0, 2) }), 'area.shape'],
       ['addArea, a corner that is none', () => addArea(club, 'ground', { id: 'GA9', name: 'Pit', capacity: 5, defaultCategory: 'B', shape: [[0, 0], [1, Number.NaN], [1, 1]] }), 'area.shape.1'],
@@ -991,5 +999,139 @@ describe('a refusal names the argument it refuses', () => {
     expect(CATEGORY_COLORS[0]).toBe(emptyChart('Hall', 'cm').categories[0]?.color);
     expect(Object.isFrozen(CATEGORY_COLORS)).toBe(true);
     expect('PALETTE' in (await import('./index'))).toBe(false);
+  });
+});
+
+describe('the model refuses a spec of rows or of a table exactly where the builders refuse it', () => {
+  // The model holds each field by the builders' own checks before it calls them, so that a refusal names the field.
+  // Were a check of the builders loosened and the model's not, the editor would refuse what the format takes; were the
+  // model's loosened, it would name the spec as a whole. So each field is taken to its bounds, the others valid, on
+  // an empty chart, and the two must agree on every value. Keys are not varied: a key a builder does not read is
+  // refused by the model alone, on purpose (a misspelt `decimals` is not lost).
+  const C = CEILINGS;
+  const far = C.coordinateAbs;
+  const numbering: unknown[] = [
+    { kind: 'letter', start: 'A' },
+    { kind: 'letter', start: 'Z' },
+    { kind: 'letter', start: 'ZZ' },
+    { kind: 'letter', start: 'a' },
+    { kind: 'letter', start: 'Aa' },
+    { kind: 'letter', start: '1' },
+    { kind: 'letter', start: '' },
+    { kind: 'letter', start: 'A', skip: [] },
+    { kind: 'letter', start: 'A', skip: ['I', 'o'] },
+    { kind: 'letter', start: 'I', skip: ['I'] },
+    { kind: 'letter', start: 'A', skip: ['AB'] },
+    { kind: 'letter', start: 'A', skip: 'I' },
+    { kind: 'letter', start: 'A', skip: [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'] },
+    { kind: 'letter' },
+    { kind: 'number', start: 1, step: 1 },
+    { kind: 'number', start: 1, step: 2 },
+    { kind: 'number', start: 10, step: -1 },
+    { kind: 'number', start: 9, step: -1 },
+    { kind: 'number', start: 20, step: -2 },
+    { kind: 'number', start: 19, step: -2 },
+    { kind: 'number', start: 0, step: 1 },
+    { kind: 'number', start: 1.5, step: 1 },
+    { kind: 'number', start: 1, step: 3 },
+    { kind: 'number', start: 1, step: 0 },
+    { kind: 'number', start: Number.MAX_SAFE_INTEGER, step: 1 },
+    { kind: 'number', start: Number.MAX_SAFE_INTEGER - 20, step: 1 },
+    { kind: 'number', start: '1', step: 1 },
+    { kind: 'roman', start: 1 },
+    'A',
+    null,
+  ];
+  const count = (most: number): unknown[] => [0, 1, 2, most, most + 1, MOST_LABELS + 1, 1.5, -1, Number.NaN, Number.POSITIVE_INFINITY, '3', null, undefined];
+  const length = [0, -1, Number.MIN_VALUE, 0.01, 1, 2, far, far * 2, Number.NaN, Number.POSITIVE_INFINITY, '1', null, undefined];
+  const point = [[0, 0], [far, 0], [far + 1, 0], [-far, -far], [0, -far - 1], [0], [0, 0, 0], [0, Number.NaN], ['0', 0], 'x', null, undefined];
+  const whole = (most: number): unknown[] => [0, 1, most, most + 1, 1.5, -1, Number.NaN, '1', null, undefined];
+  const decimals = [undefined, 0, 1, 2, 3, 4, -1, 1.5, Number.NaN, '2', null];
+
+  const ROWS_FIELDS: Record<keyof RowsSpec, unknown[]> = {
+    idPrefix: ['', 'S', 'S9', 'S9.x', 'a b', 'x'.repeat(200), 'é', 1, null, undefined],
+    origin: point,
+    rows: count(C.rowsPerSection),
+    seatsPerRow: count(C.seatsPerRow),
+    seatPitch: length,
+    rowPitch: length,
+    angle: [0, -360, -1, 90, 359.9, 360, 720, Number.NaN, Number.POSITIVE_INFINITY, '0', null, undefined],
+    curvature: [0, 0.4, 0.5, 1, 1000, 1000 * far, 1000 * far + 1, -1, Number.NaN, Number.POSITIVE_INFINITY, '0', null, undefined],
+    rowLabels: numbering,
+    seatLabels: numbering,
+    rank: whole(C.rank),
+    decimals,
+  };
+  // Without the entrance and the ext of `TABLE`, which only the model takes.
+  const TABLE_SPEC = { id: 'T2', name: 'Table 2', defaultCategory: 'A', centre: [12, 4], chairs: 4, radius: 1, seatLabels: { kind: 'number', start: 1, step: 1 }, rank: 1, decimals: 2 };
+  const TABLE_FIELDS: Record<keyof typeof TABLE_SPEC, unknown[]> = {
+    id: ['T2', 'T', 'a b', '', 'x'.repeat(200), 1, null, undefined],
+    name: ['Table 2', '', ' ', 'x'.repeat(200), 'a\u0000b', 1, null, undefined],
+    // A category the chart has, or none that is an id at all: a well-formed id the chart lacks is refused by the model alone, as `not_found`.
+    defaultCategory: ['A', 'a b', '', 1, null, undefined],
+    centre: point,
+    chairs: count(C.seatsPerTable),
+    radius: length,
+    seatLabels: numbering,
+    rank: whole(C.rank),
+    decimals,
+  };
+
+  const empty = addCategory(emptyChart('Hall', 'cm'), { id: 'A', name: 'Stalls', color: '#336699' });
+  const level = empty.levels[0]?.id ?? 'none';
+  const refuses = (call: () => unknown): boolean => {
+    try {
+      call();
+      return false;
+    } catch (error) {
+      if (!(error instanceof EditorError) && !(error instanceof RangeError) && !(error instanceof TypeError)) throw error;
+      return true;
+    }
+  };
+  const shownValue = (value: unknown): string => (value === undefined ? 'undefined' : typeof value === 'number' && !Number.isFinite(value) ? String(value) : JSON.stringify(value));
+
+  /** Each field at each of its values, the others as in `base`: where the model and the builder disagree, and how many of each answer there were. */
+  function compare<Spec extends Record<string, unknown>>(base: Spec, fields: Record<string, unknown[]>, model: (spec: Spec) => unknown, builder: (spec: Spec) => unknown) {
+    const differ: string[] = [];
+    let refused = 0;
+    let taken = 0;
+    for (const [field, values] of Object.entries(fields)) {
+      for (const value of values) {
+        const spec = { ...base };
+        if (value === undefined) delete spec[field];
+        else (spec as Record<string, unknown>)[field] = value;
+        const byModel = refuses(() => model(spec));
+        const byBuilder = refuses(() => builder(spec));
+        if (byModel !== byBuilder) differ.push(`${field} = ${shownValue(value)}: the model ${byModel ? 'refuses' : 'takes'} it, the builder ${byBuilder ? 'refuses' : 'takes'} it`);
+        if (byBuilder) refused += 1;
+        else taken += 1;
+      }
+    }
+    return { differ, refused, taken };
+  }
+
+  it('addSection and generateRows, field by field', () => {
+    const { differ, refused, taken } = compare(
+      { ...ROWS } as unknown as Record<string, unknown>,
+      ROWS_FIELDS,
+      (spec) => addSection(empty, level, { id: 'S1', name: 'Stalls', defaultCategory: 'A' }, spec as unknown as RowsSpec),
+      (spec) => generateRows(spec as unknown as RowsSpec),
+    );
+    expect(differ).toEqual([]);
+    // Both answers were met, many times: the comparison is not of one side only.
+    expect(refused).toBeGreaterThan(80);
+    expect(taken).toBeGreaterThan(40);
+  });
+
+  it('addTable and generateTable, field by field', () => {
+    const { differ, refused, taken } = compare(
+      { ...TABLE_SPEC } as Record<string, unknown>,
+      TABLE_FIELDS,
+      (spec) => addTable(empty, level, spec as never),
+      (spec) => generateTable(spec as never),
+    );
+    expect(differ).toEqual([]);
+    expect(refused).toBeGreaterThan(60);
+    expect(taken).toBeGreaterThan(30);
   });
 });

@@ -18,7 +18,7 @@ import { record, type Refusal } from './documents';
 import { createHoldQueue, type HoldQueue } from './hold-queue';
 import { newIdempotencyKey } from './ids';
 import { pollSecondsOf, type SectionSeen } from './polling';
-import { NO_ANSWER, NO_PLACES, NO_SEATS, isName, isWhole, type Flight, type Owed, type SeatRef, type Timer, type Track, type Watch } from './shared';
+import { NO_ANSWER, NO_PLACES, NO_SEATS, isName, isWhole, reportThrown, type Flight, type Owed, type SeatRef, type Timer, type Track, type Watch } from './shared';
 
 /** The state the modules share, and their collections. Each is made by `createCore` and kept for the life of the store. */
 export interface CoreState {
@@ -410,8 +410,9 @@ export function createCore(options: PickerOptions): CoreState & CoreTools {
   function report(code: string): void {
     try {
       options.onError?.({ code });
-    } catch {
-      // A host's callback is not let stop the store.
+    } catch (error) {
+      // A host's callback is not let stop the store; what it threw is reported.
+      reportThrown(error);
     }
   }
 

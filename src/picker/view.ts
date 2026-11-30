@@ -17,7 +17,7 @@ import type { Core } from './core';
 import { remainingAt } from './countdown';
 import { overlayCategory, record } from './documents';
 import { wantedOf } from './hold-queue';
-import { NO_SEATS, STATE_KEYS, codeMessage, isName, own, sameJson, sameList, type SeatRef } from './shared';
+import { NO_SEATS, STATE_KEYS, codeMessage, isName, own, reportThrown, sameJson, sameList, type SeatRef } from './shared';
 import { strandedSeats } from './stranded';
 
 /** Makes the functions of this module on the core they share, and hands back those that another module calls: `store.ts` adds them to the core. Nothing runs here. */
@@ -40,8 +40,9 @@ export function viewPart(core: Core): Pick<Core, 'publish' | 'halt' | 'unavailab
     told = hold;
     try {
       options.onHoldChange?.(hold);
-    } catch {
-      // A host's callback is not let stop the store.
+    } catch (error) {
+      // A host's callback is not let stop the store; what it threw is reported.
+      reportThrown(error);
     }
   }
 
@@ -163,8 +164,9 @@ export function viewPart(core: Core): Pick<Core, 'publish' | 'halt' | 'unavailab
     for (const listener of [...listeners]) {
       try {
         listener();
-      } catch {
-        // A subscriber of the host is not let stop the store.
+      } catch (error) {
+        // A subscriber of the host is not let stop the store; what it threw is reported.
+        reportThrown(error);
       }
     }
   }

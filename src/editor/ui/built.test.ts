@@ -7,10 +7,11 @@
 // was built on.
 
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
@@ -133,6 +134,78 @@ describe('the build', () => {
       expect(text, where).not.toMatch(/(?<![\w.-])\/(?:Users|home|private|tmp|var|opt)\/|(?<![A-Za-z0-9])[A-Za-z]:[\\/]/);
       // A module the editor reads as its own copy is named by its path in the repository.
       expect(text, where).not.toMatch(/editor-copy:\//);
+    }
+  });
+});
+
+describe("the screen's copy of the picker's modules", () => {
+  /**
+   * What a module of the sources keeps from one call to the next, at its top level: a `let` or a `var`, a value made
+   * by `new` (a map, a set, a cache), a statement that runs as the module loads, or an object or a list that is not
+   * frozen and could be changed. Each is answered with its line.
+   */
+  function stateOf(path: string): string[] {
+    const text = readFileSync(join(ROOT, path), 'utf8');
+    const file = ts.createSourceFile(path, text, ts.ScriptTarget.ES2020, true, path.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+    const line = (node: ts.Node): string => `${path}:${file.getLineAndCharacterOfPosition(node.getStart()).line + 1}`;
+    const found: string[] = [];
+    /** A value that cannot be changed: a literal of a primitive, a function, a regular expression, `as const`, `Object.freeze(...)`. */
+    const fixed = (node: ts.Expression): boolean => {
+      if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) return (ts.isTypeReferenceNode(node.type) && node.type.getText() === 'const') || fixed(node.expression);
+      if (ts.isParenthesizedExpression(node)) return fixed(node.expression);
+      if (ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isRegularExpressionLiteral(node)) return true;
+      if (ts.isLiteralExpression(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isPrefixUnaryExpression(node)) return true;
+      if (node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword || node.kind === ts.SyntaxKind.NullKeyword) return true;
+      if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node) || ts.isBinaryExpression(node) || ts.isTemplateExpression(node)) return true;
+      if (ts.isCallExpression(node)) return node.expression.getText() === 'Object.freeze' || !ts.isNewExpression(node.expression);
+      return false;
+    };
+    for (const statement of file.statements) {
+      if (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement) || ts.isTypeAliasDeclaration(statement) || ts.isInterfaceDeclaration(statement) || ts.isFunctionDeclaration(statement) || ts.isEnumDeclaration(statement)) continue;
+      if (ts.isClassDeclaration(statement)) {
+        for (const member of statement.members) if (ts.isPropertyDeclaration(member) && member.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.StaticKeyword)) found.push(`${line(member)} a static field`);
+        continue;
+      }
+      if (ts.isVariableStatement(statement)) {
+        if ((statement.declarationList.flags & ts.NodeFlags.Const) === 0) {
+          found.push(`${line(statement)} a let or a var`);
+          continue;
+        }
+        for (const declaration of statement.declarationList.declarations) {
+          const value = declaration.initializer;
+          if (value === undefined) continue;
+          // A list or an object typed read-only: the type check refuses a write to it.
+          if (declaration.type !== undefined && /^(?:readonly\b|Readonly(?:Array)?<)/.test(declaration.type.getText()) && !ts.isNewExpression(value)) continue;
+          if (ts.isNewExpression(value)) found.push(`${line(declaration)} a value made by new`);
+          else if ((ts.isArrayLiteralExpression(value) || ts.isObjectLiteralExpression(value)) && !fixed(value)) found.push(`${line(declaration)} a list or an object that is not frozen`);
+          else if (!fixed(value) && !ts.isArrayLiteralExpression(value) && !ts.isObjectLiteralExpression(value)) found.push(`${line(declaration)} a value that may change`);
+        }
+        continue;
+      }
+      found.push(`${line(statement)} a statement that runs as the module loads`);
+    }
+    return found;
+  }
+
+  it('the copy is of the modules the built file names', () => {
+    const copied = [...new Set([...read('editor/react.js').matchAll(/\bsrc\/picker\/[\w/.-]+\.tsx?\b/g)].map((match) => match[0]))].sort();
+    expect(copied).toEqual(['src/picker/canvas/gestures.ts', 'src/picker/canvas/lod.ts', 'src/picker/canvas/model.ts', 'src/picker/canvas/renderer.ts', 'src/picker/canvas/seat-index.ts', 'src/picker/canvas/viewport.ts', 'src/picker/theme.ts']);
+  });
+
+  it('keeps no state of its own: a page with a picker and the editor runs two copies of these modules, which must not hold two of anything', () => {
+    const copied = [...new Set([...read('editor/react.js').matchAll(/\bsrc\/picker\/[\w/.-]+\.tsx?\b/g)].map((match) => match[0]))];
+    expect(copied.length).toBeGreaterThan(0);
+    expect(copied.flatMap(stateOf)).toEqual([]);
+  });
+
+  it('finds the state it is to refuse', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'state-'));
+    try {
+      const path = relative(ROOT, join(folder, 'held.ts'));
+      writeFileSync(join(folder, 'held.ts'), ['let count = 0;', 'const cache = new Map<string, number>();', 'const list = [1, 2];', 'const frozen = Object.freeze([1, 2]);', 'const fixedList = [1, 2] as const;', 'const typed: readonly number[] = [1, 2];', 'const twice = (n: number): number => n * 2;', 'console.log(count);', 'export class Store { static last = 0; }'].join('\n'));
+      expect(stateOf(path).map((found) => found.replace(/^[^:]*:/, ''))).toEqual(['1 a let or a var', '2 a value made by new', '3 a list or an object that is not frozen', '8 a statement that runs as the module loads', '9 a static field']);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
     }
   });
 });

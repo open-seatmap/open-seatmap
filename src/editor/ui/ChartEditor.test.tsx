@@ -403,7 +403,7 @@ describe('ChartEditor', () => {
     };
     const labels = (rig: Rig): (string | undefined)[] => (rig.chart().levels[0]?.shapes ?? []).map((shape) => shape.label);
 
-    it('with Bar selected, a change that removes the stage keeps Bar, and Remove takes Bar, never Plant', () => {
+    it('with Bar selected, a change that removes the stage keeps Bar, and the Delete key takes Bar, never Plant', () => {
       const rig = mount(withShapes());
       pick('Stage: Main stage');
       press('Remove the selection');
@@ -416,7 +416,7 @@ describe('ChartEditor', () => {
       press('Redo');
       expect(labels(rig)).toEqual(['Bar', 'Plant']);
       expect(selected()).toBe('Decor: Bar');
-      press('Remove the selection');
+      fireEvent.keyDown(button('Decor: Bar', outline()), { key: 'Delete' });
       expect(labels(rig)).toEqual(['Plant']);
       press('Undo');
       press('Undo');
@@ -1288,6 +1288,18 @@ describe('a refused form, more', () => {
     expect(rig.changes).toEqual([]);
   });
 
+  it('a refusal of the spec as a whole that names the curvature lands on Curvature, by its words', () => {
+    // The model names `rows` here, the spec as a whole: no one field of it is at fault, but the words say which to change.
+    const rig = mount(sample('theatre-50'));
+    tool('Section with rows');
+    set('Curvature', '1', sectionForm());
+    press('Add the section', sectionForm());
+    expect(invalid('Curvature')).toBe('true');
+    expect(describedBy(within(sectionForm()).getByLabelText('Curvature'))).toContain('the curvature is at least half the seat pitch');
+    expect(within(sectionForm()).getByRole('button', { name: 'Add the section' }).getAttribute('aria-describedby') ?? '').not.toMatch(/\S/);
+    expect(rig.changes).toEqual([]);
+  });
+
   it('takes the focus to the field once it is marked and described', () => {
     mount(sample('theatre-50'));
     tool('Section with rows');
@@ -1392,6 +1404,28 @@ describe('a file too large', () => {
     expect(screen.getByRole('alert').textContent).toContain(`huge.chart.json is not read: it is ${CEILINGS.chartBytes + 1} bytes, more than the ${CEILINGS.chartBytes} a chart's file may be.`);
     expect(status(rig)).toContain('huge.chart.json is not read');
     expect(rig.changes).toEqual([]);
+  });
+
+  it('what is said of a file not read goes once the chart changes, and stays while it does not', async () => {
+    const rig = mount(sample('theatre-50'));
+    const file = new File(['{"schemaVersion": 1'], 'broken.chart.json', { type: 'application/json' });
+    fireEvent.change(screen.getByLabelText('Open a chart file'), { target: { files: [file] } });
+    await settle(10);
+    expect(screen.getByRole('alert').textContent).toContain('broken.chart.json is not a chart');
+    // A selection changes no chart: the alert stays.
+    pick('Section: Stalls');
+    expect(screen.queryByRole('alert')).not.toBeNull();
+    // An edit does: what the alert says is no longer of the chart shown.
+    set('Chart name', 'Renamed');
+    fireEvent.submit(screen.getByRole('form', { name: 'The chart' }));
+    expect(rig.changes.length).toBeGreaterThan(0);
+    expect(screen.queryByRole('alert')).toBeNull();
+    // And so does an undo, after another refusal.
+    fireEvent.change(screen.getByLabelText('Open a chart file'), { target: { files: [file] } });
+    await settle(10);
+    expect(screen.queryByRole('alert')).not.toBeNull();
+    press('Undo');
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('a file of exactly the most a chart file may be is read, as parseChart reads such a text', async () => {

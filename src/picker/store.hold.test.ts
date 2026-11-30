@@ -2522,6 +2522,18 @@ describe('smaller things of the hold that is read', () => {
     expect(r.holds).toEqual([]);
   });
 
+  it('a live hold whose only places are none, a quantity of 0, cannot be read either: it holds nothing', async () => {
+    const none = { areaId: 'GA1', area: 'Standing floor', category: 'standing', quantity: 0 };
+    const r = await rig({ ...seated(['S1-B-3']), wrap: tampering('readHold', (value) => ({ ...value, seats: [], places: [none, { ...none }] })) });
+    await r.settle();
+    expect(r.state().hold).toBeNull();
+    expect(r.state().message).toEqual({ key: 'code.unknown' });
+    // One place of a quantity from 1 is something held, beside one of 0.
+    const some = await rig({ ...seated(['S1-B-3']), wrap: tampering('readHold', (value) => ({ ...value, seats: [], places: [none, { ...none, quantity: 1 }] })) });
+    await some.settle();
+    expect(some.state().hold?.places).toEqual([none, { ...none, quantity: 1 }]);
+  });
+
   it('holdPollSeconds has a floor: below it the hold is read every HOLD_POLL_SECONDS_MIN seconds, and never more often than the polls', async () => {
     expect(HOLD_POLL_SECONDS_MIN).toBe(5);
     for (const given of [0.001, 0.5, 1, 4.9]) {

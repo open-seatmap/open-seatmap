@@ -345,6 +345,10 @@ describe('the classes of names', () => {
       } else expected.push(expected[expected.length - 1] as number);
     }
     expect(sorted.map((place) => place.nameClass)).toEqual(expected);
+    // The ratio itself, held by what it makes of these wedges (areas 7,071 to 82,071 in steps of 1.41 to 1.71 times):
+    // a ratio under 1.475 or from 1.707 up classes them otherwise.
+    expect(NAME_CLASS_RATIO).toBe(1.5);
+    expect(sorted.map((place) => place.nameClass)).toEqual([0, 1, 1, 2, 2, 2, 3, 3, 3, 4]);
     // More than one class, and one with more than one place: the steps are smaller than the ratio and add up past it.
     expect(new Set(expected).size).toBeGreaterThan(2);
     expect(expected.length).toBeGreaterThan(new Set(expected).size);

@@ -163,6 +163,8 @@ export const ChartEditor: FC<ChartEditorProps> = function ChartEditor({ initialC
     const nextSelection = given === undefined ? reselect(selection, next, nextItems, options.moved) : typeof given === 'function' ? given(next) : given;
     setChart(next);
     setSelection(nextSelection);
+    // What was said of a file not read is of the chart it left as it was: once the chart changes, it goes.
+    setOpened(null);
     const level = options.level ?? (given === undefined ? undefined : levelOfSelection(nextSelection, nextItems));
     if (level !== undefined) setLevelChoice(level);
     onChangeRef.current?.(next, problemsOf(next));
@@ -289,6 +291,7 @@ export const ChartEditor: FC<ChartEditorProps> = function ChartEditor({ initialC
       say(`${file.name} is not a chart: the chart shown is as it was.`);
       return;
     }
+    // Also where the file is the chart shown, which changes nothing.
     setOpened(null);
     edit(`${file.name} was not opened`, () => read, { select: null, level: read.levels[0]?.id, said: () => `Opened ${file.name}.` });
   };

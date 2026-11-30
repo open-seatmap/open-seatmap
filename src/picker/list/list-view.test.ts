@@ -548,16 +548,26 @@ describe('what the buyer asks for', () => {
     expect(summary?.querySelector('.sp-summary-count')?.textContent).toBe('Tickets held: 2');
   });
 
-  it('a hold whose only place has a quantity of 0 shows no line of the hold: the line counts a seat, or a place held more than 0 times', async () => {
+  it('a live hold whose only place has a quantity of 0 holds nothing: it is not read, and no line of the hold is shown', async () => {
     const zero: Hold = { holdId: 'hold-zero', state: 'active', version: 0, expiresAt: T0S + 600, now: T0S, seats: [], places: [{ areaId: 'GA1', area: 'Standing', category: 'A', quantity: 0 }] };
     const r = await listRig({ wrap: (inner) => ({ ...inner, readCurrentHold: async () => ({ ok: true as const, value: zero }) }) });
     await r.settle();
-    // The store takes it as the buyer's hold.
-    expect(r.state().hold?.holdId).toBe('hold-zero');
+    // The store does not take it as the buyer's hold: a hold that holds nothing is no answer it can read.
+    expect(r.state().hold).toBeNull();
     const summary = r.container.querySelector<HTMLElement>('.sp-foot > .sp-summary');
     if (summary === null) throw new Error('no line of the hold in the foot');
     expect(summary.hidden).toBe(true);
     expect(summary.querySelector('.sp-summary-count')?.textContent).toBe('');
+  });
+
+  it('the line of the hold counts the places held more than 0 times, beside a place of 0', async () => {
+    const some: Hold = { holdId: 'hold-some', state: 'active', version: 0, expiresAt: T0S + 600, now: T0S, seats: [], places: [{ areaId: 'GA1', area: 'Standing', category: 'A', quantity: 0 }, { areaId: 'GA1', area: 'Standing', category: 'A', quantity: 2 }] };
+    const r = await listRig({ wrap: (inner) => ({ ...inner, readCurrentHold: async () => ({ ok: true as const, value: some }) }) });
+    await r.settle();
+    expect(r.state().hold?.holdId).toBe('hold-some');
+    const summary = r.container.querySelector<HTMLElement>('.sp-foot > .sp-summary');
+    expect(summary?.hidden).toBe(false);
+    expect(summary?.querySelector('.sp-summary-count')?.textContent).toBe('Tickets held: 2');
   });
 
   it('while the foot holds more than it shows and has no control of its own, it is a stop of Tab itself, named, and stops being one once it fits or has a control', async () => {

@@ -37,7 +37,8 @@ export type { CategoryText, PickerMessage, PickerOptions, PickerState, PickerSto
  *
  * The store never throws at its host: an adapter that throws is answered as
  * an answer that did not come, and a callback or a subscriber of the host
- * that throws is not let stop it. Of its promises one may be rejected:
+ * that throws is not let stop it: what it threw is reported, by
+ * `reportError` where the platform has it and on the console where not. Of its promises one may be rejected:
  * `settle()`, with a `SettleError`, when the hold cannot be confirmed.
  */
 export function createPickerStore(options: PickerOptions): PickerStore {

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { seatCategory, splitChart, type Chart, type ChartIndex } from '../format/index';
 import type { MockService } from '../mock/index';
 import { generateArena } from '../samples/arena';
@@ -1476,6 +1476,11 @@ describe('stop and start', () => {
   });
 
   it('subscribe answers a function that ends the subscription, and a subscriber that throws stops nothing', async () => {
+    const reported = vi.fn();
+    vi.stubGlobal('reportError', reported);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
     const r = await rig({ start: false });
     let calls = 0;
     const end = r.store.subscribe(() => {
@@ -1496,10 +1501,36 @@ describe('stop and start', () => {
     await r.settle();
     expect(calls).toBe(seen);
     expect(r.state().hold).not.toBeNull();
+    // Each throw is reported, as a browser reports an exception of an event's listener, and none is lost in silence.
+    expect(reported.mock.calls.length).toBeGreaterThan(0);
+    expect(reported.mock.calls.every(([error]) => error instanceof Error && error.message === 'a subscriber of the host')).toBe(true);
   });
 
-  it('a host callback that throws stops nothing', async () => {
-    const r = await rig({ picker: { onHoldChange: () => { throw new Error('the host'); }, onError: () => { throw new Error('the host'); } } });
+  it('where the platform has no reportError, what a host throws is said on the console, and stops nothing', async () => {
+    vi.stubGlobal('reportError', undefined);
+    const said = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      said.mockRestore();
+    });
+    const r = await rig({ picker: { onHoldChange: () => { throw new Error('the hold of the host'); } } });
+    r.store.subscribe(() => {
+      throw new Error('the subscriber of the host');
+    });
+    r.store.toggleSeat('S1-B-3');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    const messages = new Set(said.mock.calls.map(([error]) => (error instanceof Error ? error.message : String(error))));
+    expect([...messages].sort()).toEqual(['the hold of the host', 'the subscriber of the host']);
+  });
+
+  it('a host callback that throws stops nothing, and what it threw is reported', async () => {
+    const reported = vi.fn();
+    vi.stubGlobal('reportError', reported);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const r = await rig({ picker: { onHoldChange: () => { throw new Error('the hold of the host'); }, onError: () => { throw new Error('the error of the host'); } } });
     r.service.failNext('createHold', { ok: false, code: 'BAD_REQUEST' });
     r.store.toggleSeat('S1-B-3');
     await r.settle();
@@ -1514,6 +1545,8 @@ describe('stop and start', () => {
     await r.store.releaseHold();
     expect(r.state().hold).toBeNull();
     expect(r.state().busy).toBe(false);
+    // The host's onHoldChange and onError each threw, and each throw was reported.
+    expect([...new Set(reported.mock.calls.map(([error]) => (error instanceof Error ? error.message : String(error))))].sort()).toEqual(['the error of the host', 'the hold of the host']);
   });
 });
 
