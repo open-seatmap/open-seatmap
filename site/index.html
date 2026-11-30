@@ -3,20 +3,35 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>open-seatmap: the demonstration pages</title>
+    <title>open-seatmap</title>
+    <meta name="description" content="A format for seating plans, a seat picker for the web that talks to any seating service through an adapter, a mock of such a service, and a chart editor." />
     <link rel="stylesheet" href="./site.css" />
   </head>
   <body>
     <main>
       <h1>open-seatmap</h1>
-      <p class="lead">The seat picker on the mock seating service, which runs in the page: nothing is sent anywhere.</p>
+      <p class="lead">A format for seating plans, a seat picker for the web that talks to any seating service through an adapter, a mock of such a service, and a chart editor. Open source, under the MIT license.</p>
+      <p>Every page here runs in this browser alone. The seating service is the mock, in the page: nothing is sent anywhere, nothing is sold, and nothing is paid.</p>
+
+      <h2>Try it</h2>
       <ul class="pages">
-        <li><a href="./demo/">The picker</a>, its map first and its list (<a href="./demo/?view=list">first</a>), on a sample arena of 30,000 seats, or on a sample of the format (<a href="./demo/?chart=theatre-50">a small theatre</a>, <a href="./demo/?chart=balcony-2-levels">two levels</a>, <a href="./demo/?chart=mixed-floor">rows, tables and a standing area</a>, <a href="./demo/?chart=club-12-fa">names in Persian</a>), and <a href="./demo/?others=on">with other buyers</a>.</li>
-        <li><a href="./two/">Two pickers of one buyer</a>, as two windows.</li>
+        <li><a href="./demo/">The picker</a>, on a sample arena of 30,000 seats: its map first and its list one button away (<a href="./demo/?view=list">the list first</a>), <a href="./demo/?others=on">with other buyers</a> taking seats, a Pay button, and a panel that makes the mock refuse with any code a seating service answers. On a smaller chart: <a href="./demo/?chart=theatre-50">a theatre</a>, <a href="./demo/?chart=balcony-2-levels">two levels</a>, <a href="./demo/?chart=mixed-floor">rows, tables and a standing area</a>, <a href="./demo/?chart=club-12-fa">names in Persian</a>.</li>
+        <li><a href="./view/">A chart shown with no server</a>: the picker in its view mode, for a venue's page or a seating plan, where nothing is held.</li>
+        <li><a href="./two/">Two pickers of one buyer</a>, as two windows of one browser.</li>
         <li><a href="./react/">The React component</a>, under strict mode, in a box it fills.</li>
         <li><a href="./embed/">The picker alone</a>, under a strict content security policy, as a page a web view would load.</li>
-        <li><a href="./editor/">The chart editor</a>, which draws a chart and saves it as a file (<a href="./editor/?chart=theatre-50">a small theatre</a>, <a href="./editor/?chart=balcony-2-levels">two levels</a>, <a href="./editor/?chart=mixed-floor">rows, tables and a standing area</a>); its draft is kept in this browser.</li>
+        <li><a href="./editor/">The chart editor</a>, which draws a chart and saves it as a file (<a href="./editor/?chart=theatre-50">a theatre</a>, <a href="./editor/?chart=mixed-floor">rows, tables and a standing area</a>); its draft is kept in this browser.</li>
         <li><a href="./bench/">The benchmark</a>, which runs by itself for about forty-five seconds: the map on the arena, panned, zoomed and tapped, and its numbers against the budget.</li>
+      </ul>
+
+      <h2>Read</h2>
+      <ul class="pages">
+        <li><a href="https://github.com/open-seatmap/open-seatmap">The repository</a>, and its <a href="https://github.com/open-seatmap/open-seatmap/blob/main/README.md">README</a>: what is in it, and twenty lines that put a picker on a page.</li>
+        <li><a href="https://github.com/open-seatmap/open-seatmap/blob/main/docs/format.md">The format, read through</a>, and <a href="https://github.com/open-seatmap/open-seatmap/blob/main/spec/v1/SPEC.md">its specification</a>. Its schema is served here, at the address that is its <code>$id</code>: <a href="./spec/v1/chart.schema.json">chart.schema.json</a>.</li>
+        <li><a href="https://github.com/open-seatmap/open-seatmap/blob/main/docs/adapter.md">The adapter</a>: what a picker asks of your seating service, call by call.</li>
+        <li><a href="https://github.com/open-seatmap/open-seatmap/blob/main/docs/picker.md">The picker</a>: its options, its texts, its theme, and what it does for each code.</li>
+        <li><a href="https://github.com/open-seatmap/open-seatmap/blob/main/docs/editor.md">The editor</a>, <a href="https://github.com/open-seatmap/open-seatmap/blob/main/docs/accessibility.md">accessibility</a>, <a href="https://github.com/open-seatmap/open-seatmap/blob/main/docs/benchmark.md">the benchmark</a> and <a href="https://github.com/open-seatmap/open-seatmap/blob/main/docs/versioning.md">versions</a>.</li>
+        <li><a href="https://github.com/open-seatmap/open-seatmap/blob/main/CHANGELOG.md">What changed</a>, <a href="https://github.com/open-seatmap/open-seatmap/blob/main/CONTRIBUTING.md">how to contribute</a>, and <a href="https://github.com/open-seatmap/open-seatmap/blob/main/SECURITY.md">how to report a vulnerability</a>.</li>
       </ul>
     </main>
   </body>

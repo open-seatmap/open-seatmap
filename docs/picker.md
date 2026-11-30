@@ -1,4 +1,6 @@
-# The picker's store
+# The picker
+
+This text is what a host of the picker reads: how a picker is put on a page, its options, its texts, its theme, what it does with every answer of a seating service, and what it never does. The adapter it talks through is `docs/adapter.md`.
 
 The store is the state a seat picker is drawn from, and the one part of the picker that talks to a seating service. It talks through the adapter its host supplies (`docs/adapter.md`), draws nothing, and needs no framework and no document: `createPickerStore(options)` runs wherever JavaScript does. This text says what the store does. The types are in `src/picker/api.ts`.
 
@@ -100,6 +102,193 @@ export function Seats({ adapter }: { adapter: SeatingAdapter }) {
 ```
 
 `SeatPicker` of `open-seatmap/react` makes one picker with `createPicker` when it is mounted, and destroys it when it is unmounted, so strict mode's mount, unmount and mount leaves one picker and no timer of the first. Later props go to `setOptions`: a new function, or a new object for an option, never mounts the picker again; an option that is read once is changed with a new `key`. React draws a `div` and nothing in it: the views in it are the picker's. The `div` has the class `sp-picker` beside the host's `className`, and fills its container: `picker.css` gives it the container's width and, where the container has a height, that height, the picker scrolling inside. The host sizes the container. A box that scrolls cuts what is drawn beyond the edge of its padding, so the box has a padding of 5px, inside the height it takes: the room of the focus ring, which is 3px wide and 2px off a control. Its `scroll-padding` is 6px, the same room and one pixel more, which keeps the ring whole where a browser scrolls a control into view to the nearest edge: a scroll position is a whole number of pixels. The theme gives the ring its colour and nothing else, so the room does not change with the theme. The rule is of no weight (`:where(.sp-picker)`), so a class of the host's on the `div` wins over it, and there is no inline style, which a policy refuses where a server wrote it. `:where()` is in Chrome and Edge from 88, Safari from 14 and Firefox from 78; a browser without it drops the rule, and the box is then as tall as the list and has no padding of its own, which a container that scrolls by itself, or one with no height, does not need; nothing else changes. A ref holds `releaseHold()`, `getHold()` and `settle()`; `settle()` called before the component has made its picker (from a parent's layout effect, which runs first) is rejected with a `SettleError` whose `code` is `STOPPED`, as for a store that does not run. The built file begins with `'use client'`, takes React from the host, and takes the picker from `open-seatmap/picker`, so that a page that uses both has one picker. React is an optional peer dependency, `^19.0.0`, the version the tests run: a host of `open-seatmap/picker` alone needs none.
+
+## The options
+
+`createPicker(container, options)`, `SeatPicker`'s props and `createPickerStore(options)` take the same options. Only `adapter` is needed.
+
+| Option | What it is | Default |
+|---|---|---|
+| `adapter` | the host's adapter over its seating service (`docs/adapter.md`) | needed |
+| `mode` | `'select'`, or `'view'`: the map and the list are shown, and no hold call of any kind is made ("Display only, no server") | `'select'` |
+| `initialView` | `'map'` or `'list'`: the mode `createPicker` shows first, where the page can draw the map | `'map'` |
+| `strings` | the host's texts, by key ("The texts"); a key left out is the English default | none |
+| `theme` | the host's colours and font ("The theme"); a field left out is the default's | none |
+| `categoryText` | what each of the seller's categories is called and what it costs, by category id, as the host words them | the chart's names, and no price ("Categories and flags") |
+| `maxSeats` | the most seats and places together the buyer may choose; the map's `rules.maxSeatsPerOrder` holds as well, and the smaller wins | the map's |
+| `oneCategoryPerHold` | a tap on a seat of another category than the hold's is not sent | `false` |
+| `resumeHoldId` | the id of a hold the buyer had before the page was loaded again; it is read once the chart is | none |
+| `onHoldChange` | called with the hold when something a host can show of it changed, and with `null` when the buyer has none ("A hold that is read") | none |
+| `onError` | called for what a buyer cannot mend: a session that cannot be renewed, a request the service calls malformed, a refused origin, a fault of the service | none |
+| `holdPollSeconds` | how often the hold is read while one is shown | `HOLD_POLL_SECONDS` (30); at least `HOLD_POLL_SECONDS_MIN` (5) |
+| `readDeadlineMs`, `writeDeadlineMs` | how long a read and a write may take before they count as no answer | `READ_DEADLINE_MS` (10,000), `WRITE_DEADLINE_MS` (15,000) |
+| `currentHoldDeadlineMs` | how long the look for the buyer's live hold may take where a tap waits behind it | `CURRENT_HOLD_DEADLINE_MS` (3,000) |
+| `newIdempotencyKey` | makes the key of each write | `newIdempotencyKey` |
+| `now` | this device's clock, in milliseconds, read for the time that passed | `Date.now`, with the platform's steady clock beside it |
+
+Which of them can change while the picker runs is "What can change after the picker is made", above.
+
+## The texts
+
+Every word the picker shows or says is a text of `strings`, by its key. A host hands over the texts of its language, and a key it leaves out is shown in English: `missingStringKeys(strings)` lists them, which a host's test of its locale calls. A value is a text, in which `{name}` stands for the value of that name, or a function that is handed the values and answers the text, for a language whose words change with a number:
+
+```ts
+const plural = new Intl.PluralRules('ru');
+const free = { one: 'свободное место', few: 'свободных места', many: 'свободных мест', other: 'свободного места' };
+const strings: Partial<PickerStrings> = {
+  'section.free': ({ count }) => `${count} ${free[plural.select(Number(count)) as keyof typeof free]}`,
+  'seat.name': 'Место {name}',
+};
+```
+
+The placeholders of each text are the values it is given. A name a text does not use may be left out of it; a name the picker does not give stays as it is written. Each text takes its direction from its own words, so a host's text in Arabic or Hebrew is shown right to left beside a seat label of digits. A new key is listed in `CHANGELOG.md` under "New string keys" in the version that adds it, and is shown in English until a host gives it.
+
+| Key | The English default | Placeholders |
+|---|---|---|
+| `code.SEAT_NOT_AVAILABLE` | Not all of that is free any more. Please choose again. |  |
+| `code.NOT_ON_SALE` | Seats cannot be chosen right now. |  |
+| `code.HOLD_IN_PAYMENT` | You have seats that are being paid for. Finish that payment, or give those seats up to choose again. |  |
+| `code.HOLD_LIMIT_REACHED` | The most seats you can hold: {max}. | `{max}` |
+| `code.COMPANION_NEEDS_WHEELCHAIR` | A companion seat can only be chosen together with a wheelchair space in the same row or at the same table. |  |
+| `code.HOLD_LOCKED` | Your seats are being paid for and cannot be changed now. |  |
+| `code.HOLD_ENDED` | The seats you had are no longer held. Please choose again. |  |
+| `code.HOLD_CHANGED` | Your seats were changed somewhere else. Please check them and try again. |  |
+| `code.HOLD_RATE_LIMITED` | That was too fast. Your change is sent in a moment. |  |
+| `code.SESSION_INVALID` | Your session has ended. Please start again. |  |
+| `code.HOLD_NOT_FOUND` | Your seats are no longer held. Please choose again. |  |
+| `code.HOLD_NOT_YOURS` | Those seats are not held for you. Please choose again. |  |
+| `code.SEATING_BUSY` | It is very busy right now. Please try again in a moment. |  |
+| `code.BAD_REQUEST` | That did not work. Please load the page again. |  |
+| `code.NOT_FOUND` | This seat map is not available. |  |
+| `code.ORIGIN_REFUSED` | This seat map cannot be shown here. |  |
+| `code.INTERNAL_ERROR` | Something went wrong. Please try again. |  |
+| `code.NETWORK` | No answer came. Please check your connection and try again. |  |
+| `code.unknown` | That did not work. Please try again. |  |
+| `view.list` | List |  |
+| `view.map` | Map |  |
+| `level.name` | Level: {name} | `{name}` |
+| `level.switch` | Choose a level |  |
+| `section.name` | {name} | `{name}` |
+| `section.free` | {count} free | `{count}` |
+| `row.name` | Row {name} | `{name}` |
+| `seat.name` | Seat {name} | `{name}` |
+| `seat.free` | Free |  |
+| `seat.taken` | Taken |  |
+| `seat.yours` | Yours |  |
+| `seat.pending` | Being held for you |  |
+| `seat.wheelchair` | Wheelchair space |  |
+| `seat.companion` | Companion seat |  |
+| `seat.restrictedView` | Restricted view |  |
+| `cart.heading` | Your seats |  |
+| `cart.empty` | You have not chosen a seat yet. |  |
+| `cart.remove` | Remove |  |
+| `cart.release` | Give up all seats |  |
+| `cart.places` | Places: {count} | `{count}` |
+| `cart.count` | Tickets held: {count} | `{count}` |
+| `cart.notFound` | This seat is not on the seat map, so it cannot be removed on its own. You can give up all seats. |  |
+| `countdown.label` | Time left |  |
+| `countdown.announce` | Your seats are held for {time} more. | `{time}` |
+| `countdown.ended` | Your time ran out, and your seats are no longer held. |  |
+| `countdown.time` | {minutes}:{seconds} | `{minutes}`, `{seconds}` |
+| `hold.booked` | These seats are bought. |  |
+| `hold.joined` | Your seats were changed in another window, and what you chose here was added to them. Please check them. |  |
+| `hold.startAgain` | Start again |  |
+| `best.heading` | Best available seats |  |
+| `best.category` | Category |  |
+| `best.quantity` | How many seats |  |
+| `best.submit` | Find seats |  |
+| `best.wheelchair` | How many of them are wheelchair spaces |  |
+| `area.quantity` | How many places |  |
+| `area.submit` | Hold places |  |
+| `hint.stranded` | This leaves a single seat on its own. |  |
+| `limit.max` | The most seats you can choose: {max}. | `{max}` |
+| `limit.category` | All the seats of one order are of one category. |  |
+| `wheelchair.notice` | This is a space for a wheelchair user. Please choose it only if someone in your group needs it. |  |
+| `wheelchair.confirm` | Yes, we need this space |  |
+| `wheelchair.cancel` | No, choose another seat |  |
+| `companion.needsWheelchair` | A companion seat can only be chosen together with a wheelchair space in the same row or at the same table. Please choose the wheelchair space first. |  |
+| `companion.noWheelchairFree` | A companion seat can only be chosen together with a wheelchair space in the same row or at the same table, and none is free there. |  |
+| `companion.removedWith` | Companion seats removed together with that wheelchair space: {count}. | `{count}` |
+| `other.heading` | You have seats in payment |  |
+| `other.release` | Give those seats up |  |
+| `map.zoomIn` | Zoom in |  |
+| `map.zoomOut` | Zoom out |  |
+| `map.fit` | Show the whole map |  |
+| `status.loading` | Loading the seat map |  |
+| `status.unavailable` | This seat map is not available. |  |
+| `status.viewOnly` | Seats cannot be chosen right now. You can look at the map. |  |
+| `status.retry` | Try again |  |
+| `status.messages` | Messages |  |
+| `state.paused_admissions` | The sale is paused. You can look at the map, and choose seats when it goes on. |  |
+| `state.paused_holds` | Choosing seats is paused. You can look at the map, and choose seats when it goes on. |  |
+| `state.paused_payments` | Payments are paused, so seats cannot be chosen right now. You can look at the map. |  |
+| `state.closed` | The sale is closed. You can look at the map. |  |
+| `text.separator` | `", "` |  |
+
+`code.HOLD_RATE_LIMITED` is also given `{seconds}`, the wait the refusal asked for, and `countdown.announce` `{seconds}` beside `{time}`, for a host whose text is a function.
+
+## The theme
+
+`theme` holds the colours and the font; a field left out is the default's. `applyTheme` sets each one on the picker's container as a custom property, `--sp-` and the field's name with its words joined by hyphens (`seatFree` is `--sp-seat-free`), and `picker.css` reads nothing else. The map draws with the same colours.
+
+| Field | Custom property | Default | What it colours |
+|---|---|---|---|
+| `font` | `--sp-font` | `system-ui, -apple-system, "Segoe UI", Roboto, sans-serif` | every text |
+| `background` | `--sp-background` | `#FFFFFF` | the picker's box and the map |
+| `text` | `--sp-text` | `#1F2328` | every text and border of a control |
+| `seatFree` | `--sp-seat-free` | `#57606A` | a seat that can be chosen, where its category gives it no colour |
+| `seatTaken` | `--sp-seat-taken` | `#818B98` | a seat that is taken (3.45:1 against white, as a border that tells a state must be at least 3:1) |
+| `seatYours` | `--sp-seat-yours` | `#1A7F37` | a seat of the buyer's hold |
+| `seatPending` | `--sp-seat-pending` | `#9A6700` | a seat on its way, before the service has answered |
+| `sectionStroke` | `--sp-section-stroke` | `#8C959F` | the outline of a place on the map, and lines between parts |
+| `focusRing` | `--sp-focus-ring` | `#0969DA` | the ring of the control that has the keyboard's focus |
+| `categoryColors` | | the chart's colours | the colour of each of the seller's categories, by id |
+| `noCategoryColors` | | `false` | `true` draws every state by its shape alone, with no category's colour: for a theme of system colours |
+
+No state is told by colour alone: a taken seat is struck through and dashed, a seat of the buyer's has a double border and bold text, a seat on its way has a dotted border, and a seat's flags are words; on the map each has a mark of its own, which the legend names. Under forced colours the map draws in the system's colours with `noCategoryColors` on. A colour the canvas refuses is drawn as the default theme's colour of the same name.
+
+## In a box that scrolls
+
+The picker is as tall as what it shows, and the page scrolls it, unless its container has a height: then the picker scrolls inside it (`SeatPicker` fills its container so). Its foot (the messages, the question about a wheelchair space, the other hold in payment and the line of the hold) stays in sight at the bottom of whatever scrolls, and takes at most 40% of the height of the window, so that larger text or a zoom leaves most of it to the places. A host whose box is much shorter than the window gives the foot a height of its own, with a rule of its page that is more specific than the picker's:
+
+```css
+#seats .sp-list .sp-foot {
+  max-height: 8rem;
+}
+```
+
+What does not fit in the foot scrolls inside it, and a keyboard reaches it: while it holds more than it shows and has no control, it is a stop of Tab itself.
+
+## What the picker never does
+
+- **It never pays, and never goes to payment.** It holds seats; a host takes the hold that `settle()` gives to its own payment step, which checks the hold itself ("Going on to payment").
+- **It never navigates and never opens a window.** No link, no `location`, no `window.open`.
+- **It never releases a hold on its own because it is unmounted, destroyed or hidden.** `destroy()` and an unmounted `SeatPicker` stop it and leave the hold to its expiry, so that a buyer who reloads the page, or goes on to pay, keeps the seats. A host that wants them given up calls `releaseHold()`.
+- **It makes no network call of its own.** Every read and write goes through the adapter. It loads no font, image or script from anywhere, injects no style, runs no `eval`, makes no worker, and carries no analytics.
+- **It sends no request that it knows a service will refuse:** none over the seat limit, none that would leave a companion seat without its wheelchair space, and none while the map is not on sale.
+
+## Display only, no server
+
+A chart can be shown with no seating service at all: on a venue's page, as a seating plan in a brochure site, as a preview in a tool of your own. It is not a sale: nothing is held, and no call leaves the page. The mock seating service of `open-seatmap/mock` stands in for a server, on a chart the host already has:
+
+```ts
+import { createMockService } from 'open-seatmap/mock';
+import { createPicker } from 'open-seatmap/picker';
+
+const chart = await (await fetch('/venue.chart.json')).json(); // a chart the host already has, by its own means
+
+const service = createMockService({ chart, now: Date.now });
+service.takeAsOther(['S1-A-3', 'S1-A-4']); // optional: seats shown as taken
+createPicker(document.getElementById('plan')!, { adapter: service.adapter('viewer'), mode: 'view' });
+```
+
+In the view mode a press on a seat changes nothing, and the picker makes no hold call of any kind: only the map, the chart and what is taken are read, from the mock, in the page. The site's page `/view/` is this example. The same works with the chart editor (`docs/editor.md`), which draws a chart and needs no server either.
+
+## Known limits
+
+- **A swap of wheelchair spaces at the seat limit.** Where the buyer's hold is at the most it may have and every seat of it is swapped for others that do not fit beside them, the hold is released first and the new seats make a new hold ("Between a release and a new hold"). A wheelchair space swapped for another of the same row so goes with its companion seats, which the buyer then chooses again.
+- **A seat of a section that is not loaded.** A hold resumed on a split chart may hold seats of a section the picker has not read. Their lines in the cart show; a press of Remove on one of them opens its section first, says that it waits for it, and is made once the section can be read ("Categories and flags"). A tap on the map reaches such a seat once its section is open.
+- **The map's line over the canvas has no cap of its own.** A very long name at a large size of text covers much of the canvas; the band it takes is held to three quarters of it.
 
 ## Going on to payment
 

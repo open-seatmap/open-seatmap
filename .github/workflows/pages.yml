@@ -1,0 +1,56 @@
+# The site: the demonstration pages, the editor, the benchmark's page and the
+# schema of the format at the address that is its `$id`, published with GitHub
+# Pages. It is built and deployed from `main` alone: on a push to `main`, or
+# by hand from the Actions tab. A run by hand on any other branch builds the
+# site and deploys nothing, so no working branch ever reaches the published
+# site. GitHub Pages must be switched on, with "GitHub Actions" as its source,
+# before the first deploy can succeed.
+
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time; a newer push waits for the one running rather than cutting it short.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: npm run site:build
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site/dist
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

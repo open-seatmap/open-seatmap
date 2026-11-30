@@ -1,5 +1,5 @@
-// The site: the pages that show the picker on the mock seating service, the
-// page of its benchmark, and the chart editor.
+// The site: the pages that show the picker on the mock seating service, a
+// chart shown with no server, the page of its benchmark, and the chart editor.
 // It is a workspace of its own and no part of the package. Its pages import
 // the package by its published names, which point here at what
 // `npm run build` wrote, so the pages run the built code a host would run:
@@ -16,6 +16,9 @@ import { defineConfig, type Plugin } from 'vite';
 
 const here = (path: string): string => fileURLToPath(new URL(path, import.meta.url));
 const STYLES = ['picker.css', 'editor.css'];
+// The schema of the format, served at the address that is its `$id` once the site is published at the folder the `$id`
+// names: the file of `spec/v1/` as it is, byte for byte.
+const SCHEMA = 'spec/v1/chart.schema.json';
 
 const packageStyles = (): Plugin => ({
   name: 'package-styles',
@@ -26,9 +29,14 @@ const packageStyles = (): Plugin => ({
         response.end(readFileSync(here(`../dist/${name}`)));
       });
     }
+    server.middlewares.use(`/${SCHEMA}`, (_request, response) => {
+      response.setHeader('Content-Type', 'application/json');
+      response.end(readFileSync(here(`../${SCHEMA}`)));
+    });
   },
   generateBundle() {
     for (const name of STYLES) this.emitFile({ type: 'asset', fileName: name, source: readFileSync(here(`../dist/${name}`), 'utf8') });
+    this.emitFile({ type: 'asset', fileName: SCHEMA, source: readFileSync(here(`../${SCHEMA}`)) });
   },
 });
 
@@ -36,6 +44,8 @@ export default defineConfig({
   root: here('.'),
   // Every address the pages hold is relative, so the built site can be served from any folder.
   base: './',
+  // Pages of their own, and no page in the place of one that is not there: an address of no page answers 404.
+  appType: 'mpa',
   plugins: [packageStyles()],
   resolve: {
     alias: {
@@ -60,6 +70,7 @@ export default defineConfig({
         bench: here('bench/index.html'),
         benchCalibrate: here('bench/calibrate/index.html'),
         editor: here('editor/index.html'),
+        view: here('view/index.html'),
       },
     },
   },

@@ -1,0 +1,72 @@
+# Accessibility
+
+The picker is meant to be used to the end, a purchase included, with a keyboard alone and with a screen reader. Its list mode is where both are served: the map is a picture of the same state, and every seat it shows is a button of the list. This text says how the keyboard moves, what is checked by machine, what is checked by hand and when, and what is known not to be done yet.
+
+## The keyboard
+
+The map and the list are two modes of one picker, switched by the buttons List and Map at its top. A keyboard user takes the list.
+
+| Where | Key | What it does |
+|---|---|---|
+| anywhere | Tab, Shift+Tab | from control to control: the mode buttons, the best-seats form, the heading of each place, one seat of each open section, the cart's buttons, the foot |
+| the heading of a section, a table or a standing area | Enter or Space | opens it, or closes it |
+| a seat | Space or Enter | holds it, or gives it up; a taken seat is `aria-disabled`, can be reached, and sends nothing |
+| a seat | Left, Right | the seat before or after in its row, stopping at its ends; in a list that runs right to left, the way the row is seen |
+| a seat | Up, Down | the seat at the same place in the row before or after, or the last of a shorter row |
+| a seat | Home, End | the first or the last seat of the row |
+| a seat at a table | Left, Right | along the table, which is one row; Up and Down stay |
+| a standing area | the number field and its button | holds that many places |
+| the question before a wheelchair space is held | its two buttons | yes, the space is needed; or no, another seat |
+| the cart | Remove, Give up all seats | gives up one seat, or the whole hold |
+| the foot, where it holds more than it shows and has no control | Tab, then the arrows | it is a stop of Tab itself, named "Messages", and the keyboard scrolls it |
+| the map | the zoom buttons and Show the whole map | the canvas is `aria-hidden`; what it shows is in the list |
+
+One seat of each open section is in the order of Tab, and it follows the focus, so that a section of 300 seats is one press of Tab, not 300. WebKit on macOS leaves buttons out of the order of Tab unless the system's setting, or Option with Tab, puts them in; that is Safari's, not the picker's.
+
+**The status region.** One region (`role="status"`) says the store's message, the outcome of each press, the seats a request held or gave up, and the time left at 300, 120, 60 and 30 seconds. The countdown itself is a timer that is not live: it is read when it is reached, and not every second.
+
+**The hold's countdown is a time limit of the essential kind** (WCAG 2.2.1, the essential exception): seats are held for one buyer for a time the seller sets, so that a seat nobody pays for goes back to the others; a buyer cannot be given longer without taking the seat from everyone else for that time. The picker shows the time left, says it at the four times above, and says when it has run out.
+
+## What the machines check
+
+`npm test` and `npm run e2e` (Chromium and WebKit) check, on every change:
+
+- **axe** (WCAG 2.1 A and AA): no violation on the demonstration in list mode, on the map and its buttons, nor on the editor with a section selected and a problem listed;
+- **a purchase by keyboard alone**, in both browsers: open a section, hold two seats, hold the best two of a category from the form, and give everything up from the cart;
+- **names**: every seat's name says its section, row, seat, price, flags and state in words, and what a button shows is in its name (WCAG 2.5.3);
+- **one live region**, and a line said twice in a row reaching it as a new node both times;
+- **size**: every seat and control at least 44 by 44 CSS pixels at a phone's width; no sideways scroll at 320 CSS pixels with a name of 100 code points or one in Persian;
+- **the focus**: a visible ring on the focused seat, and no control under the foot when it takes the focus; the focus kept where a buyer had it when the store answers;
+- **colour**: no state told by colour alone; the border of a taken seat at least 3:1 against its background; the map in the system's colours under forced colours;
+- **motion**: with reduced motion, a zoom is a jump (in the unit tests of the map).
+
+## The pass by hand with a screen reader
+
+What the machines cannot hear is checked by hand, with VoiceOver: the keyboard purchase, heard. Each step names what must be heard.
+
+1. **Reach section `101`.** On `/demo/?view=list`, from the top of the page, move to the heading of section 101. Heard: its name, "101", its category and how many seats are free, and that it is a button that is collapsed.
+2. **Open it.** Heard: that it is expanded, and once, that its seats are loading, then nothing more until a key is pressed.
+3. **Move along a row.** With the arrows, from seat 1 of row A. Heard for each seat: section, row and seat, the price, any flag, and "Free".
+4. **Hold two seats.** Press two free seats. Heard after each: that it is held, from the status region, and its state "Yours" when it is reached again.
+5. **Hear the countdown.** Wait, or use a hold of the mock that ends soon. Heard: the time left at 300, 120, 60 and 30 seconds, and nothing each second.
+6. **Ask for the best 2 in `UPPER`.** In the best-seats form, choose the upper tier and 2, and press Find seats. Heard: which seats were held, by section, row and seat.
+7. **Hear a refused seat with `?others=on`.** On `/demo/?view=list&others=on`, press a seat another buyer has just taken. Heard: that not all of it is free any more, and the seat's state now "Taken".
+8. **Release from the cart.** Press Give up all seats. Heard: that the seats were given up, and that the cart is empty.
+
+Beside the eight steps, the group that the foot becomes when it holds more than it shows ("Messages") is reached with Tab and its name is heard.
+
+### Record
+
+| Date | Screen reader and version | Browser and version | System | Steps passed | Notes |
+|---|---|---|---|---|---|
+| Not yet run | | | | | |
+
+On a phone (VoiceOver on iOS, TalkBack on Android) the pass is not measured yet, and is recorded here when it is.
+
+## Known limits
+
+- **The map is for the eye.** Its canvas is `aria-hidden`; a screen reader user is served by the list, which holds every seat, and the map's buttons say what they do.
+- **The line over the map has no cap of its own.** A very long name at twice the size of text or more covers much of the canvas (`docs/picker.md`, "Known limits").
+- **At 412 CSS pixels and twice the size of text,** the map's zoom buttons wrap to four rows, and the canvas gives that room up.
+- **At 320 by 256 CSS pixels** the canvas begins below the first screen.
+- **The editor's words are English**, and its screen has had no pass by hand with a screen reader.

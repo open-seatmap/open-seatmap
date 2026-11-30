@@ -23,6 +23,7 @@
     "skipLibCheck": true,
     "noEmit": true,
     "paths": {
+      "open-seatmap/format": ["./src/format/index.ts"],
       "open-seatmap/picker": ["./src/picker/index.ts"],
       "open-seatmap/mock": ["./src/mock/index.ts"],
       "open-seatmap/react": ["./src/react/index.ts"],
@@ -30,5 +31,5 @@
       "open-seatmap/editor/react": ["./src/editor/ui/index.ts"]
     }
   },
-  "include": ["src", "site", "e2e", "*.config.ts"]
+  "include": ["src", "site", "e2e", "docs/examples", "*.config.ts"]
 }
