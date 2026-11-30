@@ -40,7 +40,8 @@ export interface HistoryOptions {
    * The most charts to go back to, a whole number from 1 up: past it the
    * oldest is dropped. Absent, every chart is kept. A step costs what its
    * edit changed: about 2.4 KB for one seat, and 3 to 4.4 MB for every seat
-   * of a chart of 30,000. A screen passes one.
+   * of a chart of 30,000 (measured in Node 24; a browser's engine differs).
+   * A screen passes one.
    */
   limit?: number;
 }

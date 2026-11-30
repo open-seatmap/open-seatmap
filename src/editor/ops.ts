@@ -840,10 +840,17 @@ export function removeItems(chart: Chart, ids: string[]): Chart {
  * its place still holds that very object: after a shape before it is
  * removed, the place holds another shape, and the reference is refused, not
  * read as naming that other shape. An edit of anything else leaves the shape
- * the same object, so a reference stays good across it; a move of the shape
- * makes a new object, so after `moveShape` a screen reads the references
- * again (the place does not change). An undo brings back the chart the
- * reference was read from, and with it the reference's shape.
+ * the same object, so a reference stays good across it. A screen that holds
+ * a reference keeps it by two rules:
+ *
+ * - After its own `moveShape` of that reference, it takes the reference at
+ *   the same place, `shapeRefs(next, ref.levelId)[ref.index]`: a move makes
+ *   a new object of the shape and keeps its place.
+ * - After any other change of the chart it shows (an edit, an undo, a redo,
+ *   another chart opened), it finds the reference by its shape object,
+ *   `shapeRefs(chart, ref.levelId).find((each) => each.shape === ref.shape)`,
+ *   and holds none when there is none. It never takes the reference at the
+ *   same place after such a change: that place may hold another shape now.
  */
 export interface ShapeRef {
   levelId: string;
@@ -873,7 +880,10 @@ function shapeAt(chart: Chart, ref: ShapeRef): { at: number; level: Level; shape
   const shapes = level.shapes ?? [];
   if (index >= shapes.length) throw new EditorError('not_found', `the level ${shown(level.id)} has ${shapes.length} shapes, and none at the place ${index}`);
   if (shapes[index] !== ref.shape) {
-    throw new EditorError('not_found', `the place ${index} of the level ${shown(level.id)} holds another shape than the one the reference was read from: read the references again with shapeRefs`);
+    throw new EditorError(
+      'not_found',
+      `the place ${index} of the level ${shown(level.id)} holds another shape than the one the reference was read from: find the reference by its shape object among those shapeRefs gives, not by its place`,
+    );
   }
   return { at, level, shapes, index };
 }

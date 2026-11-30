@@ -498,6 +498,8 @@ describe('what an operation refuses', () => {
     // A place past the last shape says so, and one that holds another shape says that.
     expect(thrown(() => removeShape(club, { ...ref(club, 'ground', 0), index: 5 })).message).toMatch(/none at the place 5/);
     expect(thrown(() => removeShape(club, { ...ref(club, 'ground', 0), shape: { kind: 'wall', points: SQUARE } })).message).toMatch(/another shape/);
+    // It says to find the reference by its shape object: one read again at the same place may name another shape.
+    expect(thrown(() => moveShape(club, { ...ref(club, 'ground', 0), shape: { kind: 'wall', points: SQUARE } }, 1, 1)).message).toMatch(/by its shape object .*not by its place$/);
   });
 
   it('an id the chart uses already is in_use, and so is a category id', () => {
