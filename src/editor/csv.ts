@@ -10,7 +10,7 @@
 import { checkPositive, shown } from '../build/checks';
 import { seatCategory, type Category, type Chart, type Row, type Seat, type Section } from '../format/model';
 import { labelKey, textProblem } from '../format/text';
-import { FIRST_LEVEL, PALETTE, STANDARD, checkCoordinate, checkLabel, invalid, refusing } from './ops';
+import { FIRST_LEVEL, PALETTE, STANDARD, checkLabel, invalid, placer, refusing, type Rounding } from './ops';
 
 /** One seat of a seat list: the names its section, row and category print, and its label. */
 export interface SeatListRow {
@@ -20,6 +20,9 @@ export interface SeatListRow {
   /** The name of its category, when the list has the column and the line a value in it. */
   category?: string;
 }
+
+/** A seat of the chart, in an answer of `compareWithSeatList`: as a row of a seat list, with the id of the chart's seat. */
+export type SeatListMatch = SeatListRow & { seatId: string };
 
 /** Why a line of a seat list was not read. `line` counts from 1, the header's. */
 export interface SeatListProblem {
@@ -100,16 +103,23 @@ function recordsOf(text: string): CsvRecord[] {
   return records;
 }
 
+/** A name of the header as it is compared: without the spaces and tabs around it, in small letters. */
+const headerName = (field: string): string => field.replace(/^[ \t]+|[ \t]+$/g, '').toLowerCase();
+
 const isHeader = (fields: string[]): boolean =>
-  (fields.length === 3 || fields.length === 4) && fields.every((field, index) => field === (HEADER[index] ?? 'category'));
+  (fields.length === 3 || fields.length === 4) && fields.every((field, index) => headerName(field) === (HEADER[index] ?? 'category'));
+
+const NOT_A_HEADER = 'the first line is not the header section,row,seat or section,row,seat,category';
 
 /** The key a seat is the same seat by: the label keys of its section, row and seat. */
 const seatKey = (section: string, row: string, seat: string): string => JSON.stringify([labelKey(section), labelKey(row), labelKey(seat)]);
 
 /**
  * Reads a seat list. Its first line is the header `section,row,seat` or
- * `section,row,seat,category`, as it is written here; a header that is not
- * one of them is a problem on line 1, and then no row is read. Each line
+ * `section,row,seat,category`, in any case, with spaces and tabs around its
+ * names or none: `Section, Row, Seat` is a header. A header that is not one
+ * of them is a problem on line 1, and then no row is read; the problem says
+ * so when the names are separated by semicolons. Each line
  * after it is one seat, with as many fields as the header has. The text is
  * CSV as RFC 4180 has it, with CR and LF or LF alone at the end of a line, a
  * byte order mark at the start or none, and a line end after the last line or
@@ -129,7 +139,9 @@ export function parseSeatList(text: string): { rows: SeatListRow[]; problems: Se
   const records = typeof text === 'string' ? recordsOf(text) : [];
   const header = records[0];
   if (header === undefined || header.fault !== undefined || !isHeader(header.fields)) {
-    return { rows, problems: [{ line: 1, message: 'the first line is not the header section,row,seat or section,row,seat,category' }] };
+    const semicolons = header !== undefined && header.fault === undefined && header.fields.length === 1 && isHeader((header.fields[0] as string).split(';'));
+    const message = semicolons ? `${NOT_A_HEADER}: its names are separated by semicolons, and a seat list separates its fields by commas` : NOT_A_HEADER;
+    return { rows, problems: [{ line: 1, message }] };
   }
   const width = header.fields.length;
   const seen = new Map<string, number>();
@@ -184,20 +196,22 @@ export function parseSeatList(text: string): { rows: SeatListRow[]; problems: Se
  *   have, a row whose section the chart does not have among them.
  * - `extraInChart`: the seats of the rows of the chart's sections that the
  *   list does not have, as rows of a seat list, each with the name of its
- *   category, in the order of the chart.
+ *   category and the id of the seat (`seatId`), in the order of the chart.
  * - `categoryDiffers`: the rows of the list with a category whose seat the
- *   chart has with another category, by `seatCategory`.
+ *   chart has with another category, by `seatCategory`: each a copy of the
+ *   row of the list, with the id of the chart's seat (`seatId`).
  *
  * All three are empty when the chart and the list hold the same seats. A
- * seat at a table is in no seat list, and is in none of the three.
+ * seat at a table is in no seat list, and is in none of the three. The rows
+ * of the list are not changed: `missingInChart` holds them as they are.
  */
 export function compareWithSeatList(
   chart: Chart,
   list: SeatListRow[],
-): { missingInChart: SeatListRow[]; extraInChart: SeatListRow[]; categoryDiffers: SeatListRow[] } {
+): { missingInChart: SeatListRow[]; extraInChart: SeatListMatch[]; categoryDiffers: SeatListMatch[] } {
   const names = new Map<string, string>();
   for (const category of chart.categories) if (!names.has(category.id)) names.set(category.id, category.name);
-  const inChart = new Map<string, SeatListRow>();
+  const inChart = new Map<string, SeatListMatch>();
   for (const level of chart.levels) {
     for (const section of level.sections ?? []) {
       for (const row of section.rows) {
@@ -205,20 +219,21 @@ export function compareWithSeatList(
           const key = seatKey(section.name, row.label, seat.label);
           if (inChart.has(key)) continue;
           const category = names.get(seatCategory(seat, row, section));
-          inChart.set(key, category === undefined ? { section: section.name, row: row.label, seat: seat.label } : { section: section.name, row: row.label, seat: seat.label, category });
+          const listed: SeatListRow = category === undefined ? { section: section.name, row: row.label, seat: seat.label } : { section: section.name, row: row.label, seat: seat.label, category };
+          inChart.set(key, { ...listed, seatId: seat.id });
         }
       }
     }
   }
   const missingInChart: SeatListRow[] = [];
-  const categoryDiffers: SeatListRow[] = [];
+  const categoryDiffers: SeatListMatch[] = [];
   const listed = new Set<string>();
   for (const item of list) {
     const key = seatKey(item.section, item.row, item.seat);
     listed.add(key);
     const found = inChart.get(key);
     if (found === undefined) missingInChart.push(item);
-    else if (item.category !== undefined && (found.category === undefined || labelKey(found.category) !== labelKey(item.category))) categoryDiffers.push(item);
+    else if (item.category !== undefined && (found.category === undefined || labelKey(found.category) !== labelKey(item.category))) categoryDiffers.push({ ...item, seatId: found.seatId });
   }
   const extraInChart = [...inChart].filter(([key]) => !listed.has(key)).map(([, row]) => row);
   return { missingInChart, extraInChart, categoryDiffers };
@@ -248,20 +263,26 @@ interface Gathered {
  * category of its first seat; a seat of another category has its own. So
  * `compareWithSeatList` of the chart and the list finds nothing.
  *
+ * A coordinate is the product as a double, or, with `decimals`, that product
+ * rounded as the builders round: a grid of 0.55 m writes 1.65, and not
+ * 1.6500000000000001, at 2 decimals.
+ *
  * What the format counts (the seats of a row, the rows of a section, the
  * seats of the chart) is left to `validateChart`.
  *
  * @throws {EditorError} `invalid` for a name that is not printable text, a
- * pitch that is not a finite number above 0, an empty list, a value of it
- * that is not printable text, a seat it names twice (by label keys), and a
- * seat that would be beyond the format's ceiling of a coordinate.
+ * pitch that is not a finite number above 0, decimals the builders do not
+ * take, an empty list, a value of it that is not printable text, a seat it
+ * names twice (by label keys), and a seat that would be beyond the format's
+ * ceiling of a coordinate.
  */
-export function chartFromSeatList(name: string, list: SeatListRow[], layout: { seatPitch: number; rowPitch: number }): Chart {
+export function chartFromSeatList(name: string, list: SeatListRow[], layout: { seatPitch: number; rowPitch: number }, options?: Rounding): Chart {
   checkLabel(name, 'the name of the chart');
   if (layout === null || typeof layout !== 'object') throw invalid('the layout is an object with a seat pitch and a row pitch');
   const { seatPitch, rowPitch } = layout;
   refusing(() => checkPositive(seatPitch, 'the seat pitch'));
   refusing(() => checkPositive(rowPitch, 'the row pitch'));
+  const place = placer(options);
   if (!Array.isArray(list) || list.length === 0) throw invalid('the seat list has no seat');
 
   const categories = new Map<string, Category>();
@@ -305,13 +326,11 @@ export function chartFromSeatList(name: string, list: SeatListRow[], layout: { s
     const rows: Row[] = [];
     for (const planned of gathered.rows.values()) {
       const rowId = `${sectionId}-R${rows.length + 1}`;
-      const y = rowsAbove * rowPitch;
       const seats: Seat[] = [];
       for (const { label, category } of planned.seats.values()) {
         const id = `${rowId}-${seats.length + 1}`;
-        const x = seats.length * seatPitch;
-        checkCoordinate(x, `the seat ${id}`);
-        checkCoordinate(y, `the seat ${id}`);
+        const x = place(seats.length * seatPitch, `the seat ${id}`);
+        const y = place(rowsAbove * rowPitch, `the seat ${id}`);
         if (defaultCategory === undefined) defaultCategory = category;
         seats.push(category === defaultCategory ? { id, label, x, y, rank: 1, flags: [] } : { id, label, category, x, y, rank: 1, flags: [] });
       }

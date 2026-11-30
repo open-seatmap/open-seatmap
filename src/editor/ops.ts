@@ -9,16 +9,20 @@
 // an id that names nothing in the chart (`not_found`); an id it would add
 // that the chart has already, or a category that something still names
 // (`in_use`); and a value the format does not take on its own, or a target of
-// another kind than the edit changes (`invalid`). No edit renames an id or
-// changes an ext once it is in the chart, so ids, names, outlines and `ext`
-// are held to the format when they are added. What depends on the rest of
-// the chart is left to `validateChart`: that names and labels are unique,
-// that a level holds something, that a companion seat has a wheelchair seat
-// beside it, and the format's ceilings on counts. A chart passes through such
-// states while a person edits it: two seats swap their labels through a
-// moment in which they share one.
+// another kind than the edit changes (`invalid`). Every value an edit writes
+// is held to the format by that edit: an id or an ext when it is added, since
+// no edit changes one afterwards; a name, a label, an entrance, a colour, a
+// capacity, an outline or a coordinate whenever it is written. What depends
+// on the rest of the chart is left to `validateChart`: that names and labels
+// are unique, that a level holds something, that a companion seat has a
+// wheelchair seat beside it, and the format's ceilings on counts. A chart
+// passes through such states while a person edits it: two seats swap their
+// labels through a moment in which they share one.
+//
+// An edit that would change no value gives back the chart it was given, the
+// same object, so that a history given it takes no step.
 
-import { checkFinite, checkId, checkPoint, checkText, checkWhole, shown } from '../build/checks';
+import { checkFinite, checkId, checkPoint, checkText, checkWhole, decimalsOf, rounded, shown } from '../build/checks';
 import { generateRows, generateTable, type RowsSpec } from '../build/index';
 import { CEILINGS } from '../format/ceilings';
 import type { Area, Category, Chart, Ext, Level, Point, Row, Seat, SeatFlag, Section, Shape, Table } from '../format/model';
@@ -116,12 +120,50 @@ export function checkCoordinate(value: number, what: string): void {
   if (!(Math.abs(value) <= CEILINGS.coordinateAbs)) throw invalid(`${what} would be at ${String(value)}, farther from zero than the ${CEILINGS.coordinateAbs} the format allows`);
 }
 
-function checkObject(value: unknown, kind: ObjectKind, what: string, without: readonly string[] = []): void {
+/** Refuses a value that is not an object, or one with a key that is not in `keys`. */
+function checkKeys(value: unknown, keys: readonly string[], what: string): void {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw invalid(`${what} is an object`);
-  const keys: readonly string[] = KEYS[kind];
   for (const key of Object.keys(value)) {
-    if (!keys.includes(key) || without.includes(key)) throw invalid(`${what} has the key ${shown(key)}, which this edit does not take`);
+    if (!keys.includes(key)) throw invalid(`${what} has the key ${shown(key)}, which this edit does not take`);
   }
+}
+
+function checkObject(value: unknown, kind: ObjectKind, what: string, without: readonly string[] = []): void {
+  checkKeys(
+    value,
+    KEYS[kind].filter((key) => !without.includes(key)),
+    what,
+  );
+}
+
+function checkColor(value: unknown): void {
+  if (typeof value !== 'string' || !COLOR.test(value)) throw invalid(`the colour of a category is #RRGGBB: ${shown(value)}`);
+}
+
+/** How many decimal places an edit rounds the coordinates it writes to. Absent, it rounds nothing. */
+export interface Rounding {
+  /** A whole number from 0 to 3, as the builders take: 0 suits a chart in centimetres, and 2 one in metres. */
+  decimals?: number;
+}
+
+/** A coordinate as an edit writes it: not rounded, and refused beyond the format's ceiling. */
+function exact(value: number, what: string): number {
+  checkCoordinate(value, what);
+  return value;
+}
+
+/**
+ * What writes the coordinates of an edit: `exact` without decimals, and
+ * otherwise the rounding of the builders, Math.round(value * 10^decimals) /
+ * 10^decimals and never a negative zero. The result is rounded, not the
+ * distance moved, so that moves added up do not gather the error of doubles.
+ */
+export function placer(options: Rounding | undefined): (value: number, what: string) => number {
+  if (options === undefined) return exact;
+  checkKeys(options, ['decimals'], 'the options');
+  if (options.decimals === undefined) return exact;
+  const decimals = refusing(() => decimalsOf(options.decimals));
+  return (value, what) => refusing(() => rounded(value, decimals, what));
 }
 
 /** The number of code points of a text, a lone surrogate counted as one. */
@@ -257,7 +299,8 @@ interface Edits {
   level?: Edit<Level>;
   section?: Edit<Section>;
   row?: Edit<Row>;
-  seat?: Edit<Seat>;
+  /** A seat is given with the ids of what holds it: its row and its section, or its table. */
+  seat?: (seat: Seat, holders: readonly string[]) => Seat | null;
   area?: Edit<Area>;
   table?: Edit<Table>;
 }
@@ -302,7 +345,8 @@ function rewrite(chart: Chart, edits: Edits): Chart {
           const rows = editList(section.rows, (item) => {
             let edited = item;
             if (seat !== undefined) {
-              const seats = editList(item.seats, seat);
+              const holders = [item.id, section.id];
+              const seats = editList(item.seats, (one) => seat(one, holders));
               if (seats !== item.seats) edited = { ...item, seats };
             }
             return row === undefined ? edited : row(edited);
@@ -318,7 +362,8 @@ function rewrite(chart: Chart, edits: Edits): Chart {
       const tables = editList(level.tables, (table) => {
         let changed = table;
         if (seat !== undefined) {
-          const seats = editList(table.seats, seat);
+          const holders = [table.id];
+          const seats = editList(table.seats, (one) => seat(one, holders));
           if (seats !== table.seats) changed = { ...table, seats };
         }
         return edits.table === undefined ? changed : edits.table(changed);
@@ -373,7 +418,7 @@ export function addCategory(chart: Chart, category: Category): Chart {
   checkObject(category, 'category', 'the category');
   refusing(() => checkId(category.id, 'the id of the category'));
   checkLabel(category.name, 'the name of the category');
-  if (typeof category.color !== 'string' || !COLOR.test(category.color)) throw invalid(`the colour of a category is #RRGGBB: ${shown(category.color)}`);
+  checkColor(category.color);
   checkExt(category.ext, 'the category');
   if (chart.categories.some((item) => item.id === category.id)) throw new EditorError('in_use', `the chart has a category with the id ${shown(category.id)} already`);
   return { ...chart, categories: [...chart.categories, copyOf(category)] };
@@ -462,16 +507,37 @@ export function addArea(chart: Chart, levelId: string, area: Area): Chart {
 export type TableToAdd = Parameters<typeof generateTable>[0] & { entrance?: string; ext?: Ext };
 
 /**
+ * The keys `addTable` takes. The type check holds this object to `TableToAdd`
+ * both ways: a key of the type missing here, or one here the type does not
+ * have, fails it.
+ */
+const TABLE_KEYS: { readonly [Key in keyof Required<TableToAdd>]: true } = {
+  id: true,
+  name: true,
+  defaultCategory: true,
+  centre: true,
+  chairs: true,
+  radius: true,
+  seatLabels: true,
+  rank: true,
+  decimals: true,
+  entrance: true,
+  ext: true,
+};
+
+/**
  * The chart with a round table after the others of a level, made by
  * `generateTable`: seat ids are `${id}-${n}`.
  *
  * @throws {EditorError} `not_found` for a level or a category the chart does
  * not have; `in_use` for an id of the table or of its seats that the chart
- * has; `invalid` for a spec `generateTable` refuses, and an entrance or an
- * ext the format refuses.
+ * has; `invalid` for a key it does not take (a misspelt entrance is refused,
+ * not lost), a spec `generateTable` refuses, and an entrance or an ext the
+ * format refuses.
  */
 export function addTable(chart: Chart, levelId: string, table: TableToAdd): Chart {
   const index = levelIndex(chart, levelId);
+  checkKeys(table, Object.keys(TABLE_KEYS), 'the table');
   const made = refusing(() => generateTable(table));
   if (table.entrance !== undefined) checkLabel(table.entrance, 'the entrance of the table');
   checkExt(table.ext, 'the table');
@@ -506,6 +572,25 @@ export function addShape(chart: Chart, levelId: string, shape: Shape): Chart {
   return withLevel(chart, index, { ...level, shapes: [...(level.shapes ?? []), { ...copyOf(shape), points }] });
 }
 
+type Place = Section | Area | Table;
+
+/**
+ * The chart with `change` made to the section, area or table that has the
+ * id `targetId` (to the area alone with `areasOnly`). `change` gives back the
+ * place itself when it changes no value, and then so does the edit.
+ */
+function editPlace(chart: Chart, targetId: string, takes: string, change: (place: Place) => Place, areasOnly = false): Chart {
+  const found = new Set<string>();
+  const edit = <T extends Place>(place: T): T => {
+    if (place.id !== targetId) return place;
+    found.add(place.id);
+    return change(place) as T;
+  };
+  const next = rewrite(chart, areasOnly ? { area: edit } : { section: edit, area: edit, table: edit });
+  checkFound(chart, [targetId], found, takes);
+  return next;
+}
+
 /**
  * The chart with another category for a section, an area or a table: its
  * `defaultCategory`. Rows and seats with a category of their own keep it.
@@ -514,16 +599,12 @@ export function addShape(chart: Chart, levelId: string, shape: Shape): Chart {
  */
 export function setCategory(chart: Chart, targetId: string, categoryId: string): Chart {
   checkCategory(chart, categoryId, 'the edit');
-  const found = new Set<string>();
-  const set = <T extends Section | Area | Table>(place: T): T => {
-    if (place.id !== targetId) return place;
-    found.add(place.id);
-    return { ...place, defaultCategory: categoryId };
-  };
-  const next = rewrite(chart, { section: set, area: set, table: set });
-  checkFound(chart, [targetId], found, 'the category of a section, an area or a table');
-  return next;
+  return editPlace(chart, targetId, 'the category of a section, an area or a table', (place) =>
+    place.defaultCategory === categoryId ? place : { ...place, defaultCategory: categoryId },
+  );
 }
+
+const sameFlags = (a: readonly SeatFlag[], b: readonly SeatFlag[]): boolean => a.length === b.length && a.every((flag, index) => flag === b[index]);
 
 /**
  * The chart with the flags of seats, in rows or at tables, set to `flags`:
@@ -544,7 +625,7 @@ export function setFlags(chart: Chart, seatIds: string[], flags: SeatFlag[]): Ch
     seat: (seat) => {
       if (!wanted.has(seat.id)) return seat;
       found.add(seat.id);
-      return { ...seat, flags: unique.slice() };
+      return sameFlags(seat.flags, unique) ? seat : { ...seat, flags: unique.slice() };
     },
   });
   checkFound(chart, wanted, found, 'seats');
@@ -562,40 +643,92 @@ export function relabel(chart: Chart, targetId: string, label: string): Chart {
   const set = <T extends Row | Seat>(item: T): T => {
     if (item.id !== targetId) return item;
     found.add(item.id);
-    return { ...item, label };
+    return item.label === label ? item : { ...item, label };
   };
   const next = rewrite(chart, { row: set, seat: set });
   checkFound(chart, [targetId], found, 'the label of a row or a seat');
   return next;
 }
 
+/** An outline moved by dx and dy, each corner written by `place`: the outline itself when no corner changes. */
+function movedOutline(points: Point[], dx: number, dy: number, place: (value: number, what: string) => number, what: string): Point[] {
+  let changed = false;
+  const moved = points.map((point): Point => {
+    const x = place(point[0] + dx, what);
+    const y = place(point[1] + dy, what);
+    if (x !== point[0] || y !== point[1]) changed = true;
+    return [x, y];
+  });
+  return changed ? moved : points;
+}
+
 /**
- * The chart with seats, in rows or at tables, moved by `dx` and `dy` in the
- * units of the chart. A coordinate is the sum as a double, not rounded.
- *
- * @throws {EditorError} `not_found` for a seat the chart does not have;
- * `invalid` for a dx or a dy that is not a finite number, a seat it would put
- * beyond the format's ceiling of a coordinate, and an id that is not of a
- * seat.
+ * Moves what the ids name. With `seatsOnly`, an id is of a seat; otherwise
+ * of a section, a row, a seat, an area or a table, and a seat moves once
+ * whether it is named itself or by what holds it, or both.
  */
-export function moveSeats(chart: Chart, seatIds: string[], dx: number, dy: number): Chart {
+function move(chart: Chart, ids: unknown, dx: number, dy: number, options: Rounding | undefined, seatsOnly: boolean): Chart {
   refusing(() => checkFinite(dx, 'dx'));
   refusing(() => checkFinite(dy, 'dy'));
-  const wanted = idSet(seatIds, 'the seats');
+  const place = placer(options);
+  const wanted = idSet(ids, 'the ids to move');
   const found = new Set<string>();
+  const mark = <T extends { id: string }>(item: T): T => {
+    if (wanted.has(item.id)) found.add(item.id);
+    return item;
+  };
   const next = rewrite(chart, {
-    seat: (seat) => {
-      if (!wanted.has(seat.id)) return seat;
-      found.add(seat.id);
-      const x = seat.x + dx;
-      const y = seat.y + dy;
-      checkCoordinate(x, `the seat ${shown(seat.id)}`);
-      checkCoordinate(y, `the seat ${shown(seat.id)}`);
-      return { ...seat, x, y };
+    seat: (seat, holders) => {
+      const named = wanted.has(seat.id);
+      if (named) found.add(seat.id);
+      if (!named && (seatsOnly || !holders.some((id) => wanted.has(id)))) return seat;
+      const what = `the seat ${shown(seat.id)}`;
+      const x = place(seat.x + dx, what);
+      const y = place(seat.y + dy, what);
+      return x === seat.x && y === seat.y ? seat : { ...seat, x, y };
     },
+    ...(seatsOnly
+      ? {}
+      : {
+          section: mark,
+          row: mark,
+          table: mark,
+          area: (area: Area): Area => {
+            if (!wanted.has(area.id)) return area;
+            found.add(area.id);
+            const shape = movedOutline(area.shape, dx, dy, place, `the area ${shown(area.id)}`);
+            return shape === area.shape ? area : { ...area, shape };
+          },
+        }),
   });
-  checkFound(chart, wanted, found, 'seats');
+  checkFound(chart, wanted, found, seatsOnly ? 'seats' : 'sections, rows, seats, areas and tables');
   return next;
+}
+
+/**
+ * The chart with sections, rows, seats, areas and tables moved by `dx` and
+ * `dy`, in the units of the chart: a section, a row or a table by all its
+ * seats, an area by its outline. A seat named and held by something named
+ * moves once. A coordinate is the sum as a double, or, with `decimals`, that
+ * sum rounded as the builders round. A move that changes no coordinate gives
+ * back the chart it was given.
+ *
+ * @throws {EditorError} `not_found` for an id the chart does not have;
+ * `invalid` for a dx or a dy that is not a finite number, decimals the
+ * builders do not take, a coordinate it would put beyond the format's
+ * ceiling, and the id of a level.
+ */
+export function moveItems(chart: Chart, ids: string[], dx: number, dy: number, options?: Rounding): Chart {
+  return move(chart, ids, dx, dy, options, false);
+}
+
+/**
+ * `moveItems` for seats alone, in rows or at tables: every id is of a seat.
+ *
+ * @throws {EditorError} what `moveItems` throws, and `invalid` for an id that is not of a seat.
+ */
+export function moveSeats(chart: Chart, seatIds: string[], dx: number, dy: number, options?: Rounding): Chart {
+  return move(chart, seatIds, dx, dy, options, true);
 }
 
 /**
@@ -603,7 +736,8 @@ export function moveSeats(chart: Chart, seatIds: string[], dx: number, dy: numbe
  * whose ids are given, and all they hold. A level's list of sections, areas
  * or tables that this empties is taken out; a section left with no row, a
  * row or a table with no seat, a level with nothing on it and a chart with no
- * level stay, for `validateChart` to say. A shape has no id: none is removed.
+ * level stay, for `validateChart` to say. A shape has no id: `removeShape`
+ * removes one.
  *
  * @throws {EditorError} `not_found` for an id the chart does not have.
  */
@@ -618,4 +752,155 @@ export function removeItems(chart: Chart, ids: string[]): Chart {
   const next = rewrite(chart, { level: drop, section: drop, row: drop, seat: drop, area: drop, table: drop });
   checkFound(chart, wanted, found, 'levels, sections, rows, seats, areas and tables');
   return next;
+}
+
+/**
+ * A shape, which has no id: the level it is on, and its place in the list
+ * `shapes` of that level, from 0. A removal moves the place of every shape
+ * after it down by one.
+ */
+export interface ShapeRef {
+  levelId: string;
+  index: number;
+}
+
+/** The shape a reference names, with its level. */
+function shapeAt(chart: Chart, ref: ShapeRef): { at: number; level: Level; shapes: Shape[]; index: number } {
+  if (ref === null || typeof ref !== 'object') throw invalid('a shape is named by its level and its place in the list: { levelId, index }');
+  const { index } = ref;
+  if (typeof index !== 'number' || !Number.isInteger(index) || index < 0) throw invalid(`the place of a shape is a whole number from 0 up: ${shown(index)}`);
+  const at = levelIndex(chart, ref.levelId);
+  const level = chart.levels[at] as Level;
+  const shapes = level.shapes ?? [];
+  if (index >= shapes.length) throw new EditorError('not_found', `the level ${shown(level.id)} has ${shapes.length} shapes, and none at the place ${index}`);
+  return { at, level, shapes, index };
+}
+
+/**
+ * The chart with a shape moved by `dx` and `dy`, every corner of it, as
+ * `moveItems` moves an area.
+ *
+ * @throws {EditorError} `not_found` for a level the chart does not have, or a
+ * place past its last shape; `invalid` for a place that is not a whole number
+ * from 0 up, and for what `moveItems` refuses of a move.
+ */
+export function moveShape(chart: Chart, ref: ShapeRef, dx: number, dy: number, options?: Rounding): Chart {
+  refusing(() => checkFinite(dx, 'dx'));
+  refusing(() => checkFinite(dy, 'dy'));
+  const place = placer(options);
+  const { at, level, shapes, index } = shapeAt(chart, ref);
+  const shape = shapes[index] as Shape;
+  const points = movedOutline(shape.points, dx, dy, place, `the shape at the place ${index} of the level ${shown(level.id)}`);
+  if (points === shape.points) return chart;
+  const list = shapes.slice();
+  list[index] = { ...shape, points };
+  return withLevel(chart, at, { ...level, shapes: list });
+}
+
+/**
+ * The chart without a shape. The shapes after it move down one place. A
+ * level whose last shape this removes has no list of shapes, as if it never
+ * had one.
+ *
+ * @throws {EditorError} `not_found` for a level the chart does not have, or a place past its last shape; `invalid` for a place that is not a whole number from 0 up.
+ */
+export function removeShape(chart: Chart, ref: ShapeRef): Chart {
+  const { at, level, shapes, index } = shapeAt(chart, ref);
+  const next: Level = { ...level, shapes: shapes.filter((_, place) => place !== index) };
+  if (next.shapes?.length === 0) delete next.shapes;
+  return withLevel(chart, at, next);
+}
+
+/**
+ * The chart with another name for a section, an area or a table, held to the
+ * format as `addSection` holds a name. That it is unique is `validateChart`'s
+ * to say. The label of a row or a seat is `relabel`'s.
+ *
+ * @throws {EditorError} `not_found` for a target the chart does not have; `invalid` for a name that is not printable text, and a target that is not a section, an area or a table.
+ */
+export function rename(chart: Chart, targetId: string, name: string): Chart {
+  checkLabel(name, 'the name');
+  return editPlace(chart, targetId, 'the name of a section, an area or a table', (place) => (place.name === name ? place : { ...place, name }));
+}
+
+/**
+ * The chart with the entrance of a section, an area or a table set, or, with
+ * `null`, taken away: the format lets each of them have none.
+ *
+ * @throws {EditorError} `not_found` for a target the chart does not have;
+ * `invalid` for an entrance that is neither printable text nor `null`, and a
+ * target that is not a section, an area or a table.
+ */
+export function setEntrance(chart: Chart, targetId: string, entrance: string | null): Chart {
+  if (entrance !== null) checkLabel(entrance, 'the entrance');
+  return editPlace(chart, targetId, 'the entrance of a section, an area or a table', (place) => {
+    if (entrance !== null) return place.entrance === entrance ? place : { ...place, entrance };
+    if (place.entrance === undefined) return place;
+    const without = { ...place };
+    delete without.entrance;
+    return without;
+  });
+}
+
+/**
+ * The chart with another capacity for a standing area: a whole number from 1
+ * to the format's ceiling of an area.
+ *
+ * @throws {EditorError} `not_found` for an area the chart does not have; `invalid` for a capacity the format refuses, and a target that is not an area.
+ */
+export function setCapacity(chart: Chart, areaId: string, capacity: number): Chart {
+  refusing(() => checkWhole(capacity, 1, CEILINGS.placesPerArea, 'the capacity of the area'));
+  return editPlace(chart, areaId, 'the capacity of a standing area', (area) => ((area as Area).capacity === capacity ? area : { ...(area as Area), capacity }), true);
+}
+
+/** What `updateCategory` changes of a category: its name, its colour, or both. */
+export interface CategoryPatch {
+  name?: string;
+  color?: string;
+}
+
+/**
+ * The chart with another name, colour, or both, for a category. Its id does
+ * not change, nor does anything that names it.
+ *
+ * @throws {EditorError} `not_found` for a category the chart does not have;
+ * `invalid` for a name that is not printable text, a colour that is not
+ * #RRGGBB, and a key other than `name` and `color`.
+ */
+export function updateCategory(chart: Chart, id: string, patch: CategoryPatch): Chart {
+  checkKeys(patch, ['name', 'color'], 'the change of the category');
+  if (patch.name !== undefined) checkLabel(patch.name, 'the name of the category');
+  if (patch.color !== undefined) checkColor(patch.color);
+  const index = chart.categories.findIndex((category) => category.id === id);
+  if (index === -1) throw new EditorError('not_found', `no category of the chart has the id ${shown(id)}`);
+  const category = chart.categories[index] as Category;
+  const name = patch.name ?? category.name;
+  const color = patch.color ?? category.color;
+  if (name === category.name && color === category.color) return chart;
+  const categories = chart.categories.slice();
+  categories[index] = { ...category, name, color };
+  return { ...chart, categories };
+}
+
+/**
+ * The chart with another name.
+ *
+ * @throws {EditorError} `invalid` for a name that is not printable text.
+ */
+export function renameChart(chart: Chart, name: string): Chart {
+  checkLabel(name, 'the name of the chart');
+  return chart.name === name ? chart : { ...chart, name };
+}
+
+/**
+ * The chart with other units. Only the units the chart says it is in
+ * change: no coordinate is converted, so a chart drawn in metres and set to
+ * centimetres reads a hundred times smaller. To change what a chart measures,
+ * edit its coordinates too.
+ *
+ * @throws {EditorError} `invalid` for units other than `cm` and `m`.
+ */
+export function setUnits(chart: Chart, units: 'cm' | 'm'): Chart {
+  if (!ENUMS.units.includes(units)) throw invalid(`the units of a chart are "cm" or "m": ${shown(units)}`);
+  return chart.units === units ? chart : { ...chart, units };
 }

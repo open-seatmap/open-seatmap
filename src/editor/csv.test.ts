@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parseChartBytes, seatCategory, validateChart, type Chart } from '../format/index';
-import { EditorError, chartFromSeatList, compareWithSeatList, parseSeatList, type SeatListRow } from './index';
+import { EditorError, chartFromSeatList, compareWithSeatList, parseSeatList, type SeatListMatch, type SeatListRow } from './index';
 
 const SPEC = new URL('../../spec/v1/', import.meta.url);
 
@@ -92,13 +92,56 @@ describe('parseSeatList', () => {
   });
 
   it('a header that is not section,row,seat with an optional category is a problem on line 1, and no row is read', () => {
-    for (const header of ['Section,Row,Seat', 'section,row', 'section,row,seat,price', 'row,section,seat', 'section,row,seat,category,', '"section,row,seat"', '']) {
+    const refused = [
+      'section,row',
+      'section,row,seat,price',
+      'row,section,seat',
+      'section,row,seat,category,',
+      '"section,row,seat"',
+      '',
+      'sec tion,row,seat',
+      // Broken quoting in the header is no header, whatever its words.
+      'section,row,"seat"x',
+      'section,row,"seat',
+    ];
+    for (const header of refused) {
       const parsed = parseSeatList(`${header}\nStalls,A,1\n`);
       expect(parsed.rows, header).toEqual([]);
       expect(parsed.problems.map((problem) => problem.line), header).toEqual([1]);
     }
     expect(parseSeatList('').problems.map((problem) => problem.line)).toEqual([1]);
     expect(parseSeatList('"section",row,"seat"\nStalls,A,1').rows).toHaveLength(1);
+  });
+
+  it('reads the header in any case, with spaces and tabs around its names; the values stay as strict as they were', () => {
+    for (const header of ['Section,Row,Seat', 'SECTION,row,Seat,Category', ' section , row ,\tseat\t', '"Section ", Row,seat, category ']) {
+      // A line of a list with the category column has a fourth field, here empty.
+      const line = header.split(',').length === 4 ? 'Stalls,A,1,' : 'Stalls,A,1';
+      const parsed = parseSeatList(`${header}\n${line}\n`);
+      expect(parsed, header).toEqual({ rows: [{ section: 'Stalls', row: 'A', seat: '1' }], problems: [] });
+    }
+    const spaced = parseSeatList('Section, Row, Seat\nStalls, A, 1\n');
+    expect(spaced.rows).toEqual([]);
+    expect(spaced.problems.map((problem) => problem.line)).toEqual([2]);
+    expect(spaced.problems[0]?.message).toMatch(/not printable text: it starts or ends with a space/);
+  });
+
+  it('says so when the fields of the header are separated by semicolons', () => {
+    for (const text of ['section;row;seat\nStalls;A;1\n', 'Section ; Row ; Seat ; Category\r\n']) {
+      const parsed = parseSeatList(text);
+      expect(parsed.rows).toEqual([]);
+      expect(parsed.problems).toHaveLength(1);
+      expect(parsed.problems[0]?.line).toBe(1);
+      expect(parsed.problems[0]?.message).toMatch(/semicolons/);
+    }
+    expect(parseSeatList('section,row\nStalls,A,1').problems[0]?.message).not.toMatch(/semicolons/);
+  });
+
+  it('a lone CR ends no line: it is a character of its field', () => {
+    expect(parseSeatList('section,row,seat\rStalls,A,1\r').problems.map((problem) => problem.line)).toEqual([1]);
+    const inside = parseSeatList('section,row,seat\nStalls,A,1\rStalls,A,2\nStalls,A,3\n');
+    expect(inside.rows).toEqual([{ section: 'Stalls', row: 'A', seat: '3' }]);
+    expect(inside.problems).toEqual([{ line: 2, message: 'it has 5 fields, and the header has 3' }]);
   });
 
   it('counts the lines of a quoted field that holds a line end, and such a value is no label', () => {
@@ -150,9 +193,11 @@ describe('compareWithSeatList', () => {
     const removed = 'Stalls,B,4,Band A';
     expect(lines).toContain(removed);
     const list = read([...lines.filter((line) => line !== removed), 'Stalls,B,11,Band A']);
+    const extra: SeatListMatch[] = compareWithSeatList(theatre, list).extraInChart;
+    expect(extra.map((row) => row.seatId)).toEqual(['S1-B-4']);
     expect(compareWithSeatList(theatre, list)).toEqual({
       missingInChart: [{ section: 'Stalls', row: 'B', seat: '11', category: 'Band A' }],
-      extraInChart: [{ section: 'Stalls', row: 'B', seat: '4', category: 'Band A' }],
+      extraInChart: [{ section: 'Stalls', row: 'B', seat: '4', category: 'Band A', seatId: 'S1-B-4' }],
       categoryDiffers: [],
     });
   });
@@ -162,7 +207,10 @@ describe('compareWithSeatList', () => {
     const result = compareWithSeatList(theatre, list);
     expect(result.missingInChart).toEqual([{ section: 'Gallery', row: 'A', seat: '1', category: 'Band A' }]);
     expect(result.extraInChart).toEqual([]);
-    expect(result.categoryDiffers).toEqual([{ section: 'Circle', row: 'D', seat: '1', category: 'Band A' }]);
+    expect(result.categoryDiffers).toEqual([{ section: 'Circle', row: 'D', seat: '1', category: 'Band A', seatId: 'S2-D-1' }]);
+    // The answers name the seat of the chart by its id, so that a screen can find it; a row of the list is not changed.
+    expect(list.every((row) => !('seatId' in row))).toBe(true);
+    expect(result.missingInChart[0]).toBe(list[list.length - 1]);
   });
 
   it('compares by label keys, and a row without a category is not compared by category', () => {
@@ -240,12 +288,36 @@ describe('chartFromSeatList', () => {
     expect(compareWithSeatList(chart, list)).toEqual({ missingInChart: [], extraInChart: [], categoryDiffers: [] });
   });
 
+  it('rounds the grid to the decimals asked for, and rounds nothing without them', () => {
+    const list = read(['section,row,seat', 'Stalls,A,1', 'Stalls,A,2', 'Stalls,A,3', 'Stalls,A,4', 'Stalls,B,1']);
+    const xs = (chart: ReturnType<typeof chartFromSeatList>): number[] => chart.levels[0]?.sections?.[0]?.rows[0]?.seats.map((seat) => seat.x) ?? [];
+    const rounded = chartFromSeatList('Hall', list, { seatPitch: 0.55, rowPitch: 0.9 }, { decimals: 2 });
+    expect(xs(rounded)).toEqual([0, 0.55, 1.1, 1.65]);
+    expect(validateChart(rounded)).toEqual([]);
+    expect(xs(chartFromSeatList('Hall', list, { seatPitch: 0.55, rowPitch: 0.9 }))).toEqual([0, 0.55, 1.1, 3 * 0.55]);
+    expect(3 * 0.55).not.toBe(1.65);
+  });
+
+  it('takes two spellings with one label key as one section, one row, one category', () => {
+    const list: SeatListRow[] = [
+      { section: 'Stalls', row: 'A', seat: '1', category: 'Band A' },
+      { section: 'Stalls\u200D', row: 'A\u200D', seat: '2', category: 'Band\u00A0A' },
+    ];
+    const chart = chartFromSeatList('Hall', list, { seatPitch: 1, rowPitch: 1 });
+    expect(validateChart(chart)).toEqual([]);
+    expect(chart.levels[0]?.sections?.map((section) => [section.name, section.rows.map((row) => row.seats.length)])).toEqual([['Stalls', [2]]]);
+    expect(chart.categories.map((category) => category.name)).toEqual(['Band A']);
+  });
+
   it('refuses what cannot be a chart: no seat, a seat twice, a value that is no label, a pitch, a name', () => {
     const one = [{ section: 'Stalls', row: 'A', seat: '1' }];
     const layout = { seatPitch: 50, rowPitch: 80 };
     const calls: [string, () => unknown][] = [
       ['no seat', () => chartFromSeatList('Hall', [], layout)],
       ['a seat twice', () => chartFromSeatList('Hall', [...one, { section: 'Stalls', row: 'A\u200D', seat: '1' }], layout)],
+      ['a seat twice by the label key of the seat', () => chartFromSeatList('Hall', [...one, { section: 'Stalls', row: 'A', seat: '1\u200D' }], layout)],
+      ['a seat beyond the coordinate ceiling', () => chartFromSeatList('Hall', ['1', '2', '3'].map((seat) => ({ section: 'Stalls', row: 'A', seat })), { seatPitch: 6_000_000, rowPitch: 1 })],
+      ['decimals the builders do not take', () => chartFromSeatList('Hall', one, layout, { decimals: 4 })],
       ['a label', () => chartFromSeatList('Hall', [{ section: 'Stalls', row: 'A', seat: '' }], layout)],
       ['a category', () => chartFromSeatList('Hall', [{ ...one[0], category: ' ' } as SeatListRow], layout)],
       ['a seat pitch', () => chartFromSeatList('Hall', one, { seatPitch: 0, rowPitch: 80 })],

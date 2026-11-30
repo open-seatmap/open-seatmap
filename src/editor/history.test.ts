@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addCategory, createHistory, emptyChart } from './index';
+import { EditorError, addCategory, createHistory, emptyChart } from './index';
 
 const start = emptyChart('Venue', 'cm');
 const first = addCategory(start, { id: 'C2', name: 'Box', color: '#8250DF' });
@@ -51,6 +51,62 @@ describe('createHistory', () => {
     history.apply(start);
     expect(history.redo()).toBe(true);
     expect(history.current()).toBe(first);
+  });
+
+  it('canUndo and canRedo say whether undo and redo would change anything, and change nothing themselves', () => {
+    const history = createHistory(start);
+    const can = (): [boolean, boolean] => [history.canUndo(), history.canRedo()];
+    expect(can()).toEqual([false, false]);
+    history.apply(first);
+    expect(can()).toEqual([true, false]);
+    history.apply(second);
+    history.undo();
+    expect(can()).toEqual([true, true]);
+    expect(can()).toEqual([true, true]);
+    expect(history.current()).toBe(first);
+    history.undo();
+    expect(can()).toEqual([false, true]);
+    history.redo();
+    history.redo();
+    expect(can()).toEqual([true, false]);
+    history.undo();
+    history.apply(start);
+    expect(can()).toEqual([true, false]);
+  });
+
+  it('keeps at most limit charts to go back to, dropping the oldest', () => {
+    const third = addCategory(second, { id: 'C4', name: 'Terrace', color: '#CF222E' });
+    const history = createHistory(start, { limit: 2 });
+    history.apply(first);
+    history.apply(second);
+    history.apply(third);
+    expect(history.undo()).toBe(true);
+    expect(history.undo()).toBe(true);
+    expect(history.current()).toBe(first);
+    expect(history.canUndo()).toBe(false);
+    expect(history.undo()).toBe(false);
+    expect(history.redo()).toBe(true);
+    expect(history.redo()).toBe(true);
+    expect(history.current()).toBe(third);
+    // Without a limit, every chart is kept.
+    const all = createHistory(start);
+    for (const chart of [first, second, third]) all.apply(chart);
+    let steps = 0;
+    while (all.undo()) steps += 1;
+    expect(steps).toBe(3);
+  });
+
+  it('refuses a limit that is not a whole number from 1 up', () => {
+    for (const limit of [0, -1, 1.5, Number.NaN, '2' as unknown as number]) {
+      let error: unknown;
+      try {
+        createHistory(start, { limit });
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error, String(limit)).toBeInstanceOf(EditorError);
+      expect((error as EditorError).code).toBe('invalid');
+    }
   });
 
   it('keeps each history on its own', () => {

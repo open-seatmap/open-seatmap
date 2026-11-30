@@ -13,16 +13,25 @@ export {
   addShape,
   addTable,
   emptyChart,
+  moveItems,
   moveSeats,
+  moveShape,
   relabel,
   removeCategory,
   removeItems,
+  removeShape,
+  rename,
+  renameChart,
+  setCapacity,
   setCategory,
+  setEntrance,
   setFlags,
+  setUnits,
+  updateCategory,
 } from './ops';
-export type { EditorErrorCode, TableToAdd } from './ops';
+export type { CategoryPatch, EditorErrorCode, Rounding, ShapeRef, TableToAdd } from './ops';
 export { createHistory } from './history';
-export type { History } from './history';
+export type { History, HistoryOptions } from './history';
 export { chartFromSeatList, compareWithSeatList, parseSeatList } from './csv';
-export type { SeatListProblem, SeatListRow } from './csv';
+export type { SeatListMatch, SeatListProblem, SeatListRow } from './csv';
 export { serializeChart } from './serialize';
