@@ -773,46 +773,92 @@ test('from the List button, the first control of the best-seats form is at most 
   expect(presses).toBeLessThanOrEqual(3);
 });
 
-test('while seats are held, a line in the foot shows how many and the time left, its button takes the focus to the cart, and a control with the focus stays clear of the foot', async ({ page, browserName }) => {
-  const { forward } = keysOf(browserName);
-  await page.setViewportSize({ width: 412, height: 915 });
-  const list = await visit(page, '/demo/?chart=theatre-50');
-  await open(list, 'S1', 'S1-A-1');
-  await open(list, 'S2', 'S2-D-1');
-  const summary = list.locator('.sp-foot .sp-summary');
-  await expect(summary).toBeHidden();
-  await seat(list, 'S1-B-3').click();
-  await expect(summary).toBeVisible();
-  await expect(summary.locator('.sp-summary-count')).toHaveText(text('cart.count', { count: 1 }));
-  // The time left, as the cart shows it, in one moment.
-  const times = await list.evaluate((picker) => [...picker.querySelectorAll('.sp-cart [role="timer"], .sp-summary .sp-timer')].map((timer) => timer.textContent));
-  expect(times).toHaveLength(2);
-  expect(times[0]).toMatch(/^\d+:\d\d$/);
-  expect(times[1]).toBe(times[0]);
-  // One line: no taller than its button and its padding.
-  expect((await summary.boundingBox())?.height ?? 0).toBeLessThan(70);
-  // Tab from the Circle's heading to its first seat, just below the view: it lands clear of the foot and its line.
-  await toggle(list, 'S2').focus();
-  await page.evaluate(() => {
-    const row = document.querySelector('#picker button[data-seat="S2-D-1"]') as HTMLElement;
-    window.scrollTo(0, row.getBoundingClientRect().top + window.scrollY - window.innerHeight + 4);
+/**
+ * The fonts a test of where things lie runs its page in: the system's, and a wide one with the metrics of Linux's
+ * DejaVu Sans (Verdana where there is one, as on macOS and Windows; else DejaVu Sans; else the system's sans-serif),
+ * set on every element before the page's picker is mounted. Wider text wraps sooner, on every system the tests run on,
+ * not only where the system's own font is wide.
+ */
+const FONTS = [
+  { name: '', family: null },
+  { name: ', in a wide font', family: 'Verdana, "DejaVu Sans", sans-serif' },
+] as const;
+
+/** Sets every element of the page in `family`, from before the page's picker is mounted; nothing for `null`. */
+async function inFont(page: Page, family: string | null): Promise<void> {
+  if (family === null) return;
+  await page.addInitScript((value) => {
+    const add = (): boolean => {
+      if (document.documentElement === null) return false;
+      const style = document.createElement('style');
+      style.textContent = `*, *::before, *::after { font-family: ${value} !important; }`;
+      document.documentElement.append(style);
+      return true;
+    };
+    if (!add()) new MutationObserver((_, observer) => add() && observer.disconnect()).observe(document, { childList: true });
+  }, family);
+}
+
+for (const font of FONTS) {
+  test(`while seats are held, a line in the foot shows how many and the time left, its button takes the focus to the cart, and a control with the focus stays clear of the foot${font.name}`, async ({ page, browserName }) => {
+    await inFont(page, font.family);
+    const { forward } = keysOf(browserName);
+    await page.setViewportSize({ width: 412, height: 915 });
+    const list = await visit(page, '/demo/?chart=theatre-50');
+    await open(list, 'S1', 'S1-A-1');
+    await open(list, 'S2', 'S2-D-1');
+    const summary = list.locator('.sp-foot .sp-summary');
+    await expect(summary).toBeHidden();
+    await seat(list, 'S1-B-3').click();
+    await expect(summary).toBeVisible();
+    await expect(summary.locator('.sp-summary-count')).toHaveText(text('cart.count', { count: 1 }));
+    // The time left, as the cart shows it, in one moment.
+    const times = await list.evaluate((picker) => [...picker.querySelectorAll('.sp-cart [role="timer"], .sp-summary .sp-timer')].map((timer) => timer.textContent));
+    expect(times).toHaveLength(2);
+    expect(times[0]).toMatch(/^\d+:\d\d$/);
+    expect(times[1]).toBe(times[0]);
+    // Where the text is wider than a line holds (a narrow phone, a wide font), the line wraps: nothing of it is cut,
+    // all of it is on the screen, and the margin the controls keep is the foot's real height, the line's included.
+    await expect
+      .poll(() =>
+        summary.evaluate((line) => {
+          const edge = (line.closest('.sp-foot') as HTMLElement).getBoundingClientRect();
+          const whole = [...line.children]
+            .filter((part) => part.getClientRects().length > 0)
+            .every((part) => {
+              // Its box in the foot and on the screen, and its words inside its box.
+              const box = part.getBoundingClientRect();
+              const inside = part.scrollWidth <= part.clientWidth + 1 && part.scrollHeight <= part.clientHeight + 1;
+              return inside && box.top >= edge.top - 0.5 && box.bottom <= edge.bottom + 0.5 && box.left >= edge.left - 0.5 && box.right <= edge.right + 0.5 && box.bottom <= window.innerHeight + 0.5;
+            });
+          const margin = (line.closest('.sp-list') as HTMLElement).style.getPropertyValue('--sp-foot-height');
+          return { whole, margin: margin === `${Math.ceil(edge.height)}px` };
+        }),
+      )
+      .toEqual({ whole: true, margin: true });
+    // Tab from the Circle's heading to its first seat, just below the view: it lands clear of the foot and its line.
+    await toggle(list, 'S2').focus();
+    await page.evaluate(() => {
+      const row = document.querySelector('#picker button[data-seat="S2-D-1"]') as HTMLElement;
+      window.scrollTo(0, row.getBoundingClientRect().top + window.scrollY - window.innerHeight + 4);
+    });
+    await page.keyboard.press(forward);
+    await expect(seat(list, 'S2-D-1')).toBeFocused();
+    expect((await list.locator('.sp-foot').boundingBox())?.height ?? 0).toBeGreaterThan(40);
+    // Where the browser puts it, once it has scrolled it into view: WebKit does that at a frame of its own.
+    await expect.poll(() => clearOfFoot(page, seat(list, 'S2-D-1'))).toEqual({ onScreen: true, clear: true });
+    // The button, pressed with the keyboard: the cart's heading has the focus, in sight above the foot. The button is in
+    // the foot, always in sight: taking the focus scrolls nothing, also after the frames in which a browser would.
+    const scrolled = await page.evaluate(() => window.scrollY);
+    await summary.getByRole('button', { name: text('cart.heading') }).focus();
+    await frames(page, 4);
+    expect(await page.evaluate(() => window.scrollY)).toBe(scrolled);
+    await page.keyboard.press('Enter');
+    const heading = list.locator('.sp-cart .sp-heading');
+    await expect(heading).toBeFocused();
+    await expect.poll(() => clearOfFoot(page, heading)).toEqual({ onScreen: true, clear: true });
   });
-  await page.keyboard.press(forward);
-  await expect(seat(list, 'S2-D-1')).toBeFocused();
-  expect((await list.locator('.sp-foot').boundingBox())?.height ?? 0).toBeGreaterThan(40);
-  // Where the browser puts it, once it has scrolled it into view: WebKit does that at a frame of its own.
-  await expect.poll(() => clearOfFoot(page, seat(list, 'S2-D-1'))).toEqual({ onScreen: true, clear: true });
-  // The button, pressed with the keyboard: the cart's heading has the focus, in sight above the foot. The button is in
-  // the foot, always in sight: taking the focus scrolls nothing, also after the frames in which a browser would.
-  const scrolled = await page.evaluate(() => window.scrollY);
-  await summary.getByRole('button', { name: text('cart.heading') }).focus();
-  await frames(page, 4);
-  expect(await page.evaluate(() => window.scrollY)).toBe(scrolled);
-  await page.keyboard.press('Enter');
-  const heading = list.locator('.sp-cart .sp-heading');
-  await expect(heading).toBeFocused();
-  await expect.poll(() => clearOfFoot(page, heading)).toEqual({ onScreen: true, clear: true });
-});
+}
 
 test('a control that takes the keyboard focus is never under the foot: with nothing in it, with a refusal, and with the question', async ({ page, browserName }) => {
   const { forward } = keysOf(browserName);

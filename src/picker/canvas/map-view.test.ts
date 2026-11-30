@@ -1244,7 +1244,7 @@ describe('the bands of the line and of the foot', () => {
     expect(viewport).toEqual(fitBelowLine(level, 1200, 400, 62));
   });
 
-  it('neither band takes more than half of what is left of the canvas, and a band that is no number is the least', async () => {
+  it("the line's band comes first, up to three quarters of the canvas, the foot's takes what is left of those, and a band that is no number is the least", async () => {
     const r = await mapRig({ chart: ARENA, width: 1200, height: 400 });
     const { level } = r.last();
     /** Where the level's top and bottom are on the canvas, in CSS pixels. */
@@ -1253,9 +1253,13 @@ describe('the bands of the line and of the foot', () => {
       expect(Math.abs(top - wantTop)).toBeLessThan(1e-6);
       expect(Math.abs(bottom - wantBottom)).toBeLessThan(1e-6);
     };
-    // Held by the height in all of these: the level fills what is between the bands, less the padding.
-    near(edges(fitBelowLine(level, 1200, 400, 1000, 0)), [200 + 24, 400 - 24]);
-    near(edges(fitBelowLine(level, 1200, 400, 32, 1000)), [32 + 24, 400 - (400 - 32) / 2 - 24]);
+    // Held by the height in all of these: the level fills what is between the bands, less the padding. A line of more
+    // than half the canvas (a long name at twice the size of text, in a wide font) is kept clear of whole.
+    near(edges(fitBelowLine(level, 1200, 400, 250, 0)), [250 + 24, 400 - 24]);
+    // The map keeps a quarter of the canvas, whatever lies over it.
+    near(edges(fitBelowLine(level, 1200, 400, 1000, 0)), [300 + 24, 400 - 24]);
+    near(edges(fitBelowLine(level, 1200, 400, 32, 1000)), [32 + 24, 32 + 100 - 24]);
+    near(edges(fitBelowLine(level, 1200, 400, 250, 100)), [250 + 24, 400 - 50 - 24]);
     near(edges(fitBelowLine(level, 1200, 400, Number.NaN, Number.NaN)), [LINE_BAND_PX + 24, 400 - 24]);
     near(edges(fitBelowLine(level, 1200, 400, -10, -10)), [24, 400 - 24]);
   });
@@ -1278,6 +1282,26 @@ describe('the bands of the line and of the foot', () => {
     const bottom = (section.bounds[3] - zoomed.y) * zoomed.scale;
     expect(top).toBeGreaterThanOrEqual(90 - 1e-6);
     expect(Math.abs((top + bottom) / 2 - (90 + (400 - 90) / 2))).toBeLessThan(1e-6);
+  });
+
+  it('the zoom of a tap on a section, under a line of more than half the canvas, brings what was tapped to the middle of what the line leaves', async () => {
+    const r = await mapRig({ chart: ARENA, width: 1200, height: 400 });
+    const line = r.container.querySelector<HTMLElement>('.sp-map-line');
+    if (line === null) throw new Error('no line');
+    const name = text('section.name', { name: '101' });
+    // A name of many lines at twice the size of text in a wide font: the line covers 250 of the canvas's 400 px, and
+    // the section does not fit whole in what is left at the dots level: the zoom is about the tap.
+    line.getBoundingClientRect = () => box(0, (line.textContent ?? '').includes(name) ? 250 : LINE_BAND_PX);
+    const section = placeOf(r.last().level, 'S101');
+    const before = r.last().viewport;
+    const [x, y] = r.screen(...middleOf(section));
+    tapNow(r, x, y);
+    await r.frames(40);
+    await r.settle();
+    expect(r.line()).toContain(name);
+    const zoomed = r.last().viewport;
+    const tapped = before.y + y / before.scale;
+    expect(Math.abs((tapped - zoomed.y) * zoomed.scale - (250 + (400 - 250) / 2))).toBeLessThan(1e-6);
   });
 
   it('while the foot lies over the canvas, a fit and a zoom to a section keep the map clear of it too', async () => {

@@ -136,7 +136,7 @@
 /*
  * At the very bottom of the foot, while the hold has seats: one line of how many, the time left and a button that
  * takes the focus to the cart, in sight while the buyer goes through the places. It wraps, rather than cut the time
- * off, only where the text is larger than a line holds.
+ * off, where it is wider than the view: larger text, a phone of 360 or 390 px, a wide font.
  */
 .sp-list .sp-summary {
   display: flex;
@@ -366,10 +366,22 @@
   gap: 0.5rem;
 }
 
+/*
+ * The map's buttons and its canvas, in one block as tall as one row of buttons (44px, a control's least height) and
+ * the canvas's own height. Where the buttons take more rows (a narrow phone, a wide font, larger text, a host's longer
+ * texts), the canvas gives those rows up, down to its least height, rather than move down: what follows the buttons
+ * ends where it did, and a phone's first screen still holds the whole canvas.
+ */
+.sp-list .sp-map-top {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(24rem + 44px + 1rem);
+  min-height: calc(min(65vh, 36rem) + 44px + 1rem);
+}
+
 .sp-list .sp-map-stage {
   position: relative;
-  height: 24rem;
-  height: min(65vh, 36rem);
+  flex: 1 0 auto;
   min-height: 14rem;
   margin: 0.5rem 0;
   overflow: hidden;

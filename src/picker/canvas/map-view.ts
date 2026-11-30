@@ -88,15 +88,34 @@ export const KEEP_IN_VIEW = 0.25;
  */
 export const LINE_BAND_PX = 32;
 
+/** The least share of the canvas's height that a fit and a zoom to a place keep for the map, whatever lies over it. */
+export const MAP_LEAST = 0.25;
+
+/**
+ * The bands at the top and the bottom of a canvas `height` tall that a fit
+ * and a zoom to a place keep the map clear of, in CSS pixels. The line's, at
+ * the top, comes first: it lies over the canvas wherever the page is
+ * scrolled, and with a long name, large text or a wide font it can be more
+ * than half the canvas. The foot's, at the bottom, takes what is left; it
+ * lies over the canvas only while the page is scrolled so. Together they
+ * leave the map a quarter of the canvas (`MAP_LEAST`). A band that is no
+ * number is the least: the line's `LINE_BAND_PX`, the foot's none.
+ */
+function bandsWithin(height: number, top: number, bottom: number): { above: number; under: number } {
+  const room = height * (1 - MAP_LEAST);
+  const above = Math.max(0, Math.min(Number.isFinite(top) ? top : LINE_BAND_PX, room));
+  const under = Math.max(0, Math.min(Number.isFinite(bottom) ? bottom : 0, room - above));
+  return { above, under };
+}
+
 /**
  * The viewport that shows the whole of a level between a band at the top of
  * the canvas (the line's) and one at the bottom (the foot's, where it lies
  * over the canvas): `fit` into the canvas less the bands, moved down by the
- * top one. Neither band takes more than half of what is left.
+ * top one. The bands are as `bandsWithin` gives them.
  */
 export function fitBelowLine(level: ModelLevel, width: number, height: number, top: number = LINE_BAND_PX, bottom = 0): Viewport {
-  const above = Math.max(0, Math.min(Number.isFinite(top) ? top : LINE_BAND_PX, height / 2));
-  const under = Math.max(0, Math.min(Number.isFinite(bottom) ? bottom : 0, (height - above) / 2));
+  const { above, under } = bandsWithin(height, top, bottom);
   const between = fit(level, width, height - above - under);
   return { ...between, y: between.y - above / between.scale, height };
 }
@@ -240,7 +259,10 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
   const legend = make(doc, 'ul', 'sp-legend');
   // What the page makes of a colour, for the canvas: an element of the map's that is never seen.
   const probe = make(doc, 'span', 'sp-probe', { 'aria-hidden': 'true' });
-  element.append(bar, stage, areaBox, legend, probe);
+  // The buttons and the canvas in one block, as tall whether the buttons take one row or more (`picker.css`).
+  const top = make(doc, 'div', 'sp-map-top');
+  top.append(bar, stage);
+  element.append(top, areaBox, legend, probe);
 
   let context: DrawContext | null = null;
   try {
@@ -714,8 +736,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     if (viewport === undefined) return;
     const { width, height } = viewport;
     const bands = bandsNow();
-    const band = Math.max(0, Math.min(bands.top, height / 2));
-    const under = Math.max(0, Math.min(bands.bottom, (height - band) / 2));
+    const { above: band, under } = bandsWithin(height, bands.top, bands.bottom);
     const [minX, minY, maxX, maxY] = place.bounds;
     const room = (span: number, side: number): number => (span > 0 ? Math.max(side - 2 * FIT_PADDING, 1) / span : Infinity);
     const whole = Math.min(room(maxX - minX, width), room(maxY - minY, height - band - under));
