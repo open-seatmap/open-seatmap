@@ -1393,4 +1393,19 @@ describe('a file too large', () => {
     expect(status(rig)).toContain('huge.chart.json is not read');
     expect(rig.changes).toEqual([]);
   });
+
+  it('a file of exactly the most a chart file may be is read, as parseChart reads such a text', async () => {
+    const rig = mount(sample('theatre-50'));
+    const text = sampleText('club-12');
+    const read = vi.fn(async () => text);
+    const file = new File([text], 'full.chart.json', { type: 'application/json' });
+    Object.defineProperty(file, 'size', { value: CEILINGS.chartBytes });
+    Object.defineProperty(file, 'text', { value: read });
+    fireEvent.change(screen.getByLabelText('Open a chart file'), { target: { files: [file] } });
+    await settle(10);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(status(rig)).toContain('Opened full.chart.json.');
+    expect(rig.changes).toHaveLength(1);
+  });
 });

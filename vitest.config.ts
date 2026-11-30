@@ -1,16 +1,17 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
-/** An entry of the package as `npm run build` wrote it. */
-const built = (entry: string): string => fileURLToPath(new URL(`./dist/${entry}.js`, import.meta.url));
+/** A module of the sources. */
+const source = (path: string): string => fileURLToPath(new URL(`./src/${path}`, import.meta.url));
 
 export default defineConfig({
   // The site's pages import the package by its published names, which `site/vite.config.ts` points at the build. A
-  // test that runs a page (`scripts/bench-page-error.test.mjs`) reads them there too.
+  // test that runs a page (`scripts/bench-page-error.test.mjs`) reads those names from the sources, as every other
+  // test reads the code: never from a build that may be missing, or older than the sources (`scripts/aliases.test.mjs`).
   resolve: {
     alias: [
-      { find: /^open-seatmap\/picker$/, replacement: built('picker') },
-      { find: /^open-seatmap\/mock$/, replacement: built('mock') },
+      { find: /^open-seatmap\/picker$/, replacement: source('picker/index.ts') },
+      { find: /^open-seatmap\/mock$/, replacement: source('mock/index.ts') },
     ],
   },
   test: {

@@ -34,7 +34,8 @@
 // in every rule; 1 when it is over in one, when the page threw an exception
 // in any launch, caught by its own handler or not, or when the sequence of
 // any launch did not finish (a run that could not be made among them), the
-// last two ahead of the rest; 2 when fewer runs than `--runs` were judged in
+// last two ahead of the rest, or when SIGTERM or SIGHUP stopped it, after
+// which no launch is made; 2 when fewer runs than `--runs` were judged in
 // the launches allowed, which is no verdict and fails as surely as 1 does,
 // or when the arguments are wrong or the build is not there. Every line on
 // stdout is a launch's JSON; what is said to a person goes to stderr.
@@ -57,12 +58,20 @@ export const PROFILE = Object.freeze({ viewport: Object.freeze({ width: 412, hei
 const CDP_PORT = 4174;
 /** The longest a run may take, from opening the page to its answer. */
 const RUN_TIMEOUT_MS = 150_000;
+/**
+ * The longest one timing of the workload may take: its runs together, at the
+ * rate set, about ten times what they take under the profile. A timing that
+ * takes longer reads `timeout`, in the calibration and after the sequence.
+ */
+export const WORKLOAD_TIMEOUT_MS = 60_000;
 
 /**
  * Why a launch's sequence did not finish, as its line says (`unfinished`):
  *   `timeout`    the page gave no answer within `RUN_TIMEOUT_MS`: a map
  *                that never drew, say, or a page whose `show()` threw before
- *                it handed its answer;
+ *                it handed its answer; or a timing of the workload took more
+ *                than `WORKLOAD_TIMEOUT_MS`, in the calibration or after the
+ *                sequence;
  *   `crashed`    the page crashed;
  *   `closed`     the page, its context or its browser closed;
  *   `no-result`  the page answered with no record (no `window.__benchDone`);
@@ -110,8 +119,12 @@ export const RECALIBRATIONS = 2;
 /** How many launches may be made beyond the runs asked for, in the place of launches refused. */
 export const EXTRA_LAUNCHES = 2;
 
-/** The page where the workload is timed, and the page of the benchmark, on the same origin. */
-const CALIBRATE_PATH = '/bench/?calibrate';
+/**
+ * The page where the workload is timed, and the page of the benchmark, on the
+ * same origin. The first imports the workload and nothing else, so that no
+ * code of the map's runs where the profile is set.
+ */
+export const CALIBRATE_PATH = '/bench/calibrate/';
 const BENCH_PATH = '/bench/';
 
 /** How many times the workload is timed for each measure, after one that is not counted; the median is taken. */
@@ -404,7 +417,8 @@ async function openChromium(origin, options, errors) {
 /**
  * One launch, in the page `open` makes (`openChromium` by default): the
  * profile set (`calibrateLaunch`), the benchmark when it was, its answer
- * awaited for at most `pageLimitMs`, and the workload timed again after it,
+ * awaited for at most `pageLimitMs`, each timing of the workload for at most
+ * `workloadLimitMs`, and the workload timed again after it,
  * at the rate the run ran at, to see how far the profile drifted while it ran
  * (`after`, recorded and held to nothing). It answers what the page recorded
  * (`raw`), the exceptions the page threw (`errors`), the browser, what it
@@ -412,14 +426,14 @@ async function openChromium(origin, options, errors) {
  * its error and why (`unfinished`, one of `UNFINISHED`): it is not judged,
  * and fails the bench.
  */
-async function runOnce(origin, options, open = openChromium, pageLimitMs = RUN_TIMEOUT_MS) {
+async function runOnce(origin, options, open = openChromium, pageLimitMs = RUN_TIMEOUT_MS, workloadLimitMs = WORKLOAD_TIMEOUT_MS) {
   const answer = { raw: undefined, errors: [], browser: undefined, graphics: undefined, profile: undefined, after: undefined };
   let opened;
   try {
     opened = await open(origin, options, answer.errors);
     answer.browser = opened.version;
     answer.graphics = opened.graphics;
-    answer.profile = await calibrateLaunch(options.throttle, { measure: () => opened.workload(), setRate: (rate) => opened.setRate(rate) });
+    answer.profile = await calibrateLaunch(options.throttle, { measure: () => within(workloadLimitMs, opened.workload(), 'the workload'), setRate: (rate) => opened.setRate(rate) });
     if (answer.profile.refused !== undefined) {
       // No benchmark on a profile that could not be set: the launch is refused (`asLaunched`).
       answer.raw = {};
@@ -428,9 +442,11 @@ async function runOnce(origin, options, open = openChromium, pageLimitMs = RUN_T
     const raw = await within(pageLimitMs, opened.bench(), 'the page');
     answer.raw = typeof raw === 'object' && raw !== null ? raw : { error: 'the page made no result: it has no window.__benchDone', unfinished: 'no-result' };
     try {
-      answer.after = { ms: await opened.workload() };
+      answer.after = { ms: await within(workloadLimitMs, opened.workload(), 'the workload after the sequence') };
     } catch (error) {
       answer.after = { error: messageOf(error) };
+      // A timing that hangs is a launch that did not finish, as a page that hangs is; any other failure of it is recorded.
+      if (error instanceof PageTimeout) answer.raw = { ...answer.raw, error: messageOf(error), unfinished: 'timeout' };
     }
   } catch (error) {
     answer.raw = { error: messageOf(error), unfinished: unfinishedBy(error, opened?.ended?.()) };
@@ -543,7 +559,10 @@ const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
  *
  * @throws {Failure} for wrong arguments, a site not built, or a build older than its sources.
  */
-export async function main(argv, { open, pageLimitMs = RUN_TIMEOUT_MS, runOne = (origin, options) => runOnce(origin, options, open, pageLimitMs), measure = measureSizes, serveSite = serve, print = (line) => console.log(line), say = (text) => console.error(text) } = {}) {
+export async function main(
+  argv,
+  { open, pageLimitMs = RUN_TIMEOUT_MS, workloadLimitMs = WORKLOAD_TIMEOUT_MS, runOne = (origin, options) => runOnce(origin, options, open, pageLimitMs, workloadLimitMs), measure = measureSizes, serveSite = serve, print = (line) => console.log(line), say = (text) => console.error(text), signals = process } = {},
+) {
   const options = parseArguments(argv);
   let sizes;
   try {
@@ -557,9 +576,14 @@ export async function main(argv, { open, pageLimitMs = RUN_TIMEOUT_MS, runOne = 
   const raws = [];
   const warned = new Set();
   let judged = 0;
+  // A signal to end stops the bench: Playwright closes the browsers on SIGTERM and SIGHUP and lets the process go on,
+  // so without this the bench would make its next launch. The launch it came in ends as its browser closed.
+  let stopped;
+  const stops = ['SIGTERM', 'SIGHUP'].map((signal) => [signal, () => (stopped ??= signal)]);
+  for (const [signal, stop] of stops) signals.on(signal, stop);
   try {
     if (options.cdp !== undefined) say(`bench: the page is served at ${server.origin}/bench/ (on a phone: adb reverse tcp:${CDP_PORT} tcp:${CDP_PORT})`);
-    for (let launch = 1; launch <= launches && judged < options.runs; launch += 1) {
+    for (let launch = 1; launch <= launches && judged < options.runs && stopped === undefined; launch += 1) {
       const before = loadavg();
       const started = Date.now();
       const answer = await runOne(server.origin, options);
@@ -573,8 +597,10 @@ export async function main(argv, { open, pageLimitMs = RUN_TIMEOUT_MS, runOne = 
       print(JSON.stringify(lineOf({ launch, launches, run: isJudged ? judged : null }, options, answer, raw, measures, verdictOf(measures), sizes, before, loadavg(), (Date.now() - started) / 1000)));
     }
   } finally {
+    for (const [signal, stop] of stops) signals.off(signal, stop);
     await server.close();
   }
+  if (stopped !== undefined) say(`bench: stopped by ${stopped}: no launch was made after launch ${raws.length}`);
   const { runs: measured, median: medians, verdict, refused } = decide(raws);
   const asked = plural(options.runs, 'run', 'runs');
   say(`bench: ${judged} of the ${asked} asked for were judged, in ${plural(raws.length, 'launch', 'launches')}`);
@@ -587,6 +613,10 @@ export async function main(argv, { open, pageLimitMs = RUN_TIMEOUT_MS, runOne = 
   for (const index of cut) say(`bench: launch ${index + 1} did not finish (${measured[index].unfinished}): ${raws[index].error ?? 'no word of why'}`);
   const faults = [...(threw.length > 0 ? ['the page threw an exception'] : []), ...(cut.length > 0 ? ['a launch did not finish its sequence'] : [])];
   for (const warning of warned) say(`bench: warning: ${warning}`);
+  if (stopped !== undefined) {
+    say(`bench: failed: stopped by ${stopped}`);
+    return 1;
+  }
   const code = exitCodeOf(raws, { runs: options.runs });
   if (code === 2) say(`bench: not judged: ${judged} of the ${asked} asked for were valid measurements in ${plural(raws.length, 'launch', 'launches')}; this fails as an over-budget run does`);
   else if (faults.length > 0) say(`bench: failed: ${faults.join('; ')}`);

@@ -31,7 +31,6 @@ import { createPicker, defaultTheme, formatString, type SeatingAdapter } from 'o
 import { BUDGET, measuresOf, median, percentile, verdictOf, type RawRun, type RecordedPhase, type Rule } from '../../scripts/bench-budget.mjs';
 import type { Chart } from '../../src/format/index';
 import { arenaText, generateArena } from '../../src/samples/arena';
-import { workload } from './workload';
 import { NO_DRAWS, PHASE_MS, SEATS_PITCH_PX, SEAT_PITCH, aboutPoint, along, fitOf, idle, inAndOut, lowerTier, nextFrame, pan, pinch, pixelsOf, record, tap, watchDraws, zoomIn, type Point } from './driver';
 
 /** What the page records beside what the budget holds. */
@@ -64,8 +63,6 @@ declare global {
   interface Window {
     __benchResult?: Result;
     __benchDone?: Promise<Result>;
-    /** With `?calibrate`: the workload the profile is set by, run `runs` times, its times in milliseconds. */
-    __benchWorkload?: (runs: number) => number[];
     /** The collector, where the browser was started with `--js-flags=--expose-gc`. */
     gc?: () => void;
   }
@@ -293,16 +290,9 @@ async function run(): Promise<Result> {
   return result;
 }
 
-// With `?calibrate` the page runs no sequence: it gives `scripts/bench.mjs` the workload to time, before and after the
-// browser is slowed, and the benchmark is loaded after it.
-const calibrating = new URLSearchParams(window.location.search).has('calibrate');
-if (calibrating) {
-  window.__benchWorkload = workload;
-  say('Timing the workload that sets the profile…');
-}
-
+// The workload that sets the profile is timed on a page of its own, `site/bench/calibrate/`, which imports nothing of
+// the picker's.
 window.__benchDone = new Promise<Result>((resolve) => {
-  if (calibrating) return;
   const start = (): void => {
     run().then(
       (result) => {

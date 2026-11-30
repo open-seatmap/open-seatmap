@@ -7,9 +7,10 @@
 // them.
 
 import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { BUDGET, CORRECTIONS, CORRECTION_STEP, DRAWN_SHARE, EXTRA_LAUNCHES, FAST_SHARE, HEADLESS_VSYNC_MS, ONE_FRAME_SHARE, PHASE_MS, PROFILE, PROFILE_TOLERANCE, RECALIBRATIONS, REFERENCE, STEADY_BAND, STEADY_SHARE, STILL_INTERVALS, UNFINISHED, calibrate, calibrateLaunch, correctedRate, decide, exitCodeOf, framesIn, graphicsFrom, intervalsOf, main, measuresOf, median, parseArguments, percentile, rateFor, verdictOf, vsyncOf, withPageErrors } from './bench.mjs';
+import { BUDGET, CORRECTIONS, CORRECTION_STEP, DRAWN_SHARE, EXTRA_LAUNCHES, FAST_SHARE, HEADLESS_VSYNC_MS, ONE_FRAME_SHARE, PHASE_MS, PROFILE, PROFILE_TOLERANCE, RECALIBRATIONS, REFERENCE, STEADY_BAND, STEADY_SHARE, STILL_INTERVALS, UNFINISHED, WORKLOAD_TIMEOUT_MS, CALIBRATE_PATH, calibrate, calibrateLaunch, correctedRate, decide, exitCodeOf, framesIn, graphicsFrom, intervalsOf, main, measuresOf, median, parseArguments, percentile, rateFor, verdictOf, vsyncOf, withPageErrors } from './bench.mjs';
 
 /** Frames a browser recorded: see its `about`. */
 const recorded = JSON.parse(readFileSync(new URL('./bench-frames.json', import.meta.url), 'utf8'));
@@ -564,10 +565,10 @@ const sizes = async () => ({ picker: { bytes: 1, gzip: 1 }, listOnly: { bytes: 1
 const noServer = async () => ({ origin: 'http://127.0.0.1:1', close: async () => undefined });
 
 /** What `main` prints and says, and its exit code, with no browser: each launch answered by `runOne`, or by the pages `open` makes. */
-async function commandWith(argv, { runOne, open, pageLimitMs }) {
+async function commandWith(argv, { runOne, open, pageLimitMs, workloadLimitMs, signals }) {
   const printed = [];
   const said = [];
-  const code = await main(argv, { runOne, open, pageLimitMs, measure: sizes, serveSite: noServer, print: (line) => printed.push(JSON.parse(line)), say: (text) => said.push(text) });
+  const code = await main(argv, { runOne, open, pageLimitMs, workloadLimitMs, signals, measure: sizes, serveSite: noServer, print: (line) => printed.push(JSON.parse(line)), say: (text) => said.push(text) });
   return { code, printed, said };
 }
 
@@ -814,7 +815,7 @@ describe('the launches', () => {
   /**
    * Browsers for `main` with no browser, one for each launch, each as it is set up: a workload that takes `hostMs` at
    * full speed (430 by default), and slowed takes the profile's 860 ms times the next of `slowed` (1 once they are
-   * used up); a benchmark that answers `raw`, or what `bench()` gives where it is set; how the page ended, where it
+   * used up), and a timing of it that never answers (`hangsAt`); a benchmark that answers `raw`, or what `bench()` gives where it is set; how the page ended, where it
    * did (`ended`); the exceptions `errors`; the browser's version; a browser that does not start (`fails`). `opened`
    * says what was done with each.
    */
@@ -827,11 +828,13 @@ describe('the launches', () => {
       if (setup.fails !== undefined) throw new Error(setup.fails);
       const slowed = [...(setup.slowed ?? [])];
       let rate = 1;
+      let timed = 0;
       errors.push(...(setup.errors ?? []));
       return {
         version: setup.version ?? REFERENCE.browser,
         graphics: { canvas2d: 'unavailable_software', rasterization: 'disabled_software', compositing: 'disabled_software', renderer: 'SwiftShader' },
-        workload: async () => (rate === 1 ? (setup.hostMs ?? 430) : 860 * (slowed.shift() ?? 1)),
+        // The timing numbered `hangsAt` (1 for the first) never answers.
+        workload: () => ((timed += 1) === setup.hangsAt ? new Promise(() => undefined) : Promise.resolve(rate === 1 ? (setup.hostMs ?? 430) : 860 * (slowed.shift() ?? 1))),
         setRate: async (next) => {
           rate = next;
           seen.rates.push(next);
@@ -964,6 +967,73 @@ describe('the launches', () => {
     expect(said).toContain('bench: launch 1 did not finish (timeout): the page took more than 0.02 s');
     expect(said.at(-1)).toBe('bench: failed: a launch did not finish its sequence');
     expect(code).toBe(1);
+  });
+
+  it('a timing of the workload that never answers, in the calibration or after the sequence, reads timeout: the launch is not judged, another is made in its place, and the bench exits 1', { timeout: 5000 }, async () => {
+    // Launch 1 hangs as its host is timed, before the benchmark; launch 2 as the drift is timed, after it.
+    const { open, opened } = browsers([{ hangsAt: 1 }, { hangsAt: 3 }, {}, {}, {}]);
+    const { code, printed, said } = await commandWith([], { open, workloadLimitMs: 20 });
+    expect(WORKLOAD_TIMEOUT_MS).toBe(60_000);
+    expect(printed.map((line) => [line.launch, line.run, line.judged, line.unfinished])).toEqual([
+      [1, null, false, 'timeout'],
+      [2, null, false, 'timeout'],
+      [3, 1, true, null],
+      [4, 2, true, null],
+      [5, 3, true, null],
+    ]);
+    expect([opened[0].benched, opened[1].benched]).toEqual([false, true]);
+    expect(opened.every((seen) => seen.closed)).toBe(true);
+    expect(said).toContain('bench: launch 1 did not finish (timeout): the workload took more than 0.02 s');
+    expect(said).toContain('bench: launch 2 did not finish (timeout): the workload after the sequence took more than 0.02 s');
+    expect(said.at(-1)).toBe('bench: failed: a launch did not finish its sequence');
+    expect(code).toBe(1);
+  });
+
+  it('SIGTERM stops the bench: no launch is made after the one it came in, the bench exits 1, and its listener is gone after', async () => {
+    const signals = new EventEmitter();
+    const { open, opened } = browsers([
+      {
+        bench: async () => {
+          // As Playwright does on SIGTERM, this launch's browser is closed under it.
+          signals.emit('SIGTERM');
+          throw new Error('page.evaluate: Target page, context or browser has been closed');
+        },
+        ended: 'closed',
+      },
+      {},
+      {},
+    ]);
+    const { code, printed, said } = await commandWith([], { open, signals });
+    expect(opened).toHaveLength(1);
+    expect(printed.map((line) => [line.launch, line.judged, line.unfinished])).toEqual([[1, false, 'closed']]);
+    expect(said).toContain('bench: stopped by SIGTERM: no launch was made after launch 1');
+    expect(said.at(-1)).toBe('bench: failed: stopped by SIGTERM');
+    expect(code).toBe(1);
+    expect([signals.listenerCount('SIGTERM'), signals.listenerCount('SIGHUP')]).toEqual([0, 0]);
+    // A signal between launches stops the next one from being made, a SIGHUP as a SIGTERM.
+    const between = new EventEmitter();
+    const second = browsers([{ bench: async () => (between.emit('SIGHUP'), run()) }, {}, {}]);
+    const stopped = await commandWith([], { open: second.open, signals: between });
+    expect(second.opened).toHaveLength(1);
+    expect(stopped.printed.map((line) => line.judged)).toEqual([true]);
+    expect(stopped.said.at(-1)).toBe('bench: failed: stopped by SIGHUP');
+    expect(stopped.code).toBe(1);
+  });
+
+  it('the page the workload is timed on imports the workload and nothing else, so that no code of the map runs there', () => {
+    expect(CALIBRATE_PATH).toBe('/bench/calibrate/');
+    const page = readFileSync(new URL('../site/bench/calibrate/main.ts', import.meta.url), 'utf8');
+    const imports = [...page.matchAll(/^\s*(?:import|export)\s[^;]*?['"]([^'"]+)['"]/gm), ...page.matchAll(/\bimport\s*\(\s*['"]([^'"]+)['"]/g)].map((match) => match[1]);
+    expect(imports).toEqual(['../workload']);
+    // The workload itself imports nothing.
+    const workload = readFileSync(new URL('../site/bench/workload.ts', import.meta.url), 'utf8');
+    expect(workload).not.toMatch(/^\s*import\b|\bimport\s*\(/m);
+    const html = readFileSync(new URL('../site/bench/calibrate/index.html', import.meta.url), 'utf8');
+    expect([...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)].map((match) => match[1])).toEqual(['./main.ts']);
+    expect(html).not.toMatch(/<link\b/);
+    // The page is built with the site, and the benchmark's page no longer offers the workload.
+    expect(readFileSync(new URL('../site/vite.config.ts', import.meta.url), 'utf8')).toMatch(/here\('bench\/calibrate\/index\.html'\)/);
+    expect(readFileSync(new URL('../site/bench/main.ts', import.meta.url), 'utf8')).not.toMatch(/__benchWorkload|from '\.\/workload'/);
   });
 
   it('a launch that did not finish says why: the page crashed, it or its browser closed, it gave no result, or the browser did not start', async () => {

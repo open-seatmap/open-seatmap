@@ -58,6 +58,7 @@ export default defineConfig({
         two: here('two/index.html'),
         react: here('react/index.html'),
         bench: here('bench/index.html'),
+        benchCalibrate: here('bench/calibrate/index.html'),
         editor: here('editor/index.html'),
       },
     },
