@@ -59,12 +59,12 @@ Not released yet: the version `package.json` holds until the first release, whos
 - The demonstration site: a first page that says what the toolkit is and links every page and document; the picker's page with a panel that makes the mock refuse the next call of a kind with any code a service answers, and shows the picker's text for it; `/view/`, a chart shown with no server, the picker in its view mode on the mock; and the format's schema at `/spec/v1/chart.schema.json`, the address that is its `$id` once the site is published. An address of no page answers 404. The site has no colour of its own: it takes the picker's tokens.
 - Two workflows that publish, neither on a push to a working branch: `pages.yml` builds the site and deploys it from `main` alone (a run by hand on another branch builds and deploys nothing), and `release.yml`, on a tag `v*` alone, builds and tests what it points at and makes a draft release on GitHub with the tarball of `npm pack`, the sample arena of 30,000 seats and `spec/v1/MANIFEST.json`. Nothing is published to the npm registry.
 - The documents a stranger needs: `docs/format.md` (the format read through, with a small chart explained, which a test holds valid), `docs/editor.md`, `docs/accessibility.md` (the keyboard, the checks by machine, the pass by hand with a screen reader and its record, the known limits), `docs/versioning.md`, `CONTRIBUTING.md` and `SECURITY.md`; in `docs/picker.md` the options, every text with its placeholders, the theme, what the picker never does, a box that scrolls, a chart shown with no server and the known limits; in `docs/adapter.md` a worked adapter over `fetch`, which the type check reads. `npm run screenshots` takes the README's pictures again from the built site.
-- The map's line over the canvas takes at most half of the canvas's height: a long name at a large size of text scrolls inside it and no longer covers the whole map.
+- The map's line over the canvas takes at most half of the canvas's height: a long name at a large size of text scrolls inside it and no longer covers the whole map. While it holds more than it shows it is a stop of Tab, a group named by the new text `map.line`, which the keyboard scrolls.
 - The two workflows that publish pin every action to the commit of a release, and tests hold their permissions and the release's check that the tag names `package.json`'s version. A test type-checks the README's example as it is written.
 
 ### New string keys
 
-- Every key of `defaultStrings` is new in this version, the first: the 79 that `docs/picker.md` lists under "The texts".
+- Every key of `defaultStrings` is new in this version, the first: the 80 that `docs/picker.md` lists under "The texts". The last added is `map.line`, "Map details", the name of the line over the map while it holds more than it shows.
 
 ### Spec
 

@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+# The actions here are named by their major tags. The two workflows that
+# publish, pages.yml and release.yml, pin theirs to commits; this one holds
+# no write permission and publishes nothing. Pin these too if that changes.
+
 jobs:
   check:
     runs-on: ubuntu-latest

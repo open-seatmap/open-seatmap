@@ -549,7 +549,7 @@ for (const font of FONTS) {
   });
 }
 
-test('at three times the size of text, a long name takes at most half of the map in the line over it, and the rest of its words scroll inside the line', async ({ page }) => {
+test('at three times the size of text, a long name takes at most half of the map in the line over it, the rest of its words scroll inside the line, and the keyboard reaches and scrolls it', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 412, height: 915 });
   await page.addInitScript(() => {
     const thrice = (): boolean => {
@@ -567,7 +567,7 @@ test('at three times the size of text, a long name takes at most half of the map
   await canvasOf(page).scrollIntoViewIfNeeded();
   const box = await canvasOf(page).boundingBox();
   if (box === null) throw new Error('the canvas has no box');
-  // A tap on the stalls drawn whole says their name in the line.
+  // A tap on the stalls: at this size it holds a seat of them, whose words in the line begin with the stalls' name.
   await tapAt(page, await find(page, STALLS, { x: box.width / 2, y: box.height / 2 }));
   await expect(line(page)).toContainText(long);
   const sizes = await line(page).evaluate((element) => {
@@ -579,6 +579,20 @@ test('at three times the size of text, a long name takes at most half of the map
   expect(sizes.stage - sizes.line).toBeGreaterThan(100);
   // Nothing of the name is lost: what does not fit is in the line, and scrolls.
   expect(sizes.scroll).toBeGreaterThan(sizes.client);
+  // While it holds more than it shows it is a stop of Tab, after Show the whole map, named, and the keyboard scrolls it.
+  await expect(line(page)).toHaveAttribute('tabindex', '0');
+  await expect(line(page)).toHaveAttribute('role', 'group');
+  await expect(line(page)).toHaveAttribute('aria-label', text('map.line'));
+  await page.getByRole('button', { name: text('map.fit'), exact: true }).focus();
+  await page.keyboard.press(browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab');
+  await expect(line(page)).toBeFocused();
+  // Its focus ring is drawn inside it: the stage, which cuts what lies beyond its edge, would cut a ring outside.
+  expect(await line(page).evaluate((element) => [getComputedStyle(element).outlineStyle, getComputedStyle(element).outlineOffset])).toEqual(['solid', '-3px']);
+  await page.keyboard.press('PageDown');
+  await expect.poll(() => line(page).evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  // And the map in this state raises no accessibility violation: a scroll box the keyboard reaches, with a name.
+  const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+  expect(results.violations.map((violation) => ({ id: violation.id, targets: violation.nodes.map((node) => node.target.join(' ')) }))).toEqual([]);
 });
 
 test('while a message lies over the canvas, a fit keeps the map clear of it', async ({ page }) => {

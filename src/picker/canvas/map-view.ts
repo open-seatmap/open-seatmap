@@ -242,10 +242,11 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
   const levels = make(doc, 'div', 'sp-levels', { role: 'group', 'aria-label': ctx.text('level.switch') });
   levels.hidden = true;
   const zoom = make(doc, 'div', 'sp-zoom');
+  const fitButton = button(ctx, 'sp-fit', ctx.text('map.fit'), () => fitLevel());
   zoom.append(
     button(ctx, 'sp-zoom-in', ctx.text('map.zoomIn'), () => zoomBy(ZOOM_STEP)),
     button(ctx, 'sp-zoom-out', ctx.text('map.zoomOut'), () => zoomBy(1 / ZOOM_STEP)),
-    button(ctx, 'sp-fit', ctx.text('map.fit'), () => fitLevel()),
+    fitButton,
   );
   if (levelSlot === undefined) bar.append(levels);
   else levelSlot.append(levels);
@@ -692,7 +693,26 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
       const info = seats.get(about.id);
       if (info !== undefined && knownStatus(state, held, about.id, info.placeId) === undefined) about = { kind: 'place', id: info.placeId };
     }
-    setText(line, about === undefined ? '' : (wordsOf(about) ?? ''));
+    const words = about === undefined ? '' : (wordsOf(about) ?? '');
+    // Asked only when the words change: the question lays the page out, and a pan draws the line at every frame.
+    if (line.textContent === words) return;
+    setText(line, words);
+    keepLineReachable();
+  }
+
+  /**
+   * The line takes at most half of the canvas and scrolls inside itself (`picker.css`). While it holds more than it
+   * shows (a long name at a large size of text), it is a stop of Tab, a group named by `map.line`, which the keyboard
+   * scrolls; it stops being one, and loses the name, once it shows all it holds. Where it had the focus then, the focus
+   * goes to the control before it, Show the whole map. Asked when its words change, and when the observer says that its
+   * size changed (the canvas's height, the width, the size of text).
+   */
+  function keepLineReachable(): void {
+    const more = line.scrollHeight > line.clientHeight + 1;
+    setAttribute(line, 'tabindex', more ? '0' : null);
+    setAttribute(line, 'role', more ? 'group' : null);
+    setAttribute(line, 'aria-label', more ? ctx.text('map.line') : null);
+    if (!more && doc.activeElement === line) fitButton.focus();
   }
 
   /** Says what a tap found, in the status region, and shows it on the line. */
@@ -907,15 +927,22 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
   let observer: ResizeObserver | undefined;
   if (typeof Observer === 'function') {
     observer = new Observer((entries) => {
-      for (const entry of entries) if (entry.target === canvas) resized(entry.contentRect.width, entry.contentRect.height, entry.devicePixelContentBoxSize?.[0]);
+      for (const entry of entries) {
+        if (entry.target === canvas) resized(entry.contentRect.width, entry.contentRect.height, entry.devicePixelContentBoxSize?.[0]);
+        else if (entry.target === line) keepLineReachable();
+      }
     });
     try {
       observer.observe(canvas, { box: 'device-pixel-content-box' });
     } catch {
       observer.observe(canvas);
     }
+    observer.observe(line);
   } else if (view !== null) {
-    const measure = (): void => resized(canvas.clientWidth, canvas.clientHeight, undefined);
+    const measure = (): void => {
+      resized(canvas.clientWidth, canvas.clientHeight, undefined);
+      keepLineReachable();
+    };
     view.addEventListener('resize', measure, { signal: ctx.signal });
     view.requestAnimationFrame(measure);
   }

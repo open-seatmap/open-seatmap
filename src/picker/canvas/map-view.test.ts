@@ -1230,6 +1230,38 @@ describe('the least zoom', () => {
   });
 });
 
+describe('the line, where it holds more than it shows', () => {
+  it('is a stop of Tab, a group named by map.line, while it holds more than it shows: as its words change and as the observer reports its size', async () => {
+    const r = await mapRig({ chart: ARENA, width: 1200, height: 400 });
+    const line = r.container.querySelector<HTMLElement>('.sp-map-line');
+    if (line === null) throw new Error('no line');
+    const observer = StandInObserver.made.find((made) => made.targets.has(line));
+    if (observer === undefined) throw new Error('nothing observes the line');
+    const stop = (): (string | null)[] => [line.getAttribute('tabindex'), line.getAttribute('role'), line.getAttribute('aria-label')];
+    // What it holds, against the half of the canvas it may take; the size of text and the width change it, unseen.
+    let holds = 30;
+    Object.defineProperty(line, 'scrollHeight', { get: () => holds, configurable: true });
+    Object.defineProperty(line, 'clientHeight', { get: () => Math.min(200, holds), configurable: true });
+    observer.size(1200, 400);
+    expect(stop()).toEqual([null, null, null]);
+    holds = 600;
+    observer.size(1200, 400);
+    expect(stop()).toEqual(['0', 'group', text('map.line')]);
+    expect(r.container.querySelector(`[role="group"][aria-label="${text('map.line')}"]`)).toBe(line);
+    // Where it had the focus when it stops being one, the focus goes to the control before it: Show the whole map.
+    line.focus();
+    holds = 30;
+    observer.size(1200, 400);
+    expect(stop()).toEqual([null, null, null]);
+    expect(document.activeElement).toBe(r.button(text('map.fit')));
+    // New words are asked about at once, with no word from the observer.
+    holds = 600;
+    tapNow(r, ...r.screen(...middleOf(placeOf(r.last().level, 'S101'))));
+    expect(r.line()).not.toBe('');
+    expect(stop()).toEqual(['0', 'group', text('map.line')]);
+  });
+});
+
 describe('the bands of the line and of the foot', () => {
   it("the band a fit keeps clear at the top follows the line's measured height", async () => {
     const r = await mapRig({ chart: ARENA, width: 1200, height: 400 });

@@ -446,6 +446,11 @@
   border-bottom: 1px solid var(--sp-section-stroke, #8C959F);
 }
 
+/* While it holds more than it shows it is a stop of Tab: its ring is drawn inside it, where the stage does not cut it. */
+.sp-list .sp-map-line:focus-visible {
+  outline-offset: -3px;
+}
+
 /* With nothing to say it is unseen and takes no tap, and keeps its height: the band a fit keeps the map below. */
 .sp-list .sp-map-line:empty {
   visibility: hidden;

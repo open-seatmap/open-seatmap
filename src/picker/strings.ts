@@ -84,6 +84,7 @@ export const STRING_KEYS = [
   'map.zoomIn',
   'map.zoomOut',
   'map.fit',
+  'map.line',
   // What the picker as a whole is doing, and the states of a map in which seats cannot be chosen.
   'status.loading',
   'status.unavailable',
@@ -191,6 +192,7 @@ export const defaultStrings: PickerStrings = Object.freeze({
   'map.zoomIn': 'Zoom in',
   'map.zoomOut': 'Zoom out',
   'map.fit': 'Show the whole map',
+  'map.line': 'Map details',
   'status.loading': 'Loading the seat map',
   'status.unavailable': 'This seat map is not available.',
   'status.viewOnly': 'Seats cannot be chosen right now. You can look at the map.',
