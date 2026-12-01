@@ -1,6 +1,6 @@
 {
   "name": "open-seatmap",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "description": "A seat map format with its validator and builders, a mock seating service, and the core of a seat picker for the web.",
   "license": "MIT",

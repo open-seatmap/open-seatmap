@@ -2,9 +2,9 @@
 
 What changes in each version of the package, the newest first. Versions follow [Semantic Versioning](https://semver.org/) as [`docs/versioning.md`](docs/versioning.md) applies it, and each section has the headings "Breaking", "Added", "Changed", "Fixed", "New string keys" and "Spec", where they have an entry.
 
-## 0.0.0
+## 0.1.0
 
-Not released yet: the version `package.json` holds until the first release, whose section this becomes.
+The first release, on the day of its tag, `v0.1.0`. Its files are on the release of that tag: the package's tarball, which is installed from there (the package is not on the npm registry), the sample arena of 30,000 seats, and `spec/v1/MANIFEST.json`.
 
 ### Added
 
