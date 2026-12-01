@@ -1919,6 +1919,36 @@ describe('the idempotency key is sent and never relied on', () => {
     await r.settle();
     expect(keyOf(r.calls('createHold')[0])).toMatch(/^[0-9a-f-]{36}$/);
   });
+
+  it("a host's key is sent when it is 1 to 255 printable ASCII characters, ! to ~; any other is refused with one clear error, and the store's own key is sent", async () => {
+    const good = ['k', '!~', 'host-key_01.ABC:/+=', 'a'.repeat(255)];
+    const bad: unknown[] = ['', 'a'.repeat(256), 'has space', ' lead', 'tab\there', 'line\nfeed', 'é', 'key\u0000', '\u007f', 42, null];
+    for (const key of good) {
+      const r = await rig({ picker: { newIdempotencyKey: () => key } });
+      r.store.toggleSeat('S1-B-3');
+      await r.settle();
+      expect([key.length, keyOf(r.calls('createHold')[0])]).toEqual([key.length, key]);
+      r.store.stop();
+    }
+    for (const key of bad) {
+      const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const r = await rig({ picker: { newIdempotencyKey: () => key as string } });
+      r.store.toggleSeat('S1-B-3');
+      await r.settle();
+      r.store.toggleSeat('S1-B-4');
+      await r.settle();
+      const sent = r.holdCalls().map(keyOf);
+      expect([JSON.stringify(key), sent.length]).toEqual([JSON.stringify(key), 2]);
+      for (const one of sent) expect([JSON.stringify(key), one]).toEqual([JSON.stringify(key), expect.stringMatching(/^[0-9a-f-]{36}$/)]);
+      // Once for the store, however many keys it refuses: a TypeError that says what a key must be.
+      expect(reported).toHaveBeenCalledTimes(1);
+      const error = reported.mock.calls[0]?.[0];
+      expect(error).toBeInstanceOf(TypeError);
+      expect((error as TypeError).message).toBe('newIdempotencyKey answered a key that is not 1 to 255 printable ASCII characters (! to ~): the store sent a key of its own');
+      reported.mockRestore();
+      r.store.stop();
+    }
+  });
 });
 
 describe('a selection that leaves a single seat', () => {

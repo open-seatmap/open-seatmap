@@ -157,8 +157,13 @@ export function viewPart(core: Core): Pick<Core, 'publish' | 'halt' | 'unavailab
     }
     if (message === null && next.stranded.length > 0) message = { key: 'hint.stranded' };
     next.message = sameJson(message, core.state.message) ? core.state.message : message;
+    // Said only while the map is unavailable and the store will read it again by itself.
+    const retry = next.status === 'unavailable' ? core.retry : undefined;
+    if (retry === undefined) delete next.retrying;
+    else next.retrying = core.state.retrying?.at === retry.at ? core.state.retrying : { at: retry.at };
 
-    const keys = Object.keys(next) as (keyof PickerState)[];
+    // A field that is left out now and was there before is a change too.
+    const keys = [...new Set([...Object.keys(next), ...Object.keys(core.state)])] as (keyof PickerState)[];
     if (keys.every((key) => next[key] === core.state[key])) return;
     core.state = next;
     for (const listener of [...listeners]) {
@@ -176,8 +181,13 @@ export function viewPart(core: Core): Pick<Core, 'publish' | 'halt' | 'unavailab
     publish();
   }
 
-  /** There is no map to show: nothing more is read, and what waited to be sent is dropped. */
-  function unavailable(message: PickerMessage): void {
+  /**
+   * There is no map to show: nothing more is read, and what waited to be sent is dropped. With `retry`, the store
+   * reads the map again by itself then (`NOT_FOUND`); without it, this is the end of the run.
+   */
+  function unavailable(message: PickerMessage, retry?: Core['retry']): void {
+    if (core.retry !== retry) cancel(core.retry?.timer);
+    core.retry = retry;
     core.halted = true;
     core.why = message;
     cancel(core.pollTimer);
@@ -192,8 +202,13 @@ export function viewPart(core: Core): Pick<Core, 'publish' | 'halt' | 'unavailab
     core.pump();
   }
 
-  /** The service refuses this page: the map is unavailable, nothing more is asked, and the host is told. */
+  /**
+   * The service refuses this page: the map is unavailable, nothing more is asked, not even after `NOT_FOUND`, and the
+   * host is told, once for the run.
+   */
   function halt(code: string): void {
+    if (core.ended) return;
+    core.ended = true;
     unavailable(codeMessage(code));
     report(code);
   }

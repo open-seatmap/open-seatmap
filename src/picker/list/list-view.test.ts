@@ -994,15 +994,16 @@ describe('the status region and the countdown', () => {
     expect(r.status()).toContain(text('countdown.ended'));
   });
 
-  it('an unavailable map offers a way to try again, which starts the store again', async () => {
+  it('a map unavailable for good offers a way to try again, which starts the store again', async () => {
     const r = await listRig({
       setup: (service: MockService) => {
-        service.failNext('readMap', { ok: false, code: 'NOT_FOUND' });
+        service.failNext('readMap', { ok: false, code: 'BAD_REQUEST' });
         return {};
       },
     });
     expect(r.state().status).toBe('unavailable');
-    expect(r.status()).toContain(text('code.NOT_FOUND'));
+    expect(r.state().retrying).toBeUndefined();
+    expect(r.status()).toContain(text('code.BAD_REQUEST'));
     // Nothing can be asked for without a map: the best-available form is not shown.
     expect(within(r.container).queryByRole('form', { name: text('best.heading') })).toBeNull();
     await r.user.click(within(r.container).getByRole('button', { name: text('status.retry') }));
@@ -1014,20 +1015,41 @@ describe('the status region and the countdown', () => {
     expect(document.activeElement).toBe(within(r.container).getByRole('heading', { name: text('cart.heading') }));
   });
 
-  it('a map answered NOT_FOUND is shown by itself once it is had: the button to try again goes, and the focus it had stays in the list', async () => {
+  it('while the store reads a map answered NOT_FOUND again by itself, no way to try again is offered; once it stops for good, it is', async () => {
     const r = await listRig({
       setup: (service: MockService) => {
         service.failNext('readMap', { ok: false, code: 'NOT_FOUND' });
+        service.failNext('readMap', { ok: false, code: 'BAD_REQUEST' });
         return {};
       },
     });
     expect(r.state().status).toBe('unavailable');
-    const retry = within(r.container).getByRole('button', { name: text('status.retry') });
-    retry.focus();
+    expect(r.state().retrying).toBeDefined();
+    expect(r.status()).toContain(text('code.NOT_FOUND'));
+    expect(within(r.container).queryByRole('button', { name: text('status.retry') })).toBeNull();
+    // The store's read five seconds after is refused for good: now the buyer may try again.
+    await r.advance(5000);
+    expect(r.state().retrying).toBeUndefined();
+    expect(within(r.container).getByRole('button', { name: text('status.retry') })).toBeTruthy();
+  });
+
+  it('Try again that meets NOT_FOUND: the button goes, the focus stays in the list, and the map is shown by itself once it is had', async () => {
+    const r = await listRig({
+      setup: (service: MockService) => {
+        service.failNext('readMap', { ok: false, code: 'BAD_REQUEST' });
+        service.failNext('readMap', { ok: false, code: 'NOT_FOUND' });
+        return {};
+      },
+    });
+    await r.user.click(within(r.container).getByRole('button', { name: text('status.retry') }));
+    await r.settle();
+    expect(r.state().status).toBe('unavailable');
+    expect(r.state().retrying).toBeDefined();
+    expect(within(r.container).queryByRole('button', { name: text('status.retry') })).toBeNull();
+    expect(r.container.contains(document.activeElement)).toBe(true);
     await r.advance(5000);
     expect(r.state().status).toBe('ready');
     expect(placesIn(r.container)).toEqual(['Stalls', 'Circle']);
-    expect(within(r.container).queryByRole('button', { name: text('status.retry') })).toBeNull();
     expect(document.activeElement).toBe(within(r.container).getByRole('heading', { name: text('cart.heading') }));
   });
 

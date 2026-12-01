@@ -115,8 +115,18 @@ describe('accessibility', () => {
       },
     });
     expect(lost.state().status).toBe('unavailable');
-    expect(lost.container.textContent).toContain('[status.retry]');
     expect(defaultWordsShown(lost, CLUB)).toEqual([]);
+    // A map unavailable for good offers to try again, in the host's words too.
+    const ended = await listRig({
+      chart: CLUB,
+      picker: { strings },
+      setup: (service: MockService) => {
+        service.failNext('readMap', { ok: false, code: 'BAD_REQUEST' });
+        return {};
+      },
+    });
+    expect(within(ended.container).getByRole('button', { name: '[status.retry]' })).toBeTruthy();
+    expect(defaultWordsShown(ended, CLUB)).toEqual([]);
 
     const paying = await listRig({ chart: CLUB, picker: { strings }, setup: inPayment });
     await paying.open('[section.name] Stalls');
@@ -184,7 +194,15 @@ describe('accessibility', () => {
         return {};
       },
     });
-    one(lost, 'unavailable');
+    one(lost, 'unavailable, not yet');
+    const ended = await listRig({
+      chart: CLUB,
+      setup: (service: MockService) => {
+        service.failNext('readMap', { ok: false, code: 'BAD_REQUEST' });
+        return {};
+      },
+    });
+    one(ended, 'unavailable for good');
     const paying = await listRig({ chart: CLUB, setup: inPayment });
     await paying.open('Stalls');
     await paying.user.click(paying.seat('S1-B-1'));

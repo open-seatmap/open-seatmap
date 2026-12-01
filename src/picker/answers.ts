@@ -321,8 +321,8 @@ export function answersPart(core: Core): Pick<Core, 'answered'> {
       case 'stop':
         if (op.kind === 'read') park('act');
         else undo(flying, 'all');
-        // Said once: a store that has stopped asking stays stopped.
-        if (!core.halted) core.halt(code);
+        // Said once: a store that has stopped asking stays stopped (`halt`). It stops one that waits after NOT_FOUND too.
+        core.halt(code);
         return 'done';
       default:
     }

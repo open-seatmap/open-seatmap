@@ -18,7 +18,10 @@ import { record, type Refusal } from './documents';
 import { createHoldQueue, type HoldQueue } from './hold-queue';
 import { newIdempotencyKey } from './ids';
 import { pollSecondsOf, type SectionSeen } from './polling';
-import { NO_ANSWER, NO_PLACES, NO_SEATS, isName, isWhole, reportThrown, type Flight, type Owed, type SeatRef, type Timer, type Track, type Watch } from './shared';
+import { NO_ANSWER, NO_PLACES, NO_SEATS, isWhole, reportThrown, type Flight, type Owed, type SeatRef, type Timer, type Track, type Watch } from './shared';
+
+/** The shape of an idempotency key the store sends: 1 to 255 printable ASCII characters other than the space. */
+const KEY_SHAPE = /^[!-~]{1,255}$/;
 
 /** The state the modules share, and their collections. Each is made by `createCore` and kept for the life of the store. */
 export interface CoreState {
@@ -33,6 +36,10 @@ export interface CoreState {
   visible: boolean;
   /** Nothing more is read until start(): the map is unavailable. */
   halted: boolean;
+  /** The run was ended by a code that stops it (`ORIGIN_REFUSED`): nothing makes it read again, and it is said once. */
+  ended: boolean;
+  /** The load after `NOT_FOUND` that the store makes by itself: its timer while it waits, and when it is due. */
+  retry: { timer: Timer | undefined; at: number } | undefined;
   timers: Set<Timer>;
   seers: (() => void)[];
 
@@ -166,7 +173,7 @@ export interface CoreParts {
   // view.ts
   publish: (patch?: Partial<PickerState>) => void;
   halt: (code: string) => void;
-  unavailable: (message: PickerMessage) => void;
+  unavailable: (message: PickerMessage, retry?: CoreState['retry']) => void;
   say: (source: string, message: PickerMessage) => void;
   tell: (hold: Hold | null) => void;
   soldAs: (ref: SeatRef) => string;
@@ -273,6 +280,8 @@ export function createCore(options: PickerOptions): CoreState & CoreTools {
     run: 0,
     visible: true,
     halted: false,
+    ended: false,
+    retry: undefined,
     timers: new Set<Timer>(),
     seers: [],
     refs: new Map<string, SeatRef>(),
@@ -349,13 +358,23 @@ export function createCore(options: PickerOptions): CoreState & CoreTools {
       return undefined;
     }
   };
+  /** Whether a key of the host's was refused in this store: it is reported once. */
+  let keyRefused = false;
   const makeKey = (): string => {
+    let key: unknown;
     try {
-      const key: unknown = (options.newIdempotencyKey ?? newIdempotencyKey)();
-      return isName(key) ? key : newIdempotencyKey();
+      key = (options.newIdempotencyKey ?? newIdempotencyKey)();
     } catch {
       return newIdempotencyKey();
     }
+    // What `docs/adapter.md` promises an adapter: 1 to 255 printable ASCII characters other than the space, which no
+    // header changes on its way.
+    if (typeof key === 'string' && KEY_SHAPE.test(key)) return key;
+    if (!keyRefused) {
+      keyRefused = true;
+      reportThrown(new TypeError('newIdempotencyKey answered a key that is not 1 to 255 printable ASCII characters (! to ~): the store sent a key of its own'));
+    }
+    return newIdempotencyKey();
   };
 
   const later = (ms: number, work: () => void): Timer => {

@@ -115,7 +115,12 @@ export interface PickerOptions {
    * hold meanwhile.
    */
   currentHoldDeadlineMs?: number;
-  /** Makes the idempotency key of a write. Default `newIdempotencyKey`. */
+  /**
+   * Makes the idempotency key of a write: 1 to 255 printable ASCII characters
+   * other than the space, `!` to `~`. A key of any other shape is not sent:
+   * the store sends one of its own, and reports a `TypeError` once. Default
+   * `newIdempotencyKey`.
+   */
   newIdempotencyKey?: () => string;
   /** How long a read may take, in milliseconds. Default `READ_DEADLINE_MS`. */
   readDeadlineMs?: number;
@@ -229,6 +234,15 @@ export interface PickerState {
    * buyer does about the hold takes the question away.
    */
   confirmation: { kind: 'wheelchair'; seatId: string } | null;
+  /**
+   * Only while `status` is `unavailable` after `NOT_FOUND` on the map, the
+   * chart or availability: the store reads them again by itself, and `at` is
+   * when, by this device's clock (the host's `now`, else `Date.now()`), in
+   * milliseconds. Once that time has passed the read is under way. Left out
+   * otherwise: an `unavailable` without it is the end of a run, which only
+   * `stop()` and `start()` begin again.
+   */
+  retrying?: { at: number };
 }
 
 export interface PickerStore {

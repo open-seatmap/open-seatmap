@@ -11,8 +11,8 @@ import { RESEND_DELAYS_MS, type PickerMessage, type PickerState } from './api';
 import { actionFor } from './codes';
 import type { Core } from './core';
 import { UNREADABLE, readAvailabilityDocument, readChartIndex, readMapDocument, readRefusal, readSectionDocument, readSectionTakenDocument, record, saysIndex, type Refusal } from './documents';
-import { MAP_EVERY, POLL_SECONDS, sameFree, sectionChanged, type SectionSeen } from './polling';
-import { NO_ANSWER, NO_SEATS, SECTION_TROUBLE, codeMessage, jsonOf, own, sameJson, valueOf, verdictOf, type Timer, type Track, type Watch } from './shared';
+import { MAP_EVERY, POLL_SECONDS, pollSecondsOf, sameFree, sectionChanged, type SectionSeen } from './polling';
+import { NO_ANSWER, NO_SEATS, SECTION_TROUBLE, codeMessage, jsonOf, own, sameJson, valueOf, verdictOf, type Track, type Watch } from './shared';
 
 /**
  * The least wait, in milliseconds, before the map, the chart and availability are asked for again after one of them
@@ -29,8 +29,20 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
   } = core;
 
   let sectionRead = 0;
-  /** The next load after a `NOT_FOUND`, while one waits. */
-  let againTimer: Timer | undefined;
+  /**
+   * The generation of the polled reads: one more at each `NOT_FOUND` that makes the map unavailable, after which no
+   * poll is asked until a load has the three. An answer of a poll, or of a new chart, asked for in an earlier
+   * generation is not taken: it is older than what the store has since, and a late `NOT_FOUND` would make a map that
+   * came back unavailable again, or put off the store's own read.
+   */
+  let generation = 0;
+
+  /**
+   * Whether an answer asked for in generation `asked` is dropped: it is of an earlier one. Not a refusal that ends the
+   * run: the service refuses this page whenever it was asked.
+   */
+  const stale = (asked: number, result: unknown): boolean =>
+    asked !== generation && !(valueOf(result) === undefined && verdictOf(readRefusal(result).code) === 'stop');
 
   function addRefs(section: Section, levelId: string): void {
     for (const row of section.rows) for (const seat of row.seats) refs.set(seat.id, { sectionId: section.id, levelId, place: section, row, seat });
@@ -100,9 +112,11 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
     if (core.chartFlying || core.halted) return;
     core.chartFlying = true;
     const mine = core.run;
+    const asked = generation;
     void within(readDeadline, () => adapter.readChart(map)).then((result) => {
       if (mine !== core.run) return;
       core.chartFlying = false;
+      if (stale(asked, result)) return;
       // Another chart again since: its own read follows at the next map.
       if (core.state.map?.chartHash !== map.chartHash) return;
       const got = valueOf(result);
@@ -125,17 +139,21 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
    * The three are loaded again, from the map, once the larger of `NOT_FOUND_AGAIN_MS` and the polling interval has
    * passed, and again after each `NOT_FOUND`, until they are had: an event whose map is not there yet, or is between
    * two charts, is shown once it is. The wait is a timer of the store's, which stop() ends; a load waits for the
-   * picker to be shown, as every read does.
+   * picker to be shown, as every read does. `map` is the map last read, whose `pollSeconds` the wait keeps: at the
+   * start it is the one the load read, which is not the store's yet. A run that a code ended stays ended.
    */
-  function notYet(message: PickerMessage): void {
-    core.unavailable(message);
-    cancel(againTimer);
+  function notYet(message: PickerMessage, map: MapDocument | null = core.state.map): void {
+    if (core.ended) return;
+    generation += 1;
     const mine = core.run;
+    const wait = Math.max(NOT_FOUND_AGAIN_MS, pollSecondsOf(map?.pollSeconds) * 1000);
     // stop() clears every timer of the store, this one with them; a load of a run that has ended drops itself.
-    againTimer = later(Math.max(NOT_FOUND_AGAIN_MS, pollMs()), () => {
-      againTimer = undefined;
+    const retry: NonNullable<typeof core.retry> = { timer: undefined, at: deviceNow() + wait };
+    retry.timer = later(wait, () => {
+      retry.timer = undefined;
       void load(mine);
     });
+    core.unavailable(message, retry);
   }
 
   /**
@@ -263,7 +281,9 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
   }
 
   function readAvailabilityNow(): void {
+    const asked = generation;
     ask(core.availabilityTrack, () => adapter.readAvailability(), (result) => {
+      if (stale(asked, result)) return;
       const got = valueOf(result);
       const answer = got === undefined ? undefined : readAvailabilityDocument(got.value);
       if (answer === undefined) {
@@ -297,7 +317,9 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
   }
 
   function readMapNow(): void {
+    const asked = generation;
     ask(core.mapTrack, () => adapter.readMap(), (result, sentAt) => {
+      if (stale(asked, result)) return;
       const got = valueOf(result);
       const answer = got === undefined ? undefined : readMapDocument(got.value);
       if (answer === undefined) {
@@ -434,9 +456,11 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
       let again: string | undefined;
       /** Whether there is no map to show, and what to say. */
       let fatal: { code: string; message: PickerMessage } | undefined;
+      // The first that is no passing trouble says why there is no map; a code that stops the run says it above all.
       const failed = (code: string, message: PickerMessage = codeMessage(code)): void => {
-        if (verdictOf(code) === 'later') again = again ?? code;
-        else fatal = fatal ?? { code, message };
+        const verdict = verdictOf(code);
+        if (verdict === 'later') again = again ?? code;
+        else if (fatal === undefined || (verdict === 'stop' && verdictOf(fatal.code) !== 'stop')) fatal = { code, message };
       };
 
       if (map === undefined) {
@@ -470,7 +494,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
       if (stop !== undefined) {
         const verdict = verdictOf(stop.code);
         if (verdict === 'stop') core.halt(stop.code);
-        else if (verdict === 'unavailable') notYet(stop.message);
+        else if (verdict === 'unavailable') notYet(stop.message, map ?? core.state.map);
         else core.unavailable(stop.message);
         return;
       }

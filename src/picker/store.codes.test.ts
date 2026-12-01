@@ -1419,8 +1419,225 @@ describe('NOT_FOUND: unavailable, and asked for again', () => {
       r.forget();
       await r.advance(60 * SECOND);
       expect([code, r.calls()]).toEqual([code, []]);
+      expect([code, r.state().retrying]).toEqual([code, undefined]);
       r.store.stop();
     }
+  });
+
+  /** An answer that comes `ms` after it was asked for, on the test's clock. */
+  const after = <T>(ms: number, value: T): Promise<T> => new Promise((resolve) => setTimeout(() => resolve(value), ms));
+
+  it('at the start, a map that was read gives the wait its pollSeconds where that is longer than five seconds', async () => {
+    let gone = true;
+    let maps = 0;
+    const r = await rig({
+      start: false,
+      mock: { pollSeconds: 10 },
+      wrap: (inner) =>
+        override(inner, {
+          readMap: () => {
+            maps += 1;
+            return inner.readMap();
+          },
+          readChart: (map) => (gone ? Promise.resolve(refuse('NOT_FOUND')) : inner.readChart(map)),
+        }),
+    });
+    r.store.start();
+    await r.settle();
+    expect(r.state().status).toBe('unavailable');
+    expect(r.state().retrying).toEqual({ at: T0S * 1000 + 10 * SECOND });
+    await r.advance(10 * SECOND - 1);
+    expect(maps).toBe(1);
+    await r.advance(1);
+    expect(maps).toBe(2);
+    gone = false;
+    await r.advance(10 * SECOND);
+    expect(maps).toBe(3);
+    expect(r.state().status).toBe('ready');
+  });
+
+  it("while it is not available yet the state says when the store reads again; once it is ready, or for good unavailable, or stopped, it says nothing of it", async () => {
+    let gone = true;
+    const r = await rig({ start: false, wrap: (inner) => override(inner, { readMap: () => (gone ? Promise.resolve(refuse('NOT_FOUND')) : inner.readMap()) }) });
+    r.store.start();
+    await r.settle();
+    expect(r.state().status).toBe('unavailable');
+    expect(r.state().retrying).toEqual({ at: T0S * 1000 + 5 * SECOND });
+    await r.advance(5 * SECOND);
+    expect(r.state().retrying).toEqual({ at: T0S * 1000 + 10 * SECOND });
+    gone = false;
+    await r.advance(5 * SECOND);
+    expect(r.state().status).toBe('ready');
+    expect(r.state().retrying).toBeUndefined();
+    expect('retrying' in r.state()).toBe(false);
+    // Waiting again, and then stopped: the store reads nothing more by itself, and says so.
+    gone = true;
+    await r.advance(6 * SECOND);
+    expect(r.state().retrying).toBeDefined();
+    r.store.stop();
+    expect(r.state().retrying).toBeUndefined();
+  });
+
+  it.each(['readAvailability', 'readMap'] as const)('an answer of a poll that was asked for before the map went is not taken after it came back: %s late', async (late) => {
+    let at = false;
+    const answer = (method: 'readAvailability' | 'readMap'): Promise<{ ok: false; code: string }> =>
+      method === late ? after(6500, refuse('NOT_FOUND')) : Promise.resolve(refuse('NOT_FOUND'));
+    const r = await rig({
+      wrap: (inner) =>
+        override(inner, {
+          readMap: () => (at ? answer('readMap') : inner.readMap()),
+          readAvailability: () => (at ? answer('readAvailability') : inner.readAvailability()),
+        }),
+    });
+    // The third poll, at 6 s: one of the two is NOT_FOUND at once, and the other's NOT_FOUND comes 6.5 s later.
+    await r.advance(4000);
+    at = true;
+    await r.advance(2000);
+    at = false;
+    expect(r.state().status).toBe('unavailable');
+    // The load five seconds after has all three.
+    await r.advance(5 * SECOND);
+    expect(r.state().status).toBe('ready');
+    // The late answer, of a read asked for before the map went, changes nothing.
+    await r.advance(2 * SECOND);
+    expect(r.state().status).toBe('ready');
+    expect(r.state().retrying).toBeUndefined();
+  });
+
+  it('a late NOT_FOUND of the poll that made the map unavailable does not put the store\'s read off', async () => {
+    let at = false;
+    let maps = 0;
+    const r = await rig({
+      wrap: (inner) =>
+        override(inner, {
+          readMap: () => {
+            maps += 1;
+            return at ? Promise.resolve(refuse('NOT_FOUND')) : inner.readMap();
+          },
+          readAvailability: () => (at ? after(3000, refuse('NOT_FOUND')) : inner.readAvailability()),
+        }),
+    });
+    await r.advance(4000);
+    at = true;
+    maps = 0;
+    // At 6 s the map is NOT_FOUND at once; availability's NOT_FOUND comes at 9 s, within the wait.
+    await r.advance(2000);
+    at = false;
+    expect(r.state().retrying).toEqual({ at: T0S * 1000 + 11 * SECOND });
+    await r.advance(3000);
+    expect(r.state().retrying).toEqual({ at: T0S * 1000 + 11 * SECOND });
+    await r.advance(2000);
+    expect(maps).toBe(2);
+    expect(r.state().status).toBe('ready');
+  });
+
+  it('a new chart whose NOT_FOUND comes after the map came back is not taken', async () => {
+    const another: { hash?: string } = {};
+    let slowChart = false;
+    let goneAvailability = false;
+    const r = await rig({
+      wrap: (inner) =>
+        override(tampering('readMap', (value) => (another.hash === undefined ? value : { ...value, chartHash: another.hash, chartPath: `/charts/${another.hash}.json` }))(inner), {
+          readChart: (map) => (slowChart ? ((slowChart = false), after(6500, refuse('NOT_FOUND'))) : inner.readChart(map)),
+          readAvailability: () => (goneAvailability ? ((goneAvailability = false), Promise.resolve(refuse('NOT_FOUND'))) : inner.readAvailability()),
+        }),
+    });
+    // At 6 s the map names another chart, whose read is slow and will be NOT_FOUND; at 8 s availability is NOT_FOUND.
+    another.hash = 'e'.repeat(64);
+    slowChart = true;
+    await r.advance(6000);
+    delete another.hash;
+    goneAvailability = true;
+    await r.advance(2000);
+    expect(r.state().status).toBe('unavailable');
+    // The load five seconds after, at 13 s, has all three.
+    await r.advance(5 * SECOND);
+    expect(r.state().status).toBe('ready');
+    // The new chart's NOT_FOUND, at 12.5 s, was asked for before: nothing changes.
+    await r.advance(5 * SECOND);
+    expect(r.state().status).toBe('ready');
+    expect(r.state().retrying).toBeUndefined();
+  });
+
+  describe('ORIGIN_REFUSED beside NOT_FOUND: ORIGIN_REFUSED wins', () => {
+    const ended = async (r: Rig): Promise<void> => {
+      expect(r.state().status).toBe('unavailable');
+      expect(r.state().message).toEqual({ key: 'code.ORIGIN_REFUSED' });
+      expect(r.state().retrying).toBeUndefined();
+      expect(r.errors).toEqual(['ORIGIN_REFUSED']);
+      r.forget();
+      await r.advance(60 * SECOND);
+      expect(r.calls()).toEqual([]);
+      expect(r.errors).toEqual(['ORIGIN_REFUSED']);
+    };
+    /** A rig whose third poll, at 6 s, has the map NOT_FOUND and availability ORIGIN_REFUSED, `first` at once and the other 0.5 s later. */
+    async function onePoll(first: 'readMap' | 'readAvailability'): Promise<Rig> {
+      let at = false;
+      const delay = (method: 'readMap' | 'readAvailability'): number => (method === first ? 0 : 500);
+      const r = await rig({
+        wrap: (inner: SeatingAdapter) =>
+          override(inner, {
+            readMap: () => (at ? after(delay('readMap'), refuse('NOT_FOUND')) : inner.readMap()),
+            readAvailability: () => (at ? after(delay('readAvailability'), refuse('ORIGIN_REFUSED')) : inner.readAvailability()),
+          }),
+      });
+      await r.advance(4000);
+      at = true;
+      await r.advance(2000);
+      at = false;
+      await r.advance(500);
+      return r;
+    }
+
+    it('in one poll, the map NOT_FOUND first and availability ORIGIN_REFUSED after it', async () => {
+      await ended(await onePoll('readMap'));
+    });
+
+    it('in one poll, availability ORIGIN_REFUSED first and the map NOT_FOUND after it', async () => {
+      await ended(await onePoll('readAvailability'));
+    });
+
+    it('at the start, the chart NOT_FOUND and availability ORIGIN_REFUSED: the host is told', async () => {
+      const r = await rig({ start: false });
+      r.service.failNext('readChart', refuse('NOT_FOUND'));
+      r.service.failNext('readAvailability', refuse('ORIGIN_REFUSED'));
+      r.store.start();
+      await r.settle();
+      await ended(r);
+    });
+
+    it('the map and availability both ORIGIN_REFUSED in one poll: the host is told once', async () => {
+      let at = false;
+      const asked: string[] = [];
+      const r = await rig({
+        wrap: (inner: SeatingAdapter) =>
+          override(inner, {
+            readMap: () => (at ? (asked.push('readMap'), after(0, refuse('ORIGIN_REFUSED'))) : inner.readMap()),
+            readAvailability: () => (at ? (asked.push('readAvailability'), after(500, refuse('ORIGIN_REFUSED'))) : inner.readAvailability()),
+          }),
+      });
+      await r.advance(4000);
+      at = true;
+      await r.advance(2500);
+      at = false;
+      expect(asked.sort()).toEqual(['readAvailability', 'readMap']);
+      expect(r.errors).toEqual(['ORIGIN_REFUSED']);
+      // A hold call refused so after it is not told again either.
+      r.service.failNext('releaseHold', refuse('ORIGIN_REFUSED'));
+      await r.store.releaseHold();
+      expect(r.errors).toEqual(['ORIGIN_REFUSED']);
+    });
+
+    it('a write refused ORIGIN_REFUSED while the store waits after NOT_FOUND: the host is told, and nothing is read again', async () => {
+      const r = await holding(['S1-B-3']);
+      r.service.failNext('readMap', refuse('NOT_FOUND'));
+      await r.advance(6000);
+      expect(r.state().retrying).toBeDefined();
+      r.service.failNext('releaseHold', refuse('ORIGIN_REFUSED'));
+      await r.store.releaseHold();
+      expect(r.calls('releaseHold')).toHaveLength(1);
+      await ended(r);
+    });
   });
 
   it('NOT_FOUND on one section\'s document reads that section as nothing taken and does not ask again until chartHash changes', async () => {

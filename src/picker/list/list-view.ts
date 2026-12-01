@@ -266,7 +266,8 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
     show(noticeText, shown !== '');
     // The button to try again goes once the store is started: the focus stays where the buyer can read what follows.
     if (state.status !== 'unavailable' && retry === doc.activeElement && shown !== '') notice.focus();
-    show(retry, state.status === 'unavailable');
+    // Offered once the store has stopped for good: while it reads the map again by itself, it is already trying.
+    show(retry, state.status === 'unavailable' && state.retrying === undefined);
     show(notice, shown !== '' || state.status === 'unavailable');
   }
 

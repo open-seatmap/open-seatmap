@@ -59,6 +59,8 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     core.started = true;
     core.run += 1;
     core.halted = false;
+    core.ended = false;
+    core.retry = undefined;
     core.ticks = 0;
     core.mapTrack = track();
     core.availabilityTrack = track();
@@ -145,6 +147,8 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     if (core.sync !== undefined && core.sync.parked === false) core.sync.parked = 'act';
     // A section whose seats could not be had is read no more: nothing more is said of it.
     for (const source of [...troubles.keys()]) if (source.startsWith(SECTION_TROUBLE)) troubles.delete(source);
+    // The store reads nothing more by itself: its timers are gone.
+    core.retry = undefined;
     core.publish();
     core.resolveAll(releaseWaiters, false);
     core.resolveAll(otherWaiters);

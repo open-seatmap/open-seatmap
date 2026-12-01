@@ -2,7 +2,7 @@
 
 The picker makes no network call of its own. Everything it asks of a seating service, it asks through an adapter: an object with the methods of `SeatingAdapter`, which the host application supplies. This text is for whoever writes that object for a service that speaks the documents and routes below. It names every document and every call with all their fields, the codes a refusal carries, and what an adapter must do.
 
-No adapter for a real service is part of this package. The types are in `src/picker/adapter.ts` and the table of codes in `src/picker/codes.ts`. An example of every document, answer, request body and refusal below, as it is on the wire, is the package's `open-seatmap/adapter-examples.json`: data a host's tests can hold the shapes they meet to. Each example in it is `{ "source", "value" }`: `value` is the body, and `source` says where it was taken from, `recorded` for an answer a service gave and `published` for one written from a service's published description of its shapes. Every id, hash and time in it is made up.
+No adapter for a real service is part of this package. The types are in `src/picker/adapter.ts` and the table of codes in `src/picker/codes.ts`. An example of every document, answer, request body and refusal below, as it is on the wire, is the package's `open-seatmap/adapter-examples.json`: data a host's tests can hold the shapes they meet to. Each example in it is `{ "source", "value" }`: `value` is the body, and `source` says where it was taken from, `recorded` for an answer a service gave and `published` for one written from the service's description of its shapes. Every id, hash and time in it is made up.
 
 ## How to read this
 
@@ -367,7 +367,7 @@ The picker calls it when it starts with no hold to resume, so that a second wind
 
 ### The header `Idempotency-Key`
 
-The picker makes one key for every write and hands it over as `options.idempotencyKey`. The key is an opaque string of printable ASCII. **The adapter sends it unchanged as the header `Idempotency-Key`** on `POST`, `PATCH` and `DELETE`. It makes none of its own and changes none. When the picker sends a call again, it hands over the same key.
+The picker makes one key for every write and hands it over as `options.idempotencyKey`. The key is an opaque string of 1 to 255 printable ASCII characters other than the space, `!` to `~`: the picker sends no other. **The adapter sends it unchanged as the header `Idempotency-Key`** on `POST`, `PATCH` and `DELETE`. It makes none of its own and changes none. When the picker sends a call again, it hands over the same key.
 
 A service may accept the header without acting on it. So neither the picker nor an adapter may count on it: a call that is sent twice may be carried out twice.
 
