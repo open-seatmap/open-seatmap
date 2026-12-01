@@ -1981,6 +1981,37 @@ describe('ORIGIN_REFUSED: stop', () => {
     await stopped(section);
   });
 
+  it.each([false, true])('a new chart on its way when a write is refused ORIGIN_REFUSED reads nothing when it comes (a split chart: %s)', async (split) => {
+    const another: { hash?: string } = {};
+    const r = await rig({
+      mock: { split },
+      // Once the map names another chart, that chart is answered a second after it is asked for.
+      wrap: (inner: SeatingAdapter) =>
+        override(tampering('readMap', (value) => (another.hash === undefined ? value : { ...value, chartHash: another.hash }))(inner), {
+          readChart: (map) => (another.hash === undefined ? inner.readChart(map) : inner.readChart(map).then((value) => new Promise((resolve) => setTimeout(() => resolve(value), SECOND)))),
+        }),
+    });
+    r.store.openSection('S1');
+    await r.settle();
+    r.store.toggleSeat('S1-B-3');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    // At 6 s the map names another chart, which comes at 7 s; at 6.5 s a release is refused ORIGIN_REFUSED.
+    another.hash = 'e'.repeat(64);
+    await r.advance(6000);
+    expect(r.calls('readChart')).toHaveLength(2);
+    await r.advance(500);
+    r.service.failNext('releaseHold', refuse('ORIGIN_REFUSED'));
+    await r.store.releaseHold();
+    expect(r.state().status).toBe('unavailable');
+    r.forget();
+    await r.advance(60 * SECOND);
+    expect(r.calls()).toEqual([]);
+    expect(r.state().status).toBe('unavailable');
+    expect(r.state().message).toEqual({ key: 'code.ORIGIN_REFUSED' });
+    expect(r.errors).toEqual(['ORIGIN_REFUSED']);
+  });
+
   it.each(WRITES)('on %s: never resent, and the hold there was is still the buyer\'s to release', async (_name, method, act, held) => {
     const r = await start(held, { mock: { latencyMs: 10 } });
     r.service.failNext(method, refuse('ORIGIN_REFUSED'));

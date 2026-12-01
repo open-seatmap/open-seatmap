@@ -116,6 +116,9 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
     void within(readDeadline, () => adapter.readChart(map)).then((result) => {
       if (mine !== core.run) return;
       core.chartFlying = false;
+      // A code ended the run while the chart was on its way (a hold call refused `ORIGIN_REFUSED`): nothing of it is
+      // shown, and the sections that were open are not read again for it.
+      if (core.ended) return;
       if (stale(asked, result)) return;
       // Another chart again since: its own read follows at the next map.
       if (core.state.map?.chartHash !== map.chartHash) return;
