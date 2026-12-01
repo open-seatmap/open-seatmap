@@ -449,7 +449,7 @@ Three sends of a new hold that are not answered leave the picker with no hold an
 
 ### The idempotency key
 
-Every write carries a key from `newIdempotencyKey()`, or from the function the host hands over. A key is 1 to 255 printable ASCII characters other than the space, `!` to `~`, so that no header changes it on its way. A key of the host's function that is not, or that is no text, is not sent: the store sends one of its own for that write, and reports a `TypeError` that says what a key must be, once for the store (by `reportError` in a page, else `console.error`). The same request sent again carries the same key: after `NETWORK`, after `SEATING_BUSY`, after a session was renewed. A request that is another one has a key of its own: the change repeated at a newer version after `HOLD_CHANGED`, the new hold after `HOLD_ENDED`, whatever is sent after a wait.
+Every write carries a key from `newIdempotencyKey()`, or from the function the host hands over. A key is 1 to 255 printable ASCII characters other than the space, `!` to `~`, so that no header changes it on its way. A key of the host's function that is not, or that is no text, is not sent: the store sends one of its own for that write, and reports a `TypeError` that says what a key must be, once for the store (by `reportError` in a page, else `console.error`). Where the host's function throws, the store sends one of its own too, and reports what it threw, once for the store, apart from the `TypeError`. The same request sent again carries the same key: after `NETWORK`, after `SEATING_BUSY`, after a session was renewed. A request that is another one has a key of its own: the change repeated at a newer version after `HOLD_CHANGED`, the new hold after `HOLD_ENDED`, whatever is sent after a wait.
 
 The store does not count on a service acting on the key. A new hold that was sent twice may have been made twice: the second takes the place of the first, and the store shows the answer it got. A change that was sent twice may meet `HOLD_CHANGED` the second time: the store reads the hold, finds the change made, and sends nothing more.
 
@@ -547,7 +547,7 @@ The table of codes is in `docs/adapter.md`. The store does what a row says on th
 | `SEATING_BUSY`, `NETWORK` | three sends, then undone | three sends, then undone | three sends; the hold stays | three sends, or one for a routine read and for a later try; stays owed |
 | `BAD_REQUEST` | undone; `onError` | undone; `onError` | the hold stays; `onError` | stays owed; `onError` once |
 | `INTERNAL_ERROR` | undone; `onError` | undone; `onError` | the hold stays; `onError` | stays owed |
-| `ORIGIN_REFUSED` | the map is unavailable; `onError` | the same | the same | the same; owed until the buyer or the host acts |
+| `ORIGIN_REFUSED` | the map is unavailable; `onError`, once for the run | the same | the same | the same; owed until the buyer or the host acts |
 | any other code | undone; `code.unknown` | undone; `code.unknown` | the hold stays; `code.unknown` | stays owed; `code.unknown`; `onError` once |
 
 "Stays owed" is "A read of the hold that is owed", above.
@@ -561,6 +561,7 @@ The table of codes is in `docs/adapter.md`. The store does what a row says on th
 - **`HOLD_CHANGED`.** The `version` beside the code is not what the store goes by: it reads the hold. A second `HOLD_CHANGED` in a row sets the message; the hold is read once more, so that the seats shown are the seats held, and the change is not made again.
 - **`HOLD_RATE_LIMITED`.** Nothing is undone: the change waits `retryAfterSec`, with whatever is tapped meanwhile, and is sent then. Without `retryAfterSec`, or with one that is not a number from 0 up, the wait is `pollSeconds`, never none. A wait is at least one second, at most an hour, and never longer than the hold has left. After three waits in a row the change is undone.
 - **`SESSION_INVALID`.** One refresh, and the same call once more with the same key. The renewed session has the three sends of any call.
+- **`ORIGIN_REFUSED`.** On whichever call or document it comes, it ends the run: nothing is read again by itself, and `onError` is called once for the run. A second refusal in the same run, two in one poll or a hold call after the first, is not told again. One that comes after the map went unavailable for another reason is told, as the first of the run. A load of the map that was on its way when it came asks for nothing more, and shows nothing of what it read. A new run, `start()` after `stop()`, tells it again.
 - **`SEATING_BUSY` and `NETWORK`.** Three sends in all, 400 ms and then 1,200 ms apart, with one key. After `NETWORK` on a change or a release nobody knows whether the service carried it out, so a read of the hold is owed. A `retryAfterSec` beside `SEATING_BUSY` does not move the three sends of a write; it holds back the next try of a read that is owed.
 - **An answer that cannot be read** (`UNREADABLE`, or anything that is neither an answer nor a refusal) is `unknown`. On a change or a release a read of the hold is owed, because the call may have been carried out; on a new hold, "A new hold that got no answer" holds.
 
@@ -569,7 +570,7 @@ On a document:
 | Code | At the start | At a poll |
 |---|---|---|
 | `NOT_FOUND` | unavailable; the three are asked for again after five seconds, or `pollSeconds` where that is longer, until they are had | the map and availability: the same. A section's taken seats: the section has none, and is not asked again until `chartHash` changes |
-| `ORIGIN_REFUSED` | unavailable; `onError` | unavailable; polling stops; `onError` |
+| `ORIGIN_REFUSED` | unavailable; `onError`, once for the run | unavailable; polling stops; `onError`, once for the run |
 | `NETWORK`, `SEATING_BUSY`, and a read that is not answered by its deadline | asked again, as "Loading" says | the last document is kept, and it is read at the next poll. After three in a row, the code's message |
 | `INTERNAL_ERROR`, `HOLD_RATE_LIMITED` | asked again, as "Loading" says | the last document is kept, and it is read at the next poll. Nothing that is shown changes |
 | any other code | unavailable; `code.unknown` | the last document is kept; `code.unknown` once; read at the next poll and no sooner |

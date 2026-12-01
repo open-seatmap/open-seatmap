@@ -449,9 +449,12 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
     let map: MapDocument | undefined;
     let model: ReturnType<typeof modelOf>;
     let sections: Record<string, SectionSeen> | undefined;
+    // The load is over after stop(), and after a code that ended the run while it waited: a hold call refused
+    // `ORIGIN_REFUSED` meanwhile. Nothing it reads after that is shown, and it asks for nothing more.
+    const over = (): boolean => mine !== core.run || core.ended;
     for (let tries = 0; ; tries += 1) {
       await seen();
-      if (mine !== core.run) return;
+      if (over()) return;
       /** A code worth asking again for. */
       let again: string | undefined;
       /** Whether there is no map to show, and what to say. */
@@ -465,7 +468,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
 
       if (map === undefined) {
         const result = await within(readDeadline, () => adapter.readMap());
-        if (mine !== core.run) return;
+        if (over()) return;
         const got = valueOf(result);
         map = got === undefined ? undefined : readMapDocument(got.value);
         if (map === undefined) failed(got === undefined ? readRefusal(result).code : UNREADABLE);
@@ -476,7 +479,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
           model === undefined ? within(readDeadline, () => adapter.readChart(read)) : undefined,
           sections === undefined ? within(readDeadline, () => adapter.readAvailability()) : undefined,
         ]);
-        if (mine !== core.run) return;
+        if (over()) return;
         if (model === undefined) {
           const got = valueOf(chart);
           model = got === undefined ? undefined : modelOf(got.value);
@@ -517,7 +520,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
       // a chart that is no longer the event's.
       if (model === undefined) map = undefined;
       await pause(retryDelay(tries));
-      if (mine !== core.run) return;
+      if (over()) return;
     }
   }
 

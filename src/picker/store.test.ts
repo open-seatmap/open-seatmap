@@ -1949,6 +1949,35 @@ describe('the idempotency key is sent and never relied on', () => {
       r.store.stop();
     }
   });
+
+  it("a host's newIdempotencyKey that throws: the store sends a key of its own, and what it threw is reported once for the store", async () => {
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    onTestFinished(() => {
+      reported.mockRestore();
+    });
+    const thrown = new Error('the key of the host');
+    let made = 0;
+    // It throws twice, then answers a key of the wrong shape twice: each is reported once, and apart.
+    const r = await rig({
+      picker: {
+        newIdempotencyKey: () => {
+          made += 1;
+          if (made <= 2) throw thrown;
+          return 'has space';
+        },
+      },
+    });
+    for (const seat of ['S1-B-3', 'S1-B-4', 'S1-B-5', 'S1-B-6']) {
+      r.store.toggleSeat(seat);
+      await r.settle();
+    }
+    expect(made).toBe(4);
+    const sent = r.holdCalls().map(keyOf);
+    expect(sent).toHaveLength(4);
+    for (const one of sent) expect(one).toMatch(/^[0-9a-f-]{36}$/);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3', 'S1-B-4', 'S1-B-5', 'S1-B-6']);
+    expect(reported.mock.calls.map(([error]) => error)).toEqual([thrown, expect.any(TypeError)]);
+  });
 });
 
 describe('a selection that leaves a single seat', () => {

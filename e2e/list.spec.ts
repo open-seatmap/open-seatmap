@@ -386,6 +386,36 @@ test('axe finds no WCAG 2.1 A or AA violation on the demo in list mode', async (
   expect(await scan()).toEqual([]);
 });
 
+// Where the map is unavailable: not yet (NOT_FOUND, which the store reads again by itself five seconds later), for good
+// (BAD_REQUEST on that read, with a way to try again), and after Try again meets NOT_FOUND (the focus on the notice).
+// The page's mock refuses the next reads of the map with these codes, in turn; the map is read at every third poll,
+// within six seconds. The NOT_FOUNDs that follow keep the map not available for long enough to scan it.
+for (const { state, codes, tryAgain } of [
+  { state: 'not yet', codes: ['NOT_FOUND', 'NOT_FOUND', 'NOT_FOUND', 'NOT_FOUND'], tryAgain: false },
+  { state: 'for good', codes: ['NOT_FOUND', 'BAD_REQUEST'], tryAgain: false },
+  { state: 'after Try again meets NOT_FOUND', codes: ['NOT_FOUND', 'BAD_REQUEST', 'NOT_FOUND', 'NOT_FOUND', 'NOT_FOUND', 'NOT_FOUND'], tryAgain: true },
+]) {
+  test(`axe finds no WCAG 2.1 A or AA violation on the demo in list mode where the map is unavailable, ${state}`, async ({ page }) => {
+    const list = await visit(page, '/demo/?chart=theatre-50');
+    await page.evaluate((all) => {
+      for (const code of all) window.demo?.service.failNext('readMap', { ok: false, code });
+    }, codes);
+    const retry = list.getByRole('button', { name: text('status.retry'), exact: true });
+    await expect(message(list)).toHaveText(text(state === 'not yet' ? 'code.NOT_FOUND' : 'code.BAD_REQUEST'), { timeout: 20_000 });
+    if (tryAgain) {
+      await retry.click();
+      await expect(message(list)).toHaveText(text('code.NOT_FOUND'));
+      await expect(list.locator('.sp-notice')).toBeFocused();
+    }
+    // Try again is offered only for good.
+    await expect(retry).toHaveCount(state === 'for good' ? 1 : 0);
+    const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+    expect(results.violations.map((violation) => ({ id: violation.id, targets: violation.nodes.map((node) => node.target.join(' ')) }))).toEqual([]);
+    // Scanned while it was so.
+    await expect(message(list)).toHaveText(text(state === 'for good' ? 'code.BAD_REQUEST' : 'code.NOT_FOUND'));
+  });
+}
+
 test('the embed page raises no securitypolicyviolation event while a seat is held and released', async ({ page }) => {
   await page.addInitScript(() => {
     window.violations = [];

@@ -1638,6 +1638,67 @@ describe('NOT_FOUND: unavailable, and asked for again', () => {
       expect(r.calls('releaseHold')).toHaveLength(1);
       await ended(r);
     });
+
+    it.each(['the map', 'the chart', 'its pause after NETWORK', 'the picker to be shown'] as const)(
+      'a write refused ORIGIN_REFUSED while the store\'s own load after NOT_FOUND waits for %s: the load, going on after it, starts nothing again',
+      async (waits) => {
+        let slow = false;
+        /** The answer a second after it was asked for, once `slow` is set and the load waits for this. */
+        const late = <T>(what: typeof waits, answer: Promise<T>): Promise<T> => (slow && waits === what ? answer.then((value) => after(SECOND, value)) : answer);
+        const r = await holding(['S1-B-3'], {
+          wrap: (inner: SeatingAdapter) =>
+            override(inner, {
+              readMap: () => late('the map', inner.readMap()),
+              readChart: (map) => late('the chart', inner.readChart(map)),
+            }),
+        });
+        r.service.failNext('readMap', refuse('NOT_FOUND'));
+        // The load's map is NETWORK: it waits 400 ms before it asks again.
+        if (waits === 'its pause after NETWORK') r.service.failNext('readMap', refuse('NETWORK'));
+        await r.advance(6000);
+        expect(r.state().retrying).toEqual({ at: T0S * 1000 + 11 * SECOND });
+        slow = true;
+        await r.advance(4000);
+        if (waits === 'the picker to be shown') r.store.setVisible(false);
+        // At 11 s the store's own load begins; at 11.2 s, while it waits, a release is refused ORIGIN_REFUSED.
+        await r.advance(1200);
+        expect(r.calls('readMap')).toHaveLength(waits === 'the picker to be shown' ? 1 : 2);
+        r.service.failNext('releaseHold', refuse('ORIGIN_REFUSED'));
+        await r.store.releaseHold();
+        expect(r.calls('releaseHold')).toHaveLength(1);
+        expect(r.state().status).toBe('unavailable');
+        // What the load waited for comes, and the load asks for nothing after it. (A picker shown again reads its hold.)
+        r.forget();
+        if (waits === 'the picker to be shown') r.store.setVisible(true);
+        await r.advance(SECOND);
+        expect(methods(r.calls()).filter((method) => method !== 'readHold')).toEqual([]);
+        await ended(r);
+      },
+    );
+
+    it('a read of the hold refused ORIGIN_REFUSED while the load at the start waits for the map: the load, answered after it, starts nothing again', async () => {
+      let slow = true;
+      const r = await rig({
+        start: false,
+        setup: async (service: MockService) => ({ resumeHoldId: ok(await service.adapter('buyer-1').createHold({ seats: ['S1-B-3'] }, fresh())).holdId }),
+        wrap: (inner: SeatingAdapter) => override(inner, { readMap: () => (slow ? ((slow = false), inner.readMap().then((value) => after(SECOND, value))) : inner.readMap()) }),
+      });
+      r.service.failNext('readHold', refuse('ORIGIN_REFUSED'));
+      r.store.start();
+      await r.settle();
+      expect(r.state().status).toBe('loading');
+      // settle() reads the hold to resume at once, while the map is on its way.
+      const settled = r.store.settle().catch((error: unknown) => error);
+      await r.advance(500);
+      expect(r.calls('readHold')).toHaveLength(1);
+      expect(r.state().status).toBe('unavailable');
+      await settled;
+      // The map comes, and the load asks for nothing after it.
+      r.forget();
+      await r.advance(SECOND);
+      expect(r.calls()).toEqual([]);
+      await ended(r);
+    });
   });
 
   it('NOT_FOUND on one section\'s document reads that section as nothing taken and does not ask again until chartHash changes', async () => {

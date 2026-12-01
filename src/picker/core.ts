@@ -360,11 +360,17 @@ export function createCore(options: PickerOptions): CoreState & CoreTools {
   };
   /** Whether a key of the host's was refused in this store: it is reported once. */
   let keyRefused = false;
+  /** Whether the host's function threw in this store: what it threw is reported once. */
+  let keyThrew = false;
   const makeKey = (): string => {
     let key: unknown;
     try {
       key = (options.newIdempotencyKey ?? newIdempotencyKey)();
-    } catch {
+    } catch (error) {
+      if (!keyThrew) {
+        keyThrew = true;
+        reportThrown(error);
+      }
       return newIdempotencyKey();
     }
     // What `docs/adapter.md` promises an adapter: 1 to 255 printable ASCII characters other than the space, which no

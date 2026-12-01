@@ -237,6 +237,26 @@ describe('accessibility', () => {
     expect(paying.state().otherHold).not.toBeNull();
     expect(await violations(paying), 'other hold').toEqual([]);
   });
+
+  it('axe finds no violation where the map is unavailable: not yet, for good, and after Try again meets NOT_FOUND', async () => {
+    const refusing = (...codes: string[]) => (service: MockService): Record<string, never> => {
+      for (const code of codes) service.failNext('readMap', { ok: false, code });
+      return {};
+    };
+    const notYet = await listRig({ chart: CLUB, setup: refusing('NOT_FOUND') });
+    expect(notYet.state().retrying).toBeDefined();
+    expect(await violations(notYet), 'unavailable, not yet').toEqual([]);
+
+    const forGood = await listRig({ chart: CLUB, setup: refusing('BAD_REQUEST', 'NOT_FOUND') });
+    expect(forGood.state().status).toBe('unavailable');
+    expect(forGood.state().retrying).toBeUndefined();
+    expect(await violations(forGood), 'unavailable for good').toEqual([]);
+    await forGood.user.click(within(forGood.container).getByRole('button', { name: formatString(undefined, 'status.retry') }));
+    await forGood.settle();
+    expect(forGood.state().retrying).toBeDefined();
+    expect(forGood.container.querySelector('.sp-notice')).toBe(document.activeElement);
+    expect(await violations(forGood), 'after Try again meets NOT_FOUND').toEqual([]);
+  });
 });
 
 /** The buyer has a hold in payment from another window: the first tap here is refused, and the other hold is shown. */
