@@ -170,6 +170,21 @@ describe('docs/adapter.md', () => {
     });
   });
 
+  it("the demonstration's panel sends beside a code only fields the table gives that code", () => {
+    const page = readFileSync(new URL('../../site/demo/main.ts', import.meta.url), 'utf8');
+    const block = /const FIELDS[^=]*= \{\n([\s\S]*?)\n\};/.exec(page)?.[1];
+    if (block === undefined) throw new Error('site/demo/main.ts has no FIELDS');
+    const carried = Object.fromEntries(
+      tableRows().flatMap(([codes = '', carries = '']) => names(codes, /`[A-Z_]+`/g).map((code) => [code, names(carries, /`\w+`/g)])),
+    ) as Record<string, string[]>;
+    const sent = block.split('\n').map((line) => /^\s+([A-Z_]+): \{ (.*) \},$/.exec(line));
+    expect(sent.every((line) => line !== null), block).toBe(true);
+    for (const line of sent) {
+      const [, code = '', fields = ''] = line ?? [];
+      for (const field of fields.split(', ').map((pair) => pair.split(':')[0] ?? '')) expect(carried[code] ?? [], `${code} ${field}`).toContain(field);
+    }
+  });
+
   it('lists the eight fields a refusal may carry, each with the codes that "The codes" gives it', () => {
     // `| field | type | comes with | what it is |`, under "The fields a refusal may carry".
     const fields = rowsOf('\nThe fields a refusal may carry', '\n\n**', 'Field');

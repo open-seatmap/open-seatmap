@@ -400,7 +400,7 @@ A refusal's code is the `detail` of its body. "Carries" names the fields that co
 | `HOLD_NOT_FOUND`, `HOLD_NOT_YOURS` | | `forget` | forgets the hold |
 | `SEATING_BUSY` | | `resend` | three sends in all, 400 ms and then 1,200 ms apart, then the message |
 | `BAD_REQUEST` | | `reject` | undoes the pending change, shows the message, calls `onError`; never resends. It means a defect of the client, or a chart older than the map |
-| `NOT_FOUND` | | `unavailable` | on the map, the chart or availability: the map is unavailable. On one section's document: that section has no document, is read as nothing taken, and is not asked again until `chartHash` changes |
+| `NOT_FOUND` | | `unavailable` | on the map, the chart or availability: the map is unavailable for now, and the three are read again no sooner than five seconds after, or `pollSeconds` where that is longer, until they are had. On one section's document: that section has no document, is read as nothing taken, and is not asked again until `chartHash` changes |
 | `ORIGIN_REFUSED` | | `stop` | the adapter points at an address the service refuses: the map is unavailable, polling stops, `onError`; never resends |
 | `INTERNAL_ERROR` | | `fault` | on a write: undoes the pending change, shows the message, calls `onError`, no resend. On a read: keeps the last document and reads again at the next poll |
 | `NETWORK`, the adapter's own word for an answer that did not come | | `resend` | as `SEATING_BUSY` |

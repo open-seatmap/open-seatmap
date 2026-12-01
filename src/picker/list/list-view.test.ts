@@ -1014,6 +1014,23 @@ describe('the status region and the countdown', () => {
     expect(document.activeElement).toBe(within(r.container).getByRole('heading', { name: text('cart.heading') }));
   });
 
+  it('a map answered NOT_FOUND is shown by itself once it is had: the button to try again goes, and the focus it had stays in the list', async () => {
+    const r = await listRig({
+      setup: (service: MockService) => {
+        service.failNext('readMap', { ok: false, code: 'NOT_FOUND' });
+        return {};
+      },
+    });
+    expect(r.state().status).toBe('unavailable');
+    const retry = within(r.container).getByRole('button', { name: text('status.retry') });
+    retry.focus();
+    await r.advance(5000);
+    expect(r.state().status).toBe('ready');
+    expect(placesIn(r.container)).toEqual(['Stalls', 'Circle']);
+    expect(within(r.container).queryByRole('button', { name: text('status.retry') })).toBeNull();
+    expect(document.activeElement).toBe(within(r.container).getByRole('heading', { name: text('cart.heading') }));
+  });
+
   it('a section that was open before the store was started again is open in the store again, and the focus is back on its seat', async () => {
     const r = await listRig();
     await r.open('Stalls');

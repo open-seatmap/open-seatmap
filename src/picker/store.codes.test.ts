@@ -1221,27 +1221,40 @@ describe('a code of a hold call on a document', () => {
   });
 });
 
-describe('NOT_FOUND: unavailable', () => {
-  it('NOT_FOUND on the map gives status unavailable', async () => {
+describe('NOT_FOUND: unavailable, and asked for again', () => {
+  /** The three documents a store loads, in the order of their names. */
+  const LOAD = ['readAvailability', 'readChart', 'readMap'];
+
+  it('NOT_FOUND on the map at a poll: unavailable, a tap sends nothing, and the documents are asked for again five seconds after, not sooner; once they are had the map is ready and polled again', async () => {
     const r = await holding(['S1-B-3']);
     r.service.failNext('readMap', refuse('NOT_FOUND'));
+    // The map is read at every third poll: at 6 s.
     await r.advance(6000);
     expect(r.state().status).toBe('unavailable');
     expect(r.state().selectable).toBe(false);
     expect(r.state().message).toEqual({ key: 'code.NOT_FOUND' });
     expect(r.errors).toEqual([]);
-    // Nothing is read any more, and a tap sends nothing. The hold is the buyer's still, and can be released.
+    // A tap sends nothing, and nothing is read before five seconds have passed. The hold is the buyer's still.
     r.forget();
     r.store.toggleSeat('S1-B-4');
-    await r.advance(60 * SECOND);
+    await r.advance(5 * SECOND - 1);
     expect(r.calls()).toEqual([]);
     expect(ids(r.state().hold)).toEqual(['S1-B-3']);
-    expect(r.state().remainingSeconds).toBe(534);
-    await r.store.releaseHold();
-    expect(r.state().hold).toBeNull();
+    await r.advance(1);
+    expect(methods(r.calls()).sort()).toEqual(LOAD);
+    expect(r.state().status).toBe('ready');
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    expect(r.errors).toEqual([]);
+    // Polled as before, and a tap is sent again.
+    r.forget();
+    await r.advance(2 * SECOND);
+    expect(methods(r.calls())).toEqual(['readAvailability']);
+    r.store.toggleSeat('S1-B-4');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-B-3', 'S1-B-4']);
   });
 
-  it.each(['readChart', 'readAvailability'] as const)('NOT_FOUND on %s at the start gives status unavailable', async (method) => {
+  it.each(['readChart', 'readAvailability'] as const)('NOT_FOUND on %s at the start: unavailable, and the documents are asked for again five seconds after', async (method) => {
     const r = await rig({ start: false });
     r.service.failNext(method, refuse('NOT_FOUND'));
     r.store.start();
@@ -1249,18 +1262,165 @@ describe('NOT_FOUND: unavailable', () => {
     expect(r.state().status).toBe('unavailable');
     expect(r.state().message).toEqual({ key: 'code.NOT_FOUND' });
     r.forget();
-    await r.advance(60 * SECOND);
+    await r.advance(5 * SECOND - 1);
     expect(r.calls()).toEqual([]);
+    await r.advance(1);
+    expect(methods(r.calls()).sort()).toEqual(LOAD);
+    expect(r.state().status).toBe('ready');
+    expect(r.state().message).toBeNull();
   });
 
-  it('NOT_FOUND on availability at a poll gives status unavailable', async () => {
+  it('NOT_FOUND on availability at a poll: unavailable, and ready again once the documents are had', async () => {
     const r = await rig();
     r.service.failNext('readAvailability', refuse('NOT_FOUND'));
     await r.advance(2000);
     expect(r.state().status).toBe('unavailable');
     r.forget();
+    await r.advance(5 * SECOND - 1);
+    expect(r.calls()).toEqual([]);
+    await r.advance(1);
+    expect(methods(r.calls()).sort()).toEqual(LOAD);
+    expect(r.state().status).toBe('ready');
+  });
+
+  it('while NOT_FOUND is answered the map is asked for every five seconds, or every pollSeconds where that is longer, and nobody is told', async () => {
+    let gone = true;
+    let asked = 0;
+    const r = await rig({
+      start: false,
+      mock: { pollSeconds: 10 },
+      wrap: (inner) =>
+        override(inner, {
+          readMap: () => {
+            asked += 1;
+            return gone ? Promise.resolve(refuse('NOT_FOUND')) : inner.readMap();
+          },
+        }),
+    });
+    // At the start there is no map, and so no pollSeconds: every five seconds.
+    r.store.start();
+    await r.settle();
+    expect(r.state().status).toBe('unavailable');
+    await r.advance(5 * SECOND - 1);
+    expect(asked).toBe(1);
+    await r.advance(1);
+    expect(asked).toBe(2);
+    await r.advance(5 * SECOND);
+    expect(asked).toBe(3);
+    expect(r.state().status).toBe('unavailable');
+    expect(r.state().message).toEqual({ key: 'code.NOT_FOUND' });
+    expect(r.errors).toEqual([]);
+    // The map appears: the next read loads it.
+    gone = false;
+    await r.advance(5 * SECOND);
+    expect(r.state().status).toBe('ready');
+    expect(r.state().map?.pollSeconds).toBe(10);
+    // Gone again at a poll: asked for again pollSeconds after, ten seconds, and not at five.
+    gone = true;
+    asked = 0;
+    await r.advance(30 * SECOND);
+    expect(asked).toBe(1);
+    expect(r.state().status).toBe('unavailable');
+    await r.advance(10 * SECOND - 1);
+    expect(asked).toBe(1);
+    await r.advance(1);
+    expect(asked).toBe(2);
+    expect(r.errors).toEqual([]);
+  });
+
+  it('the map and availability both answered NOT_FOUND at one poll: one load five seconds after, not two', async () => {
+    let gone = false;
+    const asked = { map: 0, availability: 0 };
+    const r = await rig({
+      wrap: (inner) =>
+        override(inner, {
+          readMap: () => {
+            asked.map += 1;
+            return gone ? Promise.resolve(refuse('NOT_FOUND')) : inner.readMap();
+          },
+          readAvailability: () => {
+            asked.availability += 1;
+            return gone ? Promise.resolve(refuse('NOT_FOUND')) : inner.readAvailability();
+          },
+        }),
+    });
+    // The third poll, at 6 s, reads both, and both are NOT_FOUND.
+    await r.advance(4000);
+    gone = true;
+    asked.map = 0;
+    asked.availability = 0;
+    await r.advance(2000);
+    expect(asked).toEqual({ map: 1, availability: 1 });
+    expect(r.state().status).toBe('unavailable');
+    // Five seconds after: one load, which reads the map once.
+    await r.advance(5 * SECOND);
+    expect(asked).toEqual({ map: 2, availability: 1 });
+    gone = false;
+    await r.advance(5 * SECOND);
+    expect(asked).toEqual({ map: 3, availability: 2 });
+    expect(r.state().status).toBe('ready');
+  });
+
+  it('a chart answered NOT_FOUND when the map names another chart: unavailable, and loaded again five seconds after', async () => {
+    const another: { hash?: string } = {};
+    const r = await rig({ wrap: tampering('readMap', (value) => (another.hash === undefined ? value : { ...value, chartHash: another.hash, chartPath: `/charts/${another.hash}.json` })) });
+    another.hash = 'e'.repeat(64);
+    // The map is read at the third poll, names a chart the service has not, and that chart is NOT_FOUND.
+    await r.advance(6000);
+    expect(r.calls('readChart')).toHaveLength(2);
+    expect(r.state().status).toBe('unavailable');
+    expect(r.state().message).toEqual({ key: 'code.NOT_FOUND' });
+    delete another.hash;
+    r.forget();
+    await r.advance(5 * SECOND - 1);
+    expect(r.calls()).toEqual([]);
+    await r.advance(1);
+    expect(methods(r.calls()).sort()).toEqual(LOAD);
+    expect(r.state().status).toBe('ready');
+  });
+
+  it('nothing is asked while the picker is not shown, and it is asked when it is shown again', async () => {
+    const r = await rig({ start: false });
+    r.service.failNext('readMap', refuse('NOT_FOUND'));
+    r.store.start();
+    await r.settle();
+    expect(r.state().status).toBe('unavailable');
+    r.store.setVisible(false);
+    r.forget();
     await r.advance(60 * SECOND);
     expect(r.calls()).toEqual([]);
+    r.store.setVisible(true);
+    await r.settle();
+    expect(methods(r.calls()).sort()).toEqual(LOAD);
+    expect(r.state().status).toBe('ready');
+  });
+
+  it('stop() ends the asking: no timer of the store is left, and nothing is read', async () => {
+    const r = await rig({ start: false });
+    r.service.failNext('readMap', refuse('NOT_FOUND'));
+    r.store.start();
+    await r.settle();
+    expect(r.state().status).toBe('unavailable');
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    r.store.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    r.forget();
+    await r.advance(60 * SECOND);
+    expect(r.calls()).toEqual([]);
+  });
+
+  it('any other code that makes the map unavailable is still the end of a run: nothing is asked for again', async () => {
+    for (const code of ['SOMETHING_NEW', 'BAD_REQUEST']) {
+      const r = await rig({ start: false });
+      r.service.failNext('readMap', refuse(code));
+      r.store.start();
+      await r.settle();
+      expect([code, r.state().status]).toEqual([code, 'unavailable']);
+      r.forget();
+      await r.advance(60 * SECOND);
+      expect([code, r.calls()]).toEqual([code, []]);
+      r.store.stop();
+    }
   });
 
   it('NOT_FOUND on one section\'s document reads that section as nothing taken and does not ask again until chartHash changes', async () => {

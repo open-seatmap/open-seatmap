@@ -21,11 +21,13 @@ const CALLS: readonly (readonly [keyof SeatingAdapter, string])[] = [
   ['readMap', 'The next read of the map'],
 ];
 
-/** What a refusal of a code carries beside it, where the picker reads something of it. */
+/**
+ * What a refusal of a code carries beside it, where the picker reads something of it: only fields the table of codes
+ * gives that code (`docs/adapter.md`, "The codes").
+ */
 const FIELDS: Readonly<Record<string, Record<string, unknown>>> = {
   HOLD_LIMIT_REACHED: { max: 8 },
   HOLD_RATE_LIMITED: { retryAfterSec: 2 },
-  SEATING_BUSY: { retryAfterSec: 1 },
 };
 
 /** The switches of the page that a visitor may want, as links: the view, and other buyers. */

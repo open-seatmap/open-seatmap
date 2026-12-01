@@ -145,15 +145,18 @@ describe('loading: the map, the chart, availability', () => {
     expect(r.state().message).toEqual({ key: 'code.NETWORK' });
   });
 
-  it('a map answered NOT_FOUND gives status unavailable', async () => {
+  it('a map answered NOT_FOUND gives status unavailable, and is asked for again five seconds after', async () => {
     const r = await rig({ start: false });
     r.service.failNext('readMap', { ok: false, code: 'NOT_FOUND' });
     r.store.start();
     await r.settle();
     expect(r.state().status).toBe('unavailable');
     expect(r.state().message).toEqual({ key: 'code.NOT_FOUND' });
-    await r.advance(60 * SECOND);
+    await r.advance(5 * SECOND - 1);
     expect(methods(r.calls())).toEqual(['readMap']);
+    await r.advance(1);
+    expect(methods(r.calls()).slice(0, 2)).toEqual(['readMap', 'readMap']);
+    expect(r.state().status).toBe('ready');
   });
 
   it('an index from an adapter that cannot read a section gives status unavailable', async () => {

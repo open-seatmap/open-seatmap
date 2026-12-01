@@ -12,7 +12,14 @@ import { actionFor } from './codes';
 import type { Core } from './core';
 import { UNREADABLE, readAvailabilityDocument, readChartIndex, readMapDocument, readRefusal, readSectionDocument, readSectionTakenDocument, record, saysIndex, type Refusal } from './documents';
 import { MAP_EVERY, POLL_SECONDS, sameFree, sectionChanged, type SectionSeen } from './polling';
-import { NO_ANSWER, NO_SEATS, SECTION_TROUBLE, codeMessage, jsonOf, own, sameJson, valueOf, verdictOf, type Track, type Watch } from './shared';
+import { NO_ANSWER, NO_SEATS, SECTION_TROUBLE, codeMessage, jsonOf, own, sameJson, valueOf, verdictOf, type Timer, type Track, type Watch } from './shared';
+
+/**
+ * The least wait, in milliseconds, before the map, the chart and availability are asked for again after one of them
+ * was answered `NOT_FOUND`: the event has no map yet, or not any more. The wait is the polling interval where that is
+ * longer.
+ */
+const NOT_FOUND_AGAIN_MS = 5000;
 
 /** Makes the functions of this module on the core they share, and hands back those that another module calls: `store.ts` adds them to the core. Nothing runs here. */
 export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 'readAvailabilityNow' | 'readMapNow' | 'checkSections' | 'schedule' | 'openSection' | 'closeSection'> {
@@ -22,6 +29,8 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
   } = core;
 
   let sectionRead = 0;
+  /** The next load after a `NOT_FOUND`, while one waits. */
+  let againTimer: Timer | undefined;
 
   function addRefs(section: Section, levelId: string): void {
     for (const row of section.rows) for (const seat of row.seats) refs.set(seat.id, { sectionId: section.id, levelId, place: section, row, seat });
@@ -106,7 +115,26 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
       const verdict = verdictOf(code);
       if (verdict === 'later') return; // The next read of the map asks again.
       if (verdict === 'stop') core.halt(code);
+      else if (verdict === 'unavailable') notYet(codeMessage(code));
       else core.unavailable(got === undefined ? codeMessage(code) : { key: 'status.unavailable' });
+    });
+  }
+
+  /**
+   * `NOT_FOUND` on the map, the chart or availability: the map is unavailable, as for any reason, but not for good.
+   * The three are loaded again, from the map, once the larger of `NOT_FOUND_AGAIN_MS` and the polling interval has
+   * passed, and again after each `NOT_FOUND`, until they are had: an event whose map is not there yet, or is between
+   * two charts, is shown once it is. The wait is a timer of the store's, which stop() ends; a load waits for the
+   * picker to be shown, as every read does.
+   */
+  function notYet(message: PickerMessage): void {
+    core.unavailable(message);
+    cancel(againTimer);
+    const mine = core.run;
+    // stop() clears every timer of the store, this one with them; a load of a run that has ended drops itself.
+    againTimer = later(Math.max(NOT_FOUND_AGAIN_MS, pollMs()), () => {
+      againTimer = undefined;
+      void load(mine);
     });
   }
 
@@ -221,7 +249,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
   function pollFailed(source: string, tracked: Track, code: string): void {
     const verdict = verdictOf(code);
     if (verdict === 'unavailable') {
-      core.unavailable(codeMessage(code));
+      notYet(codeMessage(code));
       return;
     }
     if (verdict === 'stop') {
@@ -440,12 +468,16 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
 
       const stop = fatal as { code: string; message: PickerMessage } | undefined;
       if (stop !== undefined) {
-        if (verdictOf(stop.code) === 'stop') core.halt(stop.code);
+        const verdict = verdictOf(stop.code);
+        if (verdict === 'stop') core.halt(stop.code);
+        else if (verdict === 'unavailable') notYet(stop.message);
         else core.unavailable(stop.message);
         return;
       }
       if (map !== undefined && model !== undefined && sections !== undefined) {
         troubles.delete('load');
+        // A load after NOT_FOUND that found all three: the map is no longer unavailable, and is polled again.
+        core.halted = false;
         core.mapText = jsonOf(map);
         // Ready in one step: nobody is shown a map that is ready and has no chart or no counts.
         applyAvailability(sections);
