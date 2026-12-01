@@ -1,0 +1,18 @@
+{
+  "categories": 64,
+  "levels": 32,
+  "sectionsAndTables": 1000,
+  "areas": 100,
+  "rowsPerSection": 500,
+  "seatsPerRow": 500,
+  "seatsPerTable": 100,
+  "seatsPerSection": 5000,
+  "seats": 30000,
+  "placesPerArea": 100000,
+  "places": 100000,
+  "shapesPerLevel": 500,
+  "pointsPerShape": 1000,
+  "coordinateAbs": 10000000,
+  "rank": 1000000,
+  "chartBytes": 16777216
+}

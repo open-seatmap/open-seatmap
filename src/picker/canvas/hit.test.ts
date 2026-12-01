@@ -1,0 +1,175 @@
+import { describe, expect, it } from 'vitest';
+import { around, arena, built, chartOf, drawn, expectFiniteViewport, expectSound, fitPhone, hit, levelOf, onScreen, row, sample, seat, sectionLevel } from './canvas-rig.test';
+import { SEAT_RADIUS } from './lod';
+import { inConvex, sectionAt } from './seat-index';
+import { fit, type Viewport } from './viewport';
+
+describe('seatAt', () => {
+  it('seatAt returns the nearest seat within 22 CSS px and null beyond', () => {
+    // A row 30 cm from seat to seat, and a seat of its own far off: at one CSS pixel to the centimetre their marks are
+    // 11.4 pixels across the middle, well inside the reach.
+    const level = levelOf(
+      built(chartOf([{ id: 'L', name: 'Level', sections: [{ id: 'S', name: 'S', defaultCategory: 'A', rows: [row('S-A', 'A', [seat('S-A-1', 0, 0), seat('S-A-2', 30, 0), seat('S-A-3', 60, 0)])] }, { id: 'T', name: 'T', defaultCategory: 'A', rows: [row('T-A', 'A', [seat('T-A-1', 1000, 0)])] }] }])).model,
+      'L',
+    );
+    const viewport: Viewport = { x: 0, y: 0, scale: 1, width: 1200, height: 400 };
+    expect(level.places.map((place) => place.pitch)).toEqual([30, 30]);
+    expect(hit(level, viewport, 0, 0)).toBe('S-A-1');
+    expect(hit(level, viewport, 14, 0)).toBe('S-A-1');
+    expect(hit(level, viewport, 16, 0)).toBe('S-A-2');
+    // T-A-1 stands alone: within 22 of it, the seat; beyond, none.
+    expect(hit(level, viewport, 1000 + 21.9, 0)).toBe('T-A-1');
+    expect(hit(level, viewport, 1000, 22)).toBe('T-A-1');
+    expect(hit(level, viewport, 1000 + 22.1, 0)).toBeNull();
+    expect(hit(level, viewport, 1000 + 16, 16)).toBeNull();
+    expect(hit(level, viewport, 500, 0)).toBeNull();
+    // The reach is in CSS pixels, whatever the scale.
+    const half: Viewport = { ...viewport, scale: 0.5 };
+    expect(hit(level, half, 500 + 21.9, 0)).toBe('T-A-1');
+    expect(hit(level, half, 500 + 22.1, 0)).toBeNull();
+    // A reach of its own, which is never less than the mark: 1.22 of its radius, 13.9 pixels here.
+    expect(hit(level, viewport, 1000 + 15, 0, 5)).toBeNull();
+    expect(hit(level, viewport, 1000 + 13, 0, 5)).toBe('T-A-1');
+  });
+
+  it('a seat drawn as a mark is hit anywhere on its mark, and a seat drawn as a dot or a place drawn whole is not hit', () => {
+    const level = levelOf(built(sample('club-12-fa')).model, 'ground');
+    const viewport = fit(level, 900, 700);
+    const radius = SEAT_RADIUS * (level.sections[0]?.pitch as number) * viewport.scale;
+    expect(radius).toBeGreaterThan(27);
+    // S1-B-1, a circle: anywhere on it, also beyond 22 pixels from its middle.
+    const [cx, cy] = onScreen(viewport, 1, 5);
+    for (const away of [0, 10, 21, 23, 25, 27]) expect(hit(level, viewport, cx - away, cy), String(away)).toBe('S1-B-1');
+    // S1-A-1, a wheelchair space: a square, hit at its corner.
+    const [wx, wy] = onScreen(viewport, 1, 4);
+    expect(hit(level, viewport, wx - 0.85 * radius, wy - 0.85 * radius)).toBe('S1-A-1');
+    // Off every mark, and farther than 22 pixels from every seat: none.
+    expect(hit(level, viewport, cx - 1.3 * radius, cy)).toBeNull();
+    // On the arena, a seat's own point at the dots level and at the sections level is no seat.
+    const arenaLevel = levelOf(arena().model, 'arena');
+    const block = arenaLevel.sections[0]?.seats;
+    const [x, y] = [block?.x[150] as number, block?.y[150] as number];
+    for (const pitchPx of [3.9, 4, 6, 9.9]) {
+      const viewportAt = around(x, y, pitchPx / 50);
+      expect(hit(arenaLevel, viewportAt, ...onScreen(viewportAt, x, y)), String(pitchPx)).toBeNull();
+    }
+    // 10.5: the arena's pitch is a little under 50 cm.
+    const seats = around(x, y, 10.5 / 50);
+    expect(hit(arenaLevel, seats, ...onScreen(seats, x, y))).toBe(block?.ids[150]);
+    const wide = around(x, y, 80 / 50);
+    const [px, py] = onScreen(wide, x, y);
+    expect(hit(arenaLevel, wide, px + 29, py)).toBe(block?.ids[150]);
+  });
+
+  it('seatAt finds every seat of the arena at its own point, at the seats level', () => {
+    const level = levelOf(arena().model, 'arena');
+    const section = level.sections[37];
+    const block = section?.seats;
+    expect(block?.count).toBe(300);
+    const [x, y] = [block?.x[150] as number, block?.y[150] as number];
+    const viewport = around(x, y, 12 / 50);
+    for (let at = 0; at < (block?.count ?? 0); at += 1) {
+      const [px, py] = onScreen(viewport, block?.x[at] as number, block?.y[at] as number);
+      if (px < 0 || py < 0 || px > viewport.width || py > viewport.height) continue;
+      expect(hit(level, viewport, px, py)).toBe(block?.ids[at]);
+    }
+  });
+
+  it('a seat of a section whose seats are not added is not found, and a table\'s is', () => {
+    const { model } = built(sample('club-12'), false);
+    const level = levelOf(model, 'ground');
+    const viewport = fitPhone(level);
+    expect(hit(level, viewport, ...onScreen(viewport, 1, 4))).toBeNull();
+    expect(hit(level, viewport, ...onScreen(viewport, 9, 4))).toBe('T1-1');
+  });
+});
+
+describe('sectionAt', () => {
+  it('sectionAt finds the wedge under a point', () => {
+    const level = levelOf(arena().model, 'arena');
+    const viewport = fitPhone(level);
+    for (const section of level.sections) {
+      const block = section.seats;
+      // The middle seat of its middle row: inside the wedge, far from its edge.
+      const at = 7 * 20 + 10;
+      expect(sectionAt(level, viewport, ...onScreen(viewport, block?.x[at] as number, block?.y[at] as number))).toBe(section.id);
+    }
+    // Over the whole canvas, every few pixels: the place whose wedge holds the point, the last of them where two do,
+    // and none in the corners of a turned section's box that its wedge leaves out.
+    let outside = 0;
+    for (let py = 0; py <= viewport.height; py += 3) {
+      for (let px = 0; px <= viewport.width; px += 3) {
+        const [x, y] = [viewport.x + px / viewport.scale, viewport.y + py / viewport.scale];
+        const holding = level.places.filter((place) => inConvex(place.outline, x, y));
+        const boxed = level.places.filter((place) => x >= place.bounds[0] && x <= place.bounds[2] && y >= place.bounds[1] && y <= place.bounds[3]);
+        if (boxed.length > holding.length) outside += 1;
+        expect(sectionAt(level, viewport, px, py)).toBe(holding.length === 0 ? null : (holding[holding.length - 1] as (typeof holding)[number]).id);
+      }
+    }
+    // The test is worth something only where boxes reach beyond wedges.
+    expect(outside).toBeGreaterThan(100);
+    // The stage, in the middle of the floor, and the corner of the canvas, are in no section.
+    expect(sectionAt(level, viewport, ...onScreen(viewport, 14000, 12000))).toBeNull();
+    expect(sectionAt(level, viewport, 1, 1)).toBeNull();
+    // A table is a place a point can be in; a standing area is not a section.
+    const mixed = levelOf(built(sample('mixed-floor')).model, 'floor');
+    const near = fitPhone(mixed);
+    expect(sectionAt(mixed, near, ...onScreen(near, 13, 4))).toBe('T1');
+    expect(sectionAt(mixed, near, ...onScreen(near, 5, 4.5))).toBe('S1');
+    expect(sectionAt(mixed, near, ...onScreen(near, 5, 14))).toBeNull();
+  });
+});
+
+describe('levels', () => {
+  it('seatAt on level stalls never answers a seat of the balcony that lies at the same point', () => {
+    const { model } = built(sample('balcony-2-levels'));
+    const stalls = levelOf(model, 'stalls');
+    const balcony = levelOf(model, 'balcony');
+    const viewport = fitPhone(balcony);
+    const ids = (level: typeof stalls): Set<string> => new Set(level.places.flatMap((place) => place.seats?.ids ?? []));
+    const [mine, theirs] = [ids(stalls), ids(balcony)];
+    let asked = 0;
+    for (const place of balcony.places) {
+      const block = place.seats;
+      for (let at = 0; at < (block?.count ?? 0); at += 1) {
+        const point = onScreen(viewport, block?.x[at] as number, block?.y[at] as number);
+        const found = hit(stalls, viewport, ...point);
+        expect(found !== null && mine.has(found), String(found)).toBe(true);
+        expect(theirs.has(found as string)).toBe(false);
+        const above = hit(balcony, viewport, ...point);
+        expect(above).toBe(block?.ids[at]);
+        expect(sectionAt(stalls, viewport, ...point)).toMatch(/^S[LR]$/);
+        expect(sectionAt(balcony, viewport, ...point)).toMatch(/^B[LR]$/);
+        asked += 1;
+      }
+    }
+    expect(asked).toBe(24);
+  });
+});
+
+describe('degenerate geometry', () => {
+  it('fit of a one-seat chart and of a chart with every seat on one point is finite, and seatAt finds the seat', () => {
+    for (const units of ['cm', 'm'] as const) {
+      const one = levelOf(built(chartOf([sectionLevel([row('S-A', 'A', [seat('S-A-1', 7, -3)])])], units)).model, 'L');
+      const viewport = fitPhone(one);
+      expectFiniteViewport(viewport);
+      // Centred on the seat.
+      expect(onScreen(viewport, 7, -3)[0]).toBeCloseTo(206, 6);
+      expect(onScreen(viewport, 7, -3)[1]).toBeCloseTo(457.5, 6);
+      expect(hit(one, viewport, 206, 457.5)).toBe('S-A-1');
+      expect(sectionAt(one, viewport, 206, 457.5)).toBe('S');
+      const { counts, context } = drawn(one, viewport);
+      expect(counts.seats).toBe(1);
+      expectSound(context, 200);
+    }
+    const rows = ['A', 'B', 'C'].map((label) => row(`S-${label}`, label, [1, 2, 3, 4].map((n) => seat(`S-${label}-${n}`, 100, 100))));
+    const point = levelOf(built(chartOf([sectionLevel(rows)])).model, 'L');
+    const viewport = fitPhone(point);
+    expectFiniteViewport(viewport);
+    const found = hit(point, viewport, ...onScreen(viewport, 100, 100));
+    expect(found).toBe('S-A-1');
+    const { counts, context } = drawn(point, viewport);
+    expect(counts.seats).toBe(12);
+    expectSound(context, 400);
+  });
+});

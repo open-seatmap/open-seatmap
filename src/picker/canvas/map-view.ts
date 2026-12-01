@@ -1,0 +1,1024 @@
+// The map mode of the picker: the chart drawn on a canvas, which a buyer
+// drags with one finger, pinches with two, zooms with a wheel or the zoom
+// buttons, and taps. Around it is everything else the list mode has, made by
+// the list's own code (`mountView`): the status region and its notices, the
+// question before a wheelchair space is held, the other hold in payment, the
+// cart and the best-available form. So both modes show the same cart, the
+// same time left and the same messages, from one store, and a tap on the map
+// is said as a press in the list is.
+//
+// A tap is taken by how the place under it is drawn:
+//
+//   drawn whole   the map zooms to the place and opens it, and says its name
+//                 and what is free in it
+//   dots          the map zooms in about the tap, to the seats
+//   seats         a tap on a seat is the store's `toggleSeat`; one between
+//                 seats does nothing
+//   standing area its name and what is free are said, and the list's form for
+//                 a number of its places is shown under the map
+//
+// Words, not only pixels: the canvas is hidden from a screen reader, and
+// what the map tells by its marks is told in words too. A tapped seat's
+// section, row and seat, a tapped place's name and what is free in it, are
+// said in the status region and shown on a line over the top of the canvas,
+// where it is seen with the map and never moves it; the line also names the
+// place in the middle of the map once the map is moved at the dots and seats
+// levels, where the canvas draws no names. A legend names the
+// colours of the categories and the marks of the seats.
+//
+// Sections on demand: a place that meets the canvas at the dots level or
+// finer is opened in the store, and one that leaves is closed. The map draws
+// a place's seats from the store's `taken` of the moment and keeps no copy of
+// it: a section the store has closed has no entry there, so it is drawn whole
+// until it is opened and read again, and no seat is ever shown free from a
+// set the store no longer keeps current. So that a place does not go and come
+// back while a buyer drags the map about, an open place is kept open while
+// it meets the canvas grown by half its size on every side, and while its
+// pitch is no less than 0.9 of the dots threshold; and it is opened only when
+// it meets the canvas itself, at the threshold or finer. The places of a
+// level that is not shown, and every place while the map is not shown, are
+// closed.
+//
+// Drawing: a frame is drawn on `requestAnimationFrame` only when something
+// drawn changed, one draw a frame at most. What the draw is handed of the
+// store is made when the store changes, not at each frame. Each level has a
+// viewport of its own, fitted the first time the level is shown and kept
+// from then on, also when a section read later widens the level; while the
+// buyer has not moved it, a new size of the canvas fits it again. The
+// canvas's backing store is the size of its box at the ratio the device has,
+// which `draw` is handed. Under forced colours the map is drawn in the
+// system's colours without the colours of categories; every colour of the
+// theme is resolved by the page before it is handed to `draw`.
+
+import { seatCategory, type Row, type Seat, type Section, type Table } from '../../format/index';
+import type { PickerOptions, PickerState, PickerStore } from '../api';
+import { overlayCategory } from '../documents';
+import { button, label, make, setAttribute, setText, show, type ListContext } from '../list/dom';
+import { createAreaForm, type AreaForm } from '../list/forms';
+import { mountView } from '../list/list-view';
+import { STATUS_KEYS, flagWords, knownStatus, type Places } from '../list/section';
+import { defaultTheme, type PickerTheme } from '../theme';
+import { TAP_MS, createGestures, zoomAbout } from './gestures';
+import { DOTS_FROM_PX, LOD_HYSTERESIS, detailOf, lodFor, type Lod } from './lod';
+import { addSection, buildModel, type CanvasModel, type ModelArea, type ModelLevel, type ModelSection } from './model';
+import { draw, type DrawContext, type DrawState } from './renderer';
+import { sectionAt, seatAt } from './seat-index';
+import { FIT_PADDING, fit, usable, viewRect, type Viewport } from './viewport';
+
+/** The most the map zooms in: a seat pitch of this many CSS pixels. */
+export const MAX_PITCH_PX = 64;
+/** The seat pitch a tap at the dots level zooms in to, in CSS pixels. */
+export const TAP_ZOOM_PITCH_PX = 20;
+/** How much a zoom button zooms. */
+export const ZOOM_STEP = 2;
+/** How long a zoom of a button or a tap takes, in milliseconds; with reduced motion it is a jump. */
+export const ZOOM_MS = 250;
+/** How far round the canvas an open place is kept open, as a share of the canvas's size on each side. */
+export const KEEP_OPEN = 0.5;
+/** How much a tap zooms that comes while the map is still moving from a tap or a button, or just after a tap that zoomed. */
+export const TAP_AGAIN_ZOOM = 2;
+/** The least of the level a drag leaves on the canvas, as a share of the canvas's width and height. */
+export const KEEP_IN_VIEW = 0.25;
+/**
+ * The least height of the band at the top of the canvas that the line of
+ * words lies over, in CSS pixels: one line of text and its padding at the
+ * default size. The band is the line's measured height where that is more
+ * (larger text, a name of many lines). A fit and a zoom to a place keep the
+ * map below it.
+ */
+export const LINE_BAND_PX = 32;
+
+/** The least share of the canvas's height that a fit and a zoom to a place keep for the map, whatever lies over it. */
+export const MAP_LEAST = 0.25;
+
+/**
+ * The bands at the top and the bottom of a canvas `height` tall that a fit
+ * and a zoom to a place keep the map clear of, in CSS pixels. The line's, at
+ * the top, comes first: it lies over the canvas wherever the page is
+ * scrolled, and with a long name, large text or a wide font it can be more
+ * than half the canvas. The foot's, at the bottom, takes what is left; it
+ * lies over the canvas only while the page is scrolled so. Together they
+ * leave the map a quarter of the canvas (`MAP_LEAST`). A band that is no
+ * number is the least: the line's `LINE_BAND_PX`, the foot's none.
+ */
+function bandsWithin(height: number, top: number, bottom: number): { above: number; under: number } {
+  const room = height * (1 - MAP_LEAST);
+  const above = Math.max(0, Math.min(Number.isFinite(top) ? top : LINE_BAND_PX, room));
+  const under = Math.max(0, Math.min(Number.isFinite(bottom) ? bottom : 0, room - above));
+  return { above, under };
+}
+
+/**
+ * The viewport that shows the whole of a level between a band at the top of
+ * the canvas (the line's) and one at the bottom (the foot's, where it lies
+ * over the canvas): `fit` into the canvas less the bands, moved down by the
+ * top one. The bands are as `bandsWithin` gives them.
+ */
+export function fitBelowLine(level: ModelLevel, width: number, height: number, top: number = LINE_BAND_PX, bottom = 0): Viewport {
+  const { above, under } = bandsWithin(height, top, bottom);
+  const between = fit(level, width, height - above - under);
+  return { ...between, y: between.y - above / between.scale, height };
+}
+
+/** The colours of the theme, which the page resolves before a draw. */
+const COLOUR_FIELDS = ['background', 'text', 'seatFree', 'seatTaken', 'seatYours', 'seatPending', 'sectionStroke', 'focusRing'] as const;
+/** The theme under forced colours: the system's colours, which tell every state by shape. */
+const SYSTEM_COLOURS: Pick<PickerTheme, (typeof COLOUR_FIELDS)[number]> = {
+  background: 'Canvas',
+  text: 'CanvasText',
+  seatFree: 'CanvasText',
+  seatTaken: 'GrayText',
+  seatYours: 'Highlight',
+  seatPending: 'Highlight',
+  sectionStroke: 'CanvasText',
+  focusRing: 'Highlight',
+};
+/** The marks of the legend, with the texts of the list for them. */
+const MARKS = [
+  ['taken', 'seat.taken'],
+  ['yours', 'seat.yours'],
+  ['pending', 'seat.pending'],
+  ['wheelchair', 'seat.wheelchair'],
+  ['companion', 'seat.companion'],
+  ['restricted', 'seat.restrictedView'],
+] as const;
+
+const FORCED_COLOURS = '(forced-colors: active)';
+const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
+
+const own = (object: object, key: string): boolean => Object.prototype.hasOwnProperty.call(object, key);
+const record = <T>(): Record<string, T> => Object.create(null) as Record<string, T>;
+
+/** Where a seat of the chart is, for its name: its place, its row, the seat. */
+interface SeatInfo {
+  placeId: string;
+  /** What its place is called: `section.name` of a section, a table's own name. */
+  name: string;
+  row: Row | undefined;
+  seat: Seat;
+  place: Section | Table;
+}
+
+/** What the line over the canvas is about. */
+type About = { kind: 'seat' | 'place' | 'area'; id: string };
+
+/** A zoom of a button or a tap, on its way. */
+interface Flight {
+  level: string;
+  from: Viewport;
+  to: Viewport;
+  touched: boolean;
+  start: number | undefined;
+}
+
+/** What the store hands a draw, made when the store changes. */
+type Inputs = Pick<DrawState, 'free' | 'taken' | 'yours' | 'pending' | 'releasing' | 'overlay'>;
+
+/** The map part of a view, as the list's code takes its places, with a switch for whether it is shown. */
+interface MapPart extends Places {
+  setShown: (shown: boolean) => void;
+}
+
+/** A map view in a container, and a way to say whether it is shown. */
+export interface MountedMap {
+  unmount: () => void;
+  setShown: (shown: boolean) => void;
+}
+
+/**
+ * Draws the map mode of a store into `container`, and keeps it drawn as the
+ * store changes: the canvas with its buttons, legend and line, and around it
+ * what the list mode has but its places. `options` are the options the store
+ * was made with. The answer unmounts it as `mountListView`'s does, and
+ * closes every section the map opened. Where the page has no 2D context the
+ * canvas is left blank; the words, the legend and the cart are there all the
+ * same.
+ */
+export function mountMapView(container: HTMLElement, store: PickerStore, options: PickerOptions): () => void {
+  return mountMap(container, store, options).unmount;
+}
+
+/**
+ * `mountMapView` for a picker that shows it beside the list: the level
+ * switch goes into `levelSlot`, beside the buttons that switch the views, and
+ * `setShown(false)` closes the map's sections while the list is shown.
+ */
+export function mountMap(container: HTMLElement, store: PickerStore, options: PickerOptions, levelSlot?: HTMLElement): MountedMap {
+  let part: MapPart | undefined;
+  const unmount = mountView(
+    container,
+    store,
+    options,
+    (ctx, tap) => {
+      part = createMap(ctx, tap, levelSlot);
+      return part;
+    },
+    'map',
+  );
+  return { unmount, setShown: (shown) => part?.setShown(shown) };
+}
+
+/** Whether a box `[minX, minY, maxX, maxY]` meets another. */
+const boxMeets = (bounds: readonly number[], x0: number, y0: number, x1: number, y1: number): boolean =>
+  !((bounds[2] as number) < x0 || (bounds[0] as number) > x1 || (bounds[3] as number) < y0 || (bounds[1] as number) > y1);
+
+/** Whether a point lies inside a polygon of the format, by the even-odd rule. */
+function inPolygon(points: readonly (readonly number[])[], x: number, y: number): boolean {
+  let inside = false;
+  for (let at = 0, before = points.length - 1; at < points.length; before = at, at += 1) {
+    const [ax, ay] = points[at] as [number, number];
+    const [bx, by] = points[before] as [number, number];
+    if (ay > y !== by > y && x < ((bx - ax) * (y - ay)) / (by - ay) + ax) inside = !inside;
+  }
+  return inside;
+}
+
+function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: HTMLElement | undefined): MapPart {
+  const { doc, store, options } = ctx;
+  const view = doc.defaultView;
+
+  const element = make(doc, 'div', 'sp-map');
+  const bar = make(doc, 'div', 'sp-map-bar');
+  const levels = make(doc, 'div', 'sp-levels', { role: 'group', 'aria-label': ctx.text('level.switch') });
+  levels.hidden = true;
+  const zoom = make(doc, 'div', 'sp-zoom');
+  const fitButton = button(ctx, 'sp-fit', ctx.text('map.fit'), () => fitLevel());
+  zoom.append(
+    button(ctx, 'sp-zoom-in', ctx.text('map.zoomIn'), () => zoomBy(ZOOM_STEP)),
+    button(ctx, 'sp-zoom-out', ctx.text('map.zoomOut'), () => zoomBy(1 / ZOOM_STEP)),
+    fitButton,
+  );
+  if (levelSlot === undefined) bar.append(levels);
+  else levelSlot.append(levels);
+  bar.append(zoom);
+  const stage = make(doc, 'div', 'sp-map-stage');
+  const canvas = make(doc, 'canvas', 'sp-canvas', { 'aria-hidden': 'true' });
+  // The line lies over the top of the canvas, where it is seen with the map and never moves it.
+  const line = label(doc, 'p', 'sp-map-line', '');
+  stage.append(canvas, line);
+  const areaBox = make(doc, 'div', 'sp-map-area');
+  const legend = make(doc, 'ul', 'sp-legend');
+  // What the page makes of a colour, for the canvas: an element of the map's that is never seen.
+  const probe = make(doc, 'span', 'sp-probe', { 'aria-hidden': 'true' });
+  // The buttons and the canvas in one block, as tall whether the buttons take one row or more (`picker.css`).
+  const top = make(doc, 'div', 'sp-map-top');
+  top.append(bar, stage);
+  element.append(top, areaBox, legend, probe);
+
+  let context: DrawContext | null = null;
+  try {
+    context = canvas.getContext('2d');
+  } catch {
+    context = null;
+  }
+
+  let state: PickerState | undefined;
+  let held: ReadonlySet<string> = new Set();
+  let model: CanvasModel | null = null;
+  let modelFrom: unknown = null;
+  let sectionsFrom: unknown;
+  /** The level of each section and table, by id. */
+  const levelOfPlace = new Map<string, string>();
+  /** The sections whose seats are in the model, with the section they were read from. */
+  const added = new Map<string, Section>();
+  const seats = new Map<string, SeatInfo>();
+  let inputs: Inputs = { free: {}, taken: {}, yours: new Set(), pending: new Set(), releasing: new Set() };
+  /** Each level's viewport, and whether the buyer has moved it since it was fitted. */
+  const views = new Map<string, { viewport: Viewport; touched: boolean }>();
+  /** The level of detail each place of a level was drawn at in the last frame of it. */
+  const lods = new Map<string, Record<string, Lod>>();
+  /** The canvas's box in CSS pixels, and the ratio of its backing store to it. */
+  let size = { width: 0, height: 0, ratio: 1 };
+  let shown = true;
+  /** The places the map opened in the store. */
+  const opened = new Set<string>();
+  /** The frame asked for: one is asked for when something drawn changed, and only then. */
+  let frame: number | undefined;
+  let gone = false;
+  let flight: Flight | undefined;
+  /** When the last tap that zoomed was, by the page's clock: a tap that soon after zooms again, and holds nothing. */
+  let zoomedAt = -Infinity;
+  /** The level that was shown when the store last changed. */
+  let shownLevel: string | undefined;
+  /** The buyer moved the map since the last frame: the line names what is in its middle. */
+  let moved = false;
+  let about: About | undefined;
+  let areaForm: { id: string; form: AreaForm } | undefined;
+  const levelButtons = new Map<string, HTMLButtonElement>();
+  let levelsFrom: unknown;
+  let legendFrom: unknown[] = [];
+  let themeOf: { key: string; theme: PickerTheme } | undefined;
+  let coloursOf: { from: unknown; key: string; value: Record<string, string> } | undefined;
+
+  const forcedQuery = typeof view?.matchMedia === 'function' ? view.matchMedia(FORCED_COLOURS) : undefined;
+  const reducedMotion = (): boolean => (typeof view?.matchMedia === 'function' ? view.matchMedia(REDUCED_MOTION).matches : false);
+  const clock = (): number => (typeof view?.performance?.now === 'function' ? view.performance.now() : Date.now());
+
+  // ——— What is drawn: the model, the viewports, the frames.
+
+  const currentLevel = (): ModelLevel | undefined => model?.levels.find((level) => level.id === state?.level) ?? model?.levels[0];
+
+  /** The viewport of a level at the canvas's size: fitted the first time, and kept; `undefined` while the canvas has no size. */
+  function viewOf(level: ModelLevel): Viewport | undefined {
+    const { width, height } = size;
+    if (!(width > 0) || !(height > 0)) return undefined;
+    let entry = views.get(level.id);
+    if (entry === undefined) {
+      const bands = bandsNow();
+      entry = { viewport: fitBelowLine(level, width, height, bands.top, bands.bottom), touched: false };
+      views.set(level.id, entry);
+    } else if (entry.viewport.width !== width || entry.viewport.height !== height) {
+      // A new size: fitted again while the buyer has not moved the map, else the same middle at the same scale.
+      const before = entry.viewport;
+      const middleX = before.x + before.width / 2 / before.scale;
+      const middleY = before.y + before.height / 2 / before.scale;
+      entry.viewport = entry.touched ? { x: middleX - width / 2 / before.scale, y: middleY - height / 2 / before.scale, scale: before.scale, width, height } : refitted(level, width, height);
+    }
+    return entry.viewport;
+  }
+
+  /**
+   * The bands of the canvas a fit and a zoom to a place keep the map clear
+   * of, measured now: at the top the line's height (never less than
+   * `LINE_BAND_PX`), and at the bottom as much of the canvas as the view's
+   * foot lies over, when it shows something there.
+   */
+  function bandsNow(): { top: number; bottom: number } {
+    const measured = line.getBoundingClientRect().height;
+    const top = Math.max(LINE_BAND_PX, Number.isFinite(measured) ? measured : 0);
+    let bottom = 0;
+    const foot = element.parentElement?.querySelector(':scope > .sp-foot');
+    if (foot instanceof HTMLElement) {
+      const over = foot.getBoundingClientRect();
+      const under = canvas.getBoundingClientRect();
+      if (over.height > 0 && under.height > 0) bottom = Math.max(0, Math.min(under.bottom, over.bottom) - Math.max(under.top, over.top));
+    }
+    return { top, bottom };
+  }
+
+  const refitted = (level: ModelLevel, width: number, height: number): Viewport => {
+    const bands = bandsNow();
+    return fitBelowLine(level, width, height, bands.top, bands.bottom);
+  };
+
+  /**
+   * How far a level zooms: out to half its fit, in to a seat pitch of `MAX_PITCH_PX`. The fit here is of the whole
+   * canvas, without the bands of the line and the foot: what lies over the canvas comes and goes, and the least zoom
+   * does not move with it.
+   */
+  function limitsOf(level: ModelLevel): { min: number; max: number } {
+    const min = fit(level, size.width, size.height).scale / 2;
+    return { min, max: Math.max(min, MAX_PITCH_PX / level.pitch) };
+  }
+
+  /**
+   * A level's viewport set, held so that a quarter of the canvas's width and
+   * of its height still shows the level, or all of it where it is smaller:
+   * the map cannot be dragged off the canvas.
+   */
+  function setViewport(level: ModelLevel, viewport: Viewport, touched = true): void {
+    if (!usable(viewport)) return;
+    const [minX, minY, maxX, maxY] = level.bounds;
+    const spanX = viewport.width / viewport.scale;
+    const spanY = viewport.height / viewport.scale;
+    const keepX = Math.min(spanX * KEEP_IN_VIEW, maxX - minX);
+    const keepY = Math.min(spanY * KEEP_IN_VIEW, maxY - minY);
+    const x = Math.min(Math.max(viewport.x, minX + keepX - spanX), maxX - keepX);
+    const y = Math.min(Math.max(viewport.y, minY + keepY - spanY), maxY - keepY);
+    views.set(level.id, { viewport: x === viewport.x && y === viewport.y ? viewport : { ...viewport, x, y }, touched });
+    invalidate();
+  }
+
+  /** Moves a level's viewport to `target`: in steps over `ZOOM_MS`, or at once with reduced motion. */
+  function flyTo(level: ModelLevel, target: Viewport, touched = true): void {
+    const from = viewOf(level);
+    if (from === undefined || !usable(target)) return;
+    if (reducedMotion()) {
+      flight = undefined;
+      setViewport(level, target, touched);
+      return;
+    }
+    flight = { level: level.id, from, to: target, touched, start: undefined };
+    invalidate();
+  }
+
+  /** A zoom on its way ends at its target, on its own level, at once. */
+  function land(): void {
+    const going = flight;
+    if (going === undefined) return;
+    flight = undefined;
+    views.set(going.level, { viewport: going.to, touched: going.touched });
+    invalidate();
+  }
+
+  function step(time: number): void {
+    const going = flight;
+    const level = currentLevel();
+    if (going === undefined) return;
+    if (level === undefined || level.id !== going.level) {
+      flight = undefined;
+      return;
+    }
+    going.start ??= time;
+    const t = Math.min(1, Math.max(0, (time - going.start) / ZOOM_MS));
+    if (t >= 1) {
+      flight = undefined;
+      views.set(level.id, { viewport: going.to, touched: going.touched });
+      return;
+    }
+    const eased = 1 - (1 - t) ** 3;
+    const { from, to } = going;
+    const scale = from.scale * (to.scale / from.scale) ** eased;
+    const middle = (viewport: Viewport): [number, number] => [viewport.x + viewport.width / 2 / viewport.scale, viewport.y + viewport.height / 2 / viewport.scale];
+    const [fx, fy] = middle(from);
+    const [tx, ty] = middle(to);
+    const x = fx + (tx - fx) * eased;
+    const y = fy + (ty - fy) * eased;
+    views.set(level.id, { viewport: { x: x - to.width / 2 / scale, y: y - to.height / 2 / scale, scale, width: to.width, height: to.height }, touched: going.touched });
+  }
+
+  function invalidate(): void {
+    if (frame === undefined && !gone && view !== null) frame = view.requestAnimationFrame(onFrame);
+  }
+
+  function onFrame(time: number): void {
+    frame = undefined;
+    if (gone) return;
+    if (flight !== undefined) step(time);
+    paint();
+    syncSections();
+    // A zoom on its way asks for the next frame; nothing else does.
+    if (flight !== undefined) invalidate();
+  }
+
+  function paint(): void {
+    const level = currentLevel();
+    const viewport = level === undefined || !shown ? undefined : viewOf(level);
+    if (context === null || level === undefined || viewport === undefined) return;
+    const before = lods.get(level.id);
+    const handed: DrawState = { ...inputs, theme: themeNow(), categoryColors: coloursNow(), dpr: size.ratio };
+    if (before !== undefined) handed.lods = before;
+    draw(context, level, viewport, handed);
+    const after = record<Lod>();
+    for (const place of level.places) after[place.id] = detailOf(place, viewport.scale, inputs.taken, before).lod;
+    lods.set(level.id, after);
+    if (moved) {
+      moved = false;
+      nameMiddle(level, viewport);
+    }
+  }
+
+  /** Opens the places that meet the canvas at the dots level or finer, and closes those that left it. */
+  function syncSections(): void {
+    if (state?.status !== 'ready') return;
+    const level = currentLevel();
+    const viewport = level === undefined || !shown ? undefined : viewOf(level);
+    const wanted = new Set<string>();
+    const near = new Set<string>();
+    if (level !== undefined && viewport !== undefined) {
+      const [x0, y0, x1, y1] = viewRect(viewport);
+      const mx = (x1 - x0) * KEEP_OPEN;
+      const my = (y1 - y0) * KEEP_OPEN;
+      for (const place of level.places) {
+        const pitch = place.pitch * viewport.scale;
+        if (boxMeets(place.bounds, x0, y0, x1, y1) && lodFor(pitch) !== 'sections') wanted.add(place.id);
+        else if (boxMeets(place.bounds, x0 - mx, y0 - my, x1 + mx, y1 + my) && pitch >= DOTS_FROM_PX * (1 - LOD_HYSTERESIS)) near.add(place.id);
+      }
+    }
+    for (const id of wanted) {
+      if (opened.has(id)) continue;
+      opened.add(id);
+      store.openSection(id);
+    }
+    // Not while a zoom is on its way: the place it goes to stays open through it.
+    if (flight !== undefined) return;
+    for (const id of [...opened]) {
+      if (wanted.has(id) || near.has(id)) continue;
+      opened.delete(id);
+      store.closeSection(id);
+    }
+  }
+
+  // ——— The theme, as the page resolves it.
+
+  /** A colour as the page computes it, where the page reads it: so that `draw` is handed a colour it can parse. */
+  function resolve(colour: string): string {
+    if (!probe.isConnected || view === null) return colour;
+    probe.style.color = '';
+    probe.style.color = colour;
+    if (probe.style.color === '') return colour;
+    const computed = view.getComputedStyle(probe).color;
+    probe.style.color = '';
+    return computed !== '' ? computed : colour;
+  }
+
+  /** What the theme is resolved by: whether colours are forced, and whether the map is in a page that can resolve them. */
+  const themeKey = (): string => `${String(forcedQuery?.matches === true)} ${String(probe.isConnected)}`;
+
+  function themeNow(): PickerTheme {
+    const forced = forcedQuery?.matches === true;
+    const key = themeKey();
+    if (themeOf !== undefined && themeOf.key === key) return themeOf.theme;
+    const given: Record<string, unknown> = typeof options.theme === 'object' && options.theme !== null ? options.theme : {};
+    const theme: PickerTheme = { ...defaultTheme };
+    const font = given.font;
+    if (typeof font === 'string' && font.trim() !== '') theme.font = font;
+    for (const field of COLOUR_FIELDS) {
+      const value = own(given, field) ? given[field] : undefined;
+      const colour = forced ? SYSTEM_COLOURS[field] : typeof value === 'string' && value.trim() !== '' ? value : defaultTheme[field];
+      theme[field] = resolve(colour);
+    }
+    const hosted = given.categoryColors;
+    if (typeof hosted === 'object' && hosted !== null) {
+      const colours = record<string>();
+      for (const [id, colour] of Object.entries(hosted)) if (typeof colour === 'string') colours[id] = resolve(colour);
+      theme.categoryColors = colours;
+    }
+    if (forced || given.noCategoryColors === true) theme.noCategoryColors = true;
+    themeOf = { key, theme };
+    return theme;
+  }
+
+  function coloursNow(): Record<string, string> {
+    const key = themeKey();
+    const from = state?.categories;
+    if (coloursOf !== undefined && coloursOf.from === from && coloursOf.key === key) return coloursOf.value;
+    const value = record<string>();
+    for (const [id, entry] of Object.entries(from ?? {})) if (typeof entry?.color === 'string') value[id] = resolve(entry.color);
+    coloursOf = { from, key, value };
+    return value;
+  }
+
+  // ——— The store's state.
+
+  function rebuild(index: PickerState['index']): void {
+    modelFrom = index;
+    model = index === null ? null : buildModel(index);
+    levelOfPlace.clear();
+    added.clear();
+    seats.clear();
+    views.clear();
+    lods.clear();
+    flight = undefined;
+    sectionsFrom = undefined;
+    areaForm = undefined;
+    areaBox.replaceChildren();
+    about = undefined;
+    for (const level of index?.levels ?? []) {
+      for (const section of level.sections ?? []) levelOfPlace.set(section.id, level.id);
+      for (const table of level.tables ?? []) {
+        levelOfPlace.set(table.id, level.id);
+        for (const seat of table.seats) seats.set(seat.id, { placeId: table.id, name: table.name, row: undefined, seat, place: table });
+      }
+    }
+  }
+
+  /** Adds to the model the sections the store has read since. */
+  function addLoaded(sections: PickerState['sections']): boolean {
+    if (model === null) return false;
+    let any = false;
+    for (const id of Object.keys(sections)) {
+      const section = sections[id];
+      const levelId = levelOfPlace.get(id);
+      if (section === undefined || levelId === undefined || added.get(id) === section) continue;
+      addSection(model, { schemaVersion: 1, kind: 'chart-section', levelId, section });
+      added.set(id, section);
+      const name = ctx.text('section.name', { name: section.name });
+      for (const row of section.rows) for (const seat of row.seats) seats.set(seat.id, { placeId: id, name, row, seat, place: section });
+      any = true;
+    }
+    return any;
+  }
+
+  function update(next: PickerState, heldNow: ReadonlySet<string>): void {
+    const before = state;
+    state = next;
+    held = heldNow;
+    let changed = false;
+    if (next.index !== modelFrom) {
+      rebuild(next.index);
+      changed = true;
+    }
+    if (next.sections !== sectionsFrom) {
+      sectionsFrom = next.sections;
+      if (addLoaded(next.sections)) changed = true;
+    }
+    const overlay = next.map?.overlay;
+    if (before === undefined || next.free !== inputs.free || next.taken !== inputs.taken || heldNow !== inputs.yours || next.pending !== before.pending || overlay !== inputs.overlay) {
+      const pending = before !== undefined && next.pending === before.pending ? inputs : { pending: new Set(next.pending.add), releasing: new Set(next.pending.remove) };
+      inputs = { free: next.free, taken: next.taken, yours: heldNow, pending: pending.pending, releasing: pending.releasing };
+      if (overlay !== undefined) inputs.overlay = overlay;
+      changed = true;
+    }
+    if (before === undefined || next.categories !== before.categories || next.level !== before.level) changed = true;
+    const levelNow = currentLevel()?.id;
+    if (levelNow !== shownLevel) {
+      // Another level: a zoom on its way lands on the level it was for, and the line has nothing to say of this one yet.
+      shownLevel = levelNow;
+      land();
+      about = undefined;
+    }
+    show(element, next.index !== null);
+    drawLevels();
+    drawLegend();
+    // A form of a standing area of a level that is not shown goes.
+    if (areaForm !== undefined && !(currentLevel()?.areas.some((area) => area.id === areaForm?.id) ?? false)) {
+      areaForm = undefined;
+      areaBox.replaceChildren();
+    }
+    areaForm?.form.update(next);
+    drawLine();
+    if (changed) invalidate();
+  }
+
+  // ——— Words.
+
+  /** The free places of each category, in words: the category's name and price where they are known. */
+  function freeWords(counts: Record<string, number> | undefined): string[] {
+    if (state === undefined || counts === undefined) return [];
+    const words: string[] = [];
+    for (const category of new Set([...Object.keys(state.map?.categories ?? {}), ...Object.keys(counts)])) {
+      if (!own(counts, category)) continue;
+      const known = state.categories[category];
+      if (known?.name !== undefined) words.push(known.name);
+      if (known?.price !== undefined) words.push(known.price);
+      words.push(ctx.text('section.free', { count: counts[category] ?? 0 }));
+    }
+    return words;
+  }
+
+  /**
+   * A seat in words: its place, its row and its label, its price and its
+   * flags, and its state where that is known (`knownStatus`): a seat whose
+   * place the store no longer reads is called neither free nor taken.
+   */
+  function seatName(seatId: string): string | undefined {
+    const info = seats.get(seatId);
+    if (info === undefined || state === undefined) return undefined;
+    const status = knownStatus(state, held, seatId, info.placeId);
+    const parts = [info.name];
+    if (info.row !== undefined) parts.push(ctx.text('row.name', { name: info.row.label }));
+    parts.push(ctx.text('seat.name', { name: info.seat.label }));
+    const category = overlayCategory(state.map, info.placeId, seatId) ?? seatCategory(info.seat, info.row, info.place);
+    const price = state.categories[category]?.price;
+    if (price !== undefined) parts.push(price);
+    parts.push(...flagWords(ctx, info.seat.flags));
+    if (status !== undefined) parts.push(ctx.text(STATUS_KEYS[status]));
+    return ctx.join(parts);
+  }
+
+  function placeWords(level: ModelLevel, placeId: string): string | undefined {
+    const place = level.places.find((candidate) => candidate.id === placeId);
+    if (place === undefined) return undefined;
+    const name = place.kind === 'section' ? ctx.text('section.name', { name: place.name }) : place.name;
+    return ctx.join([name, ...freeWords(state?.free[placeId])]);
+  }
+
+  function areaWords(area: ModelArea): string {
+    return ctx.join([area.name, ...freeWords(state?.free[area.id])]);
+  }
+
+  function wordsOf(subject: About): string | undefined {
+    const level = currentLevel();
+    if (subject.kind === 'seat') return seatName(subject.id);
+    if (level === undefined) return undefined;
+    if (subject.kind === 'place') return placeWords(level, subject.id);
+    const area = level.areas.find((candidate) => candidate.id === subject.id);
+    return area === undefined ? undefined : areaWords(area);
+  }
+
+  function drawLine(): void {
+    // A seat whose state is no longer known, its place closed: the line names the place instead.
+    if (about?.kind === 'seat' && state !== undefined) {
+      const info = seats.get(about.id);
+      if (info !== undefined && knownStatus(state, held, about.id, info.placeId) === undefined) about = { kind: 'place', id: info.placeId };
+    }
+    const words = about === undefined ? '' : (wordsOf(about) ?? '');
+    // Asked only when the words change: the question lays the page out, and a pan draws the line at every frame.
+    if (line.textContent === words) return;
+    setText(line, words);
+    keepLineReachable();
+  }
+
+  /**
+   * The line takes at most half of the canvas and scrolls inside itself (`picker.css`). While it holds more than it
+   * shows (a long name at a large size of text), it is a stop of Tab, a group named by `map.line`, which the keyboard
+   * scrolls; it stops being one, and loses the name, once it shows all it holds. Where it had the focus then, the focus
+   * goes to the control before it, Show the whole map. Asked when its words change, and when the observer says that its
+   * size changed (the canvas's height, the width, the size of text).
+   */
+  function keepLineReachable(): void {
+    const more = line.scrollHeight > line.clientHeight + 1;
+    setAttribute(line, 'tabindex', more ? '0' : null);
+    setAttribute(line, 'role', more ? 'group' : null);
+    setAttribute(line, 'aria-label', more ? ctx.text('map.line') : null);
+    if (!more && doc.activeElement === line) fitButton.focus();
+  }
+
+  /** Says what a tap found, in the status region, and shows it on the line. */
+  function tell(subject: About): void {
+    about = subject;
+    const words = wordsOf(subject);
+    drawLine();
+    if (words !== undefined) ctx.say([words]);
+  }
+
+  /** At the dots and seats levels, where the canvas draws no names, the line names the place in the middle of the map. */
+  function nameMiddle(level: ModelLevel, viewport: Viewport): void {
+    if (level.pitch * viewport.scale < DOTS_FROM_PX) return;
+    const x = viewport.width / 2;
+    const y = viewport.height / 2;
+    const placeId = sectionAt(level, viewport, x, y);
+    const area = placeId === null ? areaAt(level, viewport, x, y) : undefined;
+    const subject: About | undefined = placeId !== null ? { kind: 'place', id: placeId } : area !== undefined ? { kind: 'area', id: area.id } : undefined;
+    if (subject === undefined || (about?.kind === subject.kind && about.id === subject.id)) return;
+    about = subject;
+    drawLine();
+  }
+
+  // ——— What the buyer does.
+
+  function areaAt(level: ModelLevel, viewport: Viewport, x: number, y: number): ModelArea | undefined {
+    const cx = viewport.x + x / viewport.scale;
+    const cy = viewport.y + y / viewport.scale;
+    for (let at = level.areas.length - 1; at >= 0; at -= 1) {
+      const area = level.areas[at] as ModelArea;
+      const [minX, minY, maxX, maxY] = area.bounds;
+      if (cx < minX || cx > maxX || cy < minY || cy > maxY) continue;
+      if (inPolygon(area.shape, cx, cy)) return area;
+    }
+    return undefined;
+  }
+
+  /** Zooms to a place drawn whole: the whole of it where it fits at the dots level or finer, else about (x, y). */
+  function zoomToPlace(level: ModelLevel, place: ModelSection, x?: number, y?: number): void {
+    const viewport = viewOf(level);
+    if (viewport === undefined) return;
+    const { width, height } = viewport;
+    const bands = bandsNow();
+    const { above: band, under } = bandsWithin(height, bands.top, bands.bottom);
+    const [minX, minY, maxX, maxY] = place.bounds;
+    const room = (span: number, side: number): number => (span > 0 ? Math.max(side - 2 * FIT_PADDING, 1) / span : Infinity);
+    const whole = Math.min(room(maxX - minX, width), room(maxY - minY, height - band - under));
+    const least = (DOTS_FROM_PX * (1 + LOD_HYSTERESIS)) / place.pitch;
+    let scale = Math.min(Math.max(whole, least, viewport.scale), limitsOf(level).max);
+    if (!(scale > 0) || !Number.isFinite(scale)) scale = viewport.scale;
+    const fits = scale <= whole * (1 + 1e-9);
+    const [cx, cy] = fits || x === undefined || y === undefined ? [minX / 2 + maxX / 2, minY / 2 + maxY / 2] : [viewport.x + x / viewport.scale, viewport.y + y / viewport.scale];
+    // In the middle of the canvas between the band of the line and that of the foot.
+    flyTo(level, { x: cx - width / 2 / scale, y: cy - (band + (height - band - under) / 2) / scale, scale, width, height });
+  }
+
+  function openNow(placeId: string): void {
+    opened.add(placeId);
+    store.openSection(placeId);
+  }
+
+  function tapAt(x: number, y: number): void {
+    const level = currentLevel();
+    if (level === undefined || viewOf(level) === undefined) return;
+    const now = clock();
+    if (flight !== undefined || now - zoomedAt < TAP_MS) {
+      // The map is still moving, or has just been moved by a tap: what is under the finger is not what the buyer aimed
+      // at. The zoom on its way lands, and this tap zooms in again about itself, as a double tap does, and holds nothing.
+      land();
+      const landed = viewOf(level);
+      if (landed === undefined) return;
+      zoomedAt = now;
+      flyTo(level, zoomAbout(landed, TAP_AGAIN_ZOOM, x, y, limitsOf(level)));
+      return;
+    }
+    const viewport = viewOf(level) as Viewport;
+    const before = lods.get(level.id);
+    const seatId = seatAt(level, viewport, x, y, before === undefined ? { taken: inputs.taken } : { taken: inputs.taken, lods: before });
+    if (seatId !== null) {
+      about = { kind: 'seat', id: seatId };
+      tap(seatId);
+      return;
+    }
+    const placeId = sectionAt(level, viewport, x, y);
+    const place = placeId === null ? undefined : level.places.find((candidate) => candidate.id === placeId);
+    if (place !== undefined) {
+      const lod = detailOf(place, viewport.scale, inputs.taken, before).lod;
+      if (lod === 'seats') return;
+      zoomedAt = now;
+      if (lod === 'dots') {
+        const scale = Math.max(TAP_ZOOM_PITCH_PX / place.pitch, viewport.scale);
+        flyTo(level, zoomAbout(viewport, scale / viewport.scale, x, y, limitsOf(level)));
+        return;
+      }
+      openNow(place.id);
+      // The words first: the zoom keeps the map below the line as tall as they make it.
+      tell({ kind: 'place', id: place.id });
+      zoomToPlace(level, place, x, y);
+      return;
+    }
+    const area = areaAt(level, viewport, x, y);
+    if (area === undefined) return;
+    if (areaForm?.id !== area.id) {
+      const form = createAreaForm(ctx, area, 'h2');
+      areaForm = { id: area.id, form };
+      areaBox.replaceChildren(form.element);
+    }
+    if (state !== undefined) areaForm.form.update(state);
+    tell({ kind: 'area', id: area.id });
+  }
+
+  function zoomBy(factor: number): void {
+    const level = currentLevel();
+    const viewport = level === undefined ? undefined : viewOf(level);
+    if (level === undefined || viewport === undefined) return;
+    moved = true;
+    flyTo(level, zoomAbout(flight?.to ?? viewport, factor, viewport.width / 2, viewport.height / 2, limitsOf(level)));
+  }
+
+  function fitLevel(): void {
+    const level = currentLevel();
+    if (level === undefined || !(size.width > 0) || !(size.height > 0)) return;
+    const bands = bandsNow();
+    flyTo(level, fitBelowLine(level, size.width, size.height, bands.top, bands.bottom), false);
+  }
+
+  const endGestures = createGestures(canvas, {
+    onPan: (dx, dy) => {
+      const level = currentLevel();
+      const viewport = level === undefined ? undefined : viewOf(level);
+      if (level === undefined || viewport === undefined) return;
+      flight = undefined;
+      moved = true;
+      setViewport(level, { ...viewport, x: viewport.x - dx / viewport.scale, y: viewport.y - dy / viewport.scale });
+    },
+    onZoom: (factor, cx, cy) => {
+      const level = currentLevel();
+      const viewport = level === undefined ? undefined : viewOf(level);
+      if (level === undefined || viewport === undefined) return;
+      flight = undefined;
+      moved = true;
+      setViewport(level, zoomAbout(viewport, factor, cx, cy, limitsOf(level)));
+    },
+    onTap: tapAt,
+  });
+
+  // ——— The level switch and the legend.
+
+  function drawLevels(): void {
+    const list = model?.levels ?? [];
+    if (list !== levelsFrom) {
+      levelsFrom = list;
+      levelButtons.clear();
+      levels.replaceChildren(
+        ...list.map((level) => {
+          const made = make(doc, 'button', 'sp-level-button', { type: 'button', 'aria-pressed': 'false' });
+          made.append(label(doc, 'span', 'sp-button-text', ctx.text('level.name', { name: level.name })));
+          made.addEventListener('click', () => store.setLevel(level.id), { signal: ctx.signal });
+          levelButtons.set(level.id, made);
+          return made;
+        }),
+      );
+    }
+    show(levels, list.length > 1);
+    const current = currentLevel()?.id;
+    for (const [id, made] of levelButtons) setAttribute(made, 'aria-pressed', id === current ? 'true' : 'false');
+  }
+
+  function legendItem(kind: string, words: string, colour?: string): HTMLElement {
+    const item = make(doc, 'li', 'sp-legend-item');
+    const mark = make(doc, 'span', `sp-mark sp-mark--${kind}`, { 'aria-hidden': 'true' });
+    if (colour !== undefined) mark.style.setProperty('--sp-swatch', colour);
+    item.append(mark, label(doc, 'span', 'sp-legend-text', words));
+    return item;
+  }
+
+  function drawLegend(): void {
+    if (state === undefined) return;
+    const plain = themeNow().noCategoryColors === true;
+    const from = [state.map, state.categories, plain];
+    if (from.every((value, index) => value === legendFrom[index])) return;
+    legendFrom = from;
+    const items: HTMLElement[] = [];
+    if (plain) items.push(legendItem('free', ctx.text('seat.free')));
+    else {
+      for (const id of Object.keys(state.map?.categories ?? {})) {
+        const known = state.categories[id];
+        if (known?.name === undefined) continue;
+        items.push(legendItem('category', ctx.join(known.price === undefined ? [known.name] : [known.name, known.price]), known.color));
+      }
+    }
+    for (const [kind, key] of MARKS) items.push(legendItem(kind, ctx.text(key)));
+    legend.replaceChildren(...items);
+  }
+
+  // ——— The size of the canvas, the media, and the end.
+
+  function resized(width: number, height: number, device: { inlineSize: number; blockSize: number } | undefined): void {
+    const ratio = typeof view?.devicePixelRatio === 'number' && view.devicePixelRatio > 0 ? view.devicePixelRatio : 1;
+    // The device pixels the browser says the box covers, where they are of this ratio to within a pixel (the browser
+    // snaps the box to them). A browser that emulates another screen reports CSS pixels there: the box at the ratio.
+    const exact = device !== undefined && Math.abs(device.inlineSize - width * ratio) <= 1 && Math.abs(device.blockSize - height * ratio) <= 1;
+    const pixelWidth = exact ? device.inlineSize : Math.round(width * ratio);
+    const pixelHeight = exact ? device.blockSize : Math.round(height * ratio);
+    if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+    if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+    size = { width, height, ratio: width > 0 && pixelWidth > 0 ? pixelWidth / width : ratio };
+    invalidate();
+  }
+
+  const Observer = view?.ResizeObserver;
+  let observer: ResizeObserver | undefined;
+  if (typeof Observer === 'function') {
+    observer = new Observer((entries) => {
+      for (const entry of entries) {
+        if (entry.target === canvas) resized(entry.contentRect.width, entry.contentRect.height, entry.devicePixelContentBoxSize?.[0]);
+        else if (entry.target === line) keepLineReachable();
+      }
+    });
+    try {
+      observer.observe(canvas, { box: 'device-pixel-content-box' });
+    } catch {
+      observer.observe(canvas);
+    }
+    observer.observe(line);
+  } else if (view !== null) {
+    const measure = (): void => {
+      resized(canvas.clientWidth, canvas.clientHeight, undefined);
+      keepLineReachable();
+    };
+    view.addEventListener('resize', measure, { signal: ctx.signal });
+    view.requestAnimationFrame(measure);
+  }
+
+  forcedQuery?.addEventListener('change', () => invalidateTheme(), { signal: ctx.signal });
+
+  /**
+   * A new pixel ratio with no new size (a window moved to another screen, or
+   * a zoom of the page where the browser tells no device pixels): the
+   * backing store follows it. A query of the ratio there is now, asked again
+   * at each change.
+   */
+  let resolutionWatch: AbortController | undefined;
+  function watchResolution(): void {
+    resolutionWatch?.abort();
+    resolutionWatch = undefined;
+    if (gone || typeof view?.matchMedia !== 'function') return;
+    const ratio = typeof view.devicePixelRatio === 'number' && view.devicePixelRatio > 0 ? view.devicePixelRatio : 1;
+    const watch = new AbortController();
+    resolutionWatch = watch;
+    view.matchMedia(`(resolution: ${ratio}dppx)`).addEventListener(
+      'change',
+      () => {
+        if (size.width > 0 && size.height > 0) resized(size.width, size.height, undefined);
+        watchResolution();
+      },
+      { signal: watch.signal },
+    );
+  }
+  watchResolution();
+
+  function invalidateTheme(): void {
+    themeOf = undefined;
+    coloursOf = undefined;
+    drawLegend();
+    invalidate();
+  }
+
+  ctx.signal.addEventListener(
+    'abort',
+    () => {
+      gone = true;
+      if (frame !== undefined) view?.cancelAnimationFrame(frame);
+      frame = undefined;
+      observer?.disconnect();
+      resolutionWatch?.abort();
+      endGestures();
+      for (const id of [...opened]) store.closeSection(id);
+      opened.clear();
+    },
+    { once: true },
+  );
+
+  return {
+    element,
+    update,
+    seatName,
+    seatButton: () => undefined,
+    open: (placeId) => {
+      // A seat of the hold in a section that is not loaded is to be removed: the map goes to its section and opens it.
+      const levelId = levelOfPlace.get(placeId);
+      if (levelId !== undefined && levelId !== currentLevel()?.id) store.setLevel(levelId);
+      const level = model?.levels.find((candidate) => candidate.id === levelId);
+      const place = level?.places.find((candidate) => candidate.id === placeId);
+      openNow(placeId);
+      if (level !== undefined && place !== undefined) zoomToPlace(level, place);
+    },
+    reopen: () => {
+      for (const id of opened) store.openSection(id);
+    },
+    setShown: (now) => {
+      if (shown === now) return;
+      shown = now;
+      // Shown again: the theme is resolved anew, by the page it is in now.
+      themeOf = undefined;
+      invalidate();
+    },
+  };
+}

@@ -1,0 +1,243 @@
+{
+  "$schema": "https://open-seatmap.github.io/open-seatmap/spec/v1/chart.schema.json",
+  "schemaVersion": 1,
+  "name": "\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad",
+  "units": "cm",
+  "categories": [
+    {
+      "id": "S1",
+      "name": "a",
+      "color": "#000000",
+      "ext": {
+        "on": "a category"
+      }
+    },
+    {
+      "id": "a",
+      "name": "a",
+      "color": "#abcdef"
+    }
+  ],
+  "levels": [
+    {
+      "id": "level-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "name": "\u182c\u1820\u1837\u180e\u1820\u180b",
+      "sections": [
+        {
+          "id": "S1",
+          "name": "\u845b\udb40\udd00",
+          "entrance": "E",
+          "defaultCategory": "S1",
+          "rows": [
+            {
+              "id": "0",
+              "label": "A",
+              "seats": [
+                {
+                  "id": "A_b.c-d",
+                  "label": "A",
+                  "x": -10000000,
+                  "y": 9999999,
+                  "rank": 1000000,
+                  "flags": [
+                    "companion",
+                    "wheelchair",
+                    "restricted_view"
+                  ],
+                  "ext": {
+                    "on": "a seat"
+                  }
+                },
+                {
+                  "id": "a_b.c-d",
+                  "label": "a",
+                  "x": 9999999,
+                  "y": -10000000,
+                  "rank": 1,
+                  "flags": [
+                    "wheelchair",
+                    "companion"
+                  ]
+                },
+                {
+                  "id": "C_b.c-d",
+                  "label": "\u00e9",
+                  "x": 0,
+                  "y": 0,
+                  "rank": 1,
+                  "flags": []
+                },
+                {
+                  "id": "D_b.c-d",
+                  "label": "e\u0301",
+                  "x": 0.5,
+                  "y": -0.5,
+                  "rank": 2,
+                  "flags": []
+                }
+              ],
+              "ext": {
+                "on": "a row"
+              }
+            },
+            {
+              "id": "1",
+              "label": "a",
+              "seats": [
+                {
+                  "id": "x",
+                  "label": "A",
+                  "x": 1,
+                  "y": 1,
+                  "rank": 3,
+                  "flags": []
+                }
+              ]
+            }
+          ],
+          "ext": {
+            "on": "a section"
+          }
+        }
+      ],
+      "areas": [
+        {
+          "id": "GA1",
+          "name": "Front rows",
+          "entrance": "E",
+          "capacity": 99999,
+          "defaultCategory": "a",
+          "shape": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              0
+            ],
+            [
+              0,
+              1
+            ]
+          ],
+          "ext": {
+            "on": "an area"
+          }
+        }
+      ],
+      "tables": [
+        {
+          "id": "T1",
+          "name": "A",
+          "entrance": "E",
+          "defaultCategory": "a",
+          "seats": [
+            {
+              "id": "T1-1",
+              "label": "A",
+              "x": 2,
+              "y": 2,
+              "rank": 1,
+              "flags": []
+            }
+          ],
+          "ext": {
+            "on": "a table"
+          }
+        }
+      ],
+      "shapes": [
+        {
+          "kind": "decor",
+          "label": "A",
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              0
+            ],
+            [
+              0,
+              1
+            ]
+          ],
+          "ext": {
+            "on": "a shape"
+          }
+        }
+      ],
+      "ext": {
+        "on": "a level"
+      }
+    },
+    {
+      "id": "L3",
+      "name": "A",
+      "tables": [
+        {
+          "id": "T2",
+          "name": "b\ue000\u0378\u0600",
+          "defaultCategory": "a",
+          "seats": [
+            {
+              "id": "T2-1",
+              "label": "A",
+              "x": 3,
+              "y": 3,
+              "rank": 1,
+              "flags": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "L2",
+      "name": "A",
+      "areas": [
+        {
+          "id": "X",
+          "name": "a",
+          "capacity": 2,
+          "defaultCategory": "S1",
+          "shape": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              0
+            ],
+            [
+              0,
+              1
+            ]
+          ]
+        }
+      ]
+    }
+  ],
+  "ext": {
+    "a_key_of_thirty_two_characters_x": "\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad\ud83c\udfad",
+    "a": "",
+    "b": "on the chart",
+    "c": true,
+    "d": false,
+    "e": 0,
+    "f": -1.5,
+    "g": 1e+300,
+    "h": -1e-300,
+    "i": 9007199254740991,
+    "j": "a",
+    "k_1": 1,
+    "l_": 2,
+    "m0": 3,
+    "n": " a text with spaces at its ends ",
+    "o": "\t\n"
+  }
+}

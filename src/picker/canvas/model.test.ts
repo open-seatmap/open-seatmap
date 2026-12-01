@@ -1,0 +1,371 @@
+import { readFileSync } from 'node:fs';
+import { URL as NodeUrl } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { splitChart, type SectionDocument, type Table } from '../../format/index';
+import { generateArena } from '../../samples/arena';
+import { around, arena, built, chartOf, drawState, drawn, hit, knownTaken, onScreen, expectFiniteViewport, expectSound, fitPhone, levelOf, row, sample, seat, sectionLevel, validSampleNames } from './canvas-rig.test';
+import { detailOf, lodAfter, lodFor, type Lod } from './lod';
+import { DEFAULT_PITCH, MARK_CAP, NAME_CLASS_RATIO, addSection, buildModel, hull, type ModelSection } from './model';
+import { inConvex, seatAt } from './seat-index';
+import { fit } from './viewport';
+
+describe('the level of detail', () => {
+  it('lodFor(3.9), lodFor(4), lodFor(9.9), lodFor(10) are sections, dots, dots, seats', () => {
+    expect([lodFor(3.9), lodFor(4), lodFor(9.9), lodFor(10)]).toEqual(['sections', 'dots', 'dots', 'seats']);
+  });
+
+  it('a pitch that is no number, or none, is drawn as sections', () => {
+    expect([lodFor(Number.NaN), lodFor(-1), lodFor(0), lodFor(Infinity)]).toEqual(['sections', 'sections', 'sections', 'seats']);
+  });
+
+  it('a place drawn at one level of detail goes to the next only once its pitch is a tenth past the threshold, either way', () => {
+    // Up from sections at 4.4, back down below 3.6; up from dots at 11, back down below 9.
+    expect([lodAfter(4.39, 'sections'), lodAfter(4.41, 'sections'), lodAfter(3.61, 'dots'), lodAfter(3.59, 'dots')]).toEqual(['sections', 'dots', 'dots', 'sections']);
+    expect([lodAfter(10.99, 'dots'), lodAfter(11.01, 'dots'), lodAfter(9.01, 'seats'), lodAfter(8.99, 'seats')]).toEqual(['dots', 'seats', 'seats', 'dots']);
+    // Nothing drawn before: as lodFor. A jump past both thresholds is taken at once.
+    expect([3.9, 4, 9.9, 10].map((pitch) => lodAfter(pitch, undefined))).toEqual(['sections', 'dots', 'dots', 'seats']);
+    expect([lodAfter(30, 'sections'), lodAfter(1, 'seats'), lodAfter(Number.NaN, 'seats')]).toEqual(['seats', 'sections', 'sections']);
+    // A pinch resting on a threshold, the pitch going back and forth over it by less than a tenth, flips nothing.
+    let lod: Lod = lodFor(9.8);
+    for (const pitch of [9.8, 10.2, 9.7, 10.4, 9.95, 10.6, 9.3]) {
+      lod = lodAfter(pitch, lod);
+      expect(lod, String(pitch)).toBe('dots');
+    }
+    lod = lodFor(4.2);
+    for (const pitch of [4.2, 3.9, 4.1, 3.7, 4.3]) {
+      lod = lodAfter(pitch, lod);
+      expect(lod, String(pitch)).toBe('dots');
+    }
+  });
+
+  it('a draw and seatAt take the level of detail each place was drawn at before', () => {
+    const { model } = built(chartOf([sectionLevel([row('S-A', 'A', [seat('S-A-1', 0, 0), seat('S-A-2', 50, 0), seat('S-A-3', 100, 0)])])]));
+    const level = levelOf(model, 'L');
+    // 10.5 CSS pixels from seat to seat: seats, unless the place was drawn as dots and has not gone past 11.
+    const viewport = around(50, 0, 10.5 / 50, 300, 200);
+    const [x, y] = onScreen(viewport, 50, 0);
+    const fresh = drawn(level, viewport).context;
+    const held = drawn(level, viewport, { lods: { S: 'dots' } }).context;
+    expect(fresh.of('arc').length).toBeGreaterThan(0);
+    expect(held.of('arc')).toHaveLength(0);
+    expect(held.of('rect')).toHaveLength(3);
+    const taken = knownTaken(level);
+    expect(seatAt(level, viewport, x, y, { taken })).toBe('S-A-2');
+    expect(seatAt(level, viewport, x, y, { taken, lods: { S: 'dots' } })).toBeNull();
+    // An inherited key is no record of a place.
+    expect(seatAt(level, viewport, x, y, { taken, lods: Object.create({ S: 'dots' }) as Record<string, Lod> })).toBe('S-A-2');
+    expect(detailOf(level.places[0] as ModelSection, viewport.scale, taken, { S: 'dots' }).lod).toBe('dots');
+  });
+});
+
+describe('the model', () => {
+  it('has one level for each level of the chart, in its order, each with its sections, tables, areas and shapes', () => {
+    const { model, index } = built(sample('mixed-floor'), false);
+    expect(model.levels.map((level) => level.id)).toEqual(index.levels.map((level) => level.id));
+    const floor = levelOf(model, 'floor');
+    expect(floor.sections.map((section) => section.id)).toEqual(['S1']);
+    expect(floor.tables.map((table) => table.id)).toEqual(['T1', 'T2', 'T3']);
+    expect(floor.places.map((place) => `${place.kind}:${place.id}`)).toEqual(['section:S1', 'table:T1', 'table:T2', 'table:T3']);
+    expect(floor.areas.map((area) => area.id)).toEqual(['GA1']);
+    expect(floor.shapes.map((shape) => shape.kind)).toEqual(['stage']);
+    // A section has no seats until its part is added; a table has its seats from the index.
+    expect(floor.sections[0]?.seats).toBeNull();
+    expect(floor.places.filter((place) => place.kind === 'table').map((place) => place.seats?.count)).toEqual([6, 6, 6]);
+  });
+
+  it("a section's wedge and its seat pitch come from its rows' spans, and the wedge holds every seat", () => {
+    const { model, index } = built(generateArena());
+    const level = levelOf(model, 'arena');
+    for (const section of level.sections) {
+      // 20 seats 50 cm apart along a gently curved row.
+      expect(section.pitch).toBeGreaterThan(49);
+      expect(section.pitch).toBeLessThan(51);
+      const block = section.seats;
+      expect(block?.count).toBe(300);
+      for (let at = 0; at < (block?.count ?? 0); at += 1) expect(inConvex(section.outline, block?.x[at] as number, block?.y[at] as number)).toBe(true);
+    }
+    // Made from the index alone: the same before any seat is added.
+    const bare = buildModel(index);
+    expect(Array.from(bare.levels[0]?.sections[7]?.outline ?? [])).toEqual(Array.from(level.sections[7]?.outline ?? []));
+  });
+
+  it('addSection puts the seats of a section into the level its part names, and nothing for a part the model has not', () => {
+    const { model, sections } = built(sample('balcony-2-levels'), false);
+    const [first] = sections as [SectionDocument];
+    addSection(model, { ...first, levelId: 'balcony' });
+    expect(model.levels.flatMap((level) => level.sections).every((section) => section.seats === null)).toBe(true);
+    addSection(model, { ...first, section: { ...first.section, id: 'NOPE' } });
+    expect(model.levels.flatMap((level) => level.sections).every((section) => section.seats === null)).toBe(true);
+    addSection(model, first);
+    expect(levelOf(model, 'stalls').sections[0]?.seats?.ids).toEqual(first.section.rows.flatMap((one) => one.seats.map((s) => s.id)));
+    expect(levelOf(model, 'balcony').sections.every((section) => section.seats === null)).toBe(true);
+  });
+
+  it('a seat keeps its own category, else its row\'s, else its section\'s', () => {
+    const { model } = built(sample('mixed-floor'));
+    const block = levelOf(model, 'floor').sections[0]?.seats;
+    const categoryOf = (id: string): string | undefined => {
+      const at = block?.ids.indexOf(id) ?? -1;
+      return block?.categories[block.category[at] as number];
+    };
+    // Row 1 is P of its own, and its last seat A of its own; Row 2 is the section's A, and its last seat R of its own.
+    expect(categoryOf('S1-1-1')).toBe('P');
+    expect(categoryOf('S1-1-8')).toBe('A');
+    expect(categoryOf('S1-2-1')).toBe('A');
+    expect(categoryOf('S1-2-8')).toBe('R');
+  });
+
+  it('buildModel on the arena\'s index takes under 200 ms and addSection for all 100 documents under 1,500 ms', () => {
+    const { index, sections } = splitChart(generateArena());
+    // Once to warm the code up, then measured: a regression fence, not the benchmark.
+    buildModel(index);
+    const began = performance.now();
+    const model = buildModel(index);
+    const builtIn = performance.now() - began;
+    const added = performance.now();
+    for (const part of sections) addSection(model, part);
+    const addedIn = performance.now() - added;
+    expect(sections).toHaveLength(100);
+    expect(builtIn).toBeLessThan(200);
+    expect(addedIn).toBeLessThan(1500);
+  });
+});
+
+describe('levels', () => {
+  it('balcony-2-levels gives two model levels with their own bounds, and a draw of balcony draws no seat and no section of stalls', () => {
+    const { model } = built(sample('balcony-2-levels'));
+    expect(model.levels.map((level) => level.id)).toEqual(['stalls', 'balcony']);
+    const stalls = levelOf(model, 'stalls');
+    const balcony = levelOf(model, 'balcony');
+    // The seats of the two lie on the same points; the stage is the stalls', the rail the balcony's.
+    expect(stalls.bounds).not.toEqual(balcony.bounds);
+    expect(stalls.bounds[1]).toBe(-200);
+    expect(balcony.bounds[1]).toBe(40);
+    // Every seat of the stalls is taken: a seat of the stalls drawn on the balcony would draw a taken mark.
+    const takenStalls = { SL: new Set(stalls.sections[0]?.seats?.ids), SR: new Set(stalls.sections[1]?.seats?.ids) };
+    const { counts, context } = drawn(balcony, fit(balcony, 412, 915), drawState({ taken: takenStalls }));
+    expect(counts).toEqual({ sections: 2, seats: 24 });
+    expect(context.of('stroke').filter((call) => call.strokeStyle === '#818B98')).toEqual([]);
+    expect(balcony.places.map((place) => place.id)).toEqual(['BL', 'BR']);
+    const { counts: under } = drawn(stalls, fit(stalls, 412, 915));
+    expect(under).toEqual({ sections: 2, seats: 24 });
+  });
+});
+
+describe('the samples', () => {
+  const SEVEN = ['hall-50', 'club-12', 'club-12-fa', 'theatre-50', 'club-12-emoji', 'balcony-2-levels', 'mixed-floor'];
+  const OTHERS = ['edges', 'number-forms', 'duplicate-keys'];
+
+  it('the seven and the three others are every valid sample of the format', () => {
+    expect([...SEVEN, ...OTHERS].sort()).toEqual(validSampleNames().sort());
+  });
+
+  const drawsEveryLevel = (names: string[]): { rows: number; tables: number; areas: number; levels: number } => {
+    const seen = { rows: 0, tables: 0, areas: 0, levels: 0 };
+    for (const name of names) {
+      const { model } = built(sample(name));
+      for (const level of model.levels) {
+        const viewport = fitPhone(level);
+        expectFiniteViewport(viewport);
+        const { counts, context } = drawn(level, viewport);
+        expectSound(context, 20 * level.places.reduce((sum, place) => sum + (place.seats?.count ?? 0), 0) + 40 * (level.places.length + level.areas.length + level.shapes.length) + 20);
+        expect(counts.sections, `${name} ${level.id}`).toBe(level.places.length);
+        seen.levels += 1;
+        if (level.sections.length > 0) seen.rows += 1;
+        if (level.tables.length > 0) seen.tables += 1;
+        // A standing area is drawn as its outline, filled.
+        if (level.areas.length > 0) {
+          expect(context.of('fill').length).toBeGreaterThan(level.places.length);
+          seen.areas += 1;
+        }
+      }
+    }
+    return seen;
+  };
+
+  it('each of the seven valid samples builds a model and every one of its levels draws at fit zoom', () => {
+    const seen = drawsEveryLevel(SEVEN);
+    // Rows, tables, standing, the mixed floor and two levels, each drawn at least once.
+    expect(seen.rows).toBeGreaterThan(0);
+    expect(seen.tables).toBeGreaterThan(0);
+    expect(seen.areas).toBeGreaterThan(0);
+    expect(seen.levels).toBe(8);
+    const mixed = levelOf(built(sample('mixed-floor')).model, 'floor');
+    expect(drawn(mixed, fitPhone(mixed)).counts.seats).toBe(16 + 18);
+  });
+
+  it('the three other valid samples, which hold the edges of the format, build a model and every one of their levels draws at fit zoom', () => {
+    const seen = drawsEveryLevel(OTHERS);
+    // edges has three levels: one with a section, one of a table alone, one of an area alone.
+    expect(seen.levels).toBe(5);
+  });
+});
+
+describe('fit', () => {
+  it('shows the whole level, centred, with the padding at the tighter edge', () => {
+    const level = levelOf(arena().model, 'arena');
+    const viewport = fit(level, 412, 915);
+    const [minX, minY, maxX, maxY] = level.bounds;
+    expect((minX - viewport.x) * viewport.scale).toBeCloseTo(24, 6);
+    expect((maxX - viewport.x) * viewport.scale).toBeCloseTo(412 - 24, 6);
+    expect(((minY + maxY) / 2 - viewport.y) * viewport.scale).toBeCloseTo(915 / 2, 6);
+    expect(fit(level, 412, 915, 0).scale).toBeCloseTo(412 / (maxX - minX), 9);
+  });
+
+  it('bounds of no width or no height answer scale 1, centred on them, and a size that is no number answers finite numbers', () => {
+    const level = { ...levelOf(built(sample('club-12')).model, 'ground') };
+    level.bounds = [5, 7, 5, 7];
+    expect(fit(level, 400, 200)).toEqual({ x: 5 - 200, y: 7 - 100, scale: 1, width: 400, height: 200 });
+    level.bounds = [0, 7, 50, 7];
+    expect(fit(level, 400, 200)).toEqual({ x: 25 - 200, y: 7 - 100, scale: 1, width: 400, height: 200 });
+    level.bounds = [3, 0, 3, 90];
+    expect(fit(level, 400, 200).scale).toBe(1);
+    level.bounds = [0, 0, 10, 10];
+    for (const [width, height, padding] of [
+      [Number.NaN, 100, 24],
+      [100, Infinity, 24],
+      [0, 0, 24],
+      [-5, 30, 24],
+      [100, 100, Number.NaN],
+      [100, 100, 1000],
+    ] as const) {
+      const viewport = fit(level, width, height, padding);
+      for (const value of Object.values(viewport)) expect(Number.isFinite(value), `${width} ${height} ${padding}`).toBe(true);
+      expect(viewport.scale).toBeGreaterThan(0);
+    }
+    level.bounds = [Number.NaN, 0, 1, 1];
+    expectFiniteViewport(fit(level, 100, 100));
+  });
+});
+
+describe('the hull and the pitch', () => {
+  it('a hull of one point, of two, of points on one line and of a square is what it is', () => {
+    expect(hull([3, 4, 3, 4, 3, 4])).toEqual([3, 4]);
+    expect(hull([0, 0, 2, 0, 2, 0])).toEqual([0, 0, 2, 0]);
+    expect(hull([0, 0, 1, 0, 2, 0])).toEqual([0, 0, 2, 0]);
+    expect(hull([0, 0, 1, 1, 0, 1, 1, 0, 0.5, 0.5])).toEqual([0, 0, 1, 0, 1, 1, 0, 1]);
+  });
+
+  it("a section whose seats tell no pitch takes the chart's, and a chart whose seats tell none takes the default of its unit", () => {
+    const together = chartOf([
+      {
+        id: 'L',
+        name: 'Level',
+        sections: [
+          { id: 'S', name: 'Spread', defaultCategory: 'A', rows: [row('S-A', 'A', [seat('S-A-1', 0, 0), seat('S-A-2', 80, 0), seat('S-A-3', 160, 0)])] },
+          { id: 'P', name: 'Point', defaultCategory: 'A', rows: [row('P-A', 'A', [seat('P-A-1', 500, 500), seat('P-A-2', 500, 500)])] },
+        ],
+      },
+    ]);
+    expect(built(together).model.levels[0]?.sections.map((section) => section.pitch)).toEqual([80, 80]);
+    const alone = built(chartOf([sectionLevel([row('S-A', 'A', [seat('S-A-1', 3, 3)])])], 'm')).model.levels[0]?.sections[0];
+    expect(alone?.pitch).toBe(DEFAULT_PITCH.m);
+  });
+});
+
+describe('a place sparser than its level', () => {
+  /** Six rows of ten seats 50 cm apart, and beside them a platform of two rows of two wheelchair spaces 4 m apart. */
+  const sparse = (): ReturnType<typeof built> =>
+    built({
+      ...chartOf([
+        {
+          id: 'L',
+          name: 'Level',
+          sections: [
+            { id: 'A', name: 'Tight', defaultCategory: 'A', rows: Array.from({ length: 6 }, (_, r) => row(`A-${r}`, String(r + 1), Array.from({ length: 10 }, (_, s) => seat(`A-${r}-${s}`, s * 50, r * 80)))) },
+            { id: 'B', name: 'Platform', defaultCategory: 'A', rows: ['X', 'Y'].map((label, r) => row(`B-${r}`, label, [0, 1].map((s) => seat(`B-${r}-${s}`, 600 + 400 * s, 80 * r, ['wheelchair'])))) },
+          ],
+        },
+      ]),
+    });
+
+  it(`a place's pitch is its own up to ${MARK_CAP} times its level's, so its marks, its wedge and the reach of a tap are sized by no more`, () => {
+    const level = levelOf(sparse().model, 'L');
+    expect(level.pitch).toBe(50);
+    const [tight, platform] = level.sections as [ModelSection, ModelSection];
+    expect(tight.pitch).toBe(50);
+    expect(platform.pitch).toBe(MARK_CAP * 50);
+    // The platform's wedge stays clear of the tight section's.
+    expect(platform.bounds[0]).toBeGreaterThan(tight.bounds[2]);
+    // Drawn at 10 CSS pixels from seat to seat in the tight section: the platform's marks are 1.5 times as large, no more.
+    const viewport = around(500, 200, 10 / 50, 1200, 400);
+    const { context } = drawn(level, viewport);
+    const arcs = context.of('arc').map((call) => call.args[2] as number);
+    const squares = context.of('rect').map((call) => (call.args[2] as number) / 2 / 0.86);
+    expect(arcs.length).toBe(60);
+    expect(squares.length).toBe(4);
+    expect(Math.max(...squares) / Math.max(...arcs)).toBeCloseTo(MARK_CAP, 6);
+    // A tap 12 pixels from a platform seat, beyond its mark, is not its seat but within 22 of it, and the neighbour is farther.
+    const [px, py] = onScreen(viewport, 600, 0);
+    expect(hit(level, viewport, px - 12, py)).toBe('B-0-0');
+    expect(hit(level, viewport, px + 23, py)).toBeNull();
+  });
+});
+
+describe('the cap of a pitch', () => {
+  it("a table is held to the cap as a section is", () => {
+    const rows = Array.from({ length: 4 }, (_, r) => row(`A-${r}`, String(r + 1), Array.from({ length: 10 }, (_, s) => seat(`A-${r}-${s}`, s * 50, r * 80))));
+    const table: Table = { id: 'T', name: 'Table', defaultCategory: 'A', seats: [0, 1, 2, 3].map((k) => seat(`T-${k + 1}`, 1500 + 400 * Math.cos((k * Math.PI) / 2), 400 * Math.sin((k * Math.PI) / 2))) };
+    const level = levelOf(built(chartOf([{ ...sectionLevel(rows), tables: [table] }])).model, 'L');
+    expect(level.pitch).toBe(50);
+    expect(level.places.find((place) => place.id === 'T')?.pitch).toBe(MARK_CAP * 50);
+  });
+
+  it("the cap is the level's own pitch, not the chart's", () => {
+    // Level one: many rows 50 cm apart. Level two: rows 200 cm apart and a platform of seats 1000 cm apart. The chart's
+    // pitch is 50; level two's is 200, so its rows keep 200 and its platform is held to 300.
+    const many = Array.from({ length: 9 }, (_, r) => row(`A-${r}`, String(r + 1), Array.from({ length: 6 }, (_, s) => seat(`A-${r}-${s}`, s * 50, r * 80))));
+    const wide = Array.from({ length: 3 }, (_, r) => row(`B-${r}`, String(r + 1), Array.from({ length: 4 }, (_, s) => seat(`B-${r}-${s}`, s * 200, r * 300))));
+    const platform = [row('P-0', 'P', [seat('P-0-1', 2000, 0), seat('P-0-2', 3000, 0)])];
+    const { model } = built({
+      ...chartOf([
+        { id: 'one', name: 'One', sections: [{ id: 'A', name: 'A', defaultCategory: 'A', rows: many }] },
+        { id: 'two', name: 'Two', sections: [{ id: 'B', name: 'B', defaultCategory: 'A', rows: wide }, { id: 'P', name: 'P', defaultCategory: 'A', rows: platform }] },
+      ]),
+    });
+    const two = levelOf(model, 'two');
+    expect(levelOf(model, 'one').pitch).toBe(50);
+    expect(two.pitch).toBe(200);
+    expect(two.sections.map((section) => section.pitch)).toEqual([200, MARK_CAP * 200]);
+  });
+});
+
+describe('the classes of names', () => {
+  it(`a class begins where a wedge is more than ${NAME_CLASS_RATIO} times the smallest of its class, not the one before it`, () => {
+    // Sections of one row, from 1 to 16 seats: each wedge a little larger than the one before.
+    const sections = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16].map((count) => ({ id: `S${count}`, name: `S${count}`, defaultCategory: 'A', rows: [row(`S${count}-A`, 'A', Array.from({ length: count }, (_, k) => seat(`S${count}-A-${k + 1}`, 10000 * count + k * 50, 0)))] }));
+    const level = levelOf(built(chartOf([{ id: 'L', name: 'Level', sections }])).model, 'L');
+    const sorted = [...level.places].sort((a, b) => a.area - b.area);
+    const expected: number[] = [];
+    let smallest = 0;
+    for (const place of sorted) {
+      if (expected.length === 0 || place.area > NAME_CLASS_RATIO * smallest) {
+        smallest = place.area;
+        expected.push(expected.length === 0 ? 0 : (expected[expected.length - 1] as number) + 1);
+      } else expected.push(expected[expected.length - 1] as number);
+    }
+    expect(sorted.map((place) => place.nameClass)).toEqual(expected);
+    // The ratio itself, held by what it makes of these wedges (areas 7,071 to 82,071 in steps of 1.41 to 1.71 times):
+    // a ratio under 1.475 or from 1.707 up classes them otherwise.
+    expect(NAME_CLASS_RATIO).toBe(1.5);
+    expect(sorted.map((place) => place.nameClass)).toEqual([0, 1, 1, 2, 2, 2, 3, 3, 3, 4]);
+    // More than one class, and one with more than one place: the steps are smaller than the ratio and add up past it.
+    expect(new Set(expected).size).toBeGreaterThan(2);
+    expect(expected.length).toBeGreaterThan(new Set(expected).size);
+    expect(level.nameClasses).toHaveLength(new Set(expected).size);
+  });
+});
+
+describe('what the canvas is made of', () => {
+  it('the five files of the canvas name no document, no window and no timer', () => {
+    const forbidden = /\b(?:document|window|globalThis|self|navigator|setTimeout|setInterval|clearTimeout|clearInterval|requestAnimationFrame|cancelAnimationFrame|requestIdleCallback|queueMicrotask|Date|performance|HTMLCanvasElement|OffscreenCanvas)\b/;
+    for (const file of ['model', 'seat-index', 'viewport', 'lod', 'renderer']) {
+      const text = readFileSync(new NodeUrl(`./${file}.ts`, import.meta.url), 'utf8');
+      // Comments are prose; the code is what runs.
+      const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+      expect(forbidden.exec(code)?.[0], file).toBeUndefined();
+      // Nothing but the package's own modules: no canvas package, no page.
+      expect(code, file).not.toMatch(/\bfrom '(?!\.)/);
+    }
+  });
+});

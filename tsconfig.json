@@ -1,0 +1,35 @@
+{
+  // One configuration for now. `types: ["node"]` is here for the configuration
+  // files and the tests; once `src` holds code for the browser, that code
+  // needs a configuration of its own without Node's types, so that a Node
+  // global cannot pass the type check there.
+  //
+  // `site` imports the package by its published names, as a host does: the
+  // type check reads them from the sources here, and the site's build from
+  // what `npm run build` wrote (`site/vite.config.ts`).
+  "compilerOptions": {
+    "target": "ES2020",
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "types": ["node"],
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "paths": {
+      "open-seatmap/format": ["./src/format/index.ts"],
+      "open-seatmap/picker": ["./src/picker/index.ts"],
+      "open-seatmap/mock": ["./src/mock/index.ts"],
+      "open-seatmap/react": ["./src/react/index.ts"],
+      "open-seatmap/editor": ["./src/editor/index.ts"],
+      "open-seatmap/editor/react": ["./src/editor/ui/index.ts"]
+    }
+  },
+  "include": ["src", "site", "e2e", "docs/examples", "*.config.ts"]
+}

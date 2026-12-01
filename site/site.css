@@ -1,0 +1,198 @@
+/*
+ * The pages around the picker: their own type and layout. The picker's styles are `picker.css`.
+ *
+ * The site has no colour of its own: it takes the picker's tokens, the custom properties `--sp-*` that `applyTheme`
+ * sets from a theme, at the values of the default theme (`src/picker/theme.ts`). A picker on a page sets its own on
+ * its container, which win there.
+ */
+
+:root {
+  --sp-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --sp-background: #FFFFFF;
+  --sp-text: #1F2328;
+  --sp-seat-free: #57606A;
+  --sp-section-stroke: #8C959F;
+  --sp-focus-ring: #0969DA;
+}
+
+body {
+  margin: 0;
+  font-family: var(--sp-font);
+  color: var(--sp-text);
+  background: var(--sp-background);
+  line-height: 1.5;
+}
+
+main {
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: 1rem;
+}
+
+/* The editor's page: the map and the panels side by side where there is room. */
+main.wide {
+  max-width: 90rem;
+}
+
+h1 {
+  font-size: 1.5rem;
+  margin: 0.5rem 0;
+}
+
+h2 {
+  font-size: 1.125rem;
+  margin: 1.5rem 0 0.5rem;
+}
+
+.lead {
+  margin: 0 0 1rem;
+}
+
+a {
+  color: var(--sp-text);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
+a:focus-visible,
+button:focus-visible,
+select:focus-visible {
+  outline: 3px solid var(--sp-focus-ring);
+  outline-offset: 2px;
+}
+
+/* The way back to the first page. */
+.crumbs {
+  margin: 1rem 0 0;
+  font-size: 0.875rem;
+}
+
+.crumbs a,
+.switches a {
+  color: var(--sp-seat-free);
+}
+
+.switches {
+  margin: 1rem 0 0;
+  font-size: 0.875rem;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin: 1rem 0;
+}
+
+.actions button,
+.panel button {
+  font: inherit;
+  min-height: 44px;
+  padding: 0.25rem 1rem;
+  border: 2px solid var(--sp-text);
+  border-radius: 6px;
+  background: var(--sp-background);
+  color: inherit;
+  cursor: pointer;
+}
+
+.note {
+  margin: 0;
+}
+
+/* The box a picker is put in on a page that shows more below it. */
+.frame {
+  border-top: 1px solid var(--sp-section-stroke);
+}
+
+/* The panel of the demonstration that makes the mock refuse. */
+.panel {
+  margin: 1.5rem 0;
+  padding: 0.75rem 1rem 1rem;
+  border: 1px solid var(--sp-section-stroke);
+  border-radius: 6px;
+}
+
+.panel legend {
+  font-weight: 600;
+  padding: 0 0.25rem;
+}
+
+.hint {
+  margin: 0 0 0.75rem;
+  color: var(--sp-seat-free);
+  font-size: 0.875rem;
+}
+
+.fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.5rem 0.75rem;
+  align-items: center;
+  max-width: 32rem;
+}
+
+.fields select {
+  font: inherit;
+  min-height: 44px;
+  min-width: 0;
+  color: inherit;
+  background: var(--sp-background);
+  border: 1px solid var(--sp-section-stroke);
+  border-radius: 6px;
+}
+
+.code {
+  overflow-x: auto;
+  padding: 0.75rem;
+  border: 1px solid var(--sp-section-stroke);
+  border-radius: 6px;
+  font-size: 0.875rem;
+}
+
+.windows {
+  display: grid;
+  gap: 1rem;
+}
+
+@media (min-width: 48rem) {
+  .windows {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.window {
+  min-width: 0;
+  border-top: 1px solid var(--sp-section-stroke);
+}
+
+.pages li {
+  margin: 0.25rem 0;
+}
+
+/* The container of the React component: a box of a fixed height, which the component fills. */
+.seats {
+  height: 32rem;
+  border: 1px solid var(--sp-section-stroke);
+}
+
+/* The benchmark's numbers. */
+.numbers {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1rem 0;
+}
+
+.numbers caption {
+  text-align: left;
+  font-weight: 600;
+}
+
+.numbers th,
+.numbers td {
+  text-align: left;
+  vertical-align: top;
+  padding: 0.25rem 0.5rem;
+  border-bottom: 1px solid var(--sp-section-stroke);
+}

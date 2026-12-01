@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# The actions here are named by their major tags. The two workflows that
+# publish, pages.yml and release.yml, pin theirs to commits; this one holds
+# no write permission and publishes nothing. Pin these too if that changes.
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The whole history: the last step reads every commit.
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm run lint
+      # Before the tests: tests read the build, the react entry and the sizes
+      # that scripts/sizes.test.mjs holds to their budget (docs/benchmark.md).
+      - run: npm run build
+      - run: npm test
+      # Every file of spec/v1 has the hash its manifest lists, and no file is unlisted.
+      - run: npm run spec:check
+      # The files, every commit, and the name of the branch or tag. On a pull
+      # request the checkout is a merge commit that exists only for this run;
+      # its second parent is the head of the pull request.
+      - run: node scripts/check-public.mjs --tree --range "$RANGE" --ref "$GITHUB_REF"
+        env:
+          RANGE: ${{ github.event_name == 'pull_request' && 'HEAD^2' || 'HEAD' }}
+
+  # The browser tests: the built site in Chromium and in WebKit. Playwright's
+  # report is kept when a test fails.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: npm run site:build
+      - run: npx playwright install --with-deps chromium webkit
+      - run: npm run e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 14
+
+  # The benchmark of the map: the built site's page site/bench/ on the sample
+  # arena of 30,000 seats, in Chromium slowed to a processor four times slower
+  # than the reference machine's, launched until three runs are judged, at
+  # most five. The median of the runs judged is held to the budget of
+  # scripts/bench-budget.mjs; each launch's numbers are a line of JSON in the
+  # log. Exit 2, too few runs judged, fails this job as exit 1 does.
+  # docs/benchmark.md says what is measured and what this machine is not.
+  # The job's limit leaves room for the bench's worst case, about 13 minutes
+  # after the setup: five launches, each calibrated three times in its browser
+  # and then refused after its sequence. Such a run ends in exit 2 with its
+  # reasons in the log, not in a cancelled job.
+  bench:
+    name: A benchmark with a stated budget on a 30,000-seat venue
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: npm run site:build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run bench

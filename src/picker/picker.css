@@ -1,0 +1,647 @@
+/*
+ * The styles of the picker: the only ones it has, every one of them under
+ * `.sp-list` (the list mode; the map mode, `.sp-list.sp-map-view`; and the
+ * buttons that switch between the two, `.sp-list.sp-views`), so that no class
+ * of the host's page is styled by them, but the one rule of the React
+ * component's own box, `.sp-picker`, at the end. The picker injects no style
+ * element, so a strict content security policy lets it be. Every colour and
+ * the font come from a custom property that `applyTheme` sets on the element
+ * the picker is mounted in, with the default theme as the fallback here.
+ *
+ * A seat's state is never told by its colour alone: a taken seat is struck
+ * through and dashed, a seat of the buyer's has a double border and bold
+ * text, a seat on its way has a dotted border, and a seat's flags are words.
+ * The legend of the map draws each mark of the canvas by its shape. Every
+ * label wraps anywhere, so that a long name never makes the list scroll
+ * sideways, and takes its direction from its own text. A button that is
+ * pressed (a view, a level) has a thicker border and bold text.
+ */
+
+.sp-list {
+  font-family: var(--sp-font, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
+  color: var(--sp-text, #1F2328);
+  background: var(--sp-background, #FFFFFF);
+  line-height: 1.4;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.sp-list *,
+.sp-list *::before,
+.sp-list *::after {
+  box-sizing: border-box;
+}
+
+/* A label of any length, in any script, wraps where it must. */
+.sp-list [dir="auto"] {
+  overflow-wrap: anywhere;
+  word-break: normal;
+  min-width: 0;
+}
+
+.sp-list .sp-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.sp-list [hidden] {
+  display: none !important;
+}
+
+.sp-list button,
+.sp-list input,
+.sp-list select {
+  font: inherit;
+  color: inherit;
+  min-height: 44px;
+  max-width: 100%;
+}
+
+.sp-list button {
+  cursor: pointer;
+  background: var(--sp-background, #FFFFFF);
+  border: 1px solid var(--sp-section-stroke, #8C959F);
+  border-radius: 6px;
+  padding: 0.25rem 0.75rem;
+  text-align: start;
+}
+
+.sp-list button[aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
+.sp-list :focus-visible {
+  outline: 3px solid var(--sp-focus-ring, #0969DA);
+  outline-offset: 2px;
+}
+
+/*
+ * The foot stays in sight at the bottom of the view, over what is below it. A control the browser scrolls into view
+ * (for the keyboard's focus) stops short of it: a scroll margin of the foot's height, which the view sets on its root
+ * as the foot changes (`--sp-foot-height`), and a little more. The foot's own controls need none.
+ */
+.sp-list button,
+.sp-list input,
+.sp-list select,
+.sp-list [tabindex] {
+  scroll-margin-bottom: calc(var(--sp-foot-height, 0px) + 8px);
+}
+
+.sp-list .sp-foot,
+.sp-list .sp-foot button,
+.sp-list .sp-foot input,
+.sp-list .sp-foot select,
+.sp-list .sp-foot [tabindex] {
+  scroll-margin-bottom: 0;
+}
+
+/*
+ * The foot: the notices, the question about a wheelchair space, the other hold and the store's message. It comes
+ * after the places, so that nothing above them changes its height when the store answers, and stays in sight at the
+ * bottom of the view while the view scrolls. With nothing to show it has no height. It takes at most 40% of the
+ * view's height (of the smallest the browser's own bars leave, where it knows `svh`), so that larger text or a zoom
+ * leaves most of the view to the places: what does not fit scrolls inside it. A box that scrolls cuts what is drawn
+ * beyond its padding, and a focus ring reaches 5px outside a control: the padding at its sides is that room, and
+ * `scroll-padding` keeps it where the browser scrolls one of its controls to its top or its bottom edge.
+ */
+.sp-list .sp-foot {
+  position: -webkit-sticky;
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  max-height: 40vh;
+  max-height: 40svh;
+  overflow-y: auto;
+  padding: 0 6px;
+  scroll-padding: 6px;
+  background: var(--sp-background, #FFFFFF);
+}
+
+/*
+ * The foot takes the focus itself while it holds more than it shows and has no control (the view sets its
+ * `tabindex`). It lies at the bottom of the view, where a ring outside it would be cut by the screen's edge: its ring
+ * is drawn inside it.
+ */
+.sp-list .sp-foot:focus-visible {
+  outline-offset: -3px;
+}
+
+/*
+ * At the very bottom of the foot, while the hold has seats: one line of how many, the time left and a button that
+ * takes the focus to the cart, in sight while the buyer goes through the places. It wraps, rather than cut the time
+ * off, where it is wider than the view: larger text, a phone of 360 or 390 px, a wide font.
+ */
+.sp-list .sp-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 1rem;
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--sp-section-stroke, #8C959F);
+}
+
+.sp-list .sp-summary .sp-countdown {
+  margin: 0;
+}
+
+.sp-list .sp-to-cart {
+  margin-inline-start: auto;
+}
+
+.sp-list .sp-message {
+  margin: 0;
+  font-weight: 600;
+}
+
+.sp-list .sp-message:not(:empty) {
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--sp-section-stroke, #8C959F);
+}
+
+.sp-list .sp-said {
+  margin: 0;
+}
+
+.sp-list .sp-notice,
+.sp-list .sp-question,
+.sp-list .sp-other,
+.sp-list .sp-cart,
+.sp-list .sp-best,
+.sp-list .sp-place {
+  margin: 0.75rem 0;
+}
+
+.sp-list .sp-question,
+.sp-list .sp-other {
+  padding: 0.75rem;
+  border: 2px solid var(--sp-focus-ring, #0969DA);
+  border-radius: 8px;
+}
+
+.sp-list .sp-answers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.sp-list .sp-heading,
+.sp-list .sp-level-name,
+.sp-list .sp-place-heading {
+  font-size: 1.1rem;
+  margin: 0.5rem 0;
+}
+
+.sp-list .sp-level {
+  margin: 1rem 0;
+}
+
+.sp-list .sp-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  width: 100%;
+  font-weight: 600;
+  border-color: var(--sp-section-stroke, #8C959F);
+}
+
+.sp-list .sp-toggle[aria-expanded="true"] {
+  border-width: 2px;
+}
+
+.sp-list .sp-free {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  font-weight: 400;
+  min-width: 0;
+}
+
+.sp-list .sp-free-item {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 0.4rem;
+  min-width: 0;
+}
+
+.sp-list .sp-row {
+  margin: 0.5rem 0;
+}
+
+/*
+ * A place on its way keeps the height of its rows: they are drawn unseen (`section.ts`), and the loading line lies
+ * over them, at the top of the place, so that the seats' coming changes no height and moves nothing below.
+ */
+.sp-list .sp-body {
+  position: relative;
+}
+
+.sp-list .sp-row--reserve {
+  visibility: hidden;
+}
+
+.sp-list .sp-body > .sp-loading:not(:only-child) {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  margin: 0.5rem 0;
+}
+
+.sp-list .sp-row-label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 0.25rem;
+}
+
+.sp-list .sp-seats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.sp-list .sp-seat {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  border: 2px solid var(--sp-seat-free, #57606A);
+}
+
+.sp-list .sp-seat-flag {
+  font-size: 0.75rem;
+}
+
+.sp-list .sp-seat--taken {
+  border-style: dashed;
+  border-color: var(--sp-seat-taken, #818B98);
+  text-decoration: line-through;
+}
+
+.sp-list .sp-seat--yours {
+  border: 4px double var(--sp-seat-yours, #1A7F37);
+  font-weight: 700;
+}
+
+.sp-list .sp-seat--pending {
+  border: 3px dotted var(--sp-seat-pending, #9A6700);
+}
+
+.sp-list .sp-area-form,
+.sp-list .sp-best {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem 1rem;
+}
+
+.sp-list .sp-best .sp-heading {
+  flex-basis: 100%;
+}
+
+.sp-list .sp-field {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.sp-list .sp-number {
+  width: 6rem;
+}
+
+/* The line that says the cart is empty, while the store is not done with the hold: it keeps its place, so that nothing below it moves when it is shown. */
+.sp-list .sp-empty[data-waiting] {
+  visibility: hidden;
+}
+
+.sp-list .sp-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sp-list .sp-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+  padding: 0.375rem 0;
+  border-bottom: 1px solid var(--sp-section-stroke, #8C959F);
+}
+
+.sp-list .sp-item-text {
+  flex: 1 1 12rem;
+}
+
+.sp-list .sp-countdown {
+  font-variant-numeric: tabular-nums;
+}
+
+.sp-list .sp-timer {
+  font-weight: 700;
+}
+
+/* The buttons that switch between the list and the map, and the map's level switch beside them. */
+.sp-list.sp-views {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.5rem;
+}
+
+.sp-list .sp-views-levels,
+.sp-list .sp-levels,
+.sp-list .sp-zoom {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.sp-list .sp-view-button[aria-pressed="true"],
+.sp-list .sp-level-button[aria-pressed="true"] {
+  border-width: 2px;
+  border-color: var(--sp-text, #1F2328);
+  font-weight: 700;
+}
+
+/* The map. The canvas fills a stage of its own height; it takes every touch, so the page is scrolled beside it. */
+.sp-list .sp-map {
+  margin: 0.5rem 0;
+}
+
+.sp-list .sp-map-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+/*
+ * The map's buttons and its canvas, in one block as tall as one row of buttons (44px, a control's least height) and
+ * the canvas's own height. Where the buttons take more rows (a narrow phone, a wide font, larger text, a host's longer
+ * texts), the canvas gives those rows up, down to its least height, rather than move down: what follows the buttons
+ * ends where it did, and a phone's first screen still holds the whole canvas.
+ */
+.sp-list .sp-map-top {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(24rem + 44px + 1rem);
+  min-height: calc(min(65vh, 36rem) + 44px + 1rem);
+}
+
+.sp-list .sp-map-stage {
+  position: relative;
+  flex: 1 0 auto;
+  min-height: 14rem;
+  margin: 0.5rem 0;
+  overflow: hidden;
+  border: 1px solid var(--sp-section-stroke, #8C959F);
+  border-radius: 6px;
+  background: var(--sp-background, #FFFFFF);
+}
+
+.sp-list .sp-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/*
+ * The words of the map: what was tapped, or what is in its middle. They lie over the top edge of the canvas, so
+ * that they are seen with the map and never move it under a finger. A tap on them is theirs, and does nothing: it
+ * never reaches a seat they hide. A fit and a zoom to a place keep the map below them, by their measured height.
+ * They take at most half of the map, so that a long name at a large size of text never covers all of it: what does
+ * not fit scrolls inside them, and every word is also said in the status region.
+ */
+.sp-list .sp-map-line {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  max-height: 50%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: 0.25rem 0.5rem;
+  font-weight: 600;
+  background: var(--sp-background, #FFFFFF);
+  border-bottom: 1px solid var(--sp-section-stroke, #8C959F);
+}
+
+/* While it holds more than it shows it is a stop of Tab: its ring is drawn inside it, where the stage does not cut it. */
+.sp-list .sp-map-line:focus-visible {
+  outline-offset: -3px;
+}
+
+/* With nothing to say it is unseen and takes no tap, and keeps its height: the band a fit keeps the map below. */
+.sp-list .sp-map-line:empty {
+  visibility: hidden;
+}
+
+.sp-list .sp-map-line:empty::before {
+  content: "\00a0";
+}
+
+.sp-list .sp-map-area:empty {
+  display: none;
+}
+
+.sp-list .sp-probe {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+/* The legend: each category with its colour, and each mark of the canvas, drawn by its shape. */
+.sp-list .sp-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  margin: 0.5rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sp-list .sp-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.sp-list .sp-mark {
+  position: relative;
+  flex: none;
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+}
+
+.sp-list .sp-mark--category {
+  background: var(--sp-swatch, var(--sp-seat-free, #57606A));
+}
+
+.sp-list .sp-mark--free {
+  background: var(--sp-seat-free, #57606A);
+}
+
+.sp-list .sp-mark--taken {
+  border: 1.5px solid var(--sp-seat-taken, #818B98);
+}
+
+.sp-list .sp-mark--taken::after {
+  content: "";
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  left: 50%;
+  width: 1.5px;
+  margin-left: -0.75px;
+  background: var(--sp-seat-taken, #818B98);
+  transform: rotate(45deg);
+}
+
+.sp-list .sp-mark--yours {
+  background: var(--sp-seat-yours, #1A7F37);
+}
+
+.sp-list .sp-mark--yours::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 5px;
+  width: 4px;
+  height: 7px;
+  border: solid var(--sp-background, #FFFFFF);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.sp-list .sp-mark--pending {
+  border: 2px dotted var(--sp-seat-pending, #9A6700);
+}
+
+.sp-list .sp-mark--pending::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 4px;
+  margin: -2px 0 0 -2px;
+  border-radius: 50%;
+  background: var(--sp-seat-pending, #9A6700);
+}
+
+.sp-list .sp-mark--wheelchair,
+.sp-list .sp-mark--companion {
+  border-radius: 0;
+  border: 1.5px solid var(--sp-text, #1F2328);
+}
+
+.sp-list .sp-mark--companion {
+  transform: rotate(45deg) scale(0.75);
+}
+
+.sp-list .sp-mark--restricted {
+  border: 1.5px solid var(--sp-text, #1F2328);
+}
+
+.sp-list .sp-mark--restricted::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  right: 1px;
+  left: 1px;
+  height: 1.5px;
+  background: var(--sp-text, #1F2328);
+}
+
+/*
+ * The box of the React component, the `div` the list is drawn in: it fills
+ * its container, as tall as a container that has a height, the list
+ * scrolling inside. Of no weight (`:where`), so that a class of the host's on
+ * the same `div` wins over it. A box that scrolls cuts what is drawn beyond
+ * the edge of its padding, and the focus ring reaches 5px outside a control
+ * (3px wide, 2px off it, in `.sp-list :focus-visible` above, which the theme
+ * gives a colour and nothing else): the padding is that room, inside the
+ * height the box takes. `scroll-padding` keeps the room where the browser
+ * scrolls a control into view to the nearest edge, with one pixel more: a
+ * scroll position is a whole number of pixels, and the control's edge may fall
+ * a fraction short of where it was asked to be. A browser without `:where()`
+ * (before Chrome 88, Safari 14 and Firefox 78) drops the rule: the box is then
+ * as tall as the list, and nothing else changes.
+ */
+:where(.sp-picker) {
+  box-sizing: border-box;
+  height: 100%;
+  overflow: auto;
+  padding: 5px;
+  scroll-padding: 6px;
+}
+
+@media (forced-colors: active) {
+  .sp-list .sp-seat--yours,
+  .sp-list .sp-seat--pending {
+    border-color: Highlight;
+  }
+
+  .sp-list .sp-seat--taken {
+    border-color: GrayText;
+    color: GrayText;
+  }
+
+  .sp-list .sp-view-button[aria-pressed="true"],
+  .sp-list .sp-level-button[aria-pressed="true"] {
+    border-color: Highlight;
+  }
+
+  /* The marks of the legend that are filled keep their fill, in the system's colours the canvas draws them in. */
+  .sp-list .sp-mark--free,
+  .sp-list .sp-mark--yours,
+  .sp-list .sp-mark--yours::after,
+  .sp-list .sp-mark--pending::after,
+  .sp-list .sp-mark--taken::after,
+  .sp-list .sp-mark--restricted::before {
+    forced-color-adjust: none;
+  }
+
+  .sp-list .sp-mark--free,
+  .sp-list .sp-mark--restricted::before {
+    background: CanvasText;
+  }
+
+  .sp-list .sp-mark--yours,
+  .sp-list .sp-mark--pending::after {
+    background: Highlight;
+  }
+
+  .sp-list .sp-mark--yours::after {
+    border-color: Canvas;
+  }
+
+  .sp-list .sp-mark--taken::after {
+    background: GrayText;
+  }
+}

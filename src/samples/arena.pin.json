@@ -1,0 +1,5 @@
+{
+  "about": "The sample arena's file: the UTF-8 bytes of arenaText(generateArena()) in src/samples/arena.ts, which are JSON.stringify(chart, null, 2) followed by one line end. bytes is their number and sha256 their SHA-256 in lower-case hexadecimal. src/samples/arena.test.ts and scripts/gen-arena.mjs hold the sample to them. They change when the sample is meant to change, and never to make a test pass.",
+  "bytes": 7034211,
+  "sha256": "7a206a0916699224e26492962d13c9ace1cc0a9448b5f86dca95a144ae8bd944"
+}

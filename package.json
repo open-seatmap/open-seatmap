@@ -1,0 +1,104 @@
+{
+  "name": "open-seatmap",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A seat map format with its validator and builders, a mock seating service, and the core of a seat picker for the web.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": [
+    "*.css"
+  ],
+  "files": [
+    "dist",
+    "spec"
+  ],
+  "workspaces": [
+    "site"
+  ],
+  "exports": {
+    "./format": {
+      "types": "./dist/format.d.ts",
+      "default": "./dist/format.js"
+    },
+    "./picker": {
+      "types": "./dist/picker.d.ts",
+      "default": "./dist/picker.js"
+    },
+    "./picker.css": "./dist/picker.css",
+    "./editor.css": "./dist/editor.css",
+    "./react": {
+      "types": "./dist/react/index.d.ts",
+      "default": "./dist/react/index.js"
+    },
+    "./mock": {
+      "types": "./dist/mock.d.ts",
+      "default": "./dist/mock.js"
+    },
+    "./build": {
+      "types": "./dist/build.d.ts",
+      "default": "./dist/build.js"
+    },
+    "./editor": {
+      "types": "./dist/editor.d.ts",
+      "default": "./dist/editor.js"
+    },
+    "./editor/react": {
+      "types": "./dist/editor/react.d.ts",
+      "default": "./dist/editor/react.js"
+    },
+    "./adapter-examples.json": "./dist/adapter-examples.json",
+    "./spec/v1/*": "./spec/v1/*"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "build": "tsup",
+    "site:dev": "npm run dev --workspace site",
+    "site:build": "npm run build --workspace site",
+    "e2e": "playwright test",
+    "build:schema": "node scripts/build-schema.mjs",
+    "spec:manifest": "node scripts/build-manifest.mjs",
+    "spec:check": "node scripts/build-manifest.mjs --check",
+    "check:public": "node scripts/check-public.mjs --tree",
+    "gen:arena": "node scripts/gen-arena.mjs",
+    "bench": "node scripts/bench.mjs",
+    "screenshots": "node scripts/screenshots.mjs",
+    "prepublishOnly": "node -e \"console.error('not published to the registry yet'); process.exit(1)\""
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    },
+    "react-dom": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.0",
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.65.1",
+    "@testing-library/dom": "10.4.2",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.13",
+    "@types/node": "24.19.2",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "ajv": "8.20.0",
+    "axe-core": "4.14.1",
+    "eslint": "10.14.0",
+    "globals": "17.14.0",
+    "jsdom": "31.0.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tsup": "9.0.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.72.1",
+    "vite": "8.3.8",
+    "vitest": "5.0.5"
+  }
+}

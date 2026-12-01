@@ -1,0 +1,398 @@
+// The list mode of the picker: the whole purchase with a keyboard and a
+// screen reader, best available included. It is drawn from the store's state
+// and nothing else, with DOM calls only, and every word it shows is a text of
+// `strings.ts`, the host's where it gave one, or a name of the chart, a price
+// of the host, a printed name of the hold, each shown as given.
+//
+// From the top: the best-available form (`forms.ts`); the places of the
+// chart (`section.ts`); the cart (`cart.ts`); and, at the foot, what the
+// store's answers bring and take away: what is shown while the map loads, is
+// unavailable, or cannot be chosen from; the question about a wheelchair
+// space (`forms.ts`); the buyer's other hold in payment (`cart.ts`); the
+// status region (`announce.ts`); and one line of the hold, with its time
+// left (`cart.ts`). The map's view has the map first, then the form. Nothing
+// above the places changes its height when the store answers (the form does
+// not, and the cart, which grows with a hold, is below them), so that a seat
+// does not move under the buyer's finger between two presses. The foot stays
+// in sight at the bottom of the view and takes at most 40% of its height,
+// scrolling inside itself beyond that (`picker.css`); a question that opens
+// is scrolled to its top. The controls keep a scroll margin of its height, so
+// that it never covers the one that has the keyboard's focus. The styles are
+// `picker.css`, and the theme is set on the container (`apply-theme.ts`).
+//
+// The list restricts nothing by itself. Every act asks the store, and what
+// the store refuses it says in its message, which the status region speaks.
+// What the store has no message for, the list says: the outcome of each seat
+// the buyer pressed, once the store has an answer for it; the seats and
+// places a request held or gave up, as the cart names them; that the cart is
+// empty after the hold ended; and, for a press that changed nothing, the
+// reason again.
+
+import type { Hold } from '../adapter';
+import type { PickerOptions, PickerState, PickerStore } from '../api';
+import { formatString } from '../strings';
+import { createAnnouncer } from './announce';
+import { applyTheme, keepTheme } from './apply-theme';
+import { createCart, createHoldSummary, createOtherHold } from './cart';
+import { button, clockValues, holdsFocus, label, make, setAttribute, setText, show, type ListContext } from './dom';
+import { createBestForm, createQuestion } from './forms';
+import { createPlaces, type Places } from './section';
+
+/** Mounts in one document, counted, so that the ids of two lists never meet. */
+let mounts = 0;
+
+/**
+ * What draws the places of the chart in a view, and is handed a press of a
+ * seat to pass on: the list's sections and tables (`createPlaces`), or the
+ * drawn map. Everything else of a view is the list's own.
+ */
+export type PlacesMaker = (ctx: ListContext, tap: (seatId: string) => void) => Places;
+
+/** The room kept above an element scrolled to the top of the foot, in CSS px: a focus ring reaches 5 px out (`picker.css`). */
+const RING_ROOM = 6;
+
+/** What in the foot takes the keyboard's focus in the order of Tab, where it is shown. */
+const CONTROLS = 'button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])';
+
+/** The store's texts that say already that the buyer's seats are gone: no empty cart is said after them. */
+const GONE = new Set<string>(['countdown.ended', 'hold.booked', 'code.HOLD_ENDED', 'code.HOLD_NOT_FOUND', 'code.HOLD_NOT_YOURS']);
+
+/**
+ * Whether an act changed nothing a buyer is to be told of: what the store
+ * says, what is on its way, the hold, the question, whether the store is
+ * busy, whether it is ready, and whether there is another hold. The store
+ * keeps each of these the same while it is unchanged, but works the time
+ * left out again at every publish: a press that lands after a second whose
+ * tick has not run yet makes a new state, and is still a press that changed
+ * nothing.
+ */
+const unchanged = (before: PickerState, after: PickerState): boolean =>
+  before.message === after.message &&
+  before.pending === after.pending &&
+  before.hold === after.hold &&
+  before.confirmation === after.confirmation &&
+  before.busy === after.busy &&
+  before.status === after.status &&
+  (before.otherHold === null) === (after.otherHold === null);
+
+/**
+ * Draws the list of a store into `container`, and keeps it drawn as the
+ * store changes. `options` are the options the store was made with: the list
+ * reads its strings, its theme and its category texts. The store is the
+ * host's to start and to stop.
+ *
+ * The answer unmounts the list: it ends the subscription, removes every
+ * listener and every node the list added, and gives the container back the
+ * inline values of the theme's properties it had before. Where the focus is
+ * in the list then, it goes back to the element that had it when the list was
+ * mounted, where that is outside the container and still in the document, as
+ * a keyboard user came from there; and else it is left to the host, which
+ * knows what it shows in place of the list and puts the focus there.
+ */
+export function mountListView(container: HTMLElement, store: PickerStore, options: PickerOptions): () => void {
+  return mountView(container, store, options, createPlaces, 'list');
+}
+
+/**
+ * A view of a store: the list's status region, its notices, the question
+ * about a wheelchair space, the other hold, the cart and the best-available
+ * form, with the places `makePlaces` draws: in the list the form first, then
+ * the places; in the map the places first, then the form; then the cart, and
+ * the notices, the question, the other hold, the status region and a line of
+ * the hold at the foot. The root is `.sp-list`, and `.sp-list.sp-map-view` for
+ * the map. The answer unmounts it, as `mountListView`'s does.
+ */
+export function mountView(container: HTMLElement, store: PickerStore, options: PickerOptions, makePlaces: PlacesMaker, kind: 'list' | 'map'): () => void {
+  const doc = container.ownerDocument;
+  const controller = new AbortController();
+  const prefix = `sp${(mounts += 1)}-`;
+  const opener = doc.activeElement instanceof HTMLElement && doc.activeElement !== doc.body && !container.contains(doc.activeElement) ? doc.activeElement : null;
+  let serial = 0;
+  let drawing = false;
+  let again = false;
+  let gone = false;
+  const acts: (() => void)[] = [];
+  /** The seats the buyer pressed, whose outcome is said once the store has an answer for each, in the order pressed. */
+  const watched = new Set<string>();
+  /** The hold ended while the store was still busy: that the cart is empty is said once the store is done, if it is. */
+  let emptyOwed = false;
+  /**
+   * The buyer did something that the store is not done with. A hold that
+   * appears where there was none is said only then: one that comes by itself
+   * (read back at the start, after the list was mounted) is not, as one the
+   * list finds at its first drawing is not.
+   */
+  let outstanding = false;
+  /** An act of the buyer is under way: its seat is said when it is done. */
+  let acting = false;
+
+  const text: ListContext['text'] = (key, vars) => formatString(options.strings, key, vars);
+  const ctx: ListContext = {
+    doc,
+    store,
+    options,
+    signal: controller.signal,
+    text,
+    id: () => `${prefix}${(serial += 1)}`,
+    redraw: () => render(),
+    later: (act) => {
+      if (drawing) acts.push(act);
+      else act();
+    },
+    act: (run, seatId, onSeat) => act(run, seatId, onSeat),
+    say: (texts) => announcer.say(texts),
+    join: (parts) => parts.join(text('text.separator')),
+    clock: (seconds) => text('countdown.time', clockValues(seconds)),
+    looseFocus: () => doc.activeElement === null || doc.activeElement === doc.body || doc.activeElement === cart.heading,
+  };
+
+  const restoreTheme = keepTheme(container);
+  applyTheme(container, options.theme ?? {});
+  const root = make(doc, 'div', kind === 'map' ? 'sp-list sp-map-view' : 'sp-list');
+  const announcer = createAnnouncer(ctx);
+  const notice = make(doc, 'div', 'sp-notice', { tabindex: '-1' });
+  const noticeText = label(doc, 'p', 'sp-notice-text', '');
+  const retry = button(ctx, 'sp-retry', text('status.retry'), () =>
+    ctx.act(() => {
+      store.stop();
+      store.start();
+    }),
+  );
+  notice.append(noticeText, retry);
+  const question = createQuestion(ctx);
+  const other = createOtherHold(ctx);
+  const places = makePlaces(ctx, (seatId) => ctx.act(() => store.toggleSeat(seatId), seatId));
+  const cart = createCart(ctx, (placeId) => places.open(placeId));
+  const best = createBestForm(ctx);
+  const summary = createHoldSummary(ctx, () => cart.heading.focus());
+  // The best-seats form, whose height no answer of the store changes: first in the list, a few presses of Tab from the
+  // top and not behind every place; after the map in the map's view, so that a phone's first screen shows the whole
+  // canvas, its places being three buttons of Tab. Then the cart, which grows and shrinks with the hold; and at the
+  // foot, below everything a buyer presses in a row, what a store's answer brings or takes away, and one line of the
+  // hold.
+  // A group, so that it can be named while it is a stop of Tab itself (`keepFootReachable`): its role stays, and only
+  // its name and its place in the order of Tab come and go, so that the status region in it is never made anew.
+  const foot = make(doc, 'div', 'sp-foot', { role: 'group' });
+  foot.append(notice, question.element, other.element, announcer.region, summary.element);
+  root.append(...(kind === 'map' ? [places.element, best.element] : [best.element, places.element]), cart.element, foot);
+  container.append(root);
+  // The foot stays in sight at the bottom of the view, over what is below it, and takes at most 40% of the view's
+  // height: what does not fit scrolls inside it (`picker.css`). The picker's controls keep a scroll margin of its
+  // height, so that a control the browser scrolls to for the keyboard is never under it. The height is taken as the
+  // view draws the foot, and from an observer as the page changes it (its width, the size of text), which says so only
+  // at the next frame.
+  const footHeight = (height: number): void => {
+    root.style.setProperty('--sp-foot-height', `${Math.ceil(Number.isFinite(height) ? height : 0)}px`);
+  };
+  const Observer = doc.defaultView?.ResizeObserver;
+  const footObserver =
+    typeof Observer === 'function'
+      ? new Observer((entries) => {
+          entries.forEach((entry) => footHeight(entry.contentRect.height));
+          keepFootReachable();
+        })
+      : undefined;
+  footObserver?.observe(foot);
+  controller.signal.addEventListener(
+    'abort',
+    () => {
+      footObserver?.disconnect();
+      root.style.removeProperty('--sp-foot-height');
+    },
+    { once: true },
+  );
+
+  let lastStatus: PickerState['status'] | undefined;
+  let heldOf: { hold: Hold | null; seats: ReadonlySet<string> } = { hold: null, seats: new Set() };
+  let locatorOf: { from: unknown[]; seats: Map<string, string> } = { from: [], seats: new Map() };
+
+  /**
+   * Why a press changed nothing: the store's message, or that seats cannot be chosen. A press on a seat that changed
+   * nothing on a map whose seats can be chosen, with nothing said, was not taken: the store is stopped, or not
+   * started. That too is that seats cannot be chosen right now.
+   */
+  function reasonOf(state: PickerState, onSeat: boolean): string | undefined {
+    if (state.message !== null) return text(state.message.key, state.message.vars);
+    if (state.status === 'ready' && !state.selectable) return text('status.viewOnly');
+    if (onSeat) return text('code.NOT_ON_SALE');
+    return undefined;
+  }
+
+  function act(run: () => void, seatId?: string, onSeat = seatId !== undefined): void {
+    if (gone) return;
+    const before = store.getState();
+    if (seatId !== undefined) watched.add(seatId);
+    // The seat pressed is said once, when the act is done: not in a drawing of the store's change inside it, and then
+    // again with the reason.
+    acting = true;
+    try {
+      run();
+    } finally {
+      acting = false;
+    }
+    const after = store.getState();
+    if (unchanged(before, after)) {
+      // Nothing changed, so nothing of the store's is read out again: the list says why, and of which seat.
+      if (seatId !== undefined) watched.delete(seatId);
+      const name = seatId === undefined ? undefined : places.seatName(seatId);
+      const texts = [reasonOf(after, onSeat), name].filter((line): line is string => line !== undefined);
+      if (texts.length > 0) announcer.say(texts);
+    }
+    // Only an act the store took, by more than what it says, asks for a hold: a refusal explains no hold that appears.
+    if (before.pending !== after.pending || before.hold !== after.hold || before.busy !== after.busy) outstanding = true;
+    render();
+  }
+
+  /** Where each seat of the loaded chart is: the sections that are loaded, and the tables. */
+  function locator(state: PickerState): (seatId: string) => string | undefined {
+    const from = [state.sections, state.index];
+    if (!from.every((value, index) => value === locatorOf.from[index])) {
+      const seats = new Map<string, string>();
+      for (const [id, section] of Object.entries(state.sections)) for (const row of section?.rows ?? []) for (const seat of row.seats) seats.set(seat.id, id);
+      for (const level of state.index?.levels ?? []) for (const table of level.tables ?? []) for (const seat of table.seats) seats.set(seat.id, table.id);
+      locatorOf = { from, seats };
+    }
+    const { seats } = locatorOf;
+    return (seatId) => seats.get(seatId);
+  }
+
+  function drawNotice(state: PickerState): void {
+    let shown = '';
+    if (state.status === 'loading') shown = text('status.loading');
+    else if (state.status === 'unavailable') shown = state.message === null ? text('status.unavailable') : '';
+    // Where the store's message says it already, it is not said twice.
+    else if (!state.selectable && state.message?.key !== 'status.viewOnly') shown = text('status.viewOnly');
+    setText(noticeText, shown);
+    show(noticeText, shown !== '');
+    // The button to try again goes once the store is started: the focus stays where the buyer can read what follows.
+    if (state.status !== 'unavailable' && retry === doc.activeElement && shown !== '') notice.focus();
+    // Offered once the store has stopped for good: while it reads the map again by itself, it is already trying.
+    show(retry, state.status === 'unavailable' && state.retrying === undefined);
+    show(notice, shown !== '' || state.status === 'unavailable');
+  }
+
+  function draw(state: PickerState): void {
+    const focused = holdsFocus(root, doc);
+    if (heldOf.hold !== state.hold) heldOf = { hold: state.hold, seats: new Set((state.hold?.seats ?? []).map((seat) => seat.seatId)) };
+    const lines: string[] = [];
+    const time = announcer.update(state);
+    if (time !== undefined) lines.push(time);
+    drawNotice(state);
+    other.update(state);
+    best.update(state);
+    places.update(state, heldOf.seats);
+    const change = cart.update(state, locator(state));
+    // What the places have to say of themselves: that a place's seats are on their way, once.
+    lines.push(...(places.takeSaid?.() ?? []));
+    const asked = question.update(state, places.seatButton);
+    summary.update(state);
+    // All that is in the foot is drawn: its height is the margin of a control the focus moves to from now on.
+    footHeight(foot.getBoundingClientRect().height);
+    keepFootReachable();
+    // A question that opens is scrolled to the top of the foot, which may be shorter than what it holds: its first line
+    // is in sight. Only as it opens: the buyer scrolls the foot from there.
+    if (asked) toTopOfFoot(question.element);
+    // The seats the buyer pressed, each once it is answered: not while the question about it is open, not while it
+    // is on its way.
+    const pressed = new Set(watched);
+    for (const seatId of acting ? [] : pressed) {
+      if (state.confirmation?.seatId === seatId || state.pending.add.includes(seatId) || state.pending.remove.includes(seatId)) continue;
+      const name = places.seatName(seatId);
+      if (name !== undefined) lines.push(name);
+      watched.delete(seatId);
+    }
+    // What the hold gained or lost that no press of a seat explains: a request for the best seats, places, another
+    // window; and an empty cart once the hold has ended, unless the store is still busy with the next one.
+    if (change.changed && state.hold === null) emptyOwed = true;
+    if (state.hold !== null) emptyOwed = false;
+    else if (emptyOwed && !state.busy) {
+      // Not after a text of the store's that says the seats are gone already.
+      if (state.message === null || !GONE.has(state.message.key)) lines.push(text('cart.empty'));
+      emptyOwed = false;
+    }
+    // A hold that appears where there was none, and that no act of the buyer asked for, is not read out.
+    if (change.changed && change.appeared && !outstanding) {
+      // Nothing to say of it: the cart shows it.
+    } else if (change.changed) {
+      if (state.hold !== null) {
+        for (const outcome of change.added) if (outcome.seatId === undefined || !pressed.has(outcome.seatId)) lines.push(ctx.join([outcome.text, text('seat.yours')]));
+        for (const outcome of change.removed) if (outcome.seatId === undefined || !pressed.has(outcome.seatId)) lines.push(ctx.join([outcome.text, text('seat.free')]));
+      }
+    }
+    // What was said of a hold that ended or changed is said no more.
+    if (lines.length > 0 || change.changed) announcer.say(lines);
+    // The store is done with what the buyer asked.
+    if (!state.busy) outstanding = false;
+    // The store was started again: what is open in the list is asked for again.
+    if (state.status === 'ready' && lastStatus !== 'ready') ctx.later(() => places.reopen());
+    lastStatus = state.status;
+    // The control that had the focus went away, or is hidden now: the focus stays in the list, on the heading of the
+    // cart. A browser would otherwise drop it on the page when it next draws.
+    const active = doc.activeElement;
+    const hidden = active !== null && root.contains(active) && active.closest('[hidden]') !== null;
+    if ((focused && !holdsFocus(root, doc)) || hidden) cart.heading.focus();
+  }
+
+  /**
+   * The foot shows at most 40% of the view's height and scrolls inside itself (`picker.css`). While it holds more than
+   * it shows and has no control of its own, which the keyboard would scroll it with, it is a stop of Tab itself, named
+   * by `status.messages`: the arrows, Page Down and End scroll it to the end of what it says. It stops being one, and
+   * loses the name, once it shows all it holds or has a control; where it had the focus then, the focus goes to the
+   * cart's heading, as where any control that had it goes away. Asked at each draw, and when the observer says that
+   * the foot's size changed (the view's height, the width, the size of text).
+   */
+  function keepFootReachable(): void {
+    const more = foot.scrollHeight > foot.clientHeight + 1;
+    const control = [...foot.querySelectorAll(CONTROLS)].some((element) => element.closest('[hidden]') === null);
+    const stop = more && !control;
+    setAttribute(foot, 'tabindex', stop ? '0' : null);
+    setAttribute(foot, 'aria-label', stop ? text('status.messages') : null);
+    if (!stop && doc.activeElement === foot) cart.heading.focus();
+  }
+
+  /**
+   * Scrolls the foot so that an element of it is at its top, with the room of a focus ring above it. Then the page,
+   * and a box of the host's that scrolls, are scrolled to the foot the least it takes: nothing where the foot is in
+   * the view, so that the places stay where they are; and where it is not (a box whose bottom is below the screen's),
+   * just enough to bring it in.
+   */
+  function toTopOfFoot(element: HTMLElement): void {
+    const offset = element.getBoundingClientRect().top - foot.getBoundingClientRect().top - foot.clientTop;
+    foot.scrollTop = Math.max(0, foot.scrollTop + offset - RING_ROOM);
+    // A document that lays nothing out may have no such scroll.
+    if (typeof foot.scrollIntoView === 'function') foot.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  function render(): void {
+    if (gone) return;
+    if (drawing) {
+      again = true;
+      return;
+    }
+    drawing = true;
+    try {
+      do {
+        again = false;
+        draw(store.getState());
+      } while (again && !gone);
+    } finally {
+      drawing = false;
+    }
+    // What the buyer asked for while the list was drawn: each asks the store, which draws the list again.
+    for (const later of acts.splice(0)) if (!gone) later();
+  }
+
+  const end = store.subscribe(render);
+  render();
+
+  return () => {
+    if (gone) return;
+    gone = true;
+    end();
+    controller.abort();
+    const hadFocus = holdsFocus(root, doc);
+    root.remove();
+    restoreTheme();
+    if (hadFocus && opener !== null && opener.isConnected) opener.focus();
+  };
+}

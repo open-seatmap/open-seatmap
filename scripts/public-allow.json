@@ -1,0 +1,50 @@
+[
+  {
+    "identity": "Hyeseong Jun <133714110\\+hjun-escape@users\\.noreply\\.github\\.com>",
+    "reason": "the author of this repository, under the address GitHub gives the account"
+  },
+  {
+    "identity": "GitHub <noreply@github\\.com>",
+    "reason": "GitHub, which is the committer of what is made on its site: a merge, an edit, the first commit"
+  },
+  {
+    "identity": "dependabot\\[bot\\] <49699333\\+dependabot\\[bot\\]@users\\.noreply\\.github\\.com>",
+    "reason": "the bot that proposes dependency updates"
+  },
+  {
+    "pattern": "Signed-off-by: dependabot\\[bot\\] <support@github\\.com>",
+    "reason": "the line that bot signs its commits with"
+  },
+  {
+    "binary": "spec/v1/samples/invalid/bytes-not-utf8\\.chart\\.json",
+    "reason": "a fixture of the format that a reader must refuse: a chart with one byte that is not UTF-8 (a Latin-1 letter), so the file is not text"
+  },
+  {
+    "binary": "spec/v1/samples/invalid/bytes-utf8-encoded-surrogate\\.chart\\.json",
+    "reason": "a fixture of the format that a reader must refuse: a chart with a surrogate written as three bytes, which is not well-formed UTF-8, so the file is not text"
+  },
+  {
+    "binary": "spec/v1/samples/invalid/bytes-utf8-overlong\\.chart\\.json",
+    "reason": "a fixture of the format that a reader must refuse: a chart with a letter written in two bytes where one is its only form, which is not well-formed UTF-8, so the file is not text"
+  },
+  {
+    "binary": "spec/v1/samples/invalid/bytes-utf-16\\.chart\\.json",
+    "reason": "a fixture of the format that a reader must refuse: a chart in UTF-16, which holds a NUL byte for every letter, so the file is not UTF-8 text"
+  },
+  {
+    "binary": "spec/v1/samples/invalid/bytes-utf8-encoded-surrogate-pair\\.chart\\.json",
+    "reason": "a fixture of the format that a reader must refuse: a chart with a pair of surrogates written as six bytes, which is not well-formed UTF-8, so the file is not text"
+  },
+  {
+    "pattern": "\": \"[0-9a-f]{64}\",?$",
+    "reason": "a SHA-256 in lower-case hexadecimal, as the value of a JSON member at the end of its line: spec/v1/MANIFEST.json holds one for every file of the format and spec/v1/split.vectors.json one for every document, and among that many hashes some have twelve digits in a row"
+  },
+  {
+    "binary": "docs/screenshots/map\\.png",
+    "reason": "the README's screenshot of the map view, made from the demo site by scripts/screenshots.mjs; it shows the demo arena only"
+  },
+  {
+    "binary": "docs/screenshots/list\\.png",
+    "reason": "the README's screenshot of the list view, made from the demo site by scripts/screenshots.mjs; it shows the demo arena only"
+  }
+]

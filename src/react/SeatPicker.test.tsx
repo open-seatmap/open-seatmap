@@ -1,0 +1,211 @@
+// @vitest-environment jsdom
+// The React component: it makes a picker once, in an effect, hands later
+// props to `setOptions`, survives strict mode's mount, unmount and mount, and
+// gives its handle to a ref. The last tests read what `npm run build` wrote.
+
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { fileURLToPath, URL as NodeUrl } from 'node:url';
+import { act, cleanup, render } from '@testing-library/react';
+import { createRef, StrictMode, useLayoutEffect, useRef } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createMockService, type MockService } from '../mock/index';
+import { SettleError, formatString, type Hold } from '../picker/index';
+import { FRESH, T0, THEATRE, ids } from '../picker/rig.test';
+import { SeatPicker, type SeatPickerHandle } from './index';
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+/** Lets every answer that is due arrive, and moves the clock by `ms`. */
+const advance = (ms = 0): Promise<void> =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+
+function mock(): MockService {
+  vi.useFakeTimers({ now: T0 });
+  return createMockService({ chart: THEATRE, now: () => Date.now(), lifetimesMs: FRESH });
+}
+
+/** Opens the first section with a click on its heading button, and presses a seat of it. */
+async function hold(container: HTMLElement, seatId: string): Promise<void> {
+  container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click();
+  await advance();
+  const seat = container.querySelector<HTMLButtonElement>(`button[data-seat="${seatId}"]`);
+  if (seat === null) throw new Error(`no button for the seat ${seatId}`);
+  seat.click();
+  await advance();
+}
+
+describe('SeatPicker', () => {
+  it('renders the list for a mock adapter', async () => {
+    const service = mock();
+    const view = render(<SeatPicker adapter={service.adapter('buyer-1')} className="host-box" />);
+    await advance();
+    const box = view.container.querySelector('.host-box');
+    expect(box?.querySelector('.sp-list')).not.toBeNull();
+    // The component's own box, which picker.css gives the container's height: by a class, and never by an inline style,
+    // which a page's content security policy refuses where a server wrote it.
+    expect(box?.classList.contains('sp-picker')).toBe(true);
+    expect(box?.getAttribute('style')).toBeNull();
+    expect([...(box?.querySelectorAll('button[aria-expanded]') ?? [])].map((button) => button.getAttribute('aria-label')?.split(', ')[0])).toEqual(['Stalls', 'Circle']);
+  });
+
+  it('under StrictMode no timer is left after unmount', async () => {
+    const service = mock();
+    const view = render(
+      <StrictMode>
+        <SeatPicker adapter={service.adapter('buyer-1')} holdPollSeconds={5} />
+      </StrictMode>,
+    );
+    await advance();
+    // The picker of the first mount was destroyed with its list: one list is drawn.
+    expect(view.container.querySelectorAll('.sp-list')).toHaveLength(1);
+    await hold(view.container, 'S1-B-3');
+    expect(view.container.querySelector('.sp-cart li')).not.toBeNull();
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+    const before = service.calls.length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(service.calls.length).toBe(before);
+  });
+
+  it('a new onHoldChange function does not remount', async () => {
+    const service = mock();
+    const first: (Hold | null)[] = [];
+    const second: (Hold | null)[] = [];
+    const view = render(
+      <SeatPicker adapter={service.adapter('buyer-1')} onHoldChange={(hold) => first.push(hold)} strings={{ 'cart.heading': 'Seats' }} categoryText={{ A: { price: '10' } }} theme={{ text: '#000000' }} />,
+    );
+    await advance();
+    const box = view.container.firstElementChild;
+    const root = box?.firstElementChild;
+    expect(root?.classList.contains('sp-list')).toBe(true);
+    // A host that writes its props inline: a new function, and a new object for the adapter, the texts, the categories
+    // and the theme, each time.
+    view.rerender(
+      <SeatPicker adapter={service.adapter('buyer-1')} onHoldChange={(hold) => second.push(hold)} strings={{ 'cart.heading': 'Seats' }} categoryText={{ A: { price: '10' } }} theme={{ text: '#000000' }} />,
+    );
+    expect(view.container.firstElementChild).toBe(box);
+    expect(box?.firstElementChild).toBe(root);
+    await hold(view.container, 'S1-B-3');
+    expect(view.container.firstElementChild?.firstElementChild).toBe(root);
+    expect(first).toEqual([]);
+    expect(second.map(ids)).toEqual([['S1-B-3']]);
+  });
+
+  it("the handle's releaseHold releases", async () => {
+    const service = mock();
+    const handle = createRef<SeatPickerHandle>();
+    const view = render(<SeatPicker ref={handle} adapter={service.adapter('buyer-1')} />);
+    await advance();
+    await hold(view.container, 'S1-B-3');
+    expect(ids(handle.current?.getHold() ?? null)).toEqual(['S1-B-3']);
+    let released: Promise<void> | undefined;
+    await act(async () => {
+      released = handle.current?.releaseHold();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await expect(released).resolves.toBeUndefined();
+    expect(handle.current?.getHold()).toBeNull();
+    expect(service.calls.filter((call) => call.method === 'releaseHold')).toHaveLength(1);
+  });
+});
+
+describe('SeatPicker, the options that change', () => {
+  it('later props reach the picker: oneCategoryPerHold, onError and newIdempotencyKey, each from the next act', async () => {
+    const service = mock();
+    const adapter = service.adapter('buyer-1');
+    const errors: string[] = [];
+    const view = render(<SeatPicker adapter={adapter} />);
+    await advance();
+    view.rerender(<SeatPicker adapter={adapter} oneCategoryPerHold onError={(error) => errors.push(error.code)} newIdempotencyKey={() => `host-key-${service.calls.length}`} />);
+    await hold(view.container, 'S1-B-3');
+    // The key the host's function made.
+    const created = service.calls.find((call) => call.method === 'createHold');
+    expect((created?.args[1] as { idempotencyKey?: string } | undefined)?.idempotencyKey).toMatch(/^host-key-/);
+    // A seat of the circle, another category: not sent, and said why.
+    const circle = [...view.container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]')][1];
+    circle?.click();
+    await advance();
+    view.container.querySelector<HTMLButtonElement>('button[data-seat="S2-D-1"]')?.click();
+    await advance();
+    expect(service.calls.filter((call) => call.method === 'changeHold')).toEqual([]);
+    expect(view.container.querySelector('[role="status"]')?.textContent).toContain(formatString(undefined, 'limit.category'));
+    // A fault of the service, told to the host's function.
+    service.failNext('changeHold', { ok: false, code: 'BAD_REQUEST' });
+    view.container.querySelector<HTMLButtonElement>('button[data-seat="S1-B-4"]')?.click();
+    await advance();
+    expect(errors).toEqual(['BAD_REQUEST']);
+  });
+
+  it('settle() of the handle before a picker is made is rejected with a SettleError, as every settle() that cannot tell is', async () => {
+    const service = mock();
+    let early: unknown;
+    function Host() {
+      const handle = useRef<SeatPickerHandle>(null);
+      // A layout effect runs before the component's own effect has made the picker.
+      useLayoutEffect(() => {
+        handle.current?.settle().then(
+          () => undefined,
+          (error: unknown) => {
+            early = error;
+          },
+        );
+      }, []);
+      return <SeatPicker ref={handle} adapter={service.adapter('buyer-1')} />;
+    }
+    render(<Host />);
+    await advance();
+    expect(early).toBeInstanceOf(SettleError);
+    expect((early as SettleError).code).toBe('STOPPED');
+    expect((early as SettleError).hold).toBeNull();
+  });
+});
+
+describe('the package', () => {
+  const manifest = JSON.parse(readFileSync(fileURLToPath(new NodeUrl('../../package.json', import.meta.url)), 'utf8')) as {
+    files: string[];
+    exports: Record<string, unknown>;
+    peerDependencies?: Record<string, string>;
+    peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+  };
+
+  it('React is an optional peer dependency, of the version the tests run', () => {
+    expect(manifest.peerDependencies).toEqual({ react: '^19.0.0', 'react-dom': '^19.0.0' });
+    expect(manifest.peerDependenciesMeta).toEqual({ react: { optional: true }, 'react-dom': { optional: true } });
+  });
+
+  it('publishes the built code and the format, and neither the site nor the browser tests', () => {
+    expect(manifest.files).toEqual(['dist', 'spec']);
+    expect(manifest.exports['./react']).toEqual({ types: './dist/react/index.d.ts', default: './dist/react/index.js' });
+  });
+});
+
+describe('the built react entry', () => {
+  const dist = new NodeUrl('../../dist/', import.meta.url);
+  const read = (path: string): string => {
+    const file = fileURLToPath(new NodeUrl(path, dist));
+    if (!existsSync(file)) throw new Error(`${file} is not there: run \`npm run build\` before the tests`);
+    return readFileSync(file, 'utf8');
+  };
+
+  it("the built file's first statement is 'use client'", () => {
+    const text = read('react/index.js');
+    // Nothing but comments and white space may stand before it, or it is no directive.
+    const leading = text.replace(/^(?:\s+|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*/, '');
+    expect(leading).toMatch(/^(['"])use client\1;?\s/);
+  });
+
+  it('the built file takes React from the host and the picker from its own entry, and a host of the picker alone needs no React', () => {
+    const text = read('react/index.js');
+    const from = [...text.matchAll(/\bfrom\s*["']([^"']+)["']/g)].map((match) => match[1]);
+    expect(new Set(from)).toEqual(new Set(['react', 'react/jsx-runtime', '../picker.js']));
+    // No copy of React's code, and no copy of the list's: one picker for a page that uses both entries.
+    expect(text).not.toMatch(/__CLIENT_INTERNALS|react\.production|function mountListView/);
+    for (const name of readdirSync(dist).filter((file) => file.endsWith('.js'))) expect(read(name), name).not.toMatch(/\bfrom\s*["']react/);
+  });
+});

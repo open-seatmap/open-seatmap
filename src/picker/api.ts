@@ -1,0 +1,333 @@
+// The store's public face: the numbers a host may want to know, the options
+// it hands over, the state it reads and the methods it calls. Nothing here
+// does anything: what the store does is in `store.ts` and the modules it
+// wires together. `store.ts` hands on every name of this file, so that an
+// import from `./store` finds them where they were.
+
+import type { ChartIndex, SeatFlag, Section } from '../format/index';
+import type { Hold, MapDocument, SeatingAdapter } from './adapter';
+import type { PickerStrings, StringKey } from './strings';
+import type { PickerTheme } from './theme';
+
+/** How long a read may take before the store counts it as not answered, in milliseconds, unless the host says otherwise. */
+export const READ_DEADLINE_MS = 10_000;
+/** How long a write may take before the store gives it up and counts it as not answered, in milliseconds. */
+export const WRITE_DEADLINE_MS = 15_000;
+/** A call that was not answered, or met `SEATING_BUSY`, is sent three times in all: again after 400 ms, and again 1,200 ms after that. */
+export const RESEND_DELAYS_MS: readonly number[] = Object.freeze([400, 1200]);
+/** After `HOLD_RATE_LIMITED` the store waits and sends again this many times in a row; then the change is undone. */
+export const RATE_WAITS = 3;
+/** The longest the store waits after `HOLD_RATE_LIMITED`, in seconds, whatever `retryAfterSec` says. With a hold it never waits longer than the hold has left. */
+export const MAX_WAIT_SECONDS = 3600;
+/** How often the store reads the hold by itself while one is shown, in seconds, unless the host says otherwise. Never more often than it polls. */
+export const HOLD_POLL_SECONDS = 30;
+/** The least that `holdPollSeconds` can be, in seconds: a smaller number is taken as this one. */
+export const HOLD_POLL_SECONDS_MIN = 5;
+/** How long the look for the buyer's live hold may take while a tap waits behind it, in milliseconds, unless the host says otherwise. */
+export const CURRENT_HOLD_DEADLINE_MS = 3000;
+/**
+ * The oldest the service's last answer about a hold may be, in seconds, for
+ * `settle()` to hand that hold over when the read that confirms it gets no
+ * answer; or `holdPollSeconds`, where that is less.
+ */
+export const HAND_OVER_MAX_AGE_SECONDS = 60;
+
+/**
+ * What `settle()` is rejected with when the hold cannot be confirmed. `code`
+ * is the code of the answer that stood in the way: `NETWORK` where no answer
+ * came; `STOPPED` where `stop()` was called while it waited. The other
+ * fields are what the store knows of the hold, for a host that chooses to go
+ * on to a payment step that checks the hold itself.
+ */
+export class SettleError extends Error {
+  readonly code: string;
+  /**
+   * The hold as the service last answered it, or `null` where the store has
+   * none. It is what could not be confirmed, handed over so that a host can
+   * choose for itself: its payment step checks a hold with the service
+   * whatever the picker says.
+   */
+  readonly hold: Hold | null;
+  /** How long ago the service gave that answer, in milliseconds, by this device's count; `null` where there is no hold. */
+  readonly ageMs: number | null;
+  /**
+   * Whether, when this error was made, a read of the hold was owed that
+   * something rests on: a change whose answer was lost or was not in, a
+   * hold to resume that was never read. The service may then hold what
+   * `hold` does not show. `false`: what stood in the way was only a check,
+   * the read `settle()` made for itself or a routine one, and `hold` is the
+   * service's last word.
+   */
+  readonly readOwed: boolean;
+
+  constructor(code: string, known: { hold?: Hold | null; ageMs?: number | null; readOwed?: boolean } = {}) {
+    super(`the hold could not be confirmed by the service (${code})`);
+    this.name = 'SettleError';
+    this.code = code;
+    this.hold = known.hold ?? null;
+    this.ageMs = known.ageMs ?? null;
+    this.readOwed = known.readOwed === true;
+  }
+}
+
+export interface PickerOptions {
+  adapter: SeatingAdapter;
+  /** The host's texts. The store shows none: it names a text by its key, in `PickerState.message`. */
+  strings?: Partial<PickerStrings>;
+  /** The host's colours. The store reads `categoryColors` of it and nothing else. */
+  theme?: Partial<PickerTheme>;
+  /** `view` shows the map and makes no hold call of any kind. Default `select`. */
+  mode?: 'select' | 'view';
+  /**
+   * Which of its two views a picker shows first. `createPicker` shows the map
+   * unless this is `list`, where the page has a 2D context, and the list
+   * alone where it has none. The store does not read it.
+   */
+  initialView?: 'list' | 'map';
+  /** The most seats and places together the buyer may choose. The map's `rules.maxSeatsPerOrder` applies as well, and the smaller wins. */
+  maxSeats?: number;
+  /** Whether a tap on a seat of another category than the hold's is not sent. The service has the rule; this spares the call. */
+  oneCategoryPerHold?: boolean;
+  /** What each of the seller's categories is called and what it costs, by category id, as the host resolved them. */
+  categoryText?: Record<string, { name?: string; price?: string }>;
+  /** The id of a hold the buyer had before the page was loaded again. It is read once the chart is loaded. */
+  resumeHoldId?: string;
+  /**
+   * The clock of this device, in milliseconds. Default `Date.now`, with the
+   * platform's steady clock beside it where there is one. It is read for the
+   * time that passed, and for nothing else. A clock that is handed over is
+   * the only one read.
+   */
+  now?: () => number;
+  /**
+   * How often the hold is read while one is shown, in seconds, so that a hold
+   * that ended or changed somewhere else is not shown as it was for long.
+   * Default `HOLD_POLL_SECONDS`. It is read at a poll, so never more often
+   * than the polling interval, and not while the picker is hidden. A number
+   * below `HOLD_POLL_SECONDS_MIN` is taken as that.
+   */
+  holdPollSeconds?: number;
+  /**
+   * How long the look for the buyer's live hold may take where the buyer's
+   * first tap waits behind it, in milliseconds: at the start, and wherever
+   * else that look is only worth a try. Default `CURRENT_HOLD_DEADLINE_MS`.
+   * An answer that comes later is still taken, when nothing was asked of the
+   * hold meanwhile.
+   */
+  currentHoldDeadlineMs?: number;
+  /**
+   * Makes the idempotency key of a write: 1 to 255 printable ASCII characters
+   * other than the space, `!` to `~`. A key of any other shape is not sent:
+   * the store sends one of its own, and reports a `TypeError` once. Default
+   * `newIdempotencyKey`.
+   */
+  newIdempotencyKey?: () => string;
+  /** How long a read may take, in milliseconds. Default `READ_DEADLINE_MS`. */
+  readDeadlineMs?: number;
+  /** How long a write may take, in milliseconds. Default `WRITE_DEADLINE_MS`. */
+  writeDeadlineMs?: number;
+  /**
+   * Called with the hold when the service answers one that differs, in
+   * something a host can show, from the one it was last called with: the
+   * id, the `state`, the `version`, `expiresAt`, the seats or the places.
+   * And with `null` when the buyer no longer has a hold. An answer that
+   * only moved the service's `now` calls nothing.
+   */
+  onHoldChange?(hold: Hold | null): void;
+  /**
+   * Called for what a buyer cannot mend: a session that cannot be renewed,
+   * a request the service calls malformed, a refused origin, a fault of the
+   * service. And once for a read of the hold that is left owed with a code
+   * that will not pass by itself.
+   */
+  onError?(error: { code: string }): void;
+}
+
+/** A text to show, by its key, with the values its placeholders stand for. */
+export interface PickerMessage {
+  key: StringKey;
+  vars?: Record<string, string | number>;
+}
+
+/** What a category is called, what it costs and its colour, as far as the host and the chart say. */
+export interface CategoryText {
+  name?: string;
+  price?: string;
+  color?: string;
+}
+
+export interface PickerState {
+  /** `loading` until the map, the chart and availability are read; `unavailable` when there is no map to show. */
+  status: 'loading' | 'ready' | 'unavailable';
+  /** Whether a seat can be chosen: the mode is `select` and the map's state is exactly `on_sale`. */
+  selectable: boolean;
+  map: MapDocument | null;
+  /** The chart without the seats of its sections. A chart that came whole is split, so this is always what there is. */
+  index: ChartIndex | null;
+  /** The levels of the chart, in its order. */
+  levels: { id: string; name: string }[];
+  /** The level a view of one level shows. */
+  level: string | null;
+  /** The sections loaded so far, by id: all of them for a chart that came whole, the open ones for a split chart. */
+  sections: Record<string, Section | undefined>;
+  /** For each section, table and standing area: the free places of each of the seller's categories. */
+  free: Record<string, Record<string, number>>;
+  /**
+   * For each open section and table: the seats that are not to be had. A seat
+   * of the buyer's own hold may be among them, as every document lists it:
+   * a seat of `hold` is the buyer's whatever this says.
+   */
+  taken: Record<string, ReadonlySet<string>>;
+  /** The buyer's hold as the service last answered it, or `null`. */
+  hold: Hold | null;
+  /** The seats on their way: tapped, and still to be answered by the service. */
+  pending: { add: string[]; remove: string[] };
+  /** Another hold of the buyer, which is in payment, with the seconds it has left. */
+  otherHold: { holdId: string; expiresAt: number; remainingSeconds: number } | null;
+  /** The seconds the hold has left; 0 once its time ran out; `null` with no hold. */
+  remainingSeconds: number | null;
+  message: PickerMessage | null;
+  /**
+   * Free seats the selection would leave on their own. A hint: nothing is
+   * refused for it. While `accessibleSeats` is `reserved`, a companion seat
+   * with no wheelchair space of its row or table wanted is not one of them:
+   * a tap on it would be refused.
+   */
+  stranded: string[];
+  /** The most seats and places together the buyer may choose, as far as the store knows: a place in a standing area counts as a seat. */
+  maxSeats: number;
+  /**
+   * Whether the store is not done with the hold: a hold call is in flight or
+   * waits to be sent, or a read of the hold is owed, which is also so while
+   * that read cannot be had. While it is true, `hold` may not be what the
+   * service has. A host goes on to payment with what `settle()` gives, not
+   * with `hold` when `busy` happens to be false.
+   */
+  busy: boolean;
+  /** For each of the seller's categories: its name, its price and its colour, where the host or the chart gives one. */
+  categories: Record<string, CategoryText>;
+  /** For each seat of the hold, by seat id: the flags the chart gives it. A seat whose section is not read yet has no entry. */
+  holdFlags: Record<string, readonly SeatFlag[]>;
+  /**
+   * For each seat of the hold, by seat id: the id of the section or table it
+   * is in, by the store's own lookup in the chart, never by the printed name
+   * the hold carries. A seat of a section that is not loaded has an entry
+   * once the store has found it; a seat no section has, none. A picker opens
+   * that section to show or to remove the seat.
+   */
+  holdSections: Record<string, string>;
+  /**
+   * The rule of the event for the seats its chart flags `wheelchair` and
+   * `companion`, as the map last read says it. `released` only for a map
+   * that says exactly that: a map that says nothing of it, or a word the
+   * store does not know, is `reserved`, and so is the time before a map is
+   * read. While `reserved` a wheelchair space is asked about before it is
+   * sent, and a companion seat is taken only with a wheelchair space of its
+   * row or table.
+   */
+  accessibleSeats: 'reserved' | 'released';
+  /**
+   * A question the buyer has still to answer, or `null`. `wheelchair`: the
+   * buyer tapped the wheelchair space `seatId`, and nothing was sent. A
+   * picker says what the space is for and offers two answers,
+   * `acceptConfirmation()` and `declineConfirmation()`. Whatever else the
+   * buyer does about the hold takes the question away.
+   */
+  confirmation: { kind: 'wheelchair'; seatId: string } | null;
+  /**
+   * Only while `status` is `unavailable` after `NOT_FOUND` on the map, the
+   * chart or availability: the store reads them again by itself, and `at` is
+   * when, by this device's clock (the host's `now`, else `Date.now()`), in
+   * milliseconds. Once that time has passed the read is under way. Left out
+   * otherwise: an `unavailable` without it is the end of a run, which only
+   * `stop()` and `start()` begin again.
+   */
+  retrying?: { at: number };
+}
+
+export interface PickerStore {
+  getState(): PickerState;
+  /** Calls `listener` after every change of the state. Answers a function that ends the subscription. */
+  subscribe(listener: () => void): () => void;
+  /** Reads the documents and begins to poll. */
+  start(): void;
+  /**
+   * Ends the polling, every timer and everything that waits to be sent, and
+   * gives up the call that is in flight. It releases nothing: a purchase goes
+   * on with the hold. Whether a call it gave up was carried out, nobody
+   * reads: a host that goes on to payment awaits `settle()` first, and stops
+   * afterwards.
+   */
+  stop(): void;
+  /**
+   * What a host goes to payment with. Resolves, once nothing is in flight,
+   * nothing waits to be sent and no read of the hold is owed, with the hold
+   * as the service has it: the answer of the last hold call, or of one read
+   * made for this. `null`: the buyer has no hold. It is rejected with a
+   * `SettleError` when the service could not be brought to say what the hold
+   * is, so that "cannot tell" is never taken for "no hold"; `message` says
+   * why, and `settle()` can be called again. It works after `stop()` too.
+   *
+   * One hold is handed over that the read made for this did not confirm:
+   * where that read got no answer, nothing rested on it, and the service's
+   * last answer about the hold is no older than `holdPollSeconds`, or than
+   * `HAND_OVER_MAX_AGE_SECONDS` where that is less. A read that is down is
+   * not let stop every payment; a payment step checks the hold itself.
+   *
+   * A host looks at the `state` of the hold it is handed. `active`: it goes
+   * to payment with it. `locked`: a payment for it is under way already, in
+   * another window or from before the page was loaded again; the host shows
+   * that, and begins no other.
+   */
+  settle(): Promise<Hold | null>;
+  /**
+   * A tap on a seat: chosen becomes not chosen, and the other way round.
+   * While `accessibleSeats` is `reserved`: a tap that would add a wheelchair
+   * space sends nothing and opens `confirmation`, until the buyer has said
+   * yes once in this run; a tap that would add a companion seat while no
+   * wheelchair space of its row or table is wanted sends nothing and says
+   * so; and a tap that removes a wheelchair space removes with it the
+   * companion seats it would leave without one.
+   */
+  toggleSeat(seatId: string): void;
+  /**
+   * Says yes to `confirmation`: the seat is sent as any tap is, where it
+   * can still be. From then until `stop()`, a wheelchair space is added
+   * without the question. It does nothing where no question is open.
+   */
+  acceptConfirmation(): void;
+  /** Says no to `confirmation`: nothing was sent, and nothing is. It does nothing where no question is open. */
+  declineConfirmation(): void;
+  /**
+   * Asks the service for the best free seats of one of the seller's
+   * categories, in addition to what is held. `accessible.wheelchair` says
+   * how many of them are to be wheelchair spaces, a whole number from 1 to
+   * `quantity`: the service then answers that many spaces with the seats
+   * beside them. Asking for them is the buyer's statement, so no
+   * confirmation is asked for, and once the request is answered the buyer
+   * has said yes in the sense of `acceptConfirmation()`. A request without
+   * `accessible` is given no wheelchair space and no companion seat while
+   * `accessibleSeats` is `reserved`.
+   */
+  requestBestAvailable(category: string, quantity: number, accessible?: { wheelchair: number }): void;
+  /** Sets how many places of a standing area the buyer wants: the number wanted in all, 0 for none. */
+  requestPlaces(area: string, quantity: number): void;
+  /**
+   * Gives up the hold. Resolves when the service has answered, or could not
+   * be reached; it is never rejected. `true`: the buyer holds nothing now,
+   * because the hold was released, was gone already, or there was none.
+   * `false`: the hold is still there, or its seats are sold, or nobody can
+   * tell; `hold` and `message` say which.
+   */
+  releaseHold(): Promise<boolean>;
+  /** Gives up the buyer's other hold, the one `otherHold` names. */
+  releaseOtherHold(): Promise<void>;
+  /** Shows the seats of a section or a table: reads its taken seats, and for a split chart its seats. */
+  openSection(sectionId: string): void;
+  /** Forgets what `openSection` read. */
+  closeSection(sectionId: string): void;
+  /** Changes the level shown. An id the chart does not have changes nothing. */
+  setLevel(levelId: string): void;
+  /** Whether the picker is on screen. Nothing is read while it is not; the countdown of a hold goes on. */
+  setVisible(visible: boolean): void;
+}

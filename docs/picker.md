@@ -1,0 +1,649 @@
+# The picker
+
+This text is what a host of the picker reads: how a picker is put on a page, its options, its texts, its theme, what it does with every answer of a seating service, and what it never does. The adapter it talks through is `docs/adapter.md`.
+
+The store is the state a seat picker is drawn from, and the one part of the picker that talks to a seating service. It talks through the adapter its host supplies (`docs/adapter.md`), draws nothing, and needs no framework and no document: `createPickerStore(options)` runs wherever JavaScript does. This text says what the store does. The types are in `src/picker/api.ts`.
+
+```ts
+const store = createPickerStore({ adapter, onError });
+const end = store.subscribe(() => draw(store.getState()));
+store.start();
+
+// The buyer taps a seat.
+store.toggleSeat('S1-A-3');
+
+// The buyer goes on to pay. The host takes the hold from settle(), and from nowhere else.
+try {
+  const hold = await store.settle();
+  store.stop();
+  if (hold === null) chooseAgain();
+  else if (hold.state === 'active') pay(hold.holdId);
+  else showPaymentUnderWay(hold); // 'locked': a payment for it has begun already. Do not begin another.
+} catch (error) {
+  // A SettleError: the service could not be brought to say what the hold is. Not "no hold":
+  // the picker stays open, getState().message says why, and the buyer tries again.
+  // error.hold, error.ageMs and error.readOwed say what the store knows ("Going on to payment").
+}
+```
+
+`getState()` answers the same object until something changes, and every change makes a new one. What did not change keeps its identity: the index, the record of sections, each section, each set of taken seats. A tap copies no seat.
+
+## A picker on a page
+
+`createPicker(container, options)` of `open-seatmap/picker` makes a store, draws it in `container`, and starts it. Where the page has a 2D context it draws both modes: first two buttons, `view.list` and `view.map`, the one shown pressed, and under them the map, or the list where `initialView` is `'list'` ("The map" below). Where the page has none it draws the list alone, and shows no buttons. It is what a host calls when it wants a picker and not the parts of one: `createPickerStore`, `mountListView` and `mountMapView` stay for a host that draws a store itself.
+
+```ts
+import { createPicker } from 'open-seatmap/picker';
+
+const picker = createPicker(document.getElementById('seats')!, { adapter, onHoldChange: showCart });
+
+// The buyer goes on to payment: with what settle() gives, as "Going on to payment" says.
+const hold = await picker.settle();
+
+// The page is left: nothing more is read, and no timer is left. The hold is not given up.
+picker.destroy();
+```
+
+| Method | What it does |
+|---|---|
+| `getHold()` | the hold as the service last answered it, or `null`: the store's `getState().hold` |
+| `settle()` | the store's `settle()`, what a host goes to payment with |
+| `releaseHold()` | gives up the hold; resolves when the service has answered or could not be reached, and is never rejected |
+| `setOptions(options)` | changes the options that can change while the picker runs, below |
+| `destroy()` | takes the views out of the container, which gets back the inline values it had, and stops the store. It releases nothing: `releaseHold()` and `settle()` still work afterwards, as the store's do after `stop()`. A second call does nothing |
+
+The picker reads nothing while its document is hidden, and reads at once when it is shown again: it hands the document's `visibilitychange` to the store's `setVisible` ("Polling").
+
+**The styles** are `open-seatmap/picker.css`, which the host loads as a file: a `<link rel="stylesheet">`, or the import of a bundler that writes it to a file of its own. The picker injects no `<style>`, and writes no `style` attribute, neither in markup nor with `setAttribute`: the theme's colours are custom properties set on the container through its style object, which a content security policy does not refuse (the container then has a `style` attribute in the document, which no policy reads). A page under `style-src 'self'`, with no `'unsafe-inline'`, shows the picker as it is. (A bundler's development server that injects imported styles as a `<style>` element is refused by such a policy; that is the server's doing, not the picker's.)
+
+**What can change after the picker is made.** `setOptions` takes four options. A key that is there with `undefined` takes the option away; a key that is not there leaves it as it is.
+
+| Option | Taken from |
+|---|---|
+| `onHoldChange`, `onError` | the next call |
+| `newIdempotencyKey` | the next write |
+| `oneCategoryPerHold` | the next tap |
+
+Every other option is read once, when the picker is made, and `setOptions` leaves it as it was: neither the list nor the store is made again for it, so a host that hands the same options anew each time, as a React component does, changes nothing. To change one of them, a host destroys the picker and makes another; in React, it gives the component a new `key`. They are `adapter`, `mode`, `strings`, `theme`, `categoryText`, `maxSeats`, `resumeHoldId`, `now`, `holdPollSeconds`, `currentHoldDeadlineMs`, `readDeadlineMs`, `writeDeadlineMs` and `initialView`. The list draws its texts and its theme when it is mounted; the store works out its limit, its deadlines, its intervals and its clock when it is made, reads `resumeHoldId` at its first start, and keeps the names, prices and colours of the categories with the map it read. `initialView` is read by `createPicker` once: it says which mode is shown first, and the buyer switches with the buttons from then on.
+
+## The map
+
+`mountMapView(container, store, options)` draws a store as a map, as `mountListView` draws it as a list; `createPicker` draws both, one at a time. The map is a canvas a buyer drags with one finger, pinches with two, zooms with a wheel or with the buttons `map.zoomIn`, `map.zoomOut` and `map.fit`, and taps. Around the canvas is everything else of the list mode, made by the list's own code: the status region and its notices, the question before a wheelchair space is held, the other hold in payment, the cart and the best-available form. So both modes show the same cart, the same time left and the same messages, from one store. The canvas is hidden from a screen reader (`aria-hidden`); the list is always one button away.
+
+A tap is taken by how the place under it is drawn. On a place drawn whole, the map zooms to it, opens it and says its name and what is free in it. On seats drawn as dots, it zooms in to the seats about the tap. On a seat drawn as a mark, it is `toggleSeat`, said as a press in the list is, by its section, row and seat; a tap between seats does nothing. On a standing area it says the area's name and what is free, and shows the list's form for a number of its places under the map. A tap that comes while the map is still moving from a tap or a button, or within 300 ms of a tap that zoomed, holds nothing: the zoom on its way lands where it was going, and the tap zooms in twice about itself, as a double tap does, and is a tap that zoomed: a third tap within 300 ms of it holds nothing either. What is said is also shown on a line over the top of the canvas, which, once the map is moved at the dots and seats levels, names the place in its middle: the canvas draws no names there. A seat is called free or taken only while its place's taken seats are read (or it is the buyer's, or on its way): where its place was closed since, the line names the place. A tap on the line is the line's, and does nothing. The line takes at most half of the canvas's height: a long name at a large size of text (three times the size, say) is not cut, and what does not fit scrolls inside the line, while half of the map stays in sight below it. While it holds more than it shows, the line is a stop of Tab, after Show the whole map, and a group named by `map.line`, which the arrows and Page Down scroll; it stops being one once it shows all it holds. A buyer who needs the text that large is served best by the list. With nothing to say it is unseen, takes no tap, and keeps the height of one line; a fit and a zoom to a place keep the map below it, by its height as it is drawn (more with larger text, a name of several lines or a wide font), and above the foot of the mode where the foot lies over the canvas. The line's band comes first, up to three quarters of the canvas's height; the foot's band takes what is left of those three quarters; the map always keeps a quarter. The zoom buttons and the canvas are one block (`.sp-map-top`), as tall as one row of buttons (44px) and the canvas's own height: where the buttons take more rows, the canvas gives those rows up, down to its least height, rather than move down. A legend under the canvas names each category with its colour and each mark of a seat (taken, yours, on its way, wheelchair space, companion seat, restricted view) in the texts of the list.
+
+The canvas has `touch-action: none`: every touch on it is the map's, so the page is scrolled by a touch beside the map, not on it. A wheel over the map zooms it; a wheel that only goes sideways is left to the page. Safari's own pinch events on a Mac are taken, and a wheel of the same pinch is not taken again.
+
+In the list the best-available form comes first, a few presses of Tab from the top, then the places, then the cart. In the map the canvas and its buttons come first, so that a phone's first screen shows the whole canvas, and the form comes after them: from the `view.map` button it is four presses of Tab away, past `map.zoomIn`, `map.zoomOut` and `map.fit`, and two more on a chart of two levels, whose buttons come first; then the cart. What the store's answers bring and take away (the notices, the question before a wheelchair space is held, the other hold in payment, and the store's message) is at the foot of the mode, after them, and stays in sight at the bottom of the view. The form's height changes with no answer of the store, so nothing above the canvas, or above the list's seats, changes its height when the store answers or the cart grows, and a seat does not move under the buyer's finger between two presses. While the hold has a seat, or a place held more than 0 times, the foot's last line shows how many tickets it has, its seats and its places to stand together (`cart.count`, "Tickets held: {count}"), the time left as the cart shows it, and a button named `cart.heading` that takes the focus to the cart; that time is not a second timer and is not spoken, and the line goes with the hold. The foot takes at most 40% of the view's height (`40svh`, the smallest view the browser's bars leave; `40vh` where a browser has no `svh`, before Safari 15.4 and Chrome 108), so that text at twice its size or a zoom of 400% leaves most of the view to the places: what does not fit scrolls inside the foot. The question, as it opens, is scrolled to the top of the foot, its first line in sight, and takes the focus without the browser's own scroll, which would move the page to show the whole of a question taller than the foot; the page is scrolled to the foot only where the foot is out of the view (a host's box that scrolls, with its bottom below the screen's). A browser without `preventScroll` (before Safari 15) scrolls as it did. The foot lies over what is below it: the picker's buttons, fields and seats keep a scroll margin of its height, which the mode keeps up to date as the foot changes, so that a control the browser scrolls to for the keyboard's focus is never under it. The foot has 6px of padding at its sides and a `scroll-padding` of 6px, the room of the focus ring of its own controls, which a box that scrolls would otherwise cut. While it holds more than it shows and has no control of its own (a message, with no hold, at a zoom of 400%), the foot is a stop of Tab itself, after the cart: a group named by `status.messages`, whose focus ring is drawn inside it, which the arrows, Page Down, Home and End scroll. It stops being one, and loses its name, once it shows all it holds (a taller view, a shorter message) or has a control, and where it had the focus then, the focus goes to the cart's heading. The foot is a `group` always, so that only its name comes and goes, never the role around the status region in it. In the list, that an open section's seats are on their way is said once by the status region, as well as shown. The words are spoken by the mode's one status region, as before.
+
+A place is opened in the store (`openSection`) when it meets the canvas at the dots level or finer, and closed (`closeSection`) when it is far from it: it stays open while it meets the canvas grown by half its size on every side and its pitch is no less than 0.9 of the dots threshold. The map draws a place's seats from the store's `taken` of the moment, so a place the store closed is drawn whole until it is open and read again; no seat is shown free from seats the store no longer reads. The list does the same: an open section whose taken seats are not read (yet, or again) shows the loading line and no seat. It keeps the height of its rows meanwhile: they are drawn under the loading line, unseen (`.sp-row--reserve`), `inert`, hidden from a screen reader, out of the order of Tab and with no `data-seat`, each seat with the box its state will have (the buyer's and those on their way as such, the others as free, whose box a taken seat's is), so that the seats' coming changes no height and moves nothing below the section. A section of a split chart whose document is not read yet keeps the height its index entry gives: its rows' names and numbers of seats, the seats numbered from 1, with no flags. That is exact for rows of seats numbered so with no flag; a row with a flagged seat is taller by the line of the flag's words (0.75rem at a line height of 1.4, 7.2 px at the default size), and more where the flags' words make the row take one more line of seats. Each level has a viewport of its own, fitted the first time it is shown and kept from then on; a section read later that widens the level does not fit it again, and `map.fit` does. A drag leaves at least a quarter of the canvas's width and height on the level. With more than one level, a group of buttons named by `level.switch`, one for each level named by `level.name`, sits beside the view buttons and calls `setLevel`; the map shows the store's `level` and nothing of another, and closes the places of a level that is not shown. A zoom stops at half the fit of the whole canvas (what lies over it, the line and the foot, does not move this) and at a seat pitch of 64 CSS pixels; a step outward never makes the map larger, also where a fit that keeps clear of the line and the foot is already smaller than that. A place goes from one level of detail to the next only once its pitch is a tenth past the threshold, so that a pinch that rests on one does not flip it. A frame is drawn only when something drawn changed, one draw a frame at most; with `prefers-reduced-motion` a zoom of a button or a tap is a jump. While `createPicker` shows the list, the map's places are closed; a section either mode has open is read.
+
+**Both modes on one store, by hand.** `createPicker` counts, for each section, the modes that have it open, and the store closes a section only when neither has. A host that mounts `mountMapView` and `mountListView` on one store itself has no such count: the map closes the sections it leaves, those the list has open among them, and the list then shows such a section as loading until the buyer closes it and opens it again. Such a host keeps one of the two mounted at a time, or uses `createPicker`.
+
+The canvas's backing store is its box at the device's pixel ratio, and follows the ratio when it changes without a new size (a window moved to another screen). Under forced colours (`forced-colors: active`) the map is drawn in the system's colours with the theme's `noCategoryColors` on. Every colour of the theme is resolved by the page before it is drawn, and a colour the canvas refuses is drawn as the default theme's colour of the same name.
+
+### In React
+
+```tsx
+'use client';
+import { useRef } from 'react';
+import type { SeatingAdapter } from 'open-seatmap/picker';
+import { SeatPicker, type SeatPickerHandle } from 'open-seatmap/react';
+
+// The page loads open-seatmap/picker.css as a stylesheet, as above.
+export function Seats({ adapter }: { adapter: SeatingAdapter }) {
+  const picker = useRef<SeatPickerHandle>(null);
+  const pay = async () => {
+    const hold = await picker.current?.settle();
+    // ...
+  };
+  return <SeatPicker ref={picker} adapter={adapter} onHoldChange={showCart} className="seats" />;
+}
+```
+
+`SeatPicker` of `open-seatmap/react` makes one picker with `createPicker` when it is mounted, and destroys it when it is unmounted, so strict mode's mount, unmount and mount leaves one picker and no timer of the first. Later props go to `setOptions`: a new function, or a new object for an option, never mounts the picker again; an option that is read once is changed with a new `key`. React draws a `div` and nothing in it: the views in it are the picker's. The `div` has the class `sp-picker` beside the host's `className`, and fills its container: `picker.css` gives it the container's width and, where the container has a height, that height, the picker scrolling inside. The host sizes the container. A box that scrolls cuts what is drawn beyond the edge of its padding, so the box has a padding of 5px, inside the height it takes: the room of the focus ring, which is 3px wide and 2px off a control. Its `scroll-padding` is 6px, the same room and one pixel more, which keeps the ring whole where a browser scrolls a control into view to the nearest edge: a scroll position is a whole number of pixels. The theme gives the ring its colour and nothing else, so the room does not change with the theme. The rule is of no weight (`:where(.sp-picker)`), so a class of the host's on the `div` wins over it, and there is no inline style, which a policy refuses where a server wrote it. `:where()` is in Chrome and Edge from 88, Safari from 14 and Firefox from 78; a browser without it drops the rule, and the box is then as tall as the list and has no padding of its own, which a container that scrolls by itself, or one with no height, does not need; nothing else changes. A ref holds `releaseHold()`, `getHold()` and `settle()`; `settle()` called before the component has made its picker (from a parent's layout effect, which runs first) is rejected with a `SettleError` whose `code` is `STOPPED`, as for a store that does not run. The built file begins with `'use client'`, takes React from the host, and takes the picker from `open-seatmap/picker`, so that a page that uses both has one picker. React is an optional peer dependency, `^19.0.0`, the version the tests run: a host of `open-seatmap/picker` alone needs none.
+
+## The options
+
+`createPicker(container, options)`, `SeatPicker`'s props and `createPickerStore(options)` take the same options. Only `adapter` is needed.
+
+| Option | What it is | Default |
+|---|---|---|
+| `adapter` | the host's adapter over its seating service (`docs/adapter.md`) | needed |
+| `mode` | `'select'`, or `'view'`: the map and the list are shown, and no hold call of any kind is made ("Display only, no server") | `'select'` |
+| `initialView` | `'map'` or `'list'`: the mode `createPicker` shows first, where the page can draw the map | `'map'` |
+| `strings` | the host's texts, by key ("The texts"); a key left out is the English default | none |
+| `theme` | the host's colours and font ("The theme"); a field left out is the default's | none |
+| `categoryText` | what each of the seller's categories is called and what it costs, by category id, as the host words them | the chart's names, and no price ("Categories and flags") |
+| `maxSeats` | the most seats and places together the buyer may choose; the map's `rules.maxSeatsPerOrder` holds as well, and the smaller wins | the map's |
+| `oneCategoryPerHold` | a tap on a seat of another category than the hold's is not sent | `false` |
+| `resumeHoldId` | the id of a hold the buyer had before the page was loaded again; it is read once the chart is | none |
+| `onHoldChange` | called with the hold when something a host can show of it changed, and with `null` when the buyer has none ("A hold that is read") | none |
+| `onError` | called for what a buyer cannot mend: a session that cannot be renewed, a request the service calls malformed, a refused origin, a fault of the service | none |
+| `holdPollSeconds` | how often the hold is read while one is shown | `HOLD_POLL_SECONDS` (30); at least `HOLD_POLL_SECONDS_MIN` (5) |
+| `readDeadlineMs`, `writeDeadlineMs` | how long a read and a write may take before they count as no answer | `READ_DEADLINE_MS` (10,000), `WRITE_DEADLINE_MS` (15,000) |
+| `currentHoldDeadlineMs` | how long the look for the buyer's live hold may take where a tap waits behind it | `CURRENT_HOLD_DEADLINE_MS` (3,000) |
+| `newIdempotencyKey` | makes the key of each write: 1 to 255 printable ASCII characters other than the space ("The idempotency key") | `newIdempotencyKey` |
+| `now` | this device's clock, in milliseconds, read for the time that passed | `Date.now`, with the platform's steady clock beside it |
+
+Which of them can change while the picker runs is "What can change after the picker is made", above.
+
+## The texts
+
+Every word the picker shows or says is a text of `strings`, by its key. A host hands over the texts of its language, and a key it leaves out is shown in English: `missingStringKeys(strings)` lists them, which a host's test of its locale calls. A value is a text, in which `{name}` stands for the value of that name, or a function that is handed the values and answers the text, for a language whose words change with a number:
+
+```ts
+const plural = new Intl.PluralRules('ru');
+const free = { one: 'свободное место', few: 'свободных места', many: 'свободных мест', other: 'свободного места' };
+const strings: Partial<PickerStrings> = {
+  'section.free': ({ count }) => `${count} ${free[plural.select(Number(count)) as keyof typeof free]}`,
+  'seat.name': 'Место {name}',
+};
+```
+
+The placeholders of each text are the values it is given. A name a text does not use may be left out of it; a name the picker does not give stays as it is written. Each text takes its direction from its own words, so a host's text in Arabic or Hebrew is shown right to left beside a seat label of digits. A new key is listed in `CHANGELOG.md` under "New string keys" in the version that adds it, and is shown in English until a host gives it.
+
+| Key | The English default | Placeholders |
+|---|---|---|
+| `code.SEAT_NOT_AVAILABLE` | Not all of that is free any more. Please choose again. |  |
+| `code.NOT_ON_SALE` | Seats cannot be chosen right now. |  |
+| `code.HOLD_IN_PAYMENT` | You have seats that are being paid for. Finish that payment, or give those seats up to choose again. |  |
+| `code.HOLD_LIMIT_REACHED` | The most seats you can hold: {max}. | `{max}` |
+| `code.COMPANION_NEEDS_WHEELCHAIR` | A companion seat can only be chosen together with a wheelchair space in the same row or at the same table. |  |
+| `code.HOLD_LOCKED` | Your seats are being paid for and cannot be changed now. |  |
+| `code.HOLD_ENDED` | The seats you had are no longer held. Please choose again. |  |
+| `code.HOLD_CHANGED` | Your seats were changed somewhere else. Please check them and try again. |  |
+| `code.HOLD_RATE_LIMITED` | That was too fast. Your change is sent in a moment. |  |
+| `code.SESSION_INVALID` | Your session has ended. Please start again. |  |
+| `code.HOLD_NOT_FOUND` | Your seats are no longer held. Please choose again. |  |
+| `code.HOLD_NOT_YOURS` | Those seats are not held for you. Please choose again. |  |
+| `code.SEATING_BUSY` | It is very busy right now. Please try again in a moment. |  |
+| `code.BAD_REQUEST` | That did not work. Please load the page again. |  |
+| `code.NOT_FOUND` | This seat map is not available. |  |
+| `code.ORIGIN_REFUSED` | This seat map cannot be shown here. |  |
+| `code.INTERNAL_ERROR` | Something went wrong. Please try again. |  |
+| `code.NETWORK` | No answer came. Please check your connection and try again. |  |
+| `code.unknown` | That did not work. Please try again. |  |
+| `view.list` | List |  |
+| `view.map` | Map |  |
+| `level.name` | Level: {name} | `{name}` |
+| `level.switch` | Choose a level |  |
+| `section.name` | {name} | `{name}` |
+| `section.free` | {count} free | `{count}` |
+| `row.name` | Row {name} | `{name}` |
+| `seat.name` | Seat {name} | `{name}` |
+| `seat.free` | Free |  |
+| `seat.taken` | Taken |  |
+| `seat.yours` | Yours |  |
+| `seat.pending` | Being held for you |  |
+| `seat.wheelchair` | Wheelchair space |  |
+| `seat.companion` | Companion seat |  |
+| `seat.restrictedView` | Restricted view |  |
+| `cart.heading` | Your seats |  |
+| `cart.empty` | You have not chosen a seat yet. |  |
+| `cart.remove` | Remove |  |
+| `cart.release` | Give up all seats |  |
+| `cart.places` | Places: {count} | `{count}` |
+| `cart.count` | Tickets held: {count} | `{count}` |
+| `cart.notFound` | This seat is not on the seat map, so it cannot be removed on its own. You can give up all seats. |  |
+| `countdown.label` | Time left |  |
+| `countdown.announce` | Your seats are held for {time} more. | `{time}` |
+| `countdown.ended` | Your time ran out, and your seats are no longer held. |  |
+| `countdown.time` | {minutes}:{seconds} | `{minutes}`, `{seconds}` |
+| `hold.booked` | These seats are bought. |  |
+| `hold.joined` | Your seats were changed in another window, and what you chose here was added to them. Please check them. |  |
+| `hold.startAgain` | Start again |  |
+| `best.heading` | Best available seats |  |
+| `best.category` | Category |  |
+| `best.quantity` | How many seats |  |
+| `best.submit` | Find seats |  |
+| `best.wheelchair` | How many of them are wheelchair spaces |  |
+| `area.quantity` | How many places |  |
+| `area.submit` | Hold places |  |
+| `hint.stranded` | This leaves a single seat on its own. |  |
+| `limit.max` | The most seats you can choose: {max}. | `{max}` |
+| `limit.category` | All the seats of one order are of one category. |  |
+| `wheelchair.notice` | This is a space for a wheelchair user. Please choose it only if someone in your group needs it. |  |
+| `wheelchair.confirm` | Yes, we need this space |  |
+| `wheelchair.cancel` | No, choose another seat |  |
+| `companion.needsWheelchair` | A companion seat can only be chosen together with a wheelchair space in the same row or at the same table. Please choose the wheelchair space first. |  |
+| `companion.noWheelchairFree` | A companion seat can only be chosen together with a wheelchair space in the same row or at the same table, and none is free there. |  |
+| `companion.removedWith` | Companion seats removed together with that wheelchair space: {count}. | `{count}` |
+| `other.heading` | You have seats in payment |  |
+| `other.release` | Give those seats up |  |
+| `map.zoomIn` | Zoom in |  |
+| `map.zoomOut` | Zoom out |  |
+| `map.fit` | Show the whole map |  |
+| `map.line` | Map details |  |
+| `status.loading` | Loading the seat map |  |
+| `status.unavailable` | This seat map is not available. |  |
+| `status.viewOnly` | Seats cannot be chosen right now. You can look at the map. |  |
+| `status.retry` | Try again |  |
+| `status.messages` | Messages |  |
+| `state.paused_admissions` | The sale is paused. You can look at the map, and choose seats when it goes on. |  |
+| `state.paused_holds` | Choosing seats is paused. You can look at the map, and choose seats when it goes on. |  |
+| `state.paused_payments` | Payments are paused, so seats cannot be chosen right now. You can look at the map. |  |
+| `state.closed` | The sale is closed. You can look at the map. |  |
+| `text.separator` | `", "` |  |
+
+`code.HOLD_RATE_LIMITED` is also given `{seconds}`, the wait the refusal asked for, and `countdown.announce` `{seconds}` beside `{time}`, for a host whose text is a function.
+
+## The theme
+
+`theme` holds the colours and the font; a field left out is the default's. `applyTheme` sets each one on the picker's container as a custom property, `--sp-` and the field's name with its words joined by hyphens (`seatFree` is `--sp-seat-free`), and `picker.css` reads nothing else. The map draws with the same colours.
+
+| Field | Custom property | Default | What it colours |
+|---|---|---|---|
+| `font` | `--sp-font` | `system-ui, -apple-system, "Segoe UI", Roboto, sans-serif` | every text |
+| `background` | `--sp-background` | `#FFFFFF` | the picker's box and the map |
+| `text` | `--sp-text` | `#1F2328` | every text and border of a control |
+| `seatFree` | `--sp-seat-free` | `#57606A` | a seat that can be chosen, where its category gives it no colour |
+| `seatTaken` | `--sp-seat-taken` | `#818B98` | a seat that is taken (3.45:1 against white, as a border that tells a state must be at least 3:1) |
+| `seatYours` | `--sp-seat-yours` | `#1A7F37` | a seat of the buyer's hold |
+| `seatPending` | `--sp-seat-pending` | `#9A6700` | a seat on its way, before the service has answered |
+| `sectionStroke` | `--sp-section-stroke` | `#8C959F` | the outline of a place on the map, and lines between parts |
+| `focusRing` | `--sp-focus-ring` | `#0969DA` | the ring of the control that has the keyboard's focus |
+| `categoryColors` | | the chart's colours | the colour of each of the seller's categories, by id |
+| `noCategoryColors` | | `false` | `true` draws every state by its shape alone, with no category's colour: for a theme of system colours |
+
+No state is told by colour alone: a taken seat is struck through and dashed, a seat of the buyer's has a double border and bold text, a seat on its way has a dotted border, and a seat's flags are words; on the map each has a mark of its own, which the legend names. Under forced colours the map draws in the system's colours with `noCategoryColors` on. A colour the canvas refuses is drawn as the default theme's colour of the same name.
+
+## In a box that scrolls
+
+The picker is as tall as what it shows, and the page scrolls it, unless its container has a height: then the picker scrolls inside it (`SeatPicker` fills its container so). Its foot (the messages, the question about a wheelchair space, the other hold in payment and the line of the hold) stays in sight at the bottom of whatever scrolls, and takes at most 40% of the height of the window, so that larger text or a zoom leaves most of it to the places. A host whose box is much shorter than the window gives the foot a height of its own, with a rule of its page that is more specific than the picker's:
+
+```css
+#seats .sp-list .sp-foot {
+  max-height: 8rem;
+}
+```
+
+What does not fit in the foot scrolls inside it, and a keyboard reaches it: while it holds more than it shows and has no control, it is a stop of Tab itself.
+
+## What the picker never does
+
+- **It never pays, and never goes to payment.** It holds seats; a host takes the hold that `settle()` gives to its own payment step, which checks the hold itself ("Going on to payment").
+- **It never navigates and never opens a window.** No link, no `location`, no `window.open`.
+- **It never releases a hold on its own because it is unmounted, destroyed or hidden.** `destroy()` and an unmounted `SeatPicker` stop it and leave the hold to its expiry, so that a buyer who reloads the page, or goes on to pay, keeps the seats. A host that wants them given up calls `releaseHold()`.
+- **It makes no network call of its own.** Every read and write goes through the adapter. It loads no font, image or script from anywhere, injects no style, runs no `eval`, makes no worker, and carries no analytics.
+- **It sends no request that it knows a service will refuse:** none over the seat limit, none that would leave a companion seat without its wheelchair space, and none while the map is not on sale.
+
+## Display only, no server
+
+A chart can be shown with no seating service at all: on a venue's page, as a seating plan in a brochure site, as a preview in a tool of your own. It is not a sale: nothing is held, and no call leaves the page. The mock seating service of `open-seatmap/mock` stands in for a server, on a chart the host already has:
+
+```ts
+import { createMockService } from 'open-seatmap/mock';
+import { createPicker } from 'open-seatmap/picker';
+
+const chart = await (await fetch('/venue.chart.json')).json(); // a chart the host already has, by its own means
+
+const service = createMockService({ chart, now: Date.now });
+service.takeAsOther(['S1-A-3', 'S1-A-4']); // optional: seats shown as taken
+createPicker(document.getElementById('plan')!, { adapter: service.adapter('viewer'), mode: 'view' });
+```
+
+In the view mode a press on a seat changes nothing, and the picker makes no hold call of any kind: only the map, the chart and what is taken are read, from the mock, in the page. The site's page `/view/` is this example. The same works with the chart editor (`docs/editor.md`), which draws a chart and needs no server either.
+
+## Known limits
+
+- **A swap of wheelchair spaces at the seat limit.** Where the buyer's hold is at the most it may have and every seat of it is swapped for others that do not fit beside them, the hold is released first and the new seats make a new hold ("Between a release and a new hold"). A wheelchair space swapped for another of the same row so goes with its companion seats, which the buyer then chooses again. No two changes do it otherwise: a change either adds or removes, an addition first would pass the limit, and a removal first would leave the companion seat without a wheelchair space, which the service refuses. Holding the companion seats again in the new hold would let them go for a round trip, in which another buyer may take one and the whole new hold be refused.
+- **A companion seat refused for want of a wheelchair space is not offered with one.** Where a tap on a companion seat is refused (`companion.needsWheelchair`), or the service refuses one with `COMPANION_NEEDS_WHEELCHAIR`, the picker says the rule and holds nothing: it does not offer, as one button, to hold the wheelchair space of that row or table together with the seat. The buyer chooses the space and then the seat. A host that wants to point at the spaces has `wheelchairSpacesFor` ("Accessible seats").
+- **A seat of a section that is not loaded.** A hold resumed on a split chart may hold seats of a section the picker has not read. Their lines in the cart show; a press of Remove on one of them opens its section first, says that it waits for it, and is made once the section can be read ("Categories and flags"). A tap on the map reaches such a seat once its section is open.
+
+## Going on to payment
+
+**A host goes to payment with what `settle()` resolves, and with nothing else.** Not with `getState().hold`, not with what `onHoldChange` last gave, and not after `stop()` alone.
+
+`settle()` resolves once nothing is in flight, nothing waits to be sent and no read of the hold is owed, with the hold as the service has it: the answer of the last hold call, where one came since `settle()` was called, and else the answer of one read of the hold that it makes for this. So a tap that was on its way is in the hold it resolves with, and a hold that ended or changed in another window is not handed over as it was. It resolves `null` when the buyer has no hold.
+
+**Where that read gets no answer.** `settle()` is a courtesy to the buyer and not what keeps a payment safe: a seller's payment step checks the hold with the service itself. So a read that is down is not let stop every payment. `settle()` resolves with the hold as the service last answered it when all three of these are so:
+
+- the read that confirms for it got no answer: the adapter's `NETWORK`, which is also what a read is that passes its deadline; `SEATING_BUSY`; or an answer that cannot be read. That read is sent once, and not again when no answer comes: nothing rests on it, and a read that hangs keeps the buyer for `readDeadlineMs`, not for three times that;
+- no read of the hold is owed that something rests on: for a change whose answer was lost or is not in, for a hold to resume that was never read. A routine check that failed is no such read: the check on coming back to the page, or the slow read, which is the read of the hold the store makes by itself every `holdPollSeconds` while one is shown ("A hold that ended or changed somewhere else"). Such a check is taken for the confirmation, and tried once more;
+- the service's last answer about the hold, to a change or to a read, was young when the read was taken for the confirmation: no older than `holdPollSeconds`, and no older than 60 seconds (`HAND_OVER_MAX_AGE_SECONDS`) whatever `holdPollSeconds` is. Exactly that old is young enough; a millisecond more is not.
+
+Nothing is said to the buyer then, and `onError` is not called. A later call of `settle()` never changes what an earlier one is answered: a call made while a confirming read is under way is answered with that read, as the first is. A read that is refused with anything else says something, and is taken at its word: `HOLD_ENDED`, `HOLD_NOT_FOUND` and `HOLD_NOT_YOURS` mean there is no hold, and `settle()` resolves `null`; every other code is a rejection, as below.
+
+**A host looks at the `state` of the hold it is handed.**
+
+| `settle()` gives | What the host does |
+|---|---|
+| a hold whose `state` is `active` | goes to payment with it |
+| a hold whose `state` is `locked` | a payment for it is under way already, in another window or begun before the page was loaded again: it shows that, and begins no other |
+| `null` | there is nothing to pay for: the buyer chooses again |
+| a rejection | nobody can tell: the picker stays open, and `message` says why |
+
+**When the hold cannot be confirmed, `settle()` is rejected**, with a `SettleError` whose `code` is the code of the answer that stood in the way (`NETWORK` where no answer came; `STOPPED` where `stop()` was called while it waited). It is rejected, and not resolved with `null`, because `null` says "the buyer holds nothing", which a host acts on, and "nobody can tell" is not that: the service may hold seats for the buyer that the picker does not show. A host that awaits it cannot go on to payment by mistake. `message` says why, and `settle()` can be called again. It works after `stop()` too, and before `start()`: a hold that was to be resumed is then read for it.
+
+The error carries what the store knows, so that a host can choose for itself:
+
+| Field of the `SettleError` | What it is |
+|---|---|
+| `code` | the code of the answer that stood in the way |
+| `hold` | the hold as the service last answered it, or `null` where the store has none |
+| `ageMs` | how long ago the service gave that answer, in milliseconds, by this device's count; `null` where there is no hold |
+| `readOwed` | whether, when the error was made, a read of the hold was owed that something rests on: a change whose answer was lost, also one that was lost or given up while `settle()` waited, or a hold to resume that was never read. `false`: only a check stood in the way, the read `settle()` made for itself or a routine one, and `hold` is the service's last word |
+
+A host may go on to its payment step with `error.hold` all the same, because that step checks the hold with the service and refuses one that has ended or changed. The store still refuses by default: it cannot know that a host's step checks. Where `readOwed` is true the service may hold a seat for the buyer that `hold` does not show, and a host that goes on with `hold` then takes payment for less than the buyer holds; where it is false, `hold` is what the service last said, and only its age and the code are in the way.
+
+One case of "nobody can tell" is answered `null`: after a new hold whose sends got no answer, where the adapter has no `readCurrentHold`. The service may then hold a seat for the buyer under an id the picker never got. There is nothing a host could pay for, and nothing the picker could read; "A new hold that got no answer" says what the buyer sees.
+
+`busy` is true while the store is not done with the hold: a call is in flight or waits, or a read of the hold is owed, which is also so while that read cannot be had. A picker disables its way to payment while `busy` is true. It is a sign for the screen; the hand-off itself is `settle()`.
+
+`stop()` releases nothing, and gives up the call that is in flight through its signal. Whether the service carried that call out, nobody reads: the store then owes a read of the hold, `busy` stays true, and the next `settle()` or `start()` makes that read.
+
+A page that goes on counting the hold down after the picker is stopped takes `getState().remainingSeconds` when `settle()` has resolved, before it calls `stop()`, and counts down from that. It does not work the time out from the hold's own `expiresAt` and `now`: the hold `settle()` gives may be an answer that was up to a minute old when `settle()` asked, and older still by the time a read that hung was given up; its `now` is the service's clock at that answer. `remainingSeconds` does not go on after `stop()`.
+
+## Loading
+
+`start()` reads the map, and then the chart and availability together. `status` is `loading` until all three are read, and then `ready`, in one step: no subscriber sees `ready` without the chart, the map and the counts.
+
+- A chart that comes whole is validated and split with `splitChart`, and all its sections are loaded. A chart that comes as an index has no section loaded until `openSection` asks for it. The state is the same in both cases: `index`, and `sections` with what is loaded.
+- **A section of a split chart that cannot be read for now.** Where its document cannot be had for a reason that may pass (`NETWORK`, `SEATING_BUSY`, `INTERNAL_ERROR`, `HOLD_RATE_LIMITED`, and a read that is not answered by its deadline, which is `NETWORK`), the section stays open.
+  - *How often it is read.* `openSection` reads it with the three sends of any call, 400 ms and then 1,200 ms apart. Where the refusal names a `retryAfterSec`, the store sends nothing more before that time. After that, the poll reads it again with one send at a time, and less often each time, as the documents are asked again ("Loading"): 2 s after the last try, then 4 s, 8 s, 16 s, and every 30 s from then on. It is never read sooner than a `retryAfterSec` the last refusal named. `openSection` asked again for such a section reads it at once, with three sends. Once the section is had, it is read no more. Closing it, or `stop()`, ends the reads.
+  - *What is said.* Once the sends of the open have failed (three, or the one a `retryAfterSec` lets go), the code's text is said as for a document that cannot be read: it ranks below the answer to what the buyer last did, which stays until they act again. It goes when the section is had, when it is closed, and at `stop()`. `onError` is not called for these codes.
+- A section the service has no document of (`NOT_FOUND`), and one answered with a code that does not pass (`BAD_REQUEST`, `SESSION_INVALID`, a code the table does not have, an answer that cannot be read), is closed after its read. The code's text is the answer to opening it. One of no document is not asked for again until `chartHash` changes; another is read again where `openSection` asks for it again. `ORIGIN_REFUSED` makes the map unavailable, and `onError` is called, as for any document.
+- A chart that is not a chart, an index that has not the shape of one, and an index from an adapter that has no `readChartSection` give `status: 'unavailable'`. Nothing is thrown, and no document is read any more.
+- **A map, a chart or availability answered `NOT_FOUND`** gives `status: 'unavailable'` too, with `code.NOT_FOUND`, at the start and at a poll: the event has no map yet, or not any more. But not for good: the store loads the three again, from the map, once five seconds have passed, or the polling interval of the map last read where that is longer (a map read at the start counts, though the chart or availability was not had), and again after each `NOT_FOUND`, never sooner. Meanwhile the state has `retrying`, `{ at }`: when the store reads again, by this device's clock in milliseconds; a host tells "not available yet" from the end of a run by it, and the list offers no way to try again while it is there. When all three are had, `status` is `ready`, `retrying` is gone and the map is polled as at any start; a hold the buyer has stays theirs throughout. An answer of a poll that was asked for before the `NOT_FOUND`, or before the load that had the three, is not taken when it comes later: it is older than what the store has. Nothing is read while the picker is not shown, and `stop()` ends the waiting with every other timer of the store, and takes `retrying` away. `onError` is not called.
+- **`ORIGIN_REFUSED` beside `NOT_FOUND`**, in one load, one poll, or a hold call while the store waits: `ORIGIN_REFUSED` wins, whichever came first. The run ends: nothing is read again by itself, `retrying` goes, the message is `code.ORIGIN_REFUSED`, and `onError` is called once, at the start as at a poll.
+- While a document cannot be had for a reason that may pass (`NETWORK`, `SEATING_BUSY`, `INTERNAL_ERROR`), the store stays `loading` and asks again: after 400 ms, after another 1,200 ms, and from then on after 2 s, 4 s, 8 s, 16 s and every 30 s. After the third try it shows the code's message. A chart that could not be had is asked for by a map that is read again.
+- **`unavailable` is the end of a run**, except after `NOT_FOUND`. Nothing more is read until `stop()` and `start()`. A picker that shows the map as unavailable, with no `retrying`, offers the buyer a way to try again, and that is what it calls. A hold the buyer has stays theirs, its countdown goes on, and it can be released.
+- Once the chart is loaded, the buyer's hold is read: the one `resumeHoldId` names; or, with none, the buyer's live hold, where the adapter has `readCurrentHold` ("A hold that is read").
+
+## The states of a map
+
+A seat can be chosen only while the map's `state` is exactly `on_sale` and the store's `mode` is `select`: that is `selectable`. In every other state the picker is view-only: it shows the map, availability and the buyer's hold, and a tap sends nothing. A hold the buyer has can be released in every state.
+
+| `state` | `selectable` | The message, by its key in `strings.ts` |
+|---|---|---|
+| `on_sale` | yes | none |
+| `paused_admissions` | no | `state.paused_admissions` |
+| `paused_holds` | no | `state.paused_holds` |
+| `paused_payments` | no | `state.paused_payments` |
+| `closed` | no | `state.closed` |
+| any other text | no | `status.viewOnly` |
+
+The picker makes no difference between the states but the message. A state it does not know is not taken to be on sale.
+
+A service may refuse a hold with `NOT_ON_SALE` while the map the picker read still says `on_sale`: a document is served for a while after it was built. The picker is then view-only at once, and believes the map again when it has read one at least `pollSeconds` after the refusal.
+
+## Polling
+
+| What | When |
+|---|---|
+| availability | every `pollSeconds` |
+| the map | at every third poll |
+| the taken seats of a section or table | only while it is open, only when availability says it changed, and never sooner than `pollSeconds` after it was last read |
+| the chart | when the map names another `chartHash` |
+| the map, the chart and availability, after `NOT_FOUND` on one of them | every five seconds, or every `pollSeconds` where that is longer, until all three are had |
+| the hold, while one is shown | every `holdPollSeconds` (30 unless the host says otherwise, and never less than 5), counted in polls from the service's last answer about the hold, so never more often than `pollSeconds` |
+
+- `pollSeconds` is the map's, when it is a number from 1 to 30. Any other value, a missing one, a text, 0, 31, is 2. The three numbers are `POLL_SECONDS`.
+- A section changed when the `v` availability gives it differs from the `v` availability gave it when its taken seats were last asked for. Where there is no `v`, it changed when its free counts did. `v` is compared for equality and for nothing else. The store compares availability's `v` with availability's own earlier one. It does not compare it with the `v` of the document of taken seats, though `docs/adapter.md` says the two are one value.
+- Nothing is read while `setVisible(false)`, but a hold whose count reaches zero ("The countdown"). Becoming visible reads availability, the map and the hold at once, and the interval begins again from then.
+- Every read has a number. An answer that arrives after a newer one was applied is dropped, and so is an answer for a section the buyer has closed.
+- A read has a deadline, 10 s unless `readDeadlineMs` says otherwise. A read that is not answered by then is a read that got no answer: it is counted, the buyer is told after three in a row, and it is asked for again at the next poll. While a read is within its deadline, no second read of the same document is sent. An answer that comes after the deadline is still taken, when no newer one was.
+- A standing area has no document of taken seats and is never asked for one.
+
+## The hold
+
+`toggleSeat(seatId)` is a tap: a seat the buyer wants becomes not wanted, and the other way round. `pending` holds the seats on their way.
+
+- **One write at a time.** The first tap is a new hold of that seat. Taps made while a write is in flight are folded into the next writes: one change for the removals, then one for the additions. A seat tapped twice before it is sent is never sent. A seat tapped again while it is being added is removed afterwards.
+- **A hold is never left empty.** Removing the last of what it has is a release. Before that release the hold is read: where another window of the buyer added to it, the seats this window knew of are removed at the version read, and nothing is released.
+- **These in place of those.** Swapping every seat of the hold for others, with the taps made before anything of them is sent, goes one of two ways.
+  - *Where the new seats fit beside the old ones* (the hold may have that many): the new seats are added first and the old ones removed afterwards, so that the hold is never empty and stays the hold it was. The removal belongs to the addition: when the addition is refused (a seat is taken, the service's limit is lower than the store knew), the removal is not sent, and the buyer keeps what they had.
+  - *Where they do not fit*, at the seat limit: the hold is read and released first, and the new seats are then sent as a new hold, with a new id and a new countdown. No tap is refused, and nothing is sent that the service would refuse for the limit. This is what the store sends when the buyer gives the seats up, waits, and then chooses. Where the new hold is refused (a seat was taken meanwhile), the buyer holds nothing and reads that refusal's message: the seats they tapped away are given up.
+- **What is not sent, and what the buyer is told.** A tap on a seat that is shown as taken (`code.SEAT_NOT_AVAILABLE`); beyond `maxSeats` (`limit.max`); with `oneCategoryPerHold`, on a seat of another category than what is held (`limit.category`); on a hold that is in payment (`code.HOLD_LOCKED`); on a map whose seats cannot be chosen (the text of its state, or `code.NOT_ON_SALE`); on a companion seat with no wheelchair space of its row or table wanted (`companion.needsWheelchair` or `companion.noWheelchairFree`, in "Accessible seats", which also says when a tap on a wheelchair space is held back for a question). A tap on a seat the loaded chart does not have does nothing and says nothing: no picker draws such a seat. `maxSeats` is the smallest of the option, the map's `rules.maxSeatsPerOrder`, and the `max` of a `HOLD_LIMIT_REACHED` the service answered in this run. It is of seats and places together: a place in a standing area counts as a seat, as it does for a service. And it is held against the most the hold would have at any moment of the order the requests are sent in, not only against what the buyer wants in the end:
+  - a tap on a seat counts the seats wanted, a wheelchair space that waits to be given up behind the other of its row ("Accessible seats"), which is still held while the tapped seat is added, and for each standing area the larger of the places held and the places asked for, since seats are sent before places;
+  - `requestPlaces` with more places than are held counts the seats wanted and the places of the other areas beside the number asked for; fewer places are never refused;
+  - `requestBestAvailable` is sent last, after everything that waits to go has gone, and counts what there will be then.
+
+  Each is refused with `limit.max` where the count would pass `maxSeats`, and nothing of it is sent. And no addition leaves the store that would take the hold, as the store has it then with its seats and its places, over `maxSeats`: where the hold grew in another window, or a removal that made room was refused, the addition is not sent and the message is `limit.max`, or that of the refusal that came first.
+- **`requestBestAvailable(category, quantity)`** asks for that many more seats of one of the seller's categories. A second request while one is on its way is not taken: it would double the seats. A third argument asks for wheelchair spaces among them: "Accessible seats".
+- **`requestPlaces(area, quantity)`** sets how many places of a standing area the buyer wants in all. The store sends the difference, and the same number twice asks for nothing. Places count toward `maxSeats` with the seats.
+- **`releaseHold()`** drops what waits to be sent, lets a write that is in flight land, and releases the hold. It resolves when the service has answered or could not be reached, and is never rejected: `true` when the buyer holds nothing now (released, gone already, or there was none), `false` when the hold is still there, its seats are sold, or nobody can tell. It needs no read of the hold first: it is what it says. It releases a hold the store only knows by the id it was to resume. It works after `stop()` too.
+- **A write has a deadline**, 15 s unless `writeDeadlineMs` says otherwise. At the deadline it is given up through `options.signal` and counts as an answer that did not come.
+
+A seat the buyer holds is theirs whatever a document says: every document lists it as taken, and `hold` wins over `taken`.
+
+### A hold that ended or changed somewhere else
+
+The service may end or change a hold without this window asking: another window of the buyer makes a hold or adds a seat, whoever runs the sale releases it, a payment locks it. So the store reads the hold it shows:
+
+- every `holdPollSeconds` while one is shown and the picker is visible;
+- at once when the picker becomes visible again;
+- before a removal of the last it knows of the hold becomes a release;
+- when its countdown reaches zero;
+- when `settle()` is called.
+
+A hold that the read finds ended is dropped, the host is told `null`, and the message is `code.HOLD_ENDED` (`countdown.ended` for one that lapsed, `hold.booked` for one whose seats are sold).
+
+**None of these reads stands between the buyer and a change of the hold that is shown.** A tap is sent as a change at once, with the version the store has, also while such a read is in flight or cannot be had. The service answers the change with the hold, which is its word as much as a read's; or refuses it with `HOLD_CHANGED`, and the store reads and repeats; or with `HOLD_ENDED`, and an addition goes on as "What each code does" says for it. A read that was in flight when the tap came is still owed afterwards, unless the change was answered with the hold. Its own answer, should it come, is dropped: it was sent before the change, so it is no newer than what the change was answered with. Giving the hold up does not wait for such a read either.
+
+The read before a release is part of the release, and the release waits for it.
+
+### A read of the hold that is owed
+
+A read of the hold is owed after a call whose outcome nobody knows, after `HOLD_CHANGED`, and at the moments above. While it is owed:
+
+- **no new hold is made**: one made meanwhile would take the place of a hold the buyer may have. So where the store shows no hold (an id to resume that could not be read yet, a new hold nobody answered), a tap waits for the read, and is not sent when the read fails. A change of a hold that is shown does not wait, and neither does a release;
+- **`busy` is true**, also while the read cannot be had: until the service has answered about the hold, by a read or by a change. **`settle()` is rejected** while a read that something rests on cannot be had. An answer of a change ends that too, but it does not stand for the read that confirms the hold for `settle()` at each call: where nothing rests on a read, `settle()` asks again, and "Going on to payment" says what it does when that read fails;
+- **a read that fails stays owed.** Only an answer that says the hold is gone or is not the buyer's (`HOLD_NOT_FOUND`, `HOLD_NOT_YOURS`, `HOLD_ENDED`, a state other than `active` and `locked`) ends it. No answer, a fault, a code the table does not have, an answer that cannot be read: none of them says so, and none is taken to. The buyer is told.
+
+**How often it is asked for again.** A read that failed is tried again with one send, at a poll, and less often each time: after `pollSeconds`, then after twice that, and so on, up to `holdPollSeconds`, where it stays. Where the refusal carries `retryAfterSec` (`HOLD_RATE_LIMITED`, and `SEATING_BUSY` where a service gives one), it is not tried sooner than that. So, at a `pollSeconds` of 2, a service that is busy is asked 7 times in the two minutes after the first failure, and once every `holdPollSeconds` from then on. The buyer's own act (a tap, `settle()`, giving the hold up) tries at once, with one exception: a tap does not, while the wait a refusal asked for with `retryAfterSec` is not over. A change of a hold that is shown is sent all the same, without the read; a tap that would make a hold is answered with what was said of the read, and is not kept waiting. After `SESSION_INVALID` twice, and after `ORIGIN_REFUSED`, it is tried again only when the buyer or the host next acts. The reads the store makes as a matter of routine (the slow read, the read on becoming visible) are one send from the start; a read that something rests on has the three sends of any call the first time.
+
+**The host is told once for as long as the reads fail**, through `onError`, when a read is left owed with a code that will not pass by itself: anything but `NETWORK`, `SEATING_BUSY`, `INTERNAL_ERROR` and `HOLD_RATE_LIMITED`. Each such code is told once, however many reads fail with it and whatever the buyer does meanwhile, and again only when a read of the hold by its id has been answered since and a later one fails. A host can then renew its session, or load the page again.
+
+**A hold to resume has an end.** No hold that was made before the store got its id can be live later than `rules.holdSeconds` after that. When that time has passed and the read still could not be had, the id is forgotten, the host is told `null` through `onHoldChange`, `busy` is false, and the buyer can choose; what was said stays until they do. Until then the buyer sees the code's text on a map where a tap is answered with that text. **A picker offers "start again" there**, which is `releaseHold()`: it releases by the id the store was given, and resolves `true` when the service answered that the hold is released or gone.
+
+Two reads are let go when they fail: a look for the buyer's live hold that is only worth a try (at the start, after `HOLD_ENDED` on a new hold, when the hold to resume is gone); and any read of the live hold that is answered with something nobody can use, after which the picker goes on as one without `readCurrentHold`.
+
+### A new hold that got no answer
+
+Three sends of a new hold that are not answered leave the picker with no hold and no id. `docs/adapter.md`, "Making a hold", says what can be recovered; this is what the store does.
+
+- **With `readCurrentHold`**, it reads the buyer's live hold and takes it. `null` means none was made. While that read gets no answer it stays owed, until no hold made by those sends could still be live (`rules.holdSeconds` after the last of them).
+- **Without it**, the store remembers the seats it asked for, for that long. The documents will come to list such a seat as taken, because the service holds it, for this buyer. A tap on it is sent all the same: a service that keeps one live hold for a buyer answers with a new hold that has the seat; any other answers `SEAT_NOT_AVAILABLE`, and the seat is then a taken seat like any other. What a buyer sees meanwhile: the message of `NETWORK`, no hold, and their seat drawn as taken until they tap it again.
+
+### The idempotency key
+
+Every write carries a key from `newIdempotencyKey()`, or from the function the host hands over. A key is 1 to 255 printable ASCII characters other than the space, `!` to `~`, so that no header changes it on its way. A key of the host's function that is not, or that is no text, is not sent: the store sends one of its own for that write, and reports a `TypeError` that says what a key must be, once for the store (by `reportError` in a page, else `console.error`). Where the host's function throws, the store sends one of its own too, and reports what it threw, once for the store, apart from the `TypeError`. The same request sent again carries the same key: after `NETWORK`, after `SEATING_BUSY`, after a session was renewed. A request that is another one has a key of its own: the change repeated at a newer version after `HOLD_CHANGED`, the new hold after `HOLD_ENDED`, whatever is sent after a wait.
+
+The store does not count on a service acting on the key. A new hold that was sent twice may have been made twice: the second takes the place of the first, and the store shows the answer it got. A change that was sent twice may meet `HOLD_CHANGED` the second time: the store reads the hold, finds the change made, and sends nothing more.
+
+## Accessible seats
+
+A chart flags a seat `wheelchair`, a space for a wheelchair user, or `companion`, a seat for the person who comes with them. `accessibleSeats` in the state is the rule of the event for those seats, as the map last read says it (`docs/adapter.md`, "Accessible seats"): `released` for a map whose `rules.accessibleSeats` is exactly that, and `reserved` for every other map: one that says `reserved`, one that says nothing, one that says a word the store does not know. It is `reserved` before a map is read, and it follows a map that changes between reads.
+
+While it is `released`, the store does nothing of what follows: a flagged seat is tapped, sent and removed like any seat. While it is `reserved`:
+
+**A wheelchair space is asked about before it is sent.** A tap that would add a seat flagged `wheelchair` sends nothing. `confirmation` in the state becomes `{ kind: 'wheelchair', seatId }`, and `pending` does not show the seat. A picker says what the space is for (`wheelchair.notice`) and offers two answers:
+
+- `acceptConfirmation()`: the seat is sent as any tap is. The yes is held to what is so when it is said: the seat meets every check a tap meets but this question, so a space that is shown as taken by then is not asked for, and the buyer is told. Where the seat has become the buyer's meanwhile, in another window, nothing is sent.
+- `declineConfirmation()`: nothing was sent, and nothing is.
+
+Both do nothing where no question is open. `message` is not used for the question: it is a field of its own, so that a picker can draw it with its two answers.
+
+Once the buyer has said yes, a later wheelchair space is added without the question, until `stop()`: a store that is started again asks again. A no is no yes, and neither is a question that gave way. A tap that removes a wheelchair space asks nothing. The question is the last of a tap's checks, so it is asked only about a tap that would be sent: not about a space that is shown as taken, one beyond `maxSeats`, one of another category under `oneCategoryPerHold`, or on a map whose seats cannot be chosen.
+
+No proof is asked for and nothing about the buyer is kept or sent: the store keeps one yes for the length of a run, and the request for the seat is the request for any seat.
+
+**A second act while a question is open: the question gives way.** Whatever the buyer does next about the hold takes the question away, and nothing of its seat is sent:
+
+- a tap on another seat is carried out as the tap it is; where that seat is a wheelchair space, the question is asked about it in place of the first;
+- a tap on the seat the question is about takes that tap back, as a second tap on a seat does anywhere;
+- `requestBestAvailable`, `requestPlaces` and `releaseHold` are carried out.
+
+It is not ignored, because a picker that shows the question beside the map would then be left with seats that do nothing when tapped; and no second question waits behind the first, because a picker would have to draw a queue of them. What is no act of the buyer on the hold leaves the question open: opening a section, changing the level, a poll, a read of the hold, the page hidden and shown.
+
+**A map that turns to `released` while a question is open.** The question is dropped, and nothing is sent. A write begins with something the buyer does, never with a map that was read: the buyer had not said yes, so the seat is not added for them. The next tap on the space is sent at once.
+
+**A companion seat is taken with a wheelchair space of its row or table.** A tap that would add a seat flagged `companion` while the buyer wants no wheelchair space of the same row, or at the same table, sends nothing, and the message is `companion.needsWheelchair`, which tells the buyer to choose the wheelchair space first; where every wheelchair space of that row or table is shown as taken, it is `companion.noWheelchairFree`, which does not. What the buyer wants is the hold as it will be once everything that is pending is carried out: a space that is held, or one that was confirmed and is on its way, counts: the two then go in one request, or the space first and the companion seat after it. A space that is being given up does not count, and neither does one that was only asked about. A table counts as the row.
+
+`wheelchairSpacesFor(seatId, state)`, of the picker's entry, answers the wheelchair spaces a companion seat accompanies, seats with both flags among them, from the `index` and the `sections` of the state, so that a host application can point at them when it shows that message. It answers an empty list for a seat that is no companion seat, and for a seat of a section that is not loaded.
+
+A seat with both flags is a wheelchair space, here as for a service (`docs/adapter.md`, "Accessible seats"). It is asked about like any wheelchair space, is never refused as a companion seat, and is held alone; it counts as the wheelchair space of a companion seat of its row or table; and it is never one of the companion seats that go with a wheelchair space that is removed. A companion seat, in everything this section says, is a seat flagged `companion` and not `wheelchair`.
+
+**Removing a wheelchair space takes its companion seats with it.** A tap that removes a wheelchair space removes with it the companion seats the buyer wants that would be left without one, in the same request (`remove: { seats: [...] }`), and the message is `companion.removedWith`, with `{count}` the number of companion seats that went. A service would refuse the space alone. Where another wheelchair space of the row is wanted, the companion seat stays with that one, and nothing is said. Where that other space is still on its way, it is added first and the removal follows it. A companion seat that only waited to be sent is not sent.
+
+**No request leaves that would break the rule.** The checks above are made at the tap, against what the buyer wants then. Taps are sent later and one write at a time, and what a request meets may have changed by then: the space a companion seat waited behind was refused, the hold ended or was changed in another window. So the store asks once more, at the one place every request for the hold passes, just before it is sent: what would this request leave the buyer holding, were it answered yes? It must keep the companion rule, under the rule as the map last read says it.
+
+- A change that keeps the rule only once an addition that waits has landed is sent after that addition, where removals otherwise go first. Swapping one wheelchair space of a row for another is the case: the new space is added, then the old one removed, and the companion seat is never without one.
+- A change that cannot keep the rule is not sent: a companion seat whose space was refused, a removal of a space whose replacement was refused, a companion seat that would be sent as a new hold after its hold ended. Only the seats that break the rule are taken out of the request, and the rest of it is sent. They are undone in the state as a refused tap is, and nothing is marked as taken that is not.
+- The buyer is told once, by the message of the refusal that brought it about (`code.SEAT_NOT_AVAILABLE`, `code.HOLD_ENDED`). Where no refusal said anything, as after a hold that was changed in another window and read again: for a companion seat that is not added, the message is `companion.needsWheelchair`; for a wheelchair space that is not removed, it is `code.HOLD_CHANGED`, because the buyer holds the space and what they need to know is that their seats are not what this window showed. The next tap on the space takes its companion seat with it.
+- The seat limit is part of it. The reordering keeps the old space in the hold while the new one is added, so a swap of spaces needs room for one seat more than the buyer wants in the end. A tap on a further seat that would not leave that room is refused at the tap with `limit.max` ("The hold"), and nothing of it is sent. A request for the best seats is not held to the old space: it is sent after the space has gone.
+
+The same holds for a change that is made again at a version that was read, and for an addition that is sent again as a new hold: they pass the same place.
+
+**A hold that breaks the rule as it is read.** A hold may come to the store with a companion seat and no wheelchair space: read back after the page was loaded again, made in another window, or made while the rule was `released`. It is shown as it is, with its flags in `holdFlags`, and nothing is said of it. Every seat of it can be removed, and it can be added to. Removing a wheelchair space from such a hold takes with it only the companion seats that the removal leaves alone, and not one that was alone already.
+
+**The best seats, with wheelchair spaces.** `requestBestAvailable(category, quantity, accessible)` takes an optional third argument, `{ wheelchair: n }`, and sends it as `bestAvailable.accessible`: `n` of the seats are to be wheelchair spaces, and the service takes the rest from the companion seats beside them and then from the seats next to those, all in one row or at one table. `n` is a whole number from 1 to `quantity`; anything else is the caller's error, and nothing is sent, as with a `quantity` that is none. What is sent is `{ wheelchair: n }` and nothing else of the argument. No question is asked: asking for wheelchair spaces is the buyer's statement. Once the request is answered, the buyer has said yes in the sense above. It is sent under `released` too. Without the third argument, a request for the best seats is given no flagged seat while the rule is `reserved`; that is the service's doing, and the store sends such a request as it always did.
+
+**What the store cannot see, the service decides.** The store keeps these rules for the seats it has loaded. A seat of the hold in a section that was never opened is no seat it can place, and it leaves the rule to the service, whose refusal is `COMPANION_NEEDS_WHEELCHAIR`: the refused change is undone, and only that one; the code's message is shown; no seat is marked as taken; and the map is read again, so that `accessibleSeats` is what the service has now.
+
+| Text | Shown |
+|---|---|
+| `wheelchair.notice` | with an open `confirmation`: what a wheelchair space is for |
+| `wheelchair.confirm`, `wheelchair.cancel` | the two answers, for `acceptConfirmation()` and `declineConfirmation()` |
+| `companion.needsWheelchair` | in `message`, after a tap on a companion seat while no wheelchair space of its row or table is wanted and one of them can be chosen; and where a companion seat was held back from a request for the rule and no refusal said anything |
+| `companion.noWheelchairFree` | in `message`, after such a tap while every wheelchair space of its row or table is shown as taken |
+| `companion.removedWith` | in `message`, after a tap that removed a wheelchair space and `{count}` companion seats with it |
+| `code.COMPANION_NEEDS_WHEELCHAIR` | in `message`, after the service refused a change with that code |
+
+The defaults are short and make no legal claim. The law on selling accessible seats differs from place to place, and it is the seller's to know; a host hands over the words that fit its own.
+
+## The countdown
+
+`remainingSeconds` is worked out from the hold's `expiresAt` and the service's `now`, less what has passed on this device **since the request was sent** whose answer gave the two. From the sending, and not from the answer's arrival: the service read its clock after the request reached it, so the count can only be early, by the round trip at most, and never shows time the service does not give.
+
+- This device's clock is read for the time that passed and for nothing else, so a clock that is wrong by minutes or hours changes nothing.
+- It is worked out again at every tick and never counted down: after the device slept, the next tick reads what is left.
+- **The time that passed never goes down.** A device clock that is set back gives a hold no time. Where the platform has a clock that only goes forward, the store reads it beside the device's, and the larger of the two counts; a host that hands over a clock of its own (`now`) hands over the only one.
+- The last second reads 1, and it reads 0 exactly when no time is left.
+- **At 0 the hold is read once, and the answer decides.** A clock that leapt forward looks from here like a hold whose time is up. Where the service says the hold has lapsed, it is dropped, `onHoldChange(null)` is called once, the message is `countdown.ended`, and nothing is released. Where it says the hold is live and has time left, the count goes on from that answer. Where it says the hold is live with no time left (`expiresAt` equal to `now`), the time is up. Where the read cannot be had, the hold is dropped as the count says. This read is made while the picker is hidden too, but not after a code ended the run: then it cannot be had, and the hold is dropped as the count says.
+- A hold that any answer gives as live with `expiresAt` equal to `now` is a hold at 0: it is read once, as above.
+
+The other hold of `HOLD_IN_PAYMENT` counts the same way, from when the refused request was sent.
+
+## What each code does
+
+The table of codes is in `docs/adapter.md`. The store does what a row says on the call the row is about. On the other calls:
+
+| Code | On a new hold | On a change | On a release | On a read of the hold |
+|---|---|---|---|---|
+| `SEAT_NOT_AVAILABLE` | the request is undone; the seats it names are shown as taken | the same; the hold and its version stay | | stays owed |
+| `NOT_ON_SALE` | undone; view-only | undone; view-only; a removal that waited is still sent | | stays owed |
+| `HOLD_IN_PAYMENT` | undone; `otherHold` | | | |
+| `HOLD_LIMIT_REACHED` | undone; `maxSeats` is the `max` it carries | the same; a removal that waited is still sent, but one that belonged to the refused addition | | |
+| `COMPANION_NEEDS_WHEELCHAIR` | undone; the map is read again | the same; the hold and its version stay; what waited behind it is still sent | the hold stays; the map is read again | stays owed |
+| `HOLD_LOCKED` | | undone with what waits; the hold is `locked`; it is read once, for its expiry | the same | |
+| `HOLD_ENDED` | undone with what waits; nothing is sent again; the live hold is read where the adapter can | an addition: the buyer's live hold is looked for where the adapter can, and the addition goes into it; where there is none, or no look, it is sent once as a new hold. A removal: no hold | no hold | no hold |
+| `HOLD_CHANGED` | | the hold is read, and the change made once more at that version | | |
+| `HOLD_RATE_LIMITED` | waits, then sends | waits, then sends | waits, then sends | stays owed; nothing waits for it; read again no sooner than `retryAfterSec` |
+| `SESSION_INVALID` | one refresh, one repeat | the same | the same | the same; then owed until the buyer or the host acts |
+| `HOLD_NOT_FOUND`, `HOLD_NOT_YOURS` | | no hold | no hold, no message | no hold |
+| `SEATING_BUSY`, `NETWORK` | three sends, then undone | three sends, then undone | three sends; the hold stays | three sends, or one for a routine read and for a later try; stays owed |
+| `BAD_REQUEST` | undone; `onError` | undone; `onError` | the hold stays; `onError` | stays owed; `onError` once |
+| `INTERNAL_ERROR` | undone; `onError` | undone; `onError` | the hold stays; `onError` | stays owed |
+| `ORIGIN_REFUSED` | the map is unavailable; `onError`, once for the run | the same | the same | the same; owed until the buyer or the host acts |
+| any other code | undone; `code.unknown` | undone; `code.unknown` | the hold stays; `code.unknown` | stays owed; `code.unknown`; `onError` once |
+
+"Stays owed" is "A read of the hold that is owed", above.
+
+- **What is undone.** The refused request always. What waited behind it too, but after `SEAT_NOT_AVAILABLE` and `COMPANION_NEEDS_WHEELCHAIR`, where the other taps are about other seats, and after `NOT_ON_SALE` and `HOLD_LIMIT_REACHED`, where a removal that waited is still worth sending.
+- **`COMPANION_NEEDS_WHEELCHAIR`.** The store sends no request that it can see would break the companion rule ("Accessible seats"), so this comes from a service that knows more, of a seat in a section this window has not loaded, or whose rule changed since the map was read. No seat is marked as taken: the seats the refusal names are nobody else's. The map is read again at once, where there is a map to read and the store is started.
+- **`SEAT_NOT_AVAILABLE`.** The refusal may name only the first seat that was refused. Those it names are marked as taken at once. Nothing is concluded of the others: they are what the documents say. A seat of the buyer's own hold is never marked. The section is read again `pollSeconds` after the refusal, and a mark is dropped only by a document that was asked for at least `pollSeconds` after it: one asked for sooner may be older than the refusal and show the seat free.
+- **`HOLD_IN_PAYMENT`.** `otherHold` has the other hold's id and the seconds it has left, from the refusal's `expiresAt` and `now`. `releaseOtherHold()` releases it. A refusal that lacks one of the three, or whose two times do not hold together, shows the message and offers nothing: a countdown is never made up.
+- **`HOLD_ENDED` on an addition.** The hold this window showed has ended, often because another window of the buyer made one. Where the adapter has `readCurrentHold`, the store looks for the buyer's live hold first: once, with the deadline of a look that is worth a try. A live hold that it finds is shown, and the addition goes into it at the version that was read, so the other window's hold is not ended; the message is then `hold.joined`, which says that the seats were changed in another window and that what was chosen here was added to them, and not that the hold ended: the buyer is looking at a hold that has their tap in it. Where that addition is refused, the message is the refusal's. One that is in payment is shown and not changed, and the message is `code.HOLD_LOCKED`. Where there is no live hold, the look cannot be had, or the adapter cannot look, the addition is sent once as a new hold. An addition that is refused `HOLD_ENDED` a second time is not sent again.
+- **`HOLD_ENDED` on a new hold.** There is no addition to send again and the refusal names no other hold. The store sends nothing by itself: two windows of one buyer would otherwise end each other's holds in turn.
+- **`HOLD_CHANGED`.** The `version` beside the code is not what the store goes by: it reads the hold. A second `HOLD_CHANGED` in a row sets the message; the hold is read once more, so that the seats shown are the seats held, and the change is not made again.
+- **`HOLD_RATE_LIMITED`.** Nothing is undone: the change waits `retryAfterSec`, with whatever is tapped meanwhile, and is sent then. Without `retryAfterSec`, or with one that is not a number from 0 up, the wait is `pollSeconds`, never none. A wait is at least one second, at most an hour, and never longer than the hold has left. After three waits in a row the change is undone.
+- **`SESSION_INVALID`.** One refresh, and the same call once more with the same key. The renewed session has the three sends of any call.
+- **`ORIGIN_REFUSED`.** On whichever call or document it comes, it ends the run: nothing is read again by itself, and `onError` is called once for the run. A second refusal in the same run, two in one poll or a hold call after the first, is not told again. One that comes after the map went unavailable for another reason is told, as the first of the run. A load of the map that was on its way when it came asks for nothing more, and shows nothing of what it read; nor does a new chart a poll asked for, and the sections that were open are not read again for it. A new run, `start()` after `stop()`, tells it again. Nor does the store send anything again by itself once the run has ended: a hold call it would send again (the resends after `NETWORK` and `SEATING_BUSY`, the call repeated after a session was renewed) is answered with the code that ended the run, as the service would answer it, and is not sent; a section of a split chart is not read again after `NETWORK`; the seats of a hold are not looked for in another section; and a count that reaches zero is not read, but the hold is dropped as the count says. What the buyer or the host does after it (giving the hold up, `settle()`) is still sent, once.
+- **`SEATING_BUSY` and `NETWORK`.** Three sends in all, 400 ms and then 1,200 ms apart, with one key. After `NETWORK` on a change or a release nobody knows whether the service carried it out, so a read of the hold is owed. A `retryAfterSec` beside `SEATING_BUSY` does not move the three sends of a write; it holds back the next try of a read that is owed.
+- **An answer that cannot be read** (`UNREADABLE`, or anything that is neither an answer nor a refusal) is `unknown`. On a change or a release a read of the hold is owed, because the call may have been carried out; on a new hold, "A new hold that got no answer" holds.
+
+On a document:
+
+| Code | At the start | At a poll |
+|---|---|---|
+| `NOT_FOUND` | unavailable; the three are asked for again after five seconds, or `pollSeconds` where that is longer, until they are had | the map and availability: the same. A section's taken seats: the section has none, and is not asked again until `chartHash` changes |
+| `ORIGIN_REFUSED` | unavailable; `onError`, once for the run | unavailable; polling stops; `onError`, once for the run |
+| `NETWORK`, `SEATING_BUSY`, and a read that is not answered by its deadline | asked again, as "Loading" says | the last document is kept, and it is read at the next poll. After three in a row, the code's message |
+| `INTERNAL_ERROR`, `HOLD_RATE_LIMITED` | asked again, as "Loading" says | the last document is kept, and it is read at the next poll. Nothing that is shown changes |
+| any other code | unavailable; `code.unknown` | the last document is kept; `code.unknown` once; read at the next poll and no sooner |
+
+## What the store reads is checked
+
+The types of `src/picker/adapter.ts` say what an adapter hands over, and the store does not take their word for it. A document or a refusal with a field of the wrong type is an answer that cannot be read: a map without a `state`, a `taken` that is not a list, a hold whose `seats` are not a list or whose `version` is a text, a `max` that is no number. None of them is taken as zero, as empty or as on sale. One field is read otherwise, and says so below: a `retryAfterSec` that cannot be read is as if it were not there.
+
+A hold must hold together too:
+
+- a hold that is answered for a change or a read of another hold, under another `holdId`, cannot be read;
+- a hold that holds its seats (`active`, `locked`) ends at its `now` or after it, and no more than a day after it. One whose `expiresAt` is before its `now`, or in milliseconds, or beside a `now` of 0, cannot be read: no countdown is made from it. One whose `expiresAt` equals its `now` has no time left ("The countdown"). A hold that has ended may end before its `now`;
+- a hold that holds its seats has a seat, or places of a quantity from 1: a hold is never left empty, and one that is answered so (no seat, and no place or only places of 0) cannot be read.
+
+Of a refusal the store reads the fields that come with its code and no others: `seats` and `area` with `SEAT_NOT_AVAILABLE`; `holdId`, `expiresAt` and `now` with `HOLD_IN_PAYMENT`; `max` with `HOLD_LIMIT_REACHED`; `retryAfterSec` with `HOLD_RATE_LIMITED`, and with `SEATING_BUSY` where a service sends one, which the table of codes does not ask of it. A `retryAfterSec` that is not a number from 0 up is as if it were not there, beside either code: a wait that cannot be read does not cost the buyer the call. After `HOLD_RATE_LIMITED` the store then waits `pollSeconds`, as it does where the refusal names no wait; it never takes such a value for zero. The `version` beside `HOLD_CHANGED` is not read at all.
+
+Two fields are not held to a type. `pollSeconds` that is no interval is 2. The reserved `overlay` is read where it has its shape and ignored where it has not: the picker never requires it.
+
+An adapter that throws, or whose promise is rejected, is answered as an answer that did not come.
+
+## A hold that is read
+
+| What the read answers | The store | `onHoldChange` | The message |
+|---|---|---|---|
+| `active` | has the hold | the hold | none |
+| `locked` | has the hold, and sends no change of it | the hold | `code.HOLD_LOCKED` at a tap |
+| `released` | has no hold | `null` | `code.HOLD_ENDED`; none when resuming, or when the buyer had asked for the release |
+| `lapsed` | has no hold | `null` | `countdown.ended` |
+| `booked` | has no hold; its seats are shown as taken | `null` | `hold.booked` |
+| any other state | has no hold | `null` | as `released` |
+| `HOLD_NOT_FOUND`, `HOLD_NOT_YOURS` | has no hold | `null` | none when resuming, else the code's |
+| anything else | keeps what it had; the read stays owed | nothing | the code's |
+
+`onHoldChange` is called when something a host can show has changed: the hold's id, its `state`, its `version`, its `expiresAt`, its seats or its places. A read that only moved the service's `now` calls nothing. `getState().hold` is the hold as it was last answered, `now` and all, and so is what `settle()` gives.
+
+**Between a release and a new hold.** Where every seat of the hold is swapped for seats that do not fit beside it ("These in place of those"), the hold is released before the new one is made, and for that one round trip the buyer has no hold: `onHoldChange` is called with `null` and then with the new hold, and `getState().hold`, which is `getHold()` of a picker, is `null` meanwhile, while `busy` is true. A host that empties its own cart on `null` empties it for that moment too, and fills it again at the next call. A host of the store that says the cart is empty waits for `busy` to be false first, as the list does; the list of `createPicker` says so only then, and keeps the place of that line meanwhile, unseen and unread, so that nothing below it moves when it is said.
+
+The seats a release gives up are free in the state that has its answer, though the document of their section that was read while they were held lists them as taken, as every document lists the buyer's seats: no state of the release itself shows them as taken, nor as the buyer's again, and the list says such a seat is free. A later read can show them as taken again. A service serves a document for a while after it built it, as "The states of a map" says, and where the next read of the section is answered with a document built while the seats were held, they are listed as taken, and are shown so until a read is answered with a document built after the release. The same holds for the seats a change removes.
+
+**At the start.** With `resumeHoldId` the store reads that hold. Where it is gone, and the adapter has `readCurrentHold`, the buyer's live hold is looked for: another window may have made one since. With no `resumeHoldId`, the live hold is looked for where the adapter can say what it is: a second window, or a page that was loaded again by a host that kept no id, then takes the hold the buyer has, and its first tap changes that hold in place of ending it. That look is worth one try, and says nothing when it finds none. A tap made while it is under way waits for its answer, but no longer than `currentHoldDeadlineMs` (3 s unless the host says otherwise): then the tap is sent and makes a hold. An answer of the look that comes later still is taken when nothing was asked of the hold meanwhile, and dropped otherwise; a `releaseHold()` that found nothing to give up is something asked. In `view` mode no hold is read.
+
+`level` becomes the level of the first seat of a hold that was taken at the start, unless the buyer chose a level meanwhile.
+
+A release answers `{ released: true }`, also for a hold that had already ended: the store has no hold. It answers `{ released: false, state: 'booked' }` for a hold whose seats were sold to the buyer: the store has no hold, the host is told `null`, the message is `hold.booked`, and the seats are shown as taken, never as free.
+
+## Categories and flags
+
+Every category id the store reads from a service is the seller's. `categories` has, for each category of the map: the `name` and the `price` the host gave in `categoryText`; for a `color`, the host's `theme.categoryColors`, else the chart's category of the same id; for a `name` the host gave none for, the chart's. Where neither has one, the entry has none: nothing is made up.
+
+`holdFlags` has the flags (`wheelchair`, `companion`, `restricted_view`) of every seat of the hold, however the seat came to be in it. What the store does about the first two is "Accessible seats". For a split chart a seat may be in a section the buyer never opened: the store reads that section for it and does not keep it. The printed name of the section says where to look first, and the seat's id decides.
+
+`holdSections` has, beside it, the id of the section or the table each seat of the hold is in. It is the store's own lookup in the chart, by the seat's id: the section of a loaded seat, else the section the seat was found in by the reading above. It is never the printed `section` of the hold, which is text to show and is not looked up. A seat that no section has, and one that is still being looked for, has no entry. A picker that removes a seat of a section the buyer has not opened opens that section first: a tap is sent only for a seat of the loaded chart.
+
+With `oneCategoryPerHold`, a seat's category is the map's `overlay` when it names one, else `seatCategory` of the chart. Where the service answers another category for a seat than the picker would have said, the picker cannot tell what a seat is sold as, and leaves the rule to the service.
+
+## Messages and hints
+
+`message` is one text at a time, the first there is of: the answer to what the buyer last did; a document or a hold that cannot be read; why there is no map; why seats cannot be chosen; the hint below. The answer to what the buyer did stays until they next act. The question about a wheelchair space is not a message: it is `confirmation`.
+
+`stranded` lists the free seats the buyer's selection would leave on their own: `strandedSeats` says which, but for a companion seat that the buyer could not choose. While `accessibleSeats` is `reserved`, a companion seat whose row or table has no wheelchair space the buyer wants is not listed: a tap on it would be refused ("Accessible seats"), and the hint never points at a seat the store would refuse. The message is `hint.stranded`. It is a hint: no call is held back for it.
+
+## The numbers
+
+| Name | Value | What it is |
+|---|---|---|
+| `POLL_SECONDS` | 1, 30, 2 | the range of the polling interval, and the interval where the map gives none in range |
+| `MAP_EVERY` | 3 | the map is read at every third poll |
+| `HOLD_POLL_SECONDS` | 30 | how often the hold is read while one is shown; the option `holdPollSeconds` |
+| `HOLD_POLL_SECONDS_MIN` | 5 | the least `holdPollSeconds` can be: a smaller number is taken as this one, and nothing is said of it |
+| `CURRENT_HOLD_DEADLINE_MS` | 3000 | how long a look for the buyer's live hold may take where a tap waits behind it; the option `currentHoldDeadlineMs` |
+| `HAND_OVER_MAX_AGE_SECONDS` | 60 | the oldest the service's last answer may be for `settle()` to hand the hold over when its read gets no answer, where `holdPollSeconds` is not less |
+| `RESEND_DELAYS_MS` | 400, 1200 | the waits between the three sends of a call that was not answered |
+| `READ_DEADLINE_MS` | 10000 | how long a read may take; the option `readDeadlineMs` |
+| `WRITE_DEADLINE_MS` | 15000 | how long a write may take; the option `writeDeadlineMs` |
+| `RATE_WAITS` | 3 | waits in a row after `HOLD_RATE_LIMITED` before the change is undone |
+| `MAX_WAIT_SECONDS` | 3600 | the longest wait after `HOLD_RATE_LIMITED`, where there is no hold whose time is shorter |
