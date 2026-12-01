@@ -118,7 +118,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
       core.chartFlying = false;
       // A code ended the run while the chart was on its way (a hold call refused `ORIGIN_REFUSED`): nothing of it is
       // shown, and the sections that were open are not read again for it.
-      if (core.ended) return;
+      if (core.ended !== undefined) return;
       if (stale(asked, result)) return;
       // Another chart again since: its own read follows at the next map.
       if (core.state.map?.chartHash !== map.chartHash) return;
@@ -146,7 +146,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
    * start it is the one the load read, which is not the store's yet. A run that a code ended stays ended.
    */
   function notYet(message: PickerMessage, map: MapDocument | null = core.state.map): void {
-    if (core.ended) return;
+    if (core.ended !== undefined) return;
     generation += 1;
     const mine = core.run;
     const wait = Math.max(NOT_FOUND_AGAIN_MS, pollSecondsOf(map?.pollSeconds) * 1000);
@@ -203,7 +203,8 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
         // The three sends of a section that was opened; none sooner than the wait a refusal named.
         if (verdict === 'later' && asked && wait === undefined && sends <= RESEND_DELAYS_MS.length) {
           later(RESEND_DELAYS_MS[sends - 1] ?? 0, () => {
-            if (mine === core.run && sectionReads.get(id) === number && watches.has(id)) attempt(sends + 1);
+            // Not after a code that ended the run meanwhile: the store sends nothing again by itself then.
+            if (mine === core.run && core.ended === undefined && sectionReads.get(id) === number && watches.has(id)) attempt(sends + 1);
           });
           return;
         }
@@ -454,7 +455,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
     let sections: Record<string, SectionSeen> | undefined;
     // The load is over after stop(), and after a code that ended the run while it waited: a hold call refused
     // `ORIGIN_REFUSED` meanwhile. Nothing it reads after that is shown, and it asks for nothing more.
-    const over = (): boolean => mine !== core.run || core.ended;
+    const over = (): boolean => mine !== core.run || core.ended !== undefined;
     for (let tries = 0; ; tries += 1) {
       await seen();
       if (over()) return;

@@ -179,10 +179,14 @@ export function flightPart(core: Core): Pick<Core, 'pump' | 'resolveAll' | 'stay
   }
 
   async function fly(flying: Flight, mine: number): Promise<void> {
-    for (;;) {
+    for (let again = false; ; again = true) {
       // Nothing of a request that would break the companion rule is sent: where none of it is left, it is undone below.
       if (!fits(flying)) break;
-      const result = await send(flying);
+      // Once a code has ended the run, the store sends nothing again by itself: what it would send again (a resend, a
+      // call repeated after a renewed session or after a read) is answered with that code, as the service would
+      // answer it, and is not sent.
+      const ended = core.ended;
+      const result = again && ended !== undefined ? { ok: false, code: ended } : await send(flying);
       if (mine !== core.run || core.flight !== flying) return;
       const next = await core.answered(flying, result, mine);
       if (mine !== core.run || core.flight !== flying) return;

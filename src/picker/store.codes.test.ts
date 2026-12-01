@@ -2012,6 +2012,131 @@ describe('ORIGIN_REFUSED: stop', () => {
     expect(r.errors).toEqual(['ORIGIN_REFUSED']);
   });
 
+  describe('once a code has ended the run, the store sends nothing again by itself', () => {
+    /** Ends the run now, by a document: the taken seats of S2 are refused ORIGIN_REFUSED. */
+    const endNow = async (r: Rig): Promise<void> => {
+      r.service.failNext('readSectionTaken', refuse('ORIGIN_REFUSED'));
+      r.store.openSection('S2');
+      await r.settle();
+      expect(r.state().status).toBe('unavailable');
+      expect(r.errors).toEqual(['ORIGIN_REFUSED']);
+    };
+    /** What was sent in the two minutes after now. */
+    const sentLater = async (r: Rig): Promise<string[]> => {
+      r.forget();
+      await r.advance(120 * SECOND);
+      return methods(r.calls());
+    };
+    const later = <T>(ms: number, value: T): Promise<T> => new Promise((resolve) => setTimeout(() => resolve(value), ms));
+
+    it("a section of a split chart whose read waits to be sent again after NETWORK: the resend is not sent", async () => {
+      const r = await rig({ mock: { split: true } });
+      r.store.openSection('S1');
+      await r.settle();
+      r.store.toggleSeat('S1-B-3');
+      await r.settle();
+      expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+      // S2's document is NETWORK, and would be asked for again 400 ms later; at 100 ms a release is refused ORIGIN_REFUSED.
+      r.service.failNext('readChartSection', refuse('NETWORK'));
+      r.store.openSection('S2');
+      await r.advance(100);
+      expect(r.calls('readChartSection').map((call) => call.args[1])).toEqual(['S1', 'S2']);
+      r.service.failNext('releaseHold', refuse('ORIGIN_REFUSED'));
+      await r.store.releaseHold();
+      expect(r.state().status).toBe('unavailable');
+      expect(await sentLater(r)).toEqual([]);
+      expect(r.errors).toEqual(['ORIGIN_REFUSED']);
+    });
+
+    it.each(['NETWORK', 'SEATING_BUSY'])('a write that waits to be sent again after %s is answered ORIGIN_REFUSED without being sent: undone, and said once', async (code) => {
+      const r = await rig();
+      r.service.failNext('createHold', refuse(code));
+      r.store.toggleSeat('S1-B-3');
+      await r.settle();
+      expect(r.calls('createHold')).toHaveLength(1);
+      await endNow(r);
+      expect(await sentLater(r)).toEqual([]);
+      expect(r.state().hold).toBeNull();
+      expect(r.state().pending).toEqual(NONE);
+      expect(r.state().busy).toBe(false);
+      expect(r.state().message).toEqual({ key: 'code.ORIGIN_REFUSED' });
+      expect(r.errors).toEqual(['ORIGIN_REFUSED']);
+    });
+
+    it('a release that waits to be sent again after NETWORK is answered ORIGIN_REFUSED without being sent: the hold stays the buyer\'s', async () => {
+      const r = await holding(['S1-B-3']);
+      r.service.failNext('releaseHold', refuse('NETWORK'));
+      const released = r.store.releaseHold();
+      await r.settle();
+      expect(r.calls('releaseHold')).toHaveLength(1);
+      await endNow(r);
+      expect(await sentLater(r)).toEqual([]);
+      expect(await released).toBe(false);
+      expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+      expect(r.errors).toEqual(['ORIGIN_REFUSED']);
+    });
+
+    it('a write to be made again after its session was renewed is not made again', async () => {
+      const r = await rig({ wrap: (inner: SeatingAdapter) => ({ ...inner, refreshSession: () => later(SECOND, undefined) }) });
+      r.service.failNext('createHold', refuse('SESSION_INVALID'));
+      r.store.toggleSeat('S1-B-3');
+      await r.settle();
+      // The session is renewed a second later; the run ends meanwhile.
+      await endNow(r);
+      expect(await sentLater(r)).toEqual([]);
+      expect(r.state().hold).toBeNull();
+      expect(r.state().pending).toEqual(NONE);
+      expect(r.errors).toEqual(['ORIGIN_REFUSED']);
+    });
+
+    it('a change that waits after HOLD_RATE_LIMITED is not sent when the wait is over', async () => {
+      const r = await holding(['S1-B-3']);
+      r.service.failNext('changeHold', refuse('HOLD_RATE_LIMITED', { retryAfterSec: 3 }));
+      r.store.toggleSeat('S1-B-4');
+      await r.settle();
+      expect(r.calls('changeHold')).toHaveLength(1);
+      await endNow(r);
+      expect(await sentLater(r)).toEqual([]);
+      expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    });
+
+    it('a hold whose count reaches zero is not read: it is dropped as the count says', async () => {
+      const r = await holding(['S1-B-3'], { mock: { rules: { holdSeconds: 30, maxSeatsPerOrder: 8 } } });
+      await endNow(r);
+      expect(await sentLater(r)).toEqual([]);
+      expect(r.state().hold).toBeNull();
+      expect(r.holds[r.holds.length - 1]).toBeNull();
+      expect(r.errors).toEqual(['ORIGIN_REFUSED']);
+    });
+
+    it('the seats of a hold to resume, looked for section by section, are not looked for in another section', async () => {
+      const asked: string[] = [];
+      const r = await rig({
+        start: false,
+        mock: { split: true },
+        setup: async (service: MockService) => ({ resumeHoldId: ok(await service.adapter('buyer-1').createHold({ seats: ['S1-B-3'] }, fresh())).holdId }),
+        // Every section is answered a second later with BAD_REQUEST, so the look goes on to the next section.
+        wrap: (inner: SeatingAdapter) =>
+          override(inner, {
+            readChartSection: (_map, sectionId) => {
+              asked.push(sectionId);
+              return later(SECOND, refuse('BAD_REQUEST'));
+            },
+          }),
+      });
+      r.store.start();
+      await r.settle();
+      await r.settle();
+      expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+      // The look began with the hold's own section; at once, while it waits, the run ends.
+      expect(asked).toEqual(['S1']);
+      await endNow(r);
+      expect(asked).toEqual(['S1', 'S2']);
+      await sentLater(r);
+      expect(asked).toEqual(['S1', 'S2']);
+    });
+  });
+
   it.each(WRITES)('on %s: never resent, and the hold there was is still the buyer\'s to release', async (_name, method, act, held) => {
     const r = await start(held, { mock: { latencyMs: 10 } });
     r.service.failNext(method, refuse('ORIGIN_REFUSED'));

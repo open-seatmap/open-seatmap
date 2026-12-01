@@ -29,6 +29,11 @@ export function holdPart(core: Core): Pick<Core, 'locate' | 'dropHold' | 'takeHo
     const steady = steadyNow();
     let ask = false;
     if (core.state.hold !== null && core.holdBase !== undefined && !zeroAsked && remainingAt(core.holdBase, now, steady) === 0) {
+      if (core.ended !== undefined) {
+        // A code ended the run: the read is not sent, so it cannot be had, and the hold is dropped as the count says.
+        expire();
+        return;
+      }
       // By this device's count the hold's time is up. Whether it is, the service says: a clock that leapt forward
       // looks the same from here. The hold is read once, and the answer decides.
       zeroAsked = true;
@@ -212,6 +217,11 @@ export function holdPart(core: Core): Pick<Core, 'locate' | 'dropHold' | 'takeHo
     const sectionIds = [...places].filter(([, place]) => place.kind === 'section').map(([id]) => id);
     const step = (): void => {
       if (mine !== core.run || job !== core.locating) return;
+      // A code ended the run while the last section was on its way: no other section is read.
+      if (core.ended !== undefined) {
+        end();
+        return;
+      }
       const wanted = missing();
       if (wanted.length === 0) {
         end();

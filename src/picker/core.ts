@@ -36,8 +36,11 @@ export interface CoreState {
   visible: boolean;
   /** Nothing more is read until start(): the map is unavailable. */
   halted: boolean;
-  /** The run was ended by a code that stops it (`ORIGIN_REFUSED`): nothing makes it read again, and it is said once. */
-  ended: boolean;
+  /**
+   * The code that ended the run (`ORIGIN_REFUSED`), from when it came until start(): nothing makes the store send
+   * again by itself, and it is said once. What the store would have sent again by itself is answered with this code.
+   */
+  ended: string | undefined;
   /** The load after `NOT_FOUND` that the store makes by itself: its timer while it waits, and when it is due. */
   retry: { timer: Timer | undefined; at: number } | undefined;
   timers: Set<Timer>;
@@ -280,7 +283,7 @@ export function createCore(options: PickerOptions): CoreState & CoreTools {
     run: 0,
     visible: true,
     halted: false,
-    ended: false,
+    ended: undefined,
     retry: undefined,
     timers: new Set<Timer>(),
     seers: [],

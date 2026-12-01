@@ -207,8 +207,8 @@ export function viewPart(core: Core): Pick<Core, 'publish' | 'halt' | 'unavailab
    * host is told, once for the run.
    */
   function halt(code: string): void {
-    if (core.ended) return;
-    core.ended = true;
+    if (core.ended !== undefined) return;
+    core.ended = code;
     unavailable(codeMessage(code));
     report(code);
   }

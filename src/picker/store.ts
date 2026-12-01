@@ -59,7 +59,7 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     core.started = true;
     core.run += 1;
     core.halted = false;
-    core.ended = false;
+    core.ended = undefined;
     core.retry = undefined;
     core.ticks = 0;
     core.mapTrack = track();
