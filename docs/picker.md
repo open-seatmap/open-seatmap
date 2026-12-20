@@ -105,7 +105,33 @@ export function Seats({ adapter }: { adapter: SeatingAdapter }) {
 }
 ```
 
-`SeatPicker` of `open-seatmap/react` makes one picker with `createPicker` when it is mounted, and destroys it when it is unmounted, so strict mode's mount, unmount and mount leaves one picker and no timer of the first. Later props go to `setOptions`: a new function, or a new object for an option, never mounts the picker again; an option that is read once is changed with a new `key`. React draws a `div` and nothing in it: the views in it are the picker's. The `div` has the class `sp-picker` beside the host's `className`, and fills its container: `picker.css` gives it the container's width and, where the container has a height, that height, the picker scrolling inside. The host sizes the container. A box that scrolls cuts what is drawn beyond the edge of its padding, so the box has a padding of 5px, inside the height it takes: the room of the focus ring, which is 3px wide and 2px off a control. Its `scroll-padding` is 6px, the same room and one pixel more, which keeps the ring whole where a browser scrolls a control into view to the nearest edge: a scroll position is a whole number of pixels. The theme gives the ring its colour and nothing else, so the room does not change with the theme. The rule is of no weight (`:where(.sp-picker)`), so a class of the host's on the `div` wins over it, and there is no inline style, which a policy refuses where a server wrote it. `:where()` is in Chrome and Edge from 88, Safari from 14 and Firefox from 78; a browser without it drops the rule, and the box is then as tall as the list and has no padding of its own, which a container that scrolls by itself, or one with no height, does not need; nothing else changes. A ref holds `releaseHold()`, `getHold()` and `settle()`; `settle()` called before the component has made its picker (from a parent's layout effect, which runs first) is rejected with a `SettleError` whose `code` is `STOPPED`, as for a store that does not run. The built file begins with `'use client'`, takes React from the host, and takes the picker from `open-seatmap/picker`, so that a page that uses both has one picker. React is an optional peer dependency, `^19.0.0`, the version the tests run: a host of `open-seatmap/picker` alone needs none.
+A component that draws its own controls beside the picker, such as the way to payment, keeps the handle in its state and reads the picker's with `useSeatPickerState(handle)`:
+
+```tsx
+'use client';
+import { useState } from 'react';
+import type { SeatingAdapter } from 'open-seatmap/picker';
+import { SeatPicker, useSeatPickerState, type SeatPickerHandle } from 'open-seatmap/react';
+
+export function SeatsAndPayment({ adapter }: { adapter: SeatingAdapter }) {
+  const [handle, setHandle] = useState<SeatPickerHandle | null>(null);
+  const state = useSeatPickerState(handle);
+  const pay = async () => {
+    const hold = await handle?.settle();
+    // ...
+  };
+  return (
+    <>
+      <SeatPicker ref={setHandle} adapter={adapter} className="seats" />
+      <button type="button" disabled={state === null || state.busy} onClick={pay}>Continue</button>
+    </>
+  );
+}
+```
+
+`useSeatPickerState(handle)` answers what `getState()` does, and draws the component that calls it again at every change of the state, which is once a second while a hold is counted down. It is `null` before the component has made its picker, once the component is gone (the callback ref then hands the hook `null`), and on a server. The handle comes from a callback ref, as here: a ref object changes without a drawing, and the hook would not see it.
+
+`SeatPicker` of `open-seatmap/react` makes one picker with `createPicker` when it is mounted, and destroys it when it is unmounted, so strict mode's mount, unmount and mount leaves one picker and no timer of the first. Later props go to `setOptions`: a new function, or a new object for an option, never mounts the picker again; an option that is read once is changed with a new `key`. React draws a `div` and nothing in it: the views in it are the picker's. The `div` has the class `sp-picker` beside the host's `className`, and fills its container: `picker.css` gives it the container's width and, where the container has a height, that height, the picker scrolling inside. The host sizes the container. A box that scrolls cuts what is drawn beyond the edge of its padding, so the box has a padding of 5px, inside the height it takes: the room of the focus ring, which is 3px wide and 2px off a control. Its `scroll-padding` is 6px, the same room and one pixel more, which keeps the ring whole where a browser scrolls a control into view to the nearest edge: a scroll position is a whole number of pixels. The theme gives the ring its colour and nothing else, so the room does not change with the theme. The rule is of no weight (`:where(.sp-picker)`), so a class of the host's on the `div` wins over it, and there is no inline style, which a policy refuses where a server wrote it. `:where()` is in Chrome and Edge from 88, Safari from 14 and Firefox from 78; a browser without it drops the rule, and the box is then as tall as the list and has no padding of its own, which a container that scrolls by itself, or one with no height, does not need; nothing else changes. A ref holds six methods of the picker the component runs: `releaseHold()`, `tryReleaseHold()`, `getHold()`, `getState()`, `subscribe(listener)` and `settle()`. Before the component has made its picker (in a parent's layout effect, which runs first), `getState()` and `getHold()` answer `null`, `releaseHold()` resolves, `tryReleaseHold()` resolves `false`, and `settle()` is rejected with a `SettleError` whose `code` is `STOPPED`, as for a store that does not run. A listener given to `subscribe()` is the component's and not one picker's: given before there is a picker, and through strict mode's second mount, it hears the picker that runs, and it is also called when that picker is made. It ends with the component. A handle kept after the component is gone still reaches the picker it made: `releaseHold()`, `tryReleaseHold()` and `settle()` work as they do after `destroy()`, and `getState()` answers that picker's state, whose changes no listener is told of. The built file begins with `'use client'`, takes React from the host, and takes the picker from `open-seatmap/picker`, so that a page that uses both has one picker. React is an optional peer dependency, `^19.0.0`, the version the tests run: a host of `open-seatmap/picker` alone needs none.
 
 ## The options
 
@@ -334,7 +360,7 @@ A host may go on to its payment step with `error.hold` all the same, because tha
 
 One case of "nobody can tell" is answered `null`: after a new hold whose sends got no answer, where the adapter has no `readCurrentHold`. The service may then hold a seat for the buyer under an id the picker never got. There is nothing a host could pay for, and nothing the picker could read; "A new hold that got no answer" says what the buyer sees.
 
-`busy` is true while the store is not done with the hold: a call is in flight or waits, or a read of the hold is owed, which is also so while that read cannot be had. A picker disables its way to payment while `busy` is true: a host of `createPicker` reads it with the picker's `getState()`, and follows it with its `subscribe()`. It is a sign for the screen; the hand-off itself is `settle()`.
+`busy` is true while the store is not done with the hold: a call is in flight or waits, or a read of the hold is owed, which is also so while that read cannot be had. A picker disables its way to payment while `busy` is true: a host of `createPicker` reads it with the picker's `getState()`, and follows it with its `subscribe()`. In React, `useSeatPickerState(handle)` follows it. It is a sign for the screen; the hand-off itself is `settle()`.
 
 `stop()` releases nothing, and gives up the call that is in flight through its signal. Whether the service carried that call out, nobody reads: the store then owes a read of the hold, `busy` stays true, and the next `settle()` or `start()` makes that read.
 

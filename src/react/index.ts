@@ -8,3 +8,4 @@
 
 export { SeatPicker } from './SeatPicker';
 export type { SeatPickerHandle, SeatPickerProps } from './SeatPicker';
+export { useSeatPickerState } from './useSeatPickerState';
