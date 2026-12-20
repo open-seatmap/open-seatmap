@@ -105,6 +105,9 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'acceptConfirmat
   function askHost(request: AccessibleRequest, again: () => void): void {
     core.gating = request;
     core.publish();
+    // A subscriber may have done something about the hold as it was told, which withdrew the request: the host is not
+    // asked about it.
+    if (core.gating !== request) return;
     let answer: Promise<unknown>;
     try {
       answer = Promise.resolve(options.confirmAccessibleRequest?.(request));
@@ -254,7 +257,8 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'acceptConfirmat
     // Asking for wheelchair spaces says something about the buyer whatever the rule of the event is: the host is asked
     // under both.
     if (isWhole(spaces, 1) && hostAsks()) {
-      askHost({ kind: 'bestAvailable', category, quantity, wheelchair: spaces }, () => requestBestAvailable(category, quantity, accessible));
+      // Made again with the number the host was asked about: the caller may have changed its own object since.
+      askHost({ kind: 'bestAvailable', category, quantity, wheelchair: spaces }, () => requestBestAvailable(category, quantity, { wheelchair: spaces }));
       return;
     }
     queue.askBest(category, quantity, isWhole(spaces, 1) ? spaces : undefined);

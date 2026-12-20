@@ -330,4 +330,33 @@ describe('a question of the host before an accessible seat is sent', () => {
     expect(r.state().awaitingHost).toBeNull();
     expect(gate).toHaveBeenCalledTimes(1);
   });
+
+  it('a subscriber that gives the hold up on first seeing the question withdraws it before the host is asked: the gate is not called', async () => {
+    const { gate } = gated();
+    const r = await rig({ picker: { confirmAccessibleRequest: gate } });
+    let released: Promise<boolean> | undefined;
+    r.store.subscribe(() => {
+      if (released === undefined && r.state().awaitingHost !== null) released = r.store.releaseHold();
+    });
+    r.store.toggleSeat('S1-A-1');
+    r.store.acceptConfirmation();
+    expect(released).toBeDefined();
+    expect(gate).not.toHaveBeenCalled();
+    expect(r.state().awaitingHost).toBeNull();
+    await r.advance(0);
+    await expect(released).resolves.toBe(true);
+    expect(created(r)).toEqual([]);
+  });
+
+  it('the yes sends the request the host was asked about, though the object of wheelchair spaces the caller handed over has changed since', async () => {
+    const { answer, gate } = gated();
+    const r = await rig({ picker: { confirmAccessibleRequest: gate } });
+    const accessible = { wheelchair: 1 };
+    r.store.requestBestAvailable('A', 2, accessible);
+    expect(gate).toHaveBeenCalledWith(BEST);
+    accessible.wheelchair = 2;
+    answer.resolve(true);
+    await r.advance(0);
+    expect(created(r)).toEqual([{ bestAvailable: { category: 'A', quantity: 2, accessible: { wheelchair: 1 } } }]);
+  });
 });
