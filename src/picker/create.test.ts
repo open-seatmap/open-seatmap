@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMockService, type MockOptions, type MockService } from '../mock/index';
 import type { Hold } from './adapter';
 import { createPicker, type Picker } from './index';
-import { FRESH, T0, THEATRE, ids } from './rig.test';
+import { FRESH, T0, THEATRE, fresh, ids, ok } from './rig.test';
 import type { PickerOptions } from './store';
 import { formatString } from './strings';
 
@@ -387,6 +387,80 @@ describe('the state through the handle', () => {
     p.picker.destroy();
     await expect(given).resolves.toBe(false);
     expect(p.picker.getState()).toMatchObject({ hold: null, message: null, busy: false });
+  });
+
+  describe('a release asked after destroy() while the picker was still loading', () => {
+    /** A mock service whose every answer takes 100 ms, and a picker on it, made at once and not yet loaded. */
+    function slow(mock: Partial<MockOptions> = {}): { service: MockService; make: () => Picker } {
+      vi.useFakeTimers({ now: T0 });
+      const service = createMockService({ chart: THEATRE, now: () => Date.now(), lifetimesMs: FRESH, latencyMs: 100, ...mock });
+      const make = (): Picker => {
+        const picker = createPicker(document.body.appendChild(document.createElement('div')), { adapter: service.adapter('buyer-1') });
+        made.push(picker);
+        return picker;
+      };
+      return { service, make };
+    }
+
+    /** Moves the clock until a call the test made itself is answered. */
+    async function direct<T>(call: Promise<T>): Promise<T> {
+      await vi.advanceTimersByTimeAsync(100);
+      return call;
+    }
+
+    /** What a promise settled with, or `pending` while it has not. */
+    function settled<T>(promise: Promise<T>): { value: T | 'pending' } {
+      const seen: { value: T | 'pending' } = { value: 'pending' };
+      void promise.then((value) => {
+        seen.value = value;
+      });
+      return seen;
+    }
+
+    it('looks for the live hold, and with none there tryReleaseHold() answers true and releaseHold() resolves', async () => {
+      const { service, make } = slow();
+      const picker = make();
+      await vi.advanceTimersByTimeAsync(150);
+      expect(picker.getState().status).toBe('loading');
+      picker.destroy();
+      const tried = settled(picker.tryReleaseHold());
+      const plain = settled(picker.releaseHold());
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(tried.value).toBe(true);
+      expect(plain.value).toBeUndefined();
+      expect(picker.getState()).toMatchObject({ hold: null, busy: false });
+      expect(service.calls.filter((call) => call.method === 'readCurrentHold')).toHaveLength(1);
+      expect(service.calls.filter((call) => call.method === 'releaseHold')).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('finds the hold the buyer made in another window, and releases it', async () => {
+      const { service, make } = slow();
+      const theirs = ok(await direct(service.adapter('buyer-1').createHold({ seats: ['S1-B-3'] }, fresh())));
+      const picker = make();
+      await vi.advanceTimersByTimeAsync(150);
+      expect(picker.getState().status).toBe('loading');
+      picker.destroy();
+      const tried = settled(picker.tryReleaseHold());
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(tried.value).toBe(true);
+      expect(picker.getState()).toMatchObject({ hold: null, busy: false });
+      expect(service.calls.filter((call) => call.method === 'releaseHold').map((call) => call.args[0])).toEqual([theirs.holdId]);
+      expect(ok(await direct(service.adapter('buyer-1').readHold(theirs.holdId))).state).toBe('released');
+    });
+
+    it('where the adapter cannot look for the live hold, there is nothing to release: true at once', async () => {
+      const { service, make } = slow({ currentHold: false });
+      const picker = make();
+      await vi.advanceTimersByTimeAsync(150);
+      picker.destroy();
+      const tried = settled(picker.tryReleaseHold());
+      const plain = settled(picker.releaseHold());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tried.value).toBe(true);
+      expect(plain.value).toBeUndefined();
+      expect(service.calls.filter((call) => call.method === 'releaseHold' || call.method === 'readCurrentHold')).toEqual([]);
+    });
   });
 
   it('in the view mode tryReleaseHold() answers false, and nothing is sent', async () => {

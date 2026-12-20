@@ -426,6 +426,29 @@ describe('the state through the handle', () => {
     await expect(released).resolves.toBe(false);
   });
 
+  it("under strict mode a release a layout effect asks on the second pass, of the first picker, destroyed while it loaded, is answered", async () => {
+    const service = mock();
+    const states: (PickerState | null | undefined)[] = [];
+    const answers: (boolean | 'pending')[] = [];
+    function Host() {
+      const ref = useRef<SeatPickerHandle>(null);
+      useLayoutEffect(() => {
+        states.push(ref.current?.getState());
+        const at = answers.push('pending') - 1;
+        void ref.current?.tryReleaseHold().then((released) => {
+          answers[at] = released;
+        });
+      }, []);
+      return <SeatPicker ref={ref} adapter={service.adapter('buyer-1')} />;
+    }
+    render(<StrictMode><Host /></StrictMode>);
+    await advance(30_000);
+    // The first pass ran before any picker was made; the second reached the first picker, which was destroyed.
+    expect(states.map((state) => (state === null || state === undefined ? state : state.status))).toEqual([null, 'loading']);
+    expect(answers).toEqual([false, true]);
+    expect(service.calls.filter((call) => call.method === 'releaseHold')).toEqual([]);
+  });
+
   it("the handle's tryReleaseHold() releases and resolves true", async () => {
     const service = mock();
     const ref = createRef<SeatPickerHandle>();
