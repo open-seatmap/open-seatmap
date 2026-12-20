@@ -21,7 +21,7 @@
 // "A picker on a page", says which options need a new picker.
 
 import type { Hold } from './adapter';
-import type { PickerOptions, PickerStore } from './api';
+import type { PickerOptions, PickerState, PickerStore } from './api';
 import { mountMap } from './canvas/map-view';
 import { newIdempotencyKey } from './ids';
 import { applyTheme, keepTheme } from './list/apply-theme';
@@ -33,10 +33,27 @@ export interface Picker {
   /** Gives up the buyer's hold. Resolves when the service has answered, or could not be reached; never rejected. */
   releaseHold(): Promise<void>;
   /**
+   * Gives up the buyer's hold as `releaseHold()` does, and resolves with the
+   * store's answer. `true`: the buyer holds nothing now. `false`: the hold is
+   * still there, or its seats are bought, or nobody can tell; `getState()`
+   * says which, in its `hold` and its `message`. Never rejected.
+   */
+  tryReleaseHold(): Promise<boolean>;
+  /**
    * The hold as the service last answered it, or `null`. A picker shows what
    * this gives; a host goes to payment with what `settle()` gives.
    */
   getHold(): Hold | null;
+  /**
+   * The state of the picker's store: the store's own object, the same one
+   * until something changes. A host reads `busy` and `remainingSeconds` here.
+   */
+  getState(): PickerState;
+  /**
+   * Calls `listener` after every change of the state. Answers a function that
+   * ends the subscription, which `destroy()` does not end.
+   */
+  subscribe(listener: () => void): () => void;
   /** What a host goes to payment with: the store's `settle()` (`docs/picker.md`, "Going on to payment"). */
   settle(): Promise<Hold | null>;
   /**
@@ -51,7 +68,8 @@ export interface Picker {
    * Ends the picker: its views are taken out of the container, which gets
    * back the inline values it had, and the store is stopped, so that nothing
    * more is read and no timer is left. It releases nothing: `releaseHold()` and
-   * `settle()` still work afterwards, as the store's do after `stop()`.
+   * `settle()` still work afterwards, as the store's do after `stop()`. A
+   * release still in flight is given up: a host awaits it first.
    */
   destroy(): void;
 }
@@ -198,7 +216,10 @@ export function createPicker(container: HTMLElement, options: PickerOptions): Pi
     releaseHold: async () => {
       await store.releaseHold();
     },
+    tryReleaseHold: () => store.releaseHold(),
     getHold: () => store.getState().hold,
+    getState: () => store.getState(),
+    subscribe: (listener) => store.subscribe(listener),
     settle: () => store.settle(),
     setOptions: (next) => {
       if (destroyed || typeof next !== 'object' || next === null) return;

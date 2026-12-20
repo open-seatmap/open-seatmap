@@ -47,10 +47,13 @@ picker.destroy();
 | Method | What it does |
 |---|---|
 | `getHold()` | the hold as the service last answered it, or `null`: the store's `getState().hold` |
+| `getState()` | the store's `getState()`: the whole state, with `busy` and `remainingSeconds`, the same object until something changes |
+| `subscribe(listener)` | the store's `subscribe()`: calls `listener` after every change of the state, and answers a function that ends the subscription, which `destroy()` does not end |
 | `settle()` | the store's `settle()`, what a host goes to payment with |
 | `releaseHold()` | gives up the hold; resolves when the service has answered or could not be reached, and is never rejected |
+| `tryReleaseHold()` | gives up the hold as `releaseHold()` does, and resolves with the store's answer: `true` where the buyer holds nothing now, `false` where the hold is still there, its seats are bought, or nobody can tell |
 | `setOptions(options)` | changes the options that can change while the picker runs, below |
-| `destroy()` | takes the views out of the container, which gets back the inline values it had, and stops the store. It releases nothing: `releaseHold()` and `settle()` still work afterwards, as the store's do after `stop()`. A second call does nothing |
+| `destroy()` | takes the views out of the container, which gets back the inline values it had, and stops the store. It releases nothing: `releaseHold()` and `settle()` still work afterwards, as the store's do after `stop()`. Await `releaseHold()` or `tryReleaseHold()` before `destroy()`: `destroy()` stops the store, and a release still in flight is given up. A second call does nothing |
 
 The picker reads nothing while its document is hidden, and reads at once when it is shown again: it hands the document's `visibilitychange` to the store's `setVisible` ("Polling").
 
@@ -264,7 +267,7 @@ What does not fit in the foot scrolls inside it, and a keyboard reaches it: whil
 
 - **It never pays, and never goes to payment.** It holds seats; a host takes the hold that `settle()` gives to its own payment step, which checks the hold itself ("Going on to payment").
 - **It never navigates and never opens a window.** No link, no `location`, no `window.open`.
-- **It never releases a hold on its own because it is unmounted, destroyed or hidden.** `destroy()` and an unmounted `SeatPicker` stop it and leave the hold to its expiry, so that a buyer who reloads the page, or goes on to pay, keeps the seats. A host that wants them given up calls `releaseHold()`.
+- **It never releases a hold on its own because it is unmounted, destroyed or hidden.** `destroy()` and an unmounted `SeatPicker` stop it and leave the hold to its expiry, so that a buyer who reloads the page, or goes on to pay, keeps the seats. A host that wants them given up calls `releaseHold()`. Await `releaseHold()` or `tryReleaseHold()` before `destroy()`: `destroy()` stops the store, and a release still in flight is given up.
 - **It makes no network call of its own.** Every read and write goes through the adapter. It loads no font, image or script from anywhere, injects no style, runs no `eval`, makes no worker, and carries no analytics.
 - **It sends no request that it knows a service will refuse:** none over the seat limit, none that would leave a companion seat without its wheelchair space, and none while the map is not on sale.
 
@@ -329,7 +332,7 @@ A host may go on to its payment step with `error.hold` all the same, because tha
 
 One case of "nobody can tell" is answered `null`: after a new hold whose sends got no answer, where the adapter has no `readCurrentHold`. The service may then hold a seat for the buyer under an id the picker never got. There is nothing a host could pay for, and nothing the picker could read; "A new hold that got no answer" says what the buyer sees.
 
-`busy` is true while the store is not done with the hold: a call is in flight or waits, or a read of the hold is owed, which is also so while that read cannot be had. A picker disables its way to payment while `busy` is true. It is a sign for the screen; the hand-off itself is `settle()`.
+`busy` is true while the store is not done with the hold: a call is in flight or waits, or a read of the hold is owed, which is also so while that read cannot be had. A picker disables its way to payment while `busy` is true: a host of `createPicker` reads it with the picker's `getState()`, and follows it with its `subscribe()`. It is a sign for the screen; the hand-off itself is `settle()`.
 
 `stop()` releases nothing, and gives up the call that is in flight through its signal. Whether the service carried that call out, nobody reads: the store then owes a read of the hold, `busy` stays true, and the next `settle()` or `start()` makes that read.
 

@@ -4,6 +4,8 @@
 // while the picker runs and which it leaves as they were, and what a host is
 // told between the release and the new hold of a swap.
 
+import { readFileSync } from 'node:fs';
+import { URL as NodeUrl } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMockService, type MockOptions, type MockService } from '../mock/index';
 import type { Hold } from './adapter';
@@ -280,5 +282,94 @@ describe('a swap that does not fit beside the hold', () => {
     expect(told.map(ids)).toEqual([['S1-B-1'], [], ['S1-B-5']]);
     expect(told[1]).toBeNull();
     expect(seen.some((hold) => hold === null)).toBe(true);
+  });
+});
+
+describe('the state through the handle', () => {
+  it("getState() is the store's state, the same object until something changes", async () => {
+    const p = await page();
+    const first = p.picker.getState();
+    expect(p.picker.getState()).toBe(first);
+    expect(first.status).toBe('ready');
+    await p.open('Stalls');
+    p.seat('S1-B-3').click();
+    await p.advance();
+    const after = p.picker.getState();
+    expect(after).not.toBe(first);
+    expect(ids(after.hold)).toEqual(['S1-B-3']);
+    expect(p.picker.getState()).toBe(after);
+  });
+
+  it('subscribe() calls the listener after every change, and the function it answers ends that', async () => {
+    const p = await page();
+    let calls = 0;
+    const off = p.picker.subscribe(() => { calls += 1; });
+    await p.open('Stalls');
+    p.seat('S1-B-3').click();
+    await p.advance();
+    expect(calls).toBeGreaterThan(0);
+    off();
+    const before = calls;
+    p.seat('S1-B-4').click();
+    await p.advance();
+    expect(calls).toBe(before);
+    expect(ids(p.picker.getHold())).toEqual(['S1-B-3', 'S1-B-4']);
+  });
+
+  it('busy is true while a hold call is on its way, and remainingSeconds runs on the service clock', async () => {
+    const p = await page({}, { latencyMs: 100 });
+    await p.open('Stalls');
+    p.seat('S1-B-3').click();
+    expect(p.picker.getState().busy).toBe(true);
+    await p.advance(100);
+    expect(p.picker.getState().busy).toBe(false);
+    expect(p.picker.getState().remainingSeconds).toBe(600);
+    await p.advance(1000);
+    expect(p.picker.getState().remainingSeconds).toBe(599);
+  });
+
+  it("tryReleaseHold() answers the store's answer: true once the hold is released, false for one whose seats are bought", async () => {
+    const p = await page();
+    await p.open('Stalls');
+    p.seat('S1-B-3').click();
+    await p.advance();
+    const released = p.picker.tryReleaseHold();
+    await p.advance();
+    await expect(released).resolves.toBe(true);
+    expect(p.picker.getHold()).toBeNull();
+    p.seat('S1-B-4').click();
+    await p.advance();
+    p.service.book(p.picker.getHold()!.holdId);
+    const refused = p.picker.tryReleaseHold();
+    await p.advance();
+    await expect(refused).resolves.toBe(false);
+    const again = p.picker.releaseHold();
+    await p.advance();
+    await expect(again).resolves.toBeUndefined();
+  });
+
+  it('after destroy() all three still work: a release is made and answered, and the listener hears of it', async () => {
+    const p = await page();
+    await p.open('Stalls');
+    p.seat('S1-B-3').click();
+    await p.advance();
+    p.picker.destroy();
+    const heard: string[][] = [];
+    p.picker.subscribe(() => { heard.push(ids(p.picker.getState().hold)); });
+    expect(ids(p.picker.getState().hold)).toEqual(['S1-B-3']);
+    const released = p.picker.tryReleaseHold();
+    await p.advance();
+    await expect(released).resolves.toBe(true);
+    expect(p.picker.getState().hold).toBeNull();
+    expect(heard[heard.length - 1]).toEqual([]);
+  });
+
+  it('docs/picker.md lists every method of the handle, and no other', () => {
+    const p = createPicker(document.body.appendChild(document.createElement('div')), { adapter: createMockService({ chart: THEATRE, now: () => Date.now() }).adapter('b') });
+    made.push(p);
+    const docs = readFileSync(new NodeUrl('../../docs/picker.md', import.meta.url), 'utf8');
+    const table = docs.slice(docs.indexOf('| Method | What it does |'), docs.indexOf('The picker reads nothing while its document is hidden'));
+    const rows = [...table.matchAll(/^\| `([A-Za-z]+)\(/gm)].map((match) => match[1]).sort();
+    expect(rows).toEqual(Object.keys(p).sort());
   });
 });

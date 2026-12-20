@@ -2,6 +2,23 @@
 
 What changes in each version of the package, the newest first. Versions follow [Semantic Versioning](https://semver.org/) as [`docs/versioning.md`](docs/versioning.md) applies it, and each section has the headings "Breaking", "Added", "Changed", "Fixed", "New string keys" and "Spec", where they have an entry.
 
+## 0.2.0
+
+A release that adds to 0.1.0: a host that calls the picker, its store and its component as 0.1.0 gave them works as it did. A host that implements one of their interfaces itself, such as a test double, adds what "Breaking" lists.
+
+### Breaking
+
+- `Picker` has three new members, `getState()`, `subscribe(listener)` and `tryReleaseHold()`: an object of the host's typed as a `Picker` adds them. A host that only calls a picker changes nothing.
+
+### Added
+
+- `getState()` and `subscribe(listener)` on `Picker`: the state of the picker's store and its changes, so that a host can disable its way to payment while `busy` is true and show `remainingSeconds`, as "Going on to payment" in `docs/picker.md` asks. `getState()` answers the same object until something changes.
+- `tryReleaseHold()` on `Picker`: the release of `releaseHold()`, which resolves with the store's answer: `true` where the buyer holds nothing now, `false` where the hold is still there, its seats are bought, or nobody can tell. `releaseHold()` is as it was.
+
+### Spec
+
+- `1.0.0`, unchanged: the format of `spec/v1`, as the tag `spec-v1.0.0` marks it.
+
 ## 0.1.0
 
 The first release, on the day of its tag, `v0.1.0`. Its files are on the release of that tag: the package's tarball, which is installed from there (the package is not on the npm registry), the sample arena of 30,000 seats, and `spec/v1/MANIFEST.json`.
