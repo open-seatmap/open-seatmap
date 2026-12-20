@@ -1591,6 +1591,18 @@ describe('stop and start', () => {
       expect(r.state()).toMatchObject({ status: 'ready', hold: null, busy: false });
       await goesOn(r, 'S1-B-3');
     });
+
+    it('a call that a second stop() gave up, answered after another call took its place, leaves that call alone: each release is sent once', async () => {
+      const { r, holdId } = await stoppedHolding();
+      const first = seen(r.store.releaseHold());
+      r.store.stop();
+      const second = seen(r.store.releaseHold());
+      await r.advance(5 * SECOND);
+      expect(first.value).toBe(false);
+      expect(second.value).toBe(true);
+      expect(r.calls('releaseHold').map((call) => call.args[0])).toEqual([holdId, holdId]);
+      expect(r.state()).toMatchObject({ hold: null, busy: false });
+    });
   });
 
   it('subscribe answers a function that ends the subscription, and a subscriber that throws stops nothing', async () => {
