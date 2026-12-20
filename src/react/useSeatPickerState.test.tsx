@@ -5,7 +5,7 @@ import { renderToString } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMockService } from '../mock/index';
 import type { SeatingAdapter } from '../picker/index';
-import { FRESH, T0, THEATRE } from '../picker/rig.test';
+import { FRESH, T0, THEATRE, ids } from '../picker/rig.test';
 import { SeatPicker, useSeatPickerState, type SeatPickerHandle } from './index';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
@@ -57,6 +57,29 @@ describe('useSeatPickerState', () => {
     view.rerender(<Host adapter={adapter} shown={false} />);
     await advance();
     expect(view.getByTestId('busy').textContent).toBe('none');
+  });
+
+  it('follows the picker of a callback ref written inline, which React hands the handle again at every drawing, under strict mode', async () => {
+    vi.useFakeTimers({ now: T0 });
+    const service = createMockService({ chart: THEATRE, now: () => Date.now(), lifetimesMs: FRESH });
+    function Inline({ adapter }: { adapter: SeatingAdapter }) {
+      const [handle, setHandle] = useState<SeatPickerHandle | null>(null);
+      const state = useSeatPickerState(handle);
+      return (
+        <>
+          <SeatPicker ref={(made) => setHandle(made)} adapter={adapter} />
+          <output data-testid="seats">{state === null ? 'none' : ids(state.hold).join(' ')}</output>
+        </>
+      );
+    }
+    const view = render(<StrictMode><Inline adapter={service.adapter('buyer-1')} /></StrictMode>);
+    await advance();
+    expect(view.getByTestId('seats').textContent).toBe('');
+    await act(async () => { view.container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click(); });
+    await advance();
+    await act(async () => { view.container.querySelector<HTMLButtonElement>('button[data-seat="S1-B-3"]')?.click(); });
+    await advance();
+    expect(view.getByTestId('seats').textContent).toBe('S1-B-3');
   });
 
   it('renders on a server: no picker, and null', () => {

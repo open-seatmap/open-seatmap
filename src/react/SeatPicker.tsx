@@ -18,7 +18,10 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import { SettleError, createPicker, type Hold, type Picker, type PickerOptions, type PickerState } from '../picker/index';
 
-/** What a ref of the component holds. One that is kept after the component is gone still reaches the picker it made last. */
+/**
+ * What a ref of the component holds: one object for as long as the component is mounted. One that is kept after the
+ * component is gone still reaches the picker it made last.
+ */
 export interface SeatPickerHandle {
   /** Gives up the buyer's hold. Resolves when the service has answered, or could not be reached. */
   releaseHold(): Promise<void>;
@@ -121,9 +124,12 @@ export const SeatPicker = forwardRef<SeatPickerHandle, SeatPickerProps>(function
     });
   });
 
-  useImperativeHandle(
-    ref,
-    () => ({
+  // One handle for as long as the component is mounted. React hands a callback ref that is a new function at every
+  // drawing the handle again, which a host may keep in its state: a new object each time would draw the host again
+  // without end.
+  const handle = useRef<SeatPickerHandle | null>(null);
+  if (handle.current === null) {
+    handle.current = {
       releaseHold: () => picker.current?.releaseHold() ?? Promise.resolve(),
       tryReleaseHold: () => picker.current?.tryReleaseHold() ?? Promise.resolve(false),
       getHold: () => picker.current?.getHold() ?? null,
@@ -137,9 +143,10 @@ export const SeatPicker = forwardRef<SeatPickerHandle, SeatPickerProps>(function
         };
       },
       settle: () => picker.current?.settle() ?? Promise.reject(new SettleError('STOPPED')),
-    }),
-    [],
-  );
+    };
+  }
+  const stable = handle.current;
+  useImperativeHandle(ref, () => stable, []);
 
   return <div ref={element} className={className === undefined ? 'sp-picker' : `sp-picker ${className}`} />;
 });

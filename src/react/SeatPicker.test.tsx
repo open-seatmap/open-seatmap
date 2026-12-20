@@ -386,6 +386,19 @@ describe('the state through the handle', () => {
     expect(heard).toEqual([null]);
   });
 
+  it('the handle is one object for as long as the component is mounted, though a callback ref written inline is handed it at every drawing', async () => {
+    const service = mock();
+    const adapter = service.adapter('buyer-1');
+    const given: (SeatPickerHandle | null)[] = [];
+    const view = render(<SeatPicker ref={(handle) => { given.push(handle); }} adapter={adapter} />);
+    await advance();
+    view.rerender(<SeatPicker ref={(handle) => { given.push(handle); }} adapter={adapter} />);
+    await advance();
+    view.rerender(<SeatPicker ref={(handle) => { given.push(handle); }} adapter={adapter} />);
+    await advance();
+    expect(given.map((handle) => (handle === null ? null : handle === given[0]))).toEqual([true, null, true, null, true]);
+  });
+
   it("the handle's getState() passes the store's object through, unchanged", async () => {
     const service = mock();
     const ref = createRef<SeatPickerHandle>();

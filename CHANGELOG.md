@@ -22,6 +22,10 @@ A release that adds to 0.1.0: a host that calls the picker, its store and its co
 - `useSeatPickerState(handle)` of `open-seatmap/react`: the state of the picker a handle holds, for a component that draws its own controls beside the picker, such as a way to payment that is disabled while `busy` is true; `null` while there is no picker, and on a server.
 - `SeatPicker` hands a new `confirmAccessibleRequest` to its picker, as it does `onHoldChange`.
 
+### Fixed
+
+- The handle of `SeatPicker` is one object for as long as the component is mounted. Before, a callback ref written inline, which React hands the handle again at every drawing, was handed a new object each time, so a host that kept it in its state drew itself again without end.
+
 ### Spec
 
 - `1.0.0`, unchanged: the format of `spec/v1`, as the tag `spec-v1.0.0` marks it.
