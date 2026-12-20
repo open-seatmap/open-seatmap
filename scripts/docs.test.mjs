@@ -58,6 +58,12 @@ describe('docs/picker.md', () => {
     expect(rows).toHaveLength(fields.length);
   });
 
+  it("says that declineConfirmation() withdraws a question of the host's own, where acceptConfirmation() does nothing", () => {
+    const accessible = section(picker, '## Accessible seats');
+    expect(accessible).not.toContain('Both do nothing');
+    for (const words of ['`acceptConfirmation()` does nothing where `confirmation` is `null`', "`declineConfirmation()` then only withdraws a question of the host's own"]) expect(accessible).toContain(words);
+  });
+
   it('says what the picker never does, and how a chart is shown with no server', () => {
     const never = section(picker, '## What the picker never does');
     for (const words of ['never pays', 'never navigates', 'never releases a hold on its own']) expect(never).toContain(words);

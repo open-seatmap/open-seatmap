@@ -277,4 +277,57 @@ describe('a question of the host before an accessible seat is sent', () => {
     await r.advance(0);
     expect(created(r)).toEqual([]);
   });
+
+  it("with no question of the picker's open, acceptConfirmation() leaves the host's question open, and declineConfirmation() withdraws it: the late yes sends nothing", async () => {
+    const { answer, gate } = gated();
+    const r = await rig({ picker: { confirmAccessibleRequest: gate } });
+    r.store.toggleSeat('S1-A-1');
+    r.store.acceptConfirmation();
+    expect(r.state().confirmation).toBeNull();
+    r.store.acceptConfirmation();
+    expect(r.state().awaitingHost).toEqual(SPACE);
+    r.store.declineConfirmation();
+    expect(r.state().awaitingHost).toBeNull();
+    answer.resolve(true);
+    await r.advance(0);
+    expect(created(r)).toEqual([]);
+    expect(r.state().hold).toBeNull();
+    expect(r.state().message).toBeNull();
+    expect(gate).toHaveBeenCalledTimes(1);
+  });
+
+  it('the host is asked only about what would be sent: not about the best seats beyond maxSeats, nor about a companion seat while no wheelchair space is wanted', async () => {
+    const { gate } = gated();
+    const r = await rig({ picker: { maxSeats: 2, confirmAccessibleRequest: gate } });
+    r.store.requestBestAvailable('A', 3, { wheelchair: 1 });
+    expect(r.state().message).toEqual({ key: 'limit.max', vars: { max: 2 } });
+    expect(r.state().awaitingHost).toBeNull();
+    r.store.toggleSeat('S1-A-2');
+    expect(r.state().message).toEqual({ key: 'companion.needsWheelchair' });
+    expect(r.state().awaitingHost).toBeNull();
+    expect(gate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['one shown as taken', {}, null, { key: 'code.SEAT_NOT_AVAILABLE' }],
+    ['one beyond maxSeats', { maxSeats: 1 }, 'S1-B-1', { key: 'limit.max', vars: { max: 1 } }],
+    ['one of another category', { oneCategoryPerHold: true }, 'S2-D-1', { key: 'limit.category' }],
+  ] as const)("nor about a wheelchair space that the picker asks about no more and another check refuses: %s", async (_, picker, held, message) => {
+    const gate = vi.fn<(request: AccessibleRequest) => Promise<boolean>>(() => Promise.resolve(false));
+    const r = await rig({ picker: { ...picker, confirmAccessibleRequest: gate } });
+    r.store.openSection('S1');
+    // The buyer's yes to the picker, and the host's no: from here on only the host is asked about a wheelchair space.
+    r.store.toggleSeat('S1-A-1');
+    r.store.acceptConfirmation();
+    await r.advance(0);
+    expect(gate).toHaveBeenCalledTimes(1);
+    if (held === null) r.service.takeAsOther(['S1-A-1']);
+    else r.store.toggleSeat(held);
+    await r.advance(6000);
+    expect(ids(r.state().hold)).toEqual(held === null ? [] : [held]);
+    r.store.toggleSeat('S1-A-1');
+    expect(r.state().message).toEqual(message);
+    expect(r.state().awaitingHost).toBeNull();
+    expect(gate).toHaveBeenCalledTimes(1);
+  });
 });

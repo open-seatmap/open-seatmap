@@ -325,7 +325,11 @@ export interface PickerStore {
    * without the question. It does nothing where no question is open.
    */
   acceptConfirmation(): void;
-  /** Says no to `confirmation`: nothing was sent, and nothing is. It does nothing where no question is open. */
+  /**
+   * Says no to `confirmation`: nothing was sent, and nothing is. It does
+   * nothing where no question is open; an open question of the host's own
+   * (`awaitingHost`) is withdrawn by it.
+   */
   declineConfirmation(): void;
   /**
    * Asks the service for the best free seats of one of the seller's

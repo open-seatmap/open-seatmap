@@ -469,7 +469,7 @@ While it is `released`, the store does nothing of what follows, except the host'
 - `acceptConfirmation()`: the seat is sent as any tap is. The yes is held to what is so when it is said: the seat meets every check a tap meets but this question, so a space that is shown as taken by then is not asked for, and the buyer is told. Where the seat has become the buyer's meanwhile, in another window, nothing is sent.
 - `declineConfirmation()`: nothing was sent, and nothing is.
 
-Both do nothing where no question is open. `message` is not used for the question: it is a field of its own, so that a picker can draw it with its two answers.
+`acceptConfirmation()` does nothing where `confirmation` is `null`. `declineConfirmation()` then only withdraws a question of the host's own (`awaitingHost`, below), where one is open. `message` is not used for the question: it is a field of its own, so that a picker can draw it with its two answers.
 
 Once the buyer has said yes, a later wheelchair space is added without the question, until `stop()`: a store that is started again asks again. A no is no yes, and neither is a question that gave way. A tap that removes a wheelchair space asks nothing. The question is the last of a tap's checks, so it is asked only about a tap that would be sent: not about a space that is shown as taken, one beyond `maxSeats`, one of another category under `oneCategoryPerHold`, or on a map whose seats cannot be chosen.
 
