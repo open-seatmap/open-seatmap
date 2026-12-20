@@ -68,3 +68,65 @@ export function untilNextSecond(base: ClockBase, deviceNow: number, steadyNow?: 
   const part = millisecondsLeft(base, deviceNow, steadyNow) % 1000;
   return part > 0 ? Math.max(1, Math.ceil(part)) : 1000;
 }
+
+/** The clock a host handed over in its options, called as a method of them; absent where it handed none. */
+export function clockOf(options: { now?: () => number }): (() => number) | undefined {
+  const { now } = options;
+  return now === undefined ? undefined : () => now.call(options);
+}
+
+/** This device's clock, in milliseconds: the one a host handed over, or `Date.now` where that answers no time. */
+export function readDeviceClock(now: (() => number) | undefined): number {
+  try {
+    const value: unknown = now === undefined ? Date.now() : now();
+    return typeof value === 'number' && Number.isFinite(value) ? value : Date.now();
+  } catch {
+    return Date.now();
+  }
+}
+
+/** A clock that only goes forward, where the platform has one and the host handed over no clock of its own. */
+export function readSteadyClock(now: (() => number) | undefined): number | undefined {
+  if (now !== undefined) return undefined;
+  try {
+    const value: unknown = typeof performance === 'object' && performance !== null ? performance.now() : undefined;
+    return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The countdown of a hold that a host read itself, as `startHoldCountdown` makes it. */
+export interface HoldCountdown {
+  /** The seconds left, as the picker's countdown shows them: the last second reads 1, 0 exactly when none is left. */
+  remainingSeconds(): number;
+  /** Milliseconds until `remainingSeconds()` changes: from 1 to 1,000. */
+  msUntilNextSecond(): number;
+}
+
+/**
+ * Counts down a hold that a host read itself, as the store counts its own:
+ * for a page that goes on after its picker was stopped. It is called just
+ * before a request whose answer carries a hold's `expiresAt` and the
+ * service's `now`, both in epoch seconds, because the count runs from when
+ * the request was sent; the function it answers makes the countdown of that
+ * answer. An answer whose times are not numbers has no time left.
+ *
+ * `now` is the clock of this device, in milliseconds. Default `Date.now`,
+ * with the platform's steady clock beside it where there is one. A clock that
+ * is handed over is the only one read.
+ */
+export function startHoldCountdown(options: { now?: () => number } = {}): (answer: { expiresAt: number; now: number }) => HoldCountdown {
+  const clock = clockOf(options);
+  const sentAt = readDeviceClock(clock);
+  const steadyAt = readSteadyClock(clock);
+  return ({ expiresAt, now }) => {
+    const readable = Number.isFinite(expiresAt) && Number.isFinite(now);
+    // One base for the life of the count: it remembers the most time that was seen to pass, so the count never goes up.
+    const base = readable ? clockBase(expiresAt, now, sentAt, steadyAt) : clockBase(0, 0, sentAt, steadyAt);
+    return {
+      remainingSeconds: () => remainingAt(base, readDeviceClock(clock), readSteadyClock(clock)),
+      msUntilNextSecond: () => untilNextSecond(base, readDeviceClock(clock), readSteadyClock(clock)),
+    };
+  };
+}

@@ -13,7 +13,7 @@
 import type { SeatFlag } from '../format/index';
 import type { AdapterResult, Hold, SeatingAdapter } from './adapter';
 import { CURRENT_HOLD_DEADLINE_MS, HOLD_POLL_SECONDS, HOLD_POLL_SECONDS_MIN, READ_DEADLINE_MS, WRITE_DEADLINE_MS, type PickerMessage, type PickerOptions, type PickerState, type SettleError } from './api';
-import type { ClockBase } from './countdown';
+import { clockOf, readDeviceClock, readSteadyClock, type ClockBase } from './countdown';
 import { record, type Refusal } from './documents';
 import { createHoldQueue, type HoldQueue } from './hold-queue';
 import { newIdempotencyKey } from './ids';
@@ -350,24 +350,9 @@ export function createCore(options: PickerOptions): CoreState & CoreTools {
   const { seers, timers } = core;
 
   /** This device's clock, in milliseconds. */
-  const deviceNow = (): number => {
-    try {
-      const value: unknown = options.now === undefined ? Date.now() : options.now();
-      return typeof value === 'number' && Number.isFinite(value) ? value : Date.now();
-    } catch {
-      return Date.now();
-    }
-  };
+  const deviceNow = (): number => readDeviceClock(clockOf(options));
   /** A clock that only goes forward, where the platform has one and the host handed over no clock of its own. */
-  const steadyNow = (): number | undefined => {
-    if (options.now !== undefined) return undefined;
-    try {
-      const value: unknown = typeof performance === 'object' && performance !== null ? performance.now() : undefined;
-      return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-    } catch {
-      return undefined;
-    }
-  };
+  const steadyNow = (): number | undefined => readSteadyClock(clockOf(options));
   /** Whether a key of the host's was refused in this store: it is reported once. */
   let keyRefused = false;
   /** Whether the host's function threw in this store: what it threw is reported once. */

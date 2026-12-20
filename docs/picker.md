@@ -338,7 +338,18 @@ One case of "nobody can tell" is answered `null`: after a new hold whose sends g
 
 `stop()` releases nothing, and gives up the call that is in flight through its signal. Whether the service carried that call out, nobody reads: the store then owes a read of the hold, `busy` stays true, and the next `settle()` or `start()` makes that read.
 
-A page that goes on counting the hold down after the picker is stopped takes `getState().remainingSeconds` when `settle()` has resolved, before it calls `stop()`, and counts down from that. It does not work the time out from the hold's own `expiresAt` and `now`: the hold `settle()` gives may be an answer that was up to a minute old when `settle()` asked, and older still by the time a read that hung was given up; its `now` is the service's clock at that answer. `remainingSeconds` does not go on after `stop()`.
+A page that goes on counting the hold down after the picker is stopped takes `getState().remainingSeconds` when `settle()` has resolved, before it calls `stop()`, and counts down from that with `startHoldCountdown()` ("The countdown"). `remainingSeconds` is rounded up: the hold has more than `remainingSeconds - 1` seconds, and at most `remainingSeconds`. So the page hands over `{ expiresAt: remainingSeconds - 1, now: 0 }`, which is early by less than a second and never shows time that is not there:
+
+```ts
+const hold = await picker.settle();
+const { remainingSeconds } = picker.getState();
+const count = remainingSeconds === null ? null : startHoldCountdown()({ expiresAt: remainingSeconds - 1, now: 0 });
+picker.destroy();
+```
+
+It does not work the time out from the hold's own `expiresAt` and `now`: the hold `settle()` gives may be an answer that was up to a minute old when `settle()` asked, and older still by the time a read that hung was given up; its `now` is the service's clock at that answer. `remainingSeconds` does not go on after `stop()`.
+
+A page that reads a hold itself after the picker is stopped, such as a payment step after a payment extended the hold, counts that answer with `startHoldCountdown()` too, called just before the read: there the answer's own `expiresAt` and `now` are the ones to hand over.
 
 ## Loading
 
@@ -542,6 +553,30 @@ The defaults are short and make no legal claim. The law on selling accessible se
 - A hold that any answer gives as live with `expiresAt` equal to `now` is a hold at 0: it is read once, as above.
 
 The other hold of `HOLD_IN_PAYMENT` counts the same way, from when the refused request was sent.
+
+**`startHoldCountdown()` counts down a hold that a host read itself**, by the same rules, for a page that goes on after its picker was stopped. It is called just before the read, because the count runs from when the request was sent. It answers a function, which takes the answer's `expiresAt` and `now`, both in epoch seconds, and makes the countdown of that answer:
+
+```ts
+import { startHoldCountdown } from 'open-seatmap/picker';
+
+const counted = startHoldCountdown();
+const read = await adapter.readHold(holdId);
+if (read.ok) {
+  const count = counted(read.value);
+  const tick = () => {
+    showTimeLeft(count.remainingSeconds());
+    if (count.remainingSeconds() > 0) setTimeout(tick, count.msUntilNextSecond());
+  };
+  tick();
+}
+```
+
+- `remainingSeconds()` is worked out from the clock each time it is called: the last second reads 1, 0 exactly when none is left, and it never goes up.
+- `msUntilNextSecond()` is how long until that number changes, from 1 to 1,000 milliseconds: how long a page waits before it draws the time again.
+- A count does not go on from one read to the next: a page that reads the hold again calls `startHoldCountdown()` again, just before that read.
+- It sets no timer, makes no request, and does nothing at 0. What happens then is the host's to decide, and whether the hold has ended is the service's to say.
+- An answer whose `expiresAt` or `now` is not a number has no time left: it reads 0.
+- The option `now` is a clock of the host's own, in milliseconds, as the picker takes one: it is then the only clock read.
 
 ## What each code does
 
