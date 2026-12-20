@@ -64,8 +64,11 @@ describe("a question of the host's own before an accessible seat is held", () =>
     await r.user.click(within(form).getByRole('button', { name: text('best.submit') }));
     await r.settle();
     expect(r.calls('createHold')).toEqual([]);
+    // The focus stays on the form's button while the host decides, and after.
+    expect(document.activeElement).toBe(within(form).getByRole('button', { name: text('best.submit') }));
     answer.resolve(true);
     await r.settle();
+    expect(document.activeElement).toBe(within(form).getByRole('button', { name: text('best.submit') }));
     expect(ids(r.state().hold)).toEqual(['S1-A-1', 'S1-A-2']);
     expect(ends(lines(), 'seat.yours')).toHaveLength(2);
   });
@@ -88,5 +91,31 @@ describe("a question of the host's own before an accessible seat is held", () =>
     await r.settle();
     expect(lines()).toEqual([r.seat('S1-A-1').getAttribute('aria-label')]);
     expect(ends(lines(), 'seat.yours')).toHaveLength(1);
+  });
+
+  it.each([
+    ['yes', true, 'seat.yours', 'true'],
+    ['no', false, 'seat.free', 'false'],
+  ] as const)('the seat the focus goes back to is named with no state while the host decides, and after its %s with what came of it', async (_, yes, key, pressed) => {
+    const answer = deferred<boolean>();
+    const r = await listRig({ picker: { confirmAccessibleRequest: () => answer.promise } });
+    await r.open('Stalls');
+    const free = r.seat('S1-A-1').getAttribute('aria-label') ?? '';
+    expect(free.endsWith(text('seat.free'))).toBe(true);
+    await r.user.click(r.seat('S1-A-1'));
+    await r.user.click(within(r.container).getByRole('button', { name: text('wheelchair.confirm') }));
+    await r.settle();
+    expect(r.state().awaitingHost).not.toBeNull();
+    const seat = r.seat('S1-A-1');
+    expect(document.activeElement).toBe(seat);
+    // Its name as it was, without the word of its state: neither free nor yours.
+    const named = free.slice(0, free.length - text('text.separator').length - text('seat.free').length);
+    expect(seat.getAttribute('aria-label')).toBe(named);
+    expect(seat.getAttribute('aria-pressed')).toBe('false');
+    answer.resolve(yes);
+    await r.settle();
+    expect(r.seat('S1-A-1').getAttribute('aria-label')).toBe(`${named}${text('text.separator')}${text(key)}`);
+    expect(r.seat('S1-A-1').getAttribute('aria-pressed')).toBe(pressed);
+    expect(document.activeElement).toBe(r.seat('S1-A-1'));
   });
 });

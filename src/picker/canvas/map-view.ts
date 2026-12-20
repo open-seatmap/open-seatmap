@@ -56,7 +56,7 @@ import { overlayCategory } from '../documents';
 import { button, label, make, setAttribute, setText, show, type ListContext } from '../list/dom';
 import { createAreaForm, type AreaForm } from '../list/forms';
 import { mountView } from '../list/list-view';
-import { STATUS_KEYS, flagWords, knownStatus, type Places } from '../list/section';
+import { STATUS_KEYS, askedOfHost, flagWords, knownStatus, type Places } from '../list/section';
 import { defaultTheme, type PickerTheme } from '../theme';
 import { TAP_MS, createGestures, zoomAbout } from './gestures';
 import { DOTS_FROM_PX, LOD_HYSTERESIS, detailOf, lodFor, type Lod } from './lod';
@@ -661,7 +661,8 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
   /**
    * A seat in words: its place, its row and its label, its price and its
    * flags, and its state where that is known (`knownStatus`): a seat whose
-   * place the store no longer reads is called neither free nor taken.
+   * place the store no longer reads is called neither free nor taken, and
+   * neither is a seat the host is asked about (`askedOfHost`).
    */
   function seatName(seatId: string): string | undefined {
     const info = seats.get(seatId);
@@ -674,7 +675,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     const price = state.categories[category]?.price;
     if (price !== undefined) parts.push(price);
     parts.push(...flagWords(ctx, info.seat.flags));
-    if (status !== undefined) parts.push(ctx.text(STATUS_KEYS[status]));
+    if (status !== undefined && !askedOfHost(state, seatId)) parts.push(ctx.text(STATUS_KEYS[status]));
     return ctx.join(parts);
   }
 

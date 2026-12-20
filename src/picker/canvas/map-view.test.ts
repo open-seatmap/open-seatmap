@@ -13,7 +13,7 @@ import { generateArena } from '../../samples/arena';
 import type { PickerStore } from '../api';
 import { createPicker, type Picker } from '../create';
 import { formatString, type StringKey } from '../strings';
-import { BALCONY, FRESH, HALL, HOLD_READS_OFF, T0, THEATRE, ids, rig, type Rig, type RigOptions } from '../rig.test';
+import { BALCONY, FRESH, HALL, HOLD_READS_OFF, T0, THEATRE, deferred, ids, rig, type Rig, type RigOptions } from '../rig.test';
 import { DOTS_FROM_PX, detailOf, lodFor, type Lod } from './lod';
 import { LINE_BAND_PX, TAP_ZOOM_PITCH_PX, fitBelowLine, mountMapView } from './map-view';
 import type { ModelLevel, ModelSection } from './model';
@@ -543,6 +543,25 @@ describe('a tap', () => {
     expect(r.said().join(' ')).not.toMatch(/S1-|\bS1\b/);
   });
 
+  it("the line names a wheelchair space with no state while the host's own question about it is open, and as the buyer's after its yes", async () => {
+    const answer = deferred<boolean>();
+    const r = await mapRig({ picker: { confirmAccessibleRequest: () => answer.promise } });
+    const seat = seatOf(THEATRE, 'S1-A-1');
+    const named = join(text('section.name', { name: 'Stalls' }), text('row.name', { name: 'A' }), text('seat.name', { name: '1' }), text('seat.wheelchair'));
+    await r.tap(...r.screen(seat.x, seat.y));
+    expect(r.line()).toBe(join(named, text('seat.free')));
+    r.button(text('wheelchair.confirm')).click();
+    await r.settle();
+    await r.frames(1);
+    expect(r.state().awaitingHost).not.toBeNull();
+    expect(r.line()).toBe(named);
+    answer.resolve(true);
+    await r.settle();
+    await r.frames(1);
+    expect(ids(r.state().hold)).toEqual(['S1-A-1']);
+    expect(r.line()).toBe(join(named, text('seat.yours')));
+  });
+
   it('at the dots level a tap zooms in to the seats level about the tap, and holds nothing', async () => {
     const r = await mapRig({ chart: ARENA });
     const section = placeOf(r.last().level, 'S101');
@@ -817,7 +836,9 @@ describe('what the canvas does not draw', () => {
 
 describe('the picker on a page', () => {
   /** A picker in a container, on a mock of the theatre, loaded. */
-  async function picker(options: { initialView?: 'list' | 'map'; chart?: Chart; theme?: Partial<PickerTheme> } & Browser = {}): Promise<{ container: HTMLElement; made: Picker; advance: (ms: number) => Promise<void> }> {
+  async function picker(
+    options: { initialView?: 'list' | 'map'; chart?: Chart; theme?: Partial<PickerTheme>; confirmAccessibleRequest?: () => Promise<boolean> } & Browser = {},
+  ): Promise<{ container: HTMLElement; made: Picker; advance: (ms: number) => Promise<void> }> {
     install(options);
     vi.useFakeTimers({ now: T0 });
     const service = createMockService({ chart: options.chart ?? THEATRE, now: () => Date.now(), lifetimesMs: FRESH });
@@ -828,6 +849,7 @@ describe('the picker on a page', () => {
       holdPollSeconds: HOLD_READS_OFF,
       ...(options.initialView === undefined ? {} : { initialView: options.initialView }),
       ...(options.theme === undefined ? {} : { theme: options.theme }),
+      ...(options.confirmAccessibleRequest === undefined ? {} : { confirmAccessibleRequest: options.confirmAccessibleRequest }),
     });
     ended.push(() => made.destroy());
     const advance = async (ms: number): Promise<void> => {
@@ -973,6 +995,33 @@ describe('the picker on a page', () => {
     // And the list shows its seats with what is taken of them.
     viewButton(container, 'view.list').click();
     expect(container.querySelector('button[data-seat="S101-R1-1"]')).not.toBeNull();
+  });
+
+  it("a seat asked for on the map is said as the buyer's in the list, where the buyer went while the host decided", async () => {
+    const answer = deferred<boolean>();
+    const { container, made, advance } = await picker({ confirmAccessibleRequest: () => answer.promise });
+    const canvas = container.querySelector('canvas');
+    if (canvas === null) throw new Error('no canvas');
+    const at = drawnOf(drawMock.mock.calls[drawMock.mock.calls.length - 1] as Parameters<typeof draw>);
+    const seat = seatOf(THEATRE, 'S1-A-1');
+    const x = (seat.x - at.viewport.x) * at.viewport.scale;
+    const y = (seat.y - at.viewport.y) * at.viewport.scale;
+    pointer(canvas, 'pointerdown', 1, x, y);
+    pointer(canvas, 'pointerup', 1, x, y);
+    await advance(50);
+    viewButton(container, 'wheelchair.confirm').click();
+    await advance(50);
+    expect(made.getState().awaitingHost).toEqual({ kind: 'seat', seatId: 'S1-A-1', flags: ['wheelchair'], rule: 'reserved' });
+    // The map has no button of the seat: the focus went from the picker's question to the heading of the cart.
+    expect(document.activeElement).toBe(container.querySelector('.sp-map-view .sp-cart h2'));
+    viewButton(container, 'view.list').click();
+    answer.resolve(true);
+    await advance(50);
+    expect(ids(made.getState().hold)).toEqual(['S1-A-1']);
+    const said = [...container.querySelectorAll('[role="status"] .sp-said > *')].map((line) => line.textContent ?? '');
+    const yours = said.filter((line) => line.endsWith(text('seat.yours')));
+    expect(yours).toHaveLength(1);
+    expect(yours[0]).toContain(join(text('row.name', { name: 'A' }), text('seat.name', { name: '1' })));
   });
 
   it("in both views what the store's answers bring and take away is at the foot, after the places", async () => {

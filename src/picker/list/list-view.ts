@@ -275,6 +275,9 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
 
   function draw(state: PickerState): void {
     const focused = holdsFocus(root, doc);
+    // A question of the host's own is an act the store took, in whichever view the buyer made it: both views stay
+    // mounted, and the one that is shown when the host answers says what its yes held.
+    if (state.awaitingHost !== null) outstanding = true;
     if (heldOf.hold !== state.hold) heldOf = { hold: state.hold, seats: new Set((state.hold?.seats ?? []).map((seat) => seat.seatId)) };
     const lines: string[] = [];
     const time = announcer.update(state);
