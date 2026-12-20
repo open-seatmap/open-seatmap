@@ -21,7 +21,7 @@ import { RecordingContext } from './recording-context';
 import { draw, type DrawState } from './renderer';
 import { fit, viewRect, type Viewport } from './viewport';
 import { zoomAbout } from './gestures';
-import { defaultTheme } from '../theme';
+import { defaultTheme, type PickerTheme } from '../theme';
 
 vi.mock('./renderer', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./renderer')>();
@@ -817,13 +817,18 @@ describe('what the canvas does not draw', () => {
 
 describe('the picker on a page', () => {
   /** A picker in a container, on a mock of the theatre, loaded. */
-  async function picker(options: { initialView?: 'list' | 'map'; chart?: Chart } & Browser = {}): Promise<{ container: HTMLElement; made: Picker; advance: (ms: number) => Promise<void> }> {
+  async function picker(options: { initialView?: 'list' | 'map'; chart?: Chart; theme?: Partial<PickerTheme> } & Browser = {}): Promise<{ container: HTMLElement; made: Picker; advance: (ms: number) => Promise<void> }> {
     install(options);
     vi.useFakeTimers({ now: T0 });
     const service = createMockService({ chart: options.chart ?? THEATRE, now: () => Date.now(), lifetimesMs: FRESH });
     const container = document.createElement('div');
     document.body.append(container);
-    const made = createPicker(container, { adapter: service.adapter('buyer-1'), holdPollSeconds: HOLD_READS_OFF, ...(options.initialView === undefined ? {} : { initialView: options.initialView }) });
+    const made = createPicker(container, {
+      adapter: service.adapter('buyer-1'),
+      holdPollSeconds: HOLD_READS_OFF,
+      ...(options.initialView === undefined ? {} : { initialView: options.initialView }),
+      ...(options.theme === undefined ? {} : { theme: options.theme }),
+    });
     ended.push(() => made.destroy());
     const advance = async (ms: number): Promise<void> => {
       await vi.advanceTimersByTimeAsync(ms);
@@ -899,6 +904,47 @@ describe('the picker on a page', () => {
     expect(taken()).toEqual([]);
     await advance(50);
     expect(taken()).toEqual(['S1', 'S2']);
+  });
+
+  it("a theme of the page's custom properties is read by the map when it is shown and when forced colours change, and by the list's styles as it is", async () => {
+    // What the page gives `--demo-font` now, as its styles would resolve it in the probe.
+    let page = 'Georgia, serif';
+    const real = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element: Element, pseudo?: string | null) =>
+      element instanceof HTMLElement && element.classList.contains('sp-probe') && element.style.fontFamily !== ''
+        ? ({ color: real(element, pseudo).color, fontFamily: page } as CSSStyleDeclaration)
+        : real(element, pseudo),
+    );
+    const { container, advance } = await picker({ theme: { font: 'var(--demo-font)' } });
+    const font = (): string => (drawMock.mock.calls[drawMock.mock.calls.length - 1] as Parameters<typeof draw>)[3].theme.font;
+    expect(font()).toBe('Georgia, serif');
+    // The list's styles are handed the reference itself, which CSS follows as the page changes it.
+    expect(container.style.getPropertyValue('--sp-font')).toBe('var(--demo-font)');
+    // The page changes it: the map draws again, with what it resolved when it was shown.
+    page = 'Courier New, monospace';
+    const canvas = container.querySelector('canvas');
+    if (canvas === null) throw new Error('no canvas');
+    const before = drawMock.mock.calls.length;
+    canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -200, clientX: 200, clientY: 300, bubbles: true, cancelable: true }));
+    await advance(100);
+    expect(drawMock.mock.calls.length).toBeGreaterThan(before);
+    expect(font()).toBe('Georgia, serif');
+    // Shown again, after the list, it reads the page anew.
+    viewButton(container, 'view.list').click();
+    await advance(50);
+    viewButton(container, 'view.map').click();
+    for (const observer of StandInObserver.made) observer.size(412, 915);
+    await advance(50);
+    expect(font()).toBe('Courier New, monospace');
+    // And when forced colours turn on, and off.
+    page = 'Verdana, sans-serif';
+    setMedia(FORCED, true);
+    await advance(50);
+    expect(font()).toBe('Verdana, sans-serif');
+    page = 'Georgia, serif';
+    setMedia(FORCED, false);
+    await advance(50);
+    expect(font()).toBe('Georgia, serif');
   });
 
   it('a section the list has open stays open in the store while the map opens and closes its own', async () => {
