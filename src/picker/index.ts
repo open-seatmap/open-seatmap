@@ -28,7 +28,7 @@ export { wheelchairSpacesFor } from './accessible';
 export { PICKER_CODES, SERVICE_CODES, actionFor } from './codes';
 export type { CodeAction } from './codes';
 export { CURRENT_HOLD_DEADLINE_MS, HAND_OVER_MAX_AGE_SECONDS, HOLD_POLL_SECONDS, HOLD_POLL_SECONDS_MIN, MAX_WAIT_SECONDS, RATE_WAITS, READ_DEADLINE_MS, RESEND_DELAYS_MS, SettleError, WRITE_DEADLINE_MS, createPickerStore } from './store';
-export type { CategoryText, PickerMessage, PickerOptions, PickerState, PickerStore } from './store';
+export type { AccessibleRequest, CategoryText, PickerMessage, PickerOptions, PickerState, PickerStore } from './store';
 export { MAP_EVERY, POLL_SECONDS, pollSecondsOf } from './polling';
 export { strandedSeats } from './stranded';
 export { STRING_KEYS, defaultStrings, formatString, missingStringKeys } from './strings';

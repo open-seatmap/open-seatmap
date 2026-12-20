@@ -15,10 +15,12 @@
 // The store and the list are handed one object of options of the picker's
 // own. What they read once is copied into it from the host's options when the
 // picker is made. What `setOptions` may change is read through it to the last
-// value the host gave: the two callbacks, the maker of idempotency keys, and
-// `oneCategoryPerHold`, which the store reads at each tap. Nothing else can
-// change in a picker that runs, so nothing else is taken: `docs/picker.md`,
-// "A picker on a page", says which options need a new picker.
+// value the host gave: the two callbacks, the maker of idempotency keys,
+// `oneCategoryPerHold`, which the store reads at each tap, and the host's
+// own question before an accessible seat, which it reads at each request
+// that may be asked about. Nothing else can change in a picker that runs, so
+// nothing else is taken: `docs/picker.md`, "A picker on a page", says which
+// options need a new picker.
 
 import type { Hold } from './adapter';
 import type { PickerOptions, PickerState, PickerStore } from './api';
@@ -62,10 +64,11 @@ export interface Picker {
   settle(): Promise<Hold | null>;
   /**
    * Changes the options that can change while the picker runs: `onHoldChange`,
-   * `onError`, `newIdempotencyKey` and `oneCategoryPerHold`. A key that is
-   * there with `undefined` takes the option away; a key that is not there
-   * leaves it as it is. Every other option is read once, when the picker is
-   * made, and is left as it was: neither a view nor the store is made again.
+   * `onError`, `newIdempotencyKey`, `oneCategoryPerHold` and
+   * `confirmAccessibleRequest`. A key that is there with `undefined` takes
+   * the option away; a key that is not there leaves it as it is. Every other
+   * option is read once, when the picker is made, and is left as it was:
+   * neither a view nor the store is made again.
    */
   setOptions(options: Partial<PickerOptions>): void;
   /**
@@ -79,7 +82,7 @@ export interface Picker {
 }
 
 /** The options a picker takes while it runs. */
-const LIVE = ['onHoldChange', 'onError', 'newIdempotencyKey', 'oneCategoryPerHold'] as const;
+const LIVE = ['onHoldChange', 'onError', 'newIdempotencyKey', 'oneCategoryPerHold', 'confirmAccessibleRequest'] as const;
 type Live = Pick<PickerOptions, (typeof LIVE)[number]>;
 
 const own = (value: object, key: string): boolean => Object.prototype.hasOwnProperty.call(value, key);
@@ -205,6 +208,8 @@ export function createPicker(container: HTMLElement, options: PickerOptions): Pi
     newIdempotencyKey: () => (live.newIdempotencyKey ?? newIdempotencyKey)(),
   });
   Object.defineProperty(handed, 'oneCategoryPerHold', { get: () => live.oneCategoryPerHold, enumerable: true });
+  // Read as it is, and not called through a function of the picker's: the store asks nobody where the host has none.
+  Object.defineProperty(handed, 'confirmAccessibleRequest', { get: () => live.confirmAccessibleRequest, enumerable: true });
 
   const store = createPickerStore(handed);
   const doc = container.ownerDocument;

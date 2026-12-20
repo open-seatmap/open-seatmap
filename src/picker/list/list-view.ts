@@ -59,18 +59,19 @@ const GONE = new Set<string>(['countdown.ended', 'hold.booked', 'code.HOLD_ENDED
 
 /**
  * Whether an act changed nothing a buyer is to be told of: what the store
- * says, what is on its way, the hold, the question, whether the store is
- * busy, whether it is ready, and whether there is another hold. The store
- * keeps each of these the same while it is unchanged, but works the time
- * left out again at every publish: a press that lands after a second whose
- * tick has not run yet makes a new state, and is still a press that changed
- * nothing.
+ * says, what is on its way, the hold, the question, the host's question,
+ * whether the store is busy, whether it is ready, and whether there is
+ * another hold. The store keeps each of these the same while it is
+ * unchanged, but works the time left out again at every publish: a press
+ * that lands after a second whose tick has not run yet makes a new state,
+ * and is still a press that changed nothing.
  */
 const unchanged = (before: PickerState, after: PickerState): boolean =>
   before.message === after.message &&
   before.pending === after.pending &&
   before.hold === after.hold &&
   before.confirmation === after.confirmation &&
+  before.awaitingHost === after.awaitingHost &&
   before.busy === after.busy &&
   before.status === after.status &&
   (before.otherHold === null) === (after.otherHold === null);
@@ -239,7 +240,8 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
       if (texts.length > 0) announcer.say(texts);
     }
     // Only an act the store took, by more than what it says, asks for a hold: a refusal explains no hold that appears.
-    if (before.pending !== after.pending || before.hold !== after.hold || before.busy !== after.busy) outstanding = true;
+    // One that waits for the host's answer was taken, and the hold it asks for may come long after.
+    if (before.pending !== after.pending || before.hold !== after.hold || before.busy !== after.busy || before.awaitingHost !== after.awaitingHost) outstanding = true;
     render();
   }
 
@@ -292,11 +294,12 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
     // A question that opens is scrolled to the top of the foot, which may be shorter than what it holds: its first line
     // is in sight. Only as it opens: the buyer scrolls the foot from there.
     if (asked) toTopOfFoot(question.element);
-    // The seats the buyer pressed, each once it is answered: not while the question about it is open, not while it
-    // is on its way.
+    // The seats the buyer pressed, each once it is answered: not while the question about it is open, the picker's or
+    // the host's, not while it is on its way.
     const pressed = new Set(watched);
+    const atHost = state.awaitingHost?.kind === 'seat' ? state.awaitingHost.seatId : undefined;
     for (const seatId of acting ? [] : pressed) {
-      if (state.confirmation?.seatId === seatId || state.pending.add.includes(seatId) || state.pending.remove.includes(seatId)) continue;
+      if (state.confirmation?.seatId === seatId || atHost === seatId || state.pending.add.includes(seatId) || state.pending.remove.includes(seatId)) continue;
       const name = places.seatName(seatId);
       if (name !== undefined) lines.push(name);
       watched.delete(seatId);
@@ -321,8 +324,8 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
     }
     // What was said of a hold that ended or changed is said no more.
     if (lines.length > 0 || change.changed) announcer.say(lines);
-    // The store is done with what the buyer asked.
-    if (!state.busy) outstanding = false;
+    // The store is done with what the buyer asked, and waits for no answer of the host about it.
+    if (!state.busy && state.awaitingHost === null) outstanding = false;
     // The store was started again: what is open in the list is asked for again.
     if (state.status === 'ready' && lastStatus !== 'ready') ctx.later(() => places.reopen());
     lastStatus = state.status;

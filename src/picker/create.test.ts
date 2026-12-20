@@ -405,3 +405,26 @@ describe('the state through the handle', () => {
     expect(rows).toEqual(Object.keys(p).sort());
   });
 });
+
+it("setOptions gives the picker a gate for the next yes, and the list's own yes button waits for it", async () => {
+  const p = await page();
+  const gate = vi.fn(() => Promise.resolve(false));
+  p.picker.setOptions({ confirmAccessibleRequest: gate });
+  await p.open('Stalls');
+  p.seat('S1-A-1').click();
+  const yes = [...p.container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === formatString(undefined, 'wheelchair.confirm'));
+  yes?.click();
+  await p.advance();
+  expect(gate).toHaveBeenCalledWith({ kind: 'seat', seatId: 'S1-A-1', flags: ['wheelchair'], rule: 'reserved' });
+  expect(p.service.calls.filter((call) => call.method === 'createHold')).toEqual([]);
+});
+
+it('a picker whose host has no gate, or has taken it away, holds the space at the yes', async () => {
+  const p = await page({ confirmAccessibleRequest: () => false });
+  p.picker.setOptions({ confirmAccessibleRequest: undefined });
+  await p.open('Stalls');
+  p.seat('S1-A-1').click();
+  [...p.container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === formatString(undefined, 'wheelchair.confirm'))?.click();
+  await p.advance();
+  expect(ids(p.picker.getHold())).toEqual(['S1-A-1']);
+});

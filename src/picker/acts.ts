@@ -1,14 +1,17 @@
 // What the buyer does: a tap on a seat, an answer to the question about a
 // wheelchair space, a request for the best seats, a number of places, giving
 // a hold up. Each checks what may be asked now, says why when it may not,
-// puts what is asked into the queue, and lets the flight go. `settle()` is in
-// `owed-read.ts`; opening a section is `loader.ts`. What a wheelchair space
-// and a companion seat are, and which stand together, is `accessible.ts`.
+// puts what is asked into the queue, and lets the flight go. A request for
+// an accessible seat may wait for a question of the host's own first
+// (`askHost`). `settle()` is in `owed-read.ts`; opening a section is
+// `loader.ts`. What a wheelchair space and a companion seat are, and which
+// stand together, is `accessible.ts`.
 
 import { companionsNewlyAlone, isCompanion, isWheelchair, wheelchairSpacesBeside } from './accessible';
+import type { AccessibleRequest } from './api';
 import type { Core } from './core';
 import { wantedOf } from './hold-queue';
-import { NO_PLACES, codeMessage, isWhole, own, type SeatRef } from './shared';
+import { NO_PLACES, codeMessage, isWhole, own, reportThrown, type SeatRef } from './shared';
 
 /** Makes the functions of this module on the core they share, and hands back those that another module calls: `store.ts` adds them to the core. Nothing runs here. */
 export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'acceptConfirmation' | 'declineConfirmation' | 'requestBestAvailable' | 'requestPlaces' | 'releaseHold' | 'releaseOtherHold'> {
@@ -77,12 +80,55 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'acceptConfirmat
   /**
    * A question that is open gives way to whatever the buyer does next about
    * the hold: it was not answered, and nothing of its seat is sent. A picker
-   * that shows it beside the map is not left with seats that do nothing.
+   * that shows it beside the map is not left with seats that do nothing. So
+   * does a question of the host's own: its answer, when it comes, does
+   * nothing.
    */
   function giveWay(): void {
-    if (core.asking === null) return;
+    if (core.asking === null && core.gating === null) return;
     core.asking = null;
+    core.gating = null;
     core.publish();
+  }
+
+  /** Whether the host has a question of its own before an accessible seat is sent, and has not said yes to it in this run. */
+  const hostAsks = (): boolean => typeof options.confirmAccessibleRequest === 'function' && !core.hostAgreed;
+
+  /**
+   * Asks the host about a request, and sends nothing of it. On its yes, the
+   * exact `true`, the act is made again with every check and is held to what
+   * is so then: the map may have gone off sale meanwhile, or the hold into
+   * payment. Any other answer is a no, and so is a throw or a rejection,
+   * which is reported. An answer counts only while its request is still the
+   * one that is open: whatever the buyer did since has taken its place.
+   */
+  function askHost(request: AccessibleRequest, again: () => void): void {
+    core.gating = request;
+    core.publish();
+    let answer: Promise<unknown>;
+    try {
+      answer = Promise.resolve(options.confirmAccessibleRequest?.(request));
+    } catch (error) {
+      answer = Promise.reject(error);
+    }
+    const answered = (yes: boolean): void => {
+      if (core.gating !== request) return;
+      core.gating = null;
+      if (yes) {
+        core.hostAgreed = true;
+        // Nothing is published between the line that closes the question and this one. A view that drew the state in
+        // between would find the seat neither asked about nor on its way, and would say that it is free.
+        again();
+      }
+      core.publish();
+    };
+    answer.then(
+      (value) => answered(value === true),
+      (error: unknown) => {
+        reportThrown(error);
+        answered(false);
+      },
+    );
   }
 
   /** The companion seats the buyer wants that would be left without a wheelchair space once this seat is not wanted, and are not left so already. */
@@ -158,6 +204,15 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'acceptConfirmat
         core.publish();
         return;
       }
+      // The host's own question comes after the picker's, and only while such seats are kept: on a map that lets them
+      // go the seat is on sale to everyone, and a tap on it says nothing about the buyer.
+      if (reserved && (isWheelchair(ref.seat) || isCompanion(ref.seat)) && hostAsks()) {
+        // As for the buyer's yes, the host's is not taken for a tap that gives the seat up.
+        askHost({ kind: 'seat', seatId, flags: ref.seat.flags, rule: core.state.accessibleSeats }, () => {
+          if (!queue.wants(seatId, core.held)) tap(seatId);
+        });
+        return;
+      }
       queue.toggle(seatId, core.held);
     }
     core.pump();
@@ -194,6 +249,12 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'acceptConfirmat
     if (wantedOf(queue, core.held).count + quantity + queue.placesCount(core.heldPlaces, false) > core.state.maxSeats) {
       core.notice = { key: 'limit.max', vars: { max: core.state.maxSeats } };
       core.publish();
+      return;
+    }
+    // Asking for wheelchair spaces says something about the buyer whatever the rule of the event is: the host is asked
+    // under both.
+    if (isWhole(spaces, 1) && hostAsks()) {
+      askHost({ kind: 'bestAvailable', category, quantity, wheelchair: spaces }, () => requestBestAvailable(category, quantity, accessible));
       return;
     }
     queue.askBest(category, quantity, isWhole(spaces, 1) ? spaces : undefined);

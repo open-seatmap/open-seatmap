@@ -129,6 +129,10 @@ export interface CoreState {
   asking: PickerState['confirmation'];
   /** The buyer has said in this run what a wheelchair space is for: the question is not asked again until stop(). */
   wheelchairConfirmed: boolean;
+  /** The request the host was asked about and has not answered, which the state shows as `awaitingHost`: this very object. An answer counts only while it is still here. */
+  gating: PickerState['awaitingHost'];
+  /** The host has said yes in this run to a request it was asked about: it is not asked again until stop(). */
+  hostAgreed: boolean;
 
   // What is said. A notice is the answer to something the buyer did, and goes with their next action. A trouble is
   // about a document that cannot be read, and goes when it can be again.
@@ -277,6 +281,7 @@ export function createCore(options: PickerOptions): CoreState & CoreTools {
       holdSections: record(),
       accessibleSeats: 'reserved',
       confirmation: null,
+      awaitingHost: null,
     },
     listeners: new Set<() => void>(),
     started: false,
@@ -336,6 +341,8 @@ export function createCore(options: PickerOptions): CoreState & CoreTools {
     learnedMax: undefined,
     asking: null,
     wheelchairConfirmed: false,
+    gating: null,
+    hostAgreed: false,
     notice: null,
     troubles: new Map<string, PickerMessage>(),
     why: null,

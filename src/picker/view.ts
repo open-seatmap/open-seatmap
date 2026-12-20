@@ -115,6 +115,8 @@ export function viewPart(core: Core): Pick<Core, 'publish' | 'halt' | 'unavailab
     // a map that was read.
     if (next.accessibleSeats === 'released') core.asking = null;
     next.confirmation = core.asking;
+    // The host's own question stays open when the map lets such seats go: the buyer asked, and the host's answer stands.
+    next.awaitingHost = core.gating;
 
     const pending = queue.pending(core.held);
     if (core.flight?.op.kind === 'release-all') pending.remove = [...core.held];

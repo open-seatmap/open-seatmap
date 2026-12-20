@@ -59,13 +59,14 @@ The picker reads nothing while its document is hidden, and reads at once when it
 
 **The styles** are `open-seatmap/picker.css`, which the host loads as a file: a `<link rel="stylesheet">`, or the import of a bundler that writes it to a file of its own. The picker injects no `<style>`, and writes no `style` attribute, neither in markup nor with `setAttribute`: the theme's colours are custom properties set on the container through its style object, which a content security policy does not refuse (the container then has a `style` attribute in the document, which no policy reads). A page under `style-src 'self'`, with no `'unsafe-inline'`, shows the picker as it is. (A bundler's development server that injects imported styles as a `<style>` element is refused by such a policy; that is the server's doing, not the picker's.)
 
-**What can change after the picker is made.** `setOptions` takes four options. A key that is there with `undefined` takes the option away; a key that is not there leaves it as it is.
+**What can change after the picker is made.** `setOptions` takes five options. A key that is there with `undefined` takes the option away; a key that is not there leaves it as it is.
 
 | Option | Taken from |
 |---|---|
 | `onHoldChange`, `onError` | the next call |
 | `newIdempotencyKey` | the next write |
 | `oneCategoryPerHold` | the next tap |
+| `confirmAccessibleRequest` | the next request it would be asked about |
 
 Every other option is read once, when the picker is made, and `setOptions` leaves it as it was: neither the list nor the store is made again for it, so a host that hands the same options anew each time, as a React component does, changes nothing. To change one of them, a host destroys the picker and makes another; in React, it gives the component a new `key`. They are `adapter`, `mode`, `strings`, `theme`, `categoryText`, `maxSeats`, `resumeHoldId`, `now`, `holdPollSeconds`, `currentHoldDeadlineMs`, `readDeadlineMs`, `writeDeadlineMs` and `initialView`. The list draws its texts and its theme when it is mounted; the store works out its limit, its deadlines, its intervals and its clock when it is made, reads `resumeHoldId` at its first start, and keeps the names, prices and colours of the categories with the map it read. `initialView` is read by `createPicker` once: it says which mode is shown first, and the buyer switches with the buttons from then on.
 
@@ -120,6 +121,7 @@ export function Seats({ adapter }: { adapter: SeatingAdapter }) {
 | `categoryText` | what each of the seller's categories is called and what it costs, by category id, as the host words them | the chart's names, and no price ("Categories and flags") |
 | `maxSeats` | the most seats and places together the buyer may choose; the map's `rules.maxSeatsPerOrder` holds as well, and the smaller wins | the map's |
 | `oneCategoryPerHold` | a tap on a seat of another category than the hold's is not sent | `false` |
+| `confirmAccessibleRequest` | a question of the host's own before an accessible seat is held: a function that is handed the request and answers `true` or `false`, or a promise of one ("A question of the host's own" in "Accessible seats") | none: nothing more is asked |
 | `resumeHoldId` | the id of a hold the buyer had before the page was loaded again; it is read once the chart is | none |
 | `onHoldChange` | called with the hold when something a host can show of it changed, and with `null` when the buyer has none ("A hold that is read") | none |
 | `onError` | called for what a buyer cannot mend: a session that cannot be renewed, a request the service calls malformed, a refused origin, a fault of the service | none |
@@ -460,7 +462,7 @@ The store does not count on a service acting on the key. A new hold that was sen
 
 A chart flags a seat `wheelchair`, a space for a wheelchair user, or `companion`, a seat for the person who comes with them. `accessibleSeats` in the state is the rule of the event for those seats, as the map last read says it (`docs/adapter.md`, "Accessible seats"): `released` for a map whose `rules.accessibleSeats` is exactly that, and `reserved` for every other map: one that says `reserved`, one that says nothing, one that says a word the store does not know. It is `reserved` before a map is read, and it follows a map that changes between reads.
 
-While it is `released`, the store does nothing of what follows: a flagged seat is tapped, sent and removed like any seat. While it is `reserved`:
+While it is `released`, the store does nothing of what follows, except the host's own question below about a request for the best seats with `accessible`, which is asked under both rules: a flagged seat is tapped, sent and removed like any seat. While it is `reserved`:
 
 **A wheelchair space is asked about before it is sent.** A tap that would add a seat flagged `wheelchair` sends nothing. `confirmation` in the state becomes `{ kind: 'wheelchair', seatId }`, and `pending` does not show the seat. A picker says what the space is for (`wheelchair.notice`) and offers two answers:
 
@@ -502,7 +504,18 @@ The same holds for a change that is made again at a version that was read, and f
 
 **A hold that breaks the rule as it is read.** A hold may come to the store with a companion seat and no wheelchair space: read back after the page was loaded again, made in another window, or made while the rule was `released`. It is shown as it is, with its flags in `holdFlags`, and nothing is said of it. Every seat of it can be removed, and it can be added to. Removing a wheelchair space from such a hold takes with it only the companion seats that the removal leaves alone, and not one that was alone already.
 
-**The best seats, with wheelchair spaces.** `requestBestAvailable(category, quantity, accessible)` takes an optional third argument, `{ wheelchair: n }`, and sends it as `bestAvailable.accessible`: `n` of the seats are to be wheelchair spaces, and the service takes the rest from the companion seats beside them and then from the seats next to those, all in one row or at one table. `n` is a whole number from 1 to `quantity`; anything else is the caller's error, and nothing is sent, as with a `quantity` that is none. What is sent is `{ wheelchair: n }` and nothing else of the argument. No question is asked: asking for wheelchair spaces is the buyer's statement. Once the request is answered, the buyer has said yes in the sense above. It is sent under `released` too. Without the third argument, a request for the best seats is given no flagged seat while the rule is `reserved`; that is the service's doing, and the store sends such a request as it always did.
+**The best seats, with wheelchair spaces.** `requestBestAvailable(category, quantity, accessible)` takes an optional third argument, `{ wheelchair: n }`, and sends it as `bestAvailable.accessible`: `n` of the seats are to be wheelchair spaces, and the service takes the rest from the companion seats beside them and then from the seats next to those, all in one row or at one table. `n` is a whole number from 1 to `quantity`; anything else is the caller's error, and nothing is sent, as with a `quantity` that is none. What is sent is `{ wheelchair: n }` and nothing else of the argument. The picker asks no question of its own: asking for wheelchair spaces is the buyer's statement. Once the request is answered, the buyer has said yes in the sense above. It is sent under `released` too. Without the third argument, a request for the best seats is given no flagged seat while the rule is `reserved`; that is the service's doing, and the store sends such a request as it always did.
+
+**A question of the host's own.** A host that has something of its own to ask before an accessible seat is held hands over `confirmAccessibleRequest(request)`, which answers `true` or `false`, or a promise of one. It is asked:
+
+- before a tap that would add a seat flagged `wheelchair` or `companion`, only while `accessibleSeats` is `reserved`, and after every check of the tap, the picker's own question among them. It is handed `{ kind: 'seat', seatId, flags, rule }`: `flags` are the chart's flags of the seat, and `rule` is the rule of the event, which is `reserved` for every seat it is asked about;
+- before a request for the best seats with `accessible`, under both rules. It is handed `{ kind: 'bestAvailable', category, quantity, wheelchair }`.
+
+It is not asked about a tap on a map that is `released`, a tap that removes a seat, a seat with neither flag, a request for the best seats without `accessible`, or a number of places.
+
+Until it answers, `awaitingHost` in the state is the request, and nothing of it is sent. On exactly `true` the request is made again with every check, and is held to what is so then: where the map has gone off sale meanwhile, nothing is sent and the buyer is told. `false`, any other value, a throw and a rejection send nothing, and what was thrown is reported. One yes holds until `stop()`: the host is not asked again in that run. After a no, the next such request is asked about again.
+
+Whatever the buyer does next about the hold takes the place of a question that is open, as it does of the picker's own: a tap, a request for the best seats, a number of places, `declineConfirmation()`, `releaseHold()`. So do `settle()` and `stop()`. An answer that comes after them does nothing. A tap on the very seat the host was asked about asks the host anew. A map that turns to `released` leaves the question open: the buyer asked, and the host's answer stands. While the question is about a seat, the status region, in the list and at the foot of the map, says nothing of that seat, neither that it is free nor that it is the buyer's, until the host has answered; then it says what came of it.
 
 **What the store cannot see, the service decides.** The store keeps these rules for the seats it has loaded. A seat of the hold in a section that was never opened is no seat it can place, and it leaves the rule to the service, whose refusal is `COMPANION_NEEDS_WHEELCHAIR`: the refused change is undone, and only that one; the code's message is shown; no seat is marked as taken; and the map is read again, so that `accessibleSeats` is what the service has now.
 
