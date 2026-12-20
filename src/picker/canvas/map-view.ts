@@ -512,7 +512,11 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     return computed !== '' ? computed : colour;
   }
 
-  /** A font family as the page computes it, where the page reads it: so that the canvas is handed a family it can parse, never a `var()`. */
+  /**
+   * A font family as the page computes it, where the page can say: so that the canvas is handed a family it can parse,
+   * and not a `var()`. Where the page cannot (the probe is in no page, there is no window, or the page refuses the
+   * value), the family is answered as it was given, and a canvas refuses a `var()` in it and draws in its own font.
+   */
   function resolveFont(font: string): string {
     if (!probe.isConnected || view === null) return font;
     probe.style.fontFamily = '';

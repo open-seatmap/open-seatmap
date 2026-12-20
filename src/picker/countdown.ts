@@ -3,10 +3,12 @@
 // time left is the difference of the two, less what has passed on this device
 // since the request was sent. From when it was sent, and not from when its
 // answer arrived: the service read its clock after the request reached it, so
-// a count from the sending can only be early, by the round trip at most, and
-// never shows time that is not there. This device's clock is read for the
-// time that passed and for nothing else, so a clock that is set wrong, by
-// minutes or by hours, changes nothing.
+// a count from the sending runs early against the service's clock, by the
+// round trip at most, and never late. It is as fine as the service's `now`:
+// one given in whole seconds leaves out the part of a second that had passed,
+// and the count may then read up to a second more than the hold has. This
+// device's clock is read for the time that passed and for nothing else, so a
+// clock that is set wrong, by minutes or by hours, changes nothing.
 //
 // The time left is worked out again from the clock whenever it is asked for,
 // and never counted down: a tick that comes late, after the device slept,
