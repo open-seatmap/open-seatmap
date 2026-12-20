@@ -348,20 +348,52 @@ describe('the state through the handle', () => {
     await expect(again).resolves.toBeUndefined();
   });
 
-  it('after destroy() all three still work: a release is made and answered, and the listener hears of it', async () => {
+  it('after destroy() all three still work: a release is made and answered, and a listener hears of it, subscribed before or after', async () => {
     const p = await page();
     await p.open('Stalls');
     p.seat('S1-B-3').click();
     await p.advance();
+    const before: string[][] = [];
+    const after: string[][] = [];
+    p.picker.subscribe(() => { before.push(ids(p.picker.getState().hold)); });
     p.picker.destroy();
-    const heard: string[][] = [];
-    p.picker.subscribe(() => { heard.push(ids(p.picker.getState().hold)); });
+    p.picker.subscribe(() => { after.push(ids(p.picker.getState().hold)); });
     expect(ids(p.picker.getState().hold)).toEqual(['S1-B-3']);
     const released = p.picker.tryReleaseHold();
     await p.advance();
     await expect(released).resolves.toBe(true);
     expect(p.picker.getState().hold).toBeNull();
-    expect(heard[heard.length - 1]).toEqual([]);
+    expect(before[before.length - 1]).toEqual([]);
+    expect(after[after.length - 1]).toEqual([]);
+  });
+
+  it('a release that destroy() gave up answers false: the hold is shown as it was, nothing is said, and busy is true', async () => {
+    const p = await page({}, { latencyMs: 100 });
+    await p.open('Stalls');
+    p.seat('S1-B-3').click();
+    await p.advance(100);
+    const given = p.picker.tryReleaseHold();
+    p.picker.destroy();
+    await expect(given).resolves.toBe(false);
+    const { hold, message, busy } = p.picker.getState();
+    expect({ hold: ids(hold), message, busy }).toEqual({ hold: ['S1-B-3'], message: null, busy: true });
+  });
+
+  it('a release that destroy() gave up behind a first hold answers false, where the state shows nothing of it: the adapter cannot look for the hold', async () => {
+    const p = await page({}, { latencyMs: 100, currentHold: false });
+    await p.open('Stalls');
+    p.seat('S1-B-3').click();
+    const given = p.picker.tryReleaseHold();
+    p.picker.destroy();
+    await expect(given).resolves.toBe(false);
+    expect(p.picker.getState()).toMatchObject({ hold: null, message: null, busy: false });
+  });
+
+  it('in the view mode tryReleaseHold() answers false, and nothing is sent', async () => {
+    const p = await page({ mode: 'view' });
+    await expect(p.picker.tryReleaseHold()).resolves.toBe(false);
+    expect(p.picker.getState()).toMatchObject({ hold: null, message: null, busy: false });
+    expect(p.service.calls.filter((call) => call.method === 'releaseHold')).toEqual([]);
   });
 
   it('docs/picker.md lists every method of the handle, and no other', () => {

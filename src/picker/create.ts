@@ -36,7 +36,11 @@ export interface Picker {
    * Gives up the buyer's hold as `releaseHold()` does, and resolves with the
    * store's answer. `true`: the buyer holds nothing now. `false`: the hold is
    * still there, or its seats are bought, or nobody can tell; `getState()`
-   * says which, in its `hold` and its `message`. Never rejected.
+   * says which, in its `hold`, its `message` and its `busy`, which is true
+   * while the hold is still to be read. A release that `destroy()` gave up
+   * answers `false` too, and a host takes it that nobody can tell, whatever
+   * the state shows. In the `view` mode nothing is released, and the answer
+   * is `false`. Never rejected.
    */
   tryReleaseHold(): Promise<boolean>;
   /**
