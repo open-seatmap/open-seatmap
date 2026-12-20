@@ -5,7 +5,7 @@
 
 import type { MockService } from 'open-seatmap/mock';
 import { SERVICE_CODES, createPicker, defaultStrings, type Picker, type SeatingAdapter, type StringKey } from 'open-seatmap/picker';
-import { chartOfPage, noteOf, params, payWith, saleOf, viewOfPage } from '../shared';
+import { chartOfPage, noteOf, params, payWith, saleOf, themeOfPage, viewOfPage } from '../shared';
 
 const container = document.getElementById('picker') as HTMLElement;
 const pay = document.getElementById('pay') as HTMLButtonElement;
@@ -77,7 +77,7 @@ showSwitches(document.getElementById('switches') as HTMLElement);
 try {
   const sale = saleOf(chartOfPage());
   // The hold is read every five seconds, so that a payment begun here shows in the picker soon.
-  picker = createPicker(container, { adapter: sale.adapter(), holdPollSeconds: 5, ...viewOfPage() });
+  picker = createPicker(container, { adapter: sale.adapter(), holdPollSeconds: 5, ...viewOfPage(), ...themeOfPage() });
   payWith(pay, () => picker, sale.service, note);
   codePanel(sale.service);
   window.demo = { service: sale.service, pickers: [picker], othersTook: sale.othersTook };

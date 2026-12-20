@@ -25,6 +25,7 @@ A release that adds to 0.1.0: a host that calls the picker, its store and its co
 ### Fixed
 
 - The handle of `SeatPicker` is one object for as long as the component is mounted. Before, a callback ref written inline, which React hands the handle again at every drawing, was handed a new object each time, so a host that kept it in its state drew itself again without end.
+- The map draws in a theme font given as a custom property of the page (`var(--name)`), which it now resolves in the container as it resolves the colours; before, the canvas refused such a font and drew names in its own. `docs/picker.md` says that every colour of a theme and its font may be such a reference.
 
 ### Spec
 

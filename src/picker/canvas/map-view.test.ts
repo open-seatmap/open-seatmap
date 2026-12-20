@@ -1672,6 +1672,26 @@ describe('the theme', () => {
     expect(categoryColors.B).toBe(computed('#D29922'));
   });
 
+  it("the theme's font is handed to draw as the page resolves it", async () => {
+    const real = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element: Element, pseudo?: string | null) =>
+      element instanceof HTMLElement && element.classList.contains('sp-probe') && element.style.fontFamily !== ''
+        ? ({ color: real(element, pseudo).color, fontFamily: 'Resolved, serif' } as CSSStyleDeclaration)
+        : real(element, pseudo),
+    );
+    const r = await mapRig({ picker: { theme: { font: 'Given, sans-serif' } } });
+    expect(r.last().state.theme.font).toBe('Resolved, serif');
+  });
+
+  it('a font the page refuses is handed to draw as it was given, never as the family the probe inherits', async () => {
+    const real = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element: Element, pseudo?: string | null) =>
+      element instanceof HTMLElement && element.classList.contains('sp-probe') ? ({ color: real(element, pseudo).color, fontFamily: 'Inherited, serif' } as CSSStyleDeclaration) : real(element, pseudo),
+    );
+    const r = await mapRig({ picker: { theme: { font: 'bold 16px Georgia' } } });
+    expect(r.last().state.theme.font).toBe('bold 16px Georgia');
+  });
+
   it('the legend follows forced colours as they change', async () => {
     const r = await mapRig();
     const first = (): string => r.container.querySelector('.sp-legend li')?.textContent?.trim() ?? '';

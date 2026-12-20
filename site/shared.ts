@@ -17,12 +17,16 @@
 //                             sections the picker read lately
 //   ?view=list                the view a picker shows first: list or map (by
 //                             default the map, where the browser can draw it)
+//   ?theme=vars               with the demonstration: a theme of the page's
+//                             custom properties, the category A in
+//                             --demo-category (rgb(0, 128, 96)) and the font
+//                             in --demo-font (Georgia, serif)
 //
 // The mock is `demo.service` in the browser's console, with the seats other
 // buyers took in `demo.othersTook`.
 
 import { createMockService, type MockService } from 'open-seatmap/mock';
-import type { Picker, SeatingAdapter } from 'open-seatmap/picker';
+import type { Picker, PickerTheme, SeatingAdapter } from 'open-seatmap/picker';
 import type { Chart } from '../src/format/index';
 import { generateArena } from '../src/samples/arena';
 import balcony from '../spec/v1/samples/balcony-2-levels.chart.json';
@@ -56,6 +60,18 @@ export function chartOfPage(): Chart {
 export function viewOfPage(): { initialView?: 'list' | 'map' } {
   const view = params.get('view');
   return view === 'list' || view === 'map' ? { initialView: view } : {};
+}
+
+/**
+ * The theme `?theme=` names, for a picker's `theme`: with `vars`, the page's
+ * custom properties `--demo-category` and `--demo-font`, which it sets on its
+ * root here; nothing where it names none, and the picker draws in its own.
+ */
+export function themeOfPage(): { theme?: Partial<PickerTheme> } {
+  if (params.get('theme') !== 'vars') return {};
+  document.documentElement.style.setProperty('--demo-category', 'rgb(0, 128, 96)');
+  document.documentElement.style.setProperty('--demo-font', 'Georgia, serif');
+  return { theme: { categoryColors: { A: 'var(--demo-category)' }, font: 'var(--demo-font)' } };
 }
 
 /** The ids of the seats of each section and table of a chart. */

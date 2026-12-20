@@ -277,6 +277,8 @@ The placeholders of each text are the values it is given. A name a text does not
 | `categoryColors` | | the chart's colours | the colour of each of the seller's categories, by id |
 | `noCategoryColors` | | `false` | `true` draws every state by its shape alone, with no category's colour: for a theme of system colours |
 
+Each colour, each value of `categoryColors` and the font may be anything the page computes, a reference to one of its own custom properties among them, such as `font: 'var(--font-body)'` or `categoryColors: { A: 'var(--brand)' }`. The list's styles read such a value where it is set, and the map, whose canvas reads no `var()`, resolves each one in the picker's container before it draws: the font as it resolves the colours. A reference to a property the page does not define resolves as CSS resolves it there.
+
 No state is told by colour alone: a taken seat is struck through and dashed, a seat of the buyer's has a double border and bold text, a seat on its way has a dotted border, and a seat's flags are words; on the map each has a mark of its own, which the legend names. Under forced colours the map draws in the system's colours with `noCategoryColors` on. A colour the canvas refuses is drawn as the default theme's colour of the same name.
 
 ## In a box that scrolls

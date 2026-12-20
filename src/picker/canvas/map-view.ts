@@ -48,7 +48,7 @@
 // canvas's backing store is the size of its box at the ratio the device has,
 // which `draw` is handed. Under forced colours the map is drawn in the
 // system's colours without the colours of categories; every colour of the
-// theme is resolved by the page before it is handed to `draw`.
+// theme, and its font, is resolved by the page before it is handed to `draw`.
 
 import { seatCategory, type Row, type Seat, type Section, type Table } from '../../format/index';
 import type { PickerOptions, PickerState, PickerStore } from '../api';
@@ -258,7 +258,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
   stage.append(canvas, line);
   const areaBox = make(doc, 'div', 'sp-map-area');
   const legend = make(doc, 'ul', 'sp-legend');
-  // What the page makes of a colour, for the canvas: an element of the map's that is never seen.
+  // What the page makes of a colour or a font, for the canvas: an element of the map's that is never seen.
   const probe = make(doc, 'span', 'sp-probe', { 'aria-hidden': 'true' });
   // The buttons and the canvas in one block, as tall whether the buttons take one row or more (`picker.css`).
   const top = make(doc, 'div', 'sp-map-top');
@@ -512,6 +512,17 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     return computed !== '' ? computed : colour;
   }
 
+  /** A font family as the page computes it, where the page reads it: so that the canvas is handed a family it can parse, never a `var()`. */
+  function resolveFont(font: string): string {
+    if (!probe.isConnected || view === null) return font;
+    probe.style.fontFamily = '';
+    probe.style.fontFamily = font;
+    if (probe.style.fontFamily === '') return font;
+    const computed = view.getComputedStyle(probe).fontFamily;
+    probe.style.fontFamily = '';
+    return computed !== '' ? computed : font;
+  }
+
   /** What the theme is resolved by: whether colours are forced, and whether the map is in a page that can resolve them. */
   const themeKey = (): string => `${String(forcedQuery?.matches === true)} ${String(probe.isConnected)}`;
 
@@ -522,7 +533,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     const given: Record<string, unknown> = typeof options.theme === 'object' && options.theme !== null ? options.theme : {};
     const theme: PickerTheme = { ...defaultTheme };
     const font = given.font;
-    if (typeof font === 'string' && font.trim() !== '') theme.font = font;
+    if (typeof font === 'string' && font.trim() !== '') theme.font = resolveFont(font);
     for (const field of COLOUR_FIELDS) {
       const value = own(given, field) ? given[field] : undefined;
       const colour = forced ? SYSTEM_COLOURS[field] : typeof value === 'string' && value.trim() !== '' ? value : defaultTheme[field];
