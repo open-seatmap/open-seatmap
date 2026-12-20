@@ -564,15 +564,17 @@ const read = await adapter.readHold(holdId);
 if (read.ok) {
   const count = counted(read.value);
   const tick = () => {
-    showTimeLeft(count.remainingSeconds());
-    if (count.remainingSeconds() > 0) setTimeout(tick, count.msUntilNextSecond());
+    const wait = count.msUntilNextSecond();
+    const left = count.remainingSeconds();
+    showTimeLeft(left);
+    if (left > 0) setTimeout(tick, wait);
   };
   tick();
 }
 ```
 
 - `remainingSeconds()` is worked out from the clock each time it is called: the last second reads 1, 0 exactly when none is left, and it never goes up.
-- `msUntilNextSecond()` is how long until that number changes, from 1 to 1,000 milliseconds: how long a page waits before it draws the time again.
+- `msUntilNextSecond()` is how long until that number changes, from 1 to 1,000 milliseconds: how long a page waits before it draws the time again. The page reads it before the number, and the number once, as above: where a second ends between the two reads or while the page draws, the wait is then short, and the next tick puts the number right. Read afterwards, it would be the wait for the second after that one, and the page would go on showing a second that is gone.
 - A count does not go on from one read to the next: a page that reads the hold again calls `startHoldCountdown()` again, just before that read.
 - It sets no timer, makes no request, and does nothing at 0. What happens then is the host's to decide, and whether the hold has ended is the service's to say.
 - An answer whose `expiresAt` or `now` is not a number has no time left: it reads 0.
