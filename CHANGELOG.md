@@ -25,6 +25,7 @@ A release that adds to 0.1.0: a host that calls the picker, its store and its co
 ### Fixed
 
 - A release asked of a store that was stopped, or of a picker that was destroyed, while it was still loading and had not yet looked for the buyer's live hold is answered: the store looks for the hold then, and releases what it finds. Before, the look waited for a chart that a stopped store never reads, and neither `releaseHold()` nor `tryReleaseHold()` resolved.
+- A store started again while a call it was asked for after `stop()` was still on its way, a release or the read of `settle()`, goes on: the new run sends that call again, and the release and `settle()` resolve. Before, the store waited for the call without end, though it no longer took its answer: neither resolved, `busy` stayed true, and nothing the buyer tapped was sent.
 - The handle of `SeatPicker` is one object for as long as the component is mounted. Before, a callback ref written inline, which React hands the handle again at every drawing, was handed a new object each time, so a host that kept it in its state drew itself again without end.
 - The map draws in a theme font given as a custom property of the page (`var(--name)`), which it now resolves in the container as it resolves the colours; before, the canvas refused such a font and drew names in its own. `docs/picker.md` says that every colour of a theme and its font may be such a reference.
 
