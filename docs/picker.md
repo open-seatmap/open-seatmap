@@ -47,22 +47,26 @@ picker.destroy();
 | Method | What it does |
 |---|---|
 | `getHold()` | the hold as the service last answered it, or `null`: the store's `getState().hold` |
+| `getState()` | the store's `getState()`: the whole state, with `busy` and `remainingSeconds`, the same object until something changes |
+| `subscribe(listener)` | the store's `subscribe()`: calls `listener` after every change of the state, and answers a function that ends the subscription, which `destroy()` does not end |
 | `settle()` | the store's `settle()`, what a host goes to payment with |
 | `releaseHold()` | gives up the hold; resolves when the service has answered or could not be reached, and is never rejected |
+| `tryReleaseHold()` | gives up the hold as `releaseHold()` does, and resolves with the store's answer: `true` where the buyer holds nothing now, `false` where the hold is still there, its seats are bought, or nobody can tell |
 | `setOptions(options)` | changes the options that can change while the picker runs, below |
-| `destroy()` | takes the views out of the container, which gets back the inline values it had, and stops the store. It releases nothing: `releaseHold()` and `settle()` still work afterwards, as the store's do after `stop()`. A second call does nothing |
+| `destroy()` | takes the views out of the container, which gets back the inline values it had, and stops the store. It releases nothing: `releaseHold()` and `settle()` still work afterwards, as the store's do after `stop()`. Await `releaseHold()` or `tryReleaseHold()` before `destroy()`: `destroy()` stops the store, and a release still in flight is given up. A second call does nothing |
 
 The picker reads nothing while its document is hidden, and reads at once when it is shown again: it hands the document's `visibilitychange` to the store's `setVisible` ("Polling").
 
 **The styles** are `open-seatmap/picker.css`, which the host loads as a file: a `<link rel="stylesheet">`, or the import of a bundler that writes it to a file of its own. The picker injects no `<style>`, and writes no `style` attribute, neither in markup nor with `setAttribute`: the theme's colours are custom properties set on the container through its style object, which a content security policy does not refuse (the container then has a `style` attribute in the document, which no policy reads). A page under `style-src 'self'`, with no `'unsafe-inline'`, shows the picker as it is. (A bundler's development server that injects imported styles as a `<style>` element is refused by such a policy; that is the server's doing, not the picker's.)
 
-**What can change after the picker is made.** `setOptions` takes four options. A key that is there with `undefined` takes the option away; a key that is not there leaves it as it is.
+**What can change after the picker is made.** `setOptions` takes five options. A key that is there with `undefined` takes the option away; a key that is not there leaves it as it is.
 
 | Option | Taken from |
 |---|---|
 | `onHoldChange`, `onError` | the next call |
 | `newIdempotencyKey` | the next write |
 | `oneCategoryPerHold` | the next tap |
+| `confirmAccessibleRequest` | the next request it would be asked about |
 
 Every other option is read once, when the picker is made, and `setOptions` leaves it as it was: neither the list nor the store is made again for it, so a host that hands the same options anew each time, as a React component does, changes nothing. To change one of them, a host destroys the picker and makes another; in React, it gives the component a new `key`. They are `adapter`, `mode`, `strings`, `theme`, `categoryText`, `maxSeats`, `resumeHoldId`, `now`, `holdPollSeconds`, `currentHoldDeadlineMs`, `readDeadlineMs`, `writeDeadlineMs` and `initialView`. The list draws its texts and its theme when it is mounted; the store works out its limit, its deadlines, its intervals and its clock when it is made, reads `resumeHoldId` at its first start, and keeps the names, prices and colours of the categories with the map it read. `initialView` is read by `createPicker` once: it says which mode is shown first, and the buyer switches with the buttons from then on.
 
@@ -101,7 +105,33 @@ export function Seats({ adapter }: { adapter: SeatingAdapter }) {
 }
 ```
 
-`SeatPicker` of `open-seatmap/react` makes one picker with `createPicker` when it is mounted, and destroys it when it is unmounted, so strict mode's mount, unmount and mount leaves one picker and no timer of the first. Later props go to `setOptions`: a new function, or a new object for an option, never mounts the picker again; an option that is read once is changed with a new `key`. React draws a `div` and nothing in it: the views in it are the picker's. The `div` has the class `sp-picker` beside the host's `className`, and fills its container: `picker.css` gives it the container's width and, where the container has a height, that height, the picker scrolling inside. The host sizes the container. A box that scrolls cuts what is drawn beyond the edge of its padding, so the box has a padding of 5px, inside the height it takes: the room of the focus ring, which is 3px wide and 2px off a control. Its `scroll-padding` is 6px, the same room and one pixel more, which keeps the ring whole where a browser scrolls a control into view to the nearest edge: a scroll position is a whole number of pixels. The theme gives the ring its colour and nothing else, so the room does not change with the theme. The rule is of no weight (`:where(.sp-picker)`), so a class of the host's on the `div` wins over it, and there is no inline style, which a policy refuses where a server wrote it. `:where()` is in Chrome and Edge from 88, Safari from 14 and Firefox from 78; a browser without it drops the rule, and the box is then as tall as the list and has no padding of its own, which a container that scrolls by itself, or one with no height, does not need; nothing else changes. A ref holds `releaseHold()`, `getHold()` and `settle()`; `settle()` called before the component has made its picker (from a parent's layout effect, which runs first) is rejected with a `SettleError` whose `code` is `STOPPED`, as for a store that does not run. The built file begins with `'use client'`, takes React from the host, and takes the picker from `open-seatmap/picker`, so that a page that uses both has one picker. React is an optional peer dependency, `^19.0.0`, the version the tests run: a host of `open-seatmap/picker` alone needs none.
+A component that draws its own controls beside the picker, such as the way to payment, keeps the handle in its state and reads the picker's with `useSeatPickerState(handle)`:
+
+```tsx
+'use client';
+import { useState } from 'react';
+import type { SeatingAdapter } from 'open-seatmap/picker';
+import { SeatPicker, useSeatPickerState, type SeatPickerHandle } from 'open-seatmap/react';
+
+export function SeatsAndPayment({ adapter }: { adapter: SeatingAdapter }) {
+  const [handle, setHandle] = useState<SeatPickerHandle | null>(null);
+  const state = useSeatPickerState(handle);
+  const pay = async () => {
+    const hold = await handle?.settle();
+    // ...
+  };
+  return (
+    <>
+      <SeatPicker ref={setHandle} adapter={adapter} className="seats" />
+      <button type="button" disabled={state === null || state.busy || state.awaitingHost !== null} onClick={pay}>Continue</button>
+    </>
+  );
+}
+```
+
+Continue waits for the host's own question too ("A question of the host's own"): while `awaitingHost` is not `null` nothing is on its way, so `busy` is false, and a `settle()` would withdraw the question. `useSeatPickerState(handle)` answers what `getState()` does, and draws the component that calls it again at every change of the state, which is once a second while a hold is counted down. It is `null` before the component has made its picker, once the component is gone (the callback ref then hands the hook `null`), and on a server. With a handle the host keeps all the same after the component is gone, it answers the state of the last picker the component made, and no change of that state draws the caller again. The handle comes from a callback ref, as here: a ref object changes without a drawing, and the hook would not see it. The handle is one object for as long as the component is mounted, so a callback ref written inline, such as `ref={(made) => setHandle(made)}`, which React hands the handle again at every drawing, keeps the same one in the state.
+
+`SeatPicker` of `open-seatmap/react` makes one picker with `createPicker` when it is mounted, and destroys it when it is unmounted, so strict mode's mount, unmount and mount leaves one picker and no timer of the first. Later props go to `setOptions`: a new function, or a new object for an option, never mounts the picker again; an option that is read once is changed with a new `key`. React draws a `div` and nothing in it: the views in it are the picker's. The `div` has the class `sp-picker` beside the host's `className`, and fills its container: `picker.css` gives it the container's width and, where the container has a height, that height, the picker scrolling inside. The host sizes the container. A box that scrolls cuts what is drawn beyond the edge of its padding, so the box has a padding of 5px, inside the height it takes: the room of the focus ring, which is 3px wide and 2px off a control. Its `scroll-padding` is 6px, the same room and one pixel more, which keeps the ring whole where a browser scrolls a control into view to the nearest edge: a scroll position is a whole number of pixels. The theme gives the ring its colour and nothing else, so the room does not change with the theme. The rule is of no weight (`:where(.sp-picker)`), so a class of the host's on the `div` wins over it, and there is no inline style, which a policy refuses where a server wrote it. `:where()` is in Chrome and Edge from 88, Safari from 14 and Firefox from 78; a browser without it drops the rule, and the box is then as tall as the list and has no padding of its own, which a container that scrolls by itself, or one with no height, does not need; nothing else changes. A ref holds six methods of the picker the component runs: `releaseHold()`, `tryReleaseHold()`, `getHold()`, `getState()`, `subscribe(listener)` and `settle()`. Before the component has made its picker (in a parent's layout effect, which runs first), `getState()` and `getHold()` answer `null`, `releaseHold()` resolves, `tryReleaseHold()` resolves `false`, and `settle()` is rejected with a `SettleError` whose `code` is `STOPPED`, as for a store that does not run. In development, strict mode runs such a layout effect a second time after the component has made a first picker and destroyed it: the second time the handle reaches that destroyed picker, as a handle kept after the component is gone does, so `getState()` answers its state (its `status` is `loading`) and `tryReleaseHold()` and `settle()` ask it; a listener is told when the picker that runs is made. A listener given to `subscribe()` is the component's and not one picker's: given before there is a picker, and through strict mode's second mount, it hears the picker that runs, and it is also called when that picker is made. It ends with the component. A handle kept after the component is gone still reaches the picker it made: `releaseHold()`, `tryReleaseHold()` and `settle()` work as they do after `destroy()`, and `getState()` answers that picker's state, whose changes no listener is told of. The built file begins with `'use client'`, takes React from the host, and takes the picker from `open-seatmap/picker`, so that a page that uses both has one picker. React is an optional peer dependency, `^19.0.0`, the version the tests run: a host of `open-seatmap/picker` alone needs none.
 
 ## The options
 
@@ -117,6 +147,7 @@ export function Seats({ adapter }: { adapter: SeatingAdapter }) {
 | `categoryText` | what each of the seller's categories is called and what it costs, by category id, as the host words them | the chart's names, and no price ("Categories and flags") |
 | `maxSeats` | the most seats and places together the buyer may choose; the map's `rules.maxSeatsPerOrder` holds as well, and the smaller wins | the map's |
 | `oneCategoryPerHold` | a tap on a seat of another category than the hold's is not sent | `false` |
+| `confirmAccessibleRequest` | a question of the host's own before an accessible seat is held: a function that is handed the request and answers `true` or `false`, or a promise of one ("A question of the host's own" in "Accessible seats") | none: nothing more is asked |
 | `resumeHoldId` | the id of a hold the buyer had before the page was loaded again; it is read once the chart is | none |
 | `onHoldChange` | called with the hold when something a host can show of it changed, and with `null` when the buyer has none ("A hold that is read") | none |
 | `onError` | called for what a buyer cannot mend: a session that cannot be renewed, a request the service calls malformed, a refused origin, a fault of the service | none |
@@ -246,6 +277,8 @@ The placeholders of each text are the values it is given. A name a text does not
 | `categoryColors` | | the chart's colours | the colour of each of the seller's categories, by id |
 | `noCategoryColors` | | `false` | `true` draws every state by its shape alone, with no category's colour: for a theme of system colours |
 
+Each colour, each value of `categoryColors` and the font may be anything the page computes, a reference to one of its own custom properties among them, such as `font: 'var(--font-body)'` or `categoryColors: { A: 'var(--brand)' }`. The list's styles read such a value where it is set, and the map, whose canvas reads no `var()`, resolves each one in the picker's container before it draws: the font as it resolves the colours. A reference to a property the page does not define resolves as CSS resolves it there. The map resolves them when it is shown, the first time and each time again, and when forced colours turn on or off, and draws with what it resolved until then: a property the page changes later, or defines only later, reaches at once the list and everything of the map's mode that `picker.css` styles (its buttons, its legend, the cart and the foot), and the canvas only when the map is next shown. To have the canvas follow at once, a host makes the picker again, as for any other change of the theme; in React, it gives the component a new `key`.
+
 No state is told by colour alone: a taken seat is struck through and dashed, a seat of the buyer's has a double border and bold text, a seat on its way has a dotted border, and a seat's flags are words; on the map each has a mark of its own, which the legend names. Under forced colours the map draws in the system's colours with `noCategoryColors` on. A colour the canvas refuses is drawn as the default theme's colour of the same name.
 
 ## In a box that scrolls
@@ -264,7 +297,7 @@ What does not fit in the foot scrolls inside it, and a keyboard reaches it: whil
 
 - **It never pays, and never goes to payment.** It holds seats; a host takes the hold that `settle()` gives to its own payment step, which checks the hold itself ("Going on to payment").
 - **It never navigates and never opens a window.** No link, no `location`, no `window.open`.
-- **It never releases a hold on its own because it is unmounted, destroyed or hidden.** `destroy()` and an unmounted `SeatPicker` stop it and leave the hold to its expiry, so that a buyer who reloads the page, or goes on to pay, keeps the seats. A host that wants them given up calls `releaseHold()`.
+- **It never releases a hold on its own because it is unmounted, destroyed or hidden.** `destroy()` and an unmounted `SeatPicker` stop it and leave the hold to its expiry, so that a buyer who reloads the page, or goes on to pay, keeps the seats. A host that wants them given up calls `releaseHold()`. Await `releaseHold()` or `tryReleaseHold()` before `destroy()`: `destroy()` stops the store, and a release still in flight is given up.
 - **It makes no network call of its own.** Every read and write goes through the adapter. It loads no font, image or script from anywhere, injects no style, runs no `eval`, makes no worker, and carries no analytics.
 - **It sends no request that it knows a service will refuse:** none over the seat limit, none that would leave a companion seat without its wheelchair space, and none while the map is not on sale.
 
@@ -329,11 +362,22 @@ A host may go on to its payment step with `error.hold` all the same, because tha
 
 One case of "nobody can tell" is answered `null`: after a new hold whose sends got no answer, where the adapter has no `readCurrentHold`. The service may then hold a seat for the buyer under an id the picker never got. There is nothing a host could pay for, and nothing the picker could read; "A new hold that got no answer" says what the buyer sees.
 
-`busy` is true while the store is not done with the hold: a call is in flight or waits, or a read of the hold is owed, which is also so while that read cannot be had. A picker disables its way to payment while `busy` is true. It is a sign for the screen; the hand-off itself is `settle()`.
+`busy` is true while the store is not done with the hold: a call is in flight or waits, or a read of the hold is owed, which is also so while that read cannot be had. A picker disables its way to payment while `busy` is true: a host of `createPicker` reads it with the picker's `getState()`, and follows it with its `subscribe()`. It disables it too while `awaitingHost` is not `null`: the host's own question holds a request of the buyer's back, nothing is on its way, so `busy` is false, and `settle()` would withdraw the question. In React, `useSeatPickerState(handle)` follows it. It is a sign for the screen; the hand-off itself is `settle()`.
 
-`stop()` releases nothing, and gives up the call that is in flight through its signal. Whether the service carried that call out, nobody reads: the store then owes a read of the hold, `busy` stays true, and the next `settle()` or `start()` makes that read.
+`stop()` releases nothing, and gives up the call that is in flight through its signal. Whether the service carried that call out, nobody reads: the store then owes a read of the hold, `busy` stays true, and the next `settle()` or `start()` makes that read. A call the store was asked for after `stop()`, a release or the read of `settle()`, is not given up by a `start()` that comes before its answer: that answer is not taken, and the new run sends the call again.
 
-A page that goes on counting the hold down after the picker is stopped takes `getState().remainingSeconds` when `settle()` has resolved, before it calls `stop()`, and counts down from that. It does not work the time out from the hold's own `expiresAt` and `now`: the hold `settle()` gives may be an answer that was up to a minute old when `settle()` asked, and older still by the time a read that hung was given up; its `now` is the service's clock at that answer. `remainingSeconds` does not go on after `stop()`.
+A page that goes on counting the hold down after the picker is stopped takes `getState().remainingSeconds` when `settle()` has resolved, before it calls `stop()`, and counts down from that with `startHoldCountdown()` ("The countdown"). `remainingSeconds` is rounded up: the store's count has more than `remainingSeconds - 1` seconds left, and at most `remainingSeconds`. So the page hands over `{ expiresAt: remainingSeconds - 1, now: 0 }`: that count never goes up, is never above the store's, and is at most a second below it. It is as true as the store's own, which runs by the service's clock ("The countdown"): where the service answers in whole seconds, either may read up to a second more than the hold has, and a host that acts at 0 acts at most a second late:
+
+```ts
+const hold = await picker.settle();
+const { remainingSeconds } = picker.getState();
+const count = remainingSeconds === null ? null : startHoldCountdown()({ expiresAt: remainingSeconds - 1, now: 0 });
+picker.destroy();
+```
+
+It does not work the time out from the hold's own `expiresAt` and `now`: the hold `settle()` gives may be an answer that was up to a minute old when `settle()` asked, and older still by the time a read that hung was given up; its `now` is the service's clock at that answer. `remainingSeconds` does not go on after `stop()`.
+
+A page that reads a hold itself after the picker is stopped, such as a payment step after a payment extended the hold, counts that answer with `startHoldCountdown()` too, called just before the read: there the answer's own `expiresAt` and `now` are the ones to hand over.
 
 ## Loading
 
@@ -457,14 +501,14 @@ The store does not count on a service acting on the key. A new hold that was sen
 
 A chart flags a seat `wheelchair`, a space for a wheelchair user, or `companion`, a seat for the person who comes with them. `accessibleSeats` in the state is the rule of the event for those seats, as the map last read says it (`docs/adapter.md`, "Accessible seats"): `released` for a map whose `rules.accessibleSeats` is exactly that, and `reserved` for every other map: one that says `reserved`, one that says nothing, one that says a word the store does not know. It is `reserved` before a map is read, and it follows a map that changes between reads.
 
-While it is `released`, the store does nothing of what follows: a flagged seat is tapped, sent and removed like any seat. While it is `reserved`:
+While it is `released`, the store does nothing of what follows, except the host's own question below about a request for the best seats with `accessible`, which is asked under both rules: a flagged seat is tapped, sent and removed like any seat. While it is `reserved`:
 
 **A wheelchair space is asked about before it is sent.** A tap that would add a seat flagged `wheelchair` sends nothing. `confirmation` in the state becomes `{ kind: 'wheelchair', seatId }`, and `pending` does not show the seat. A picker says what the space is for (`wheelchair.notice`) and offers two answers:
 
 - `acceptConfirmation()`: the seat is sent as any tap is. The yes is held to what is so when it is said: the seat meets every check a tap meets but this question, so a space that is shown as taken by then is not asked for, and the buyer is told. Where the seat has become the buyer's meanwhile, in another window, nothing is sent.
 - `declineConfirmation()`: nothing was sent, and nothing is.
 
-Both do nothing where no question is open. `message` is not used for the question: it is a field of its own, so that a picker can draw it with its two answers.
+`acceptConfirmation()` does nothing where `confirmation` is `null`. `declineConfirmation()` then only withdraws a question of the host's own (`awaitingHost`, below), where one is open. `message` is not used for the question: it is a field of its own, so that a picker can draw it with its two answers.
 
 Once the buyer has said yes, a later wheelchair space is added without the question, until `stop()`: a store that is started again asks again. A no is no yes, and neither is a question that gave way. A tap that removes a wheelchair space asks nothing. The question is the last of a tap's checks, so it is asked only about a tap that would be sent: not about a space that is shown as taken, one beyond `maxSeats`, one of another category under `oneCategoryPerHold`, or on a map whose seats cannot be chosen.
 
@@ -499,7 +543,18 @@ The same holds for a change that is made again at a version that was read, and f
 
 **A hold that breaks the rule as it is read.** A hold may come to the store with a companion seat and no wheelchair space: read back after the page was loaded again, made in another window, or made while the rule was `released`. It is shown as it is, with its flags in `holdFlags`, and nothing is said of it. Every seat of it can be removed, and it can be added to. Removing a wheelchair space from such a hold takes with it only the companion seats that the removal leaves alone, and not one that was alone already.
 
-**The best seats, with wheelchair spaces.** `requestBestAvailable(category, quantity, accessible)` takes an optional third argument, `{ wheelchair: n }`, and sends it as `bestAvailable.accessible`: `n` of the seats are to be wheelchair spaces, and the service takes the rest from the companion seats beside them and then from the seats next to those, all in one row or at one table. `n` is a whole number from 1 to `quantity`; anything else is the caller's error, and nothing is sent, as with a `quantity` that is none. What is sent is `{ wheelchair: n }` and nothing else of the argument. No question is asked: asking for wheelchair spaces is the buyer's statement. Once the request is answered, the buyer has said yes in the sense above. It is sent under `released` too. Without the third argument, a request for the best seats is given no flagged seat while the rule is `reserved`; that is the service's doing, and the store sends such a request as it always did.
+**The best seats, with wheelchair spaces.** `requestBestAvailable(category, quantity, accessible)` takes an optional third argument, `{ wheelchair: n }`, and sends it as `bestAvailable.accessible`: `n` of the seats are to be wheelchair spaces, and the service takes the rest from the companion seats beside them and then from the seats next to those, all in one row or at one table. `n` is a whole number from 1 to `quantity`; anything else is the caller's error, and nothing is sent, as with a `quantity` that is none. What is sent is `{ wheelchair: n }` and nothing else of the argument. The picker asks no question of its own: asking for wheelchair spaces is the buyer's statement. Once the request is answered, the buyer has said yes in the sense above. It is sent under `released` too. Without the third argument, a request for the best seats is given no flagged seat while the rule is `reserved`; that is the service's doing, and the store sends such a request as it always did.
+
+**A question of the host's own.** A host that has something of its own to ask before an accessible seat is held hands over `confirmAccessibleRequest(request)`, which answers `true` or `false`, or a promise of one. It is asked:
+
+- before a tap that would add a seat flagged `wheelchair` or `companion`, only while `accessibleSeats` is `reserved`, and after every check of the tap, the picker's own question among them. It is handed `{ kind: 'seat', seatId, flags, rule }`: `flags` are the chart's flags of the seat, and `rule` is the rule of the event, which is `reserved` for every seat it is asked about;
+- before a request for the best seats with `accessible`, under both rules. It is handed `{ kind: 'bestAvailable', category, quantity, wheelchair }`.
+
+It is not asked about a tap on a map that is `released`, a tap that removes a seat, a seat with neither flag, a request for the best seats without `accessible`, or a number of places.
+
+Until it answers, `awaitingHost` in the state is the request, and nothing of it is sent. On exactly `true` the request is made again with every check, and is held to what is so then: where the map has gone off sale meanwhile, nothing is sent and the buyer is told. `false`, any other value, a throw and a rejection send nothing, and what was thrown is reported. One yes holds until `stop()`: the host is not asked again in that run. After a no, the next such request is asked about again.
+
+Whatever the buyer does next about the hold takes the place of a question that is open, as it does of the picker's own: a tap, a request for the best seats, a number of places, `declineConfirmation()`, `releaseHold()`. So do `settle()` and `stop()`. An answer that comes after them does nothing. A tap on the very seat the host was asked about asks the host anew. A map that turns to `released` leaves the question open: the buyer asked, and the host's answer stands. While the question is about a seat, the status region, in the list and at the foot of the map, says nothing of that seat, neither that it is free nor that it is the buyer's, until the host has answered; then it says what came of it, in whichever of the two is shown. Meanwhile the seat's button in the list and the line over the map name the seat without a word for its state, and the button is not pressed. When the host is asked, the focus is where the buyer's act left it: on the seat's button in the list, on the heading of the cart in the map once the picker's own question has closed, and on the form's button for the best seats. The picker does not move it when the host answers, so a host's question takes the focus while it is open and gives it back to the element that had it.
 
 **What the store cannot see, the service decides.** The store keeps these rules for the seats it has loaded. A seat of the hold in a section that was never opened is no seat it can place, and it leaves the rule to the service, whose refusal is `COMPANION_NEEDS_WHEELCHAIR`: the refused change is undone, and only that one; the code's message is shown; no seat is marked as taken; and the map is read again, so that `accessibleSeats` is what the service has now.
 
@@ -516,7 +571,7 @@ The defaults are short and make no legal claim. The law on selling accessible se
 
 ## The countdown
 
-`remainingSeconds` is worked out from the hold's `expiresAt` and the service's `now`, less what has passed on this device **since the request was sent** whose answer gave the two. From the sending, and not from the answer's arrival: the service read its clock after the request reached it, so the count can only be early, by the round trip at most, and never shows time the service does not give.
+`remainingSeconds` is worked out from the hold's `expiresAt` and the service's `now`, less what has passed on this device **since the request was sent** whose answer gave the two. From the sending, and not from the answer's arrival: the service read its clock after the request reached it, so the count runs early against the service's clock, by the round trip at most, and never late. It is as fine as the service's `now`: a service that answers in whole seconds leaves out the part of a second that had passed when it read its clock, so `expiresAt` less `now` may be up to a second more than the hold has, and so may the count. A host that acts at 0 then acts at most a second late.
 
 - This device's clock is read for the time that passed and for nothing else, so a clock that is wrong by minutes or hours changes nothing.
 - It is worked out again at every tick and never counted down: after the device slept, the next tick reads what is left.
@@ -526,6 +581,32 @@ The defaults are short and make no legal claim. The law on selling accessible se
 - A hold that any answer gives as live with `expiresAt` equal to `now` is a hold at 0: it is read once, as above.
 
 The other hold of `HOLD_IN_PAYMENT` counts the same way, from when the refused request was sent.
+
+**`startHoldCountdown()` counts down a hold that a host read itself**, by the same rules, for a page that goes on after its picker was stopped. It is called just before the read, because the count runs from when the request was sent. It answers a function, which takes the answer's `expiresAt` and `now`, both in epoch seconds, and makes the countdown of that answer:
+
+```ts
+import { startHoldCountdown } from 'open-seatmap/picker';
+
+const counted = startHoldCountdown();
+const read = await adapter.readHold(holdId);
+if (read.ok) {
+  const count = counted(read.value);
+  const tick = () => {
+    const wait = count.msUntilNextSecond();
+    const left = count.remainingSeconds();
+    showTimeLeft(left);
+    if (left > 0) setTimeout(tick, wait);
+  };
+  tick();
+}
+```
+
+- `remainingSeconds()` is worked out from the clock each time it is called: the last second reads 1, 0 exactly when none is left, and it never goes up.
+- `msUntilNextSecond()` is how long until that number changes, from 1 to 1,000 milliseconds: how long a page waits before it draws the time again. The page reads it before the number, and the number once, as above: where a second ends between the two reads or while the page draws, the wait is then short, and the next tick puts the number right. Read afterwards, it would be the wait for the second after that one, and the page would go on showing a second that is gone.
+- A count does not go on from one read to the next: a page that reads the hold again calls `startHoldCountdown()` again, just before that read.
+- It sets no timer, makes no request, and does nothing at 0. What happens then is the host's to decide, and whether the hold has ended is the service's to say.
+- An answer whose `expiresAt` or `now` is not a number has no time left: it reads 0.
+- The option `now` is a clock of the host's own, in milliseconds, as the picker takes one: it is then the only clock read.
 
 ## What each code does
 

@@ -4,11 +4,13 @@
 // while the picker runs and which it leaves as they were, and what a host is
 // told between the release and the new hold of a swap.
 
+import { readFileSync } from 'node:fs';
+import { URL as NodeUrl } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMockService, type MockOptions, type MockService } from '../mock/index';
 import type { Hold } from './adapter';
 import { createPicker, type Picker } from './index';
-import { FRESH, T0, THEATRE, ids } from './rig.test';
+import { FRESH, T0, THEATRE, fresh, ids, ok } from './rig.test';
 import type { PickerOptions } from './store';
 import { formatString } from './strings';
 
@@ -281,4 +283,222 @@ describe('a swap that does not fit beside the hold', () => {
     expect(told[1]).toBeNull();
     expect(seen.some((hold) => hold === null)).toBe(true);
   });
+});
+
+describe('the state through the handle', () => {
+  it("getState() is the store's state, the same object until something changes", async () => {
+    const p = await page();
+    const first = p.picker.getState();
+    expect(p.picker.getState()).toBe(first);
+    expect(first.status).toBe('ready');
+    await p.open('Stalls');
+    p.seat('S1-B-3').click();
+    await p.advance();
+    const after = p.picker.getState();
+    expect(after).not.toBe(first);
+    expect(ids(after.hold)).toEqual(['S1-B-3']);
+    expect(p.picker.getState()).toBe(after);
+  });
+
+  it('subscribe() calls the listener after every change, and the function it answers ends that', async () => {
+    const p = await page();
+    let calls = 0;
+    const off = p.picker.subscribe(() => { calls += 1; });
+    await p.open('Stalls');
+    p.seat('S1-B-3').click();
+    await p.advance();
+    expect(calls).toBeGreaterThan(0);
+    off();
+    const before = calls;
+    p.seat('S1-B-4').click();
+    await p.advance();
+    expect(calls).toBe(before);
+    expect(ids(p.picker.getHold())).toEqual(['S1-B-3', 'S1-B-4']);
+  });
+
+  it('busy is true while a hold call is on its way, and remainingSeconds runs on the service clock', async () => {
+    const p = await page({}, { latencyMs: 100 });
+    await p.open('Stalls');
+    p.seat('S1-B-3').click();
+    expect(p.picker.getState().busy).toBe(true);
+    await p.advance(100);
+    expect(p.picker.getState().busy).toBe(false);
+    expect(p.picker.getState().remainingSeconds).toBe(600);
+    await p.advance(1000);
+    expect(p.picker.getState().remainingSeconds).toBe(599);
+  });
+
+  it("tryReleaseHold() answers the store's answer: true once the hold is released, false for one whose seats are bought", async () => {
+    const p = await page();
+    await p.open('Stalls');
+    p.seat('S1-B-3').click();
+    await p.advance();
+    const released = p.picker.tryReleaseHold();
+    await p.advance();
+    await expect(released).resolves.toBe(true);
+    expect(p.picker.getHold()).toBeNull();
+    p.seat('S1-B-4').click();
+    await p.advance();
+    p.service.book(p.picker.getHold()!.holdId);
+    const refused = p.picker.tryReleaseHold();
+    await p.advance();
+    await expect(refused).resolves.toBe(false);
+    const again = p.picker.releaseHold();
+    await p.advance();
+    await expect(again).resolves.toBeUndefined();
+  });
+
+  it('after destroy() all three still work: a release is made and answered, and a listener hears of it, subscribed before or after', async () => {
+    const p = await page();
+    await p.open('Stalls');
+    p.seat('S1-B-3').click();
+    await p.advance();
+    const before: string[][] = [];
+    const after: string[][] = [];
+    p.picker.subscribe(() => { before.push(ids(p.picker.getState().hold)); });
+    p.picker.destroy();
+    p.picker.subscribe(() => { after.push(ids(p.picker.getState().hold)); });
+    expect(ids(p.picker.getState().hold)).toEqual(['S1-B-3']);
+    const released = p.picker.tryReleaseHold();
+    await p.advance();
+    await expect(released).resolves.toBe(true);
+    expect(p.picker.getState().hold).toBeNull();
+    expect(before[before.length - 1]).toEqual([]);
+    expect(after[after.length - 1]).toEqual([]);
+  });
+
+  it('a release that destroy() gave up answers false: the hold is shown as it was, nothing is said, and busy is true', async () => {
+    const p = await page({}, { latencyMs: 100 });
+    await p.open('Stalls');
+    p.seat('S1-B-3').click();
+    await p.advance(100);
+    const given = p.picker.tryReleaseHold();
+    p.picker.destroy();
+    await expect(given).resolves.toBe(false);
+    const { hold, message, busy } = p.picker.getState();
+    expect({ hold: ids(hold), message, busy }).toEqual({ hold: ['S1-B-3'], message: null, busy: true });
+  });
+
+  it('a release that destroy() gave up behind a first hold answers false, where the state shows nothing of it: the adapter cannot look for the hold', async () => {
+    const p = await page({}, { latencyMs: 100, currentHold: false });
+    await p.open('Stalls');
+    p.seat('S1-B-3').click();
+    const given = p.picker.tryReleaseHold();
+    p.picker.destroy();
+    await expect(given).resolves.toBe(false);
+    expect(p.picker.getState()).toMatchObject({ hold: null, message: null, busy: false });
+  });
+
+  describe('a release asked after destroy() while the picker was still loading', () => {
+    /** A mock service whose every answer takes 100 ms, and a picker on it, made at once and not yet loaded. */
+    function slow(mock: Partial<MockOptions> = {}): { service: MockService; make: () => Picker } {
+      vi.useFakeTimers({ now: T0 });
+      const service = createMockService({ chart: THEATRE, now: () => Date.now(), lifetimesMs: FRESH, latencyMs: 100, ...mock });
+      const make = (): Picker => {
+        const picker = createPicker(document.body.appendChild(document.createElement('div')), { adapter: service.adapter('buyer-1') });
+        made.push(picker);
+        return picker;
+      };
+      return { service, make };
+    }
+
+    /** Moves the clock until a call the test made itself is answered. */
+    async function direct<T>(call: Promise<T>): Promise<T> {
+      await vi.advanceTimersByTimeAsync(100);
+      return call;
+    }
+
+    /** What a promise settled with, or `pending` while it has not. */
+    function settled<T>(promise: Promise<T>): { value: T | 'pending' } {
+      const seen: { value: T | 'pending' } = { value: 'pending' };
+      void promise.then((value) => {
+        seen.value = value;
+      });
+      return seen;
+    }
+
+    it('looks for the live hold, and with none there tryReleaseHold() answers true and releaseHold() resolves', async () => {
+      const { service, make } = slow();
+      const picker = make();
+      await vi.advanceTimersByTimeAsync(150);
+      expect(picker.getState().status).toBe('loading');
+      picker.destroy();
+      const tried = settled(picker.tryReleaseHold());
+      const plain = settled(picker.releaseHold());
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(tried.value).toBe(true);
+      expect(plain.value).toBeUndefined();
+      expect(picker.getState()).toMatchObject({ hold: null, busy: false });
+      expect(service.calls.filter((call) => call.method === 'readCurrentHold')).toHaveLength(1);
+      expect(service.calls.filter((call) => call.method === 'releaseHold')).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('finds the hold the buyer made in another window, and releases it', async () => {
+      const { service, make } = slow();
+      const theirs = ok(await direct(service.adapter('buyer-1').createHold({ seats: ['S1-B-3'] }, fresh())));
+      const picker = make();
+      await vi.advanceTimersByTimeAsync(150);
+      expect(picker.getState().status).toBe('loading');
+      picker.destroy();
+      const tried = settled(picker.tryReleaseHold());
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(tried.value).toBe(true);
+      expect(picker.getState()).toMatchObject({ hold: null, busy: false });
+      expect(service.calls.filter((call) => call.method === 'releaseHold').map((call) => call.args[0])).toEqual([theirs.holdId]);
+      expect(ok(await direct(service.adapter('buyer-1').readHold(theirs.holdId))).state).toBe('released');
+    });
+
+    it('where the adapter cannot look for the live hold, there is nothing to release: true at once', async () => {
+      const { service, make } = slow({ currentHold: false });
+      const picker = make();
+      await vi.advanceTimersByTimeAsync(150);
+      picker.destroy();
+      const tried = settled(picker.tryReleaseHold());
+      const plain = settled(picker.releaseHold());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tried.value).toBe(true);
+      expect(plain.value).toBeUndefined();
+      expect(service.calls.filter((call) => call.method === 'releaseHold' || call.method === 'readCurrentHold')).toEqual([]);
+    });
+  });
+
+  it('in the view mode tryReleaseHold() answers false, and nothing is sent', async () => {
+    const p = await page({ mode: 'view' });
+    await expect(p.picker.tryReleaseHold()).resolves.toBe(false);
+    expect(p.picker.getState()).toMatchObject({ hold: null, message: null, busy: false });
+    expect(p.service.calls.filter((call) => call.method === 'releaseHold')).toEqual([]);
+  });
+
+  it('docs/picker.md lists every method of the handle, and no other', () => {
+    const p = createPicker(document.body.appendChild(document.createElement('div')), { adapter: createMockService({ chart: THEATRE, now: () => Date.now() }).adapter('b') });
+    made.push(p);
+    const docs = readFileSync(new NodeUrl('../../docs/picker.md', import.meta.url), 'utf8');
+    const table = docs.slice(docs.indexOf('| Method | What it does |'), docs.indexOf('The picker reads nothing while its document is hidden'));
+    const rows = [...table.matchAll(/^\| `([A-Za-z]+)\(/gm)].map((match) => match[1]).sort();
+    expect(rows).toEqual(Object.keys(p).sort());
+  });
+});
+
+it("setOptions gives the picker a gate for the next yes, and the list's own yes button waits for it", async () => {
+  const p = await page();
+  const gate = vi.fn(() => Promise.resolve(false));
+  p.picker.setOptions({ confirmAccessibleRequest: gate });
+  await p.open('Stalls');
+  p.seat('S1-A-1').click();
+  const yes = [...p.container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === formatString(undefined, 'wheelchair.confirm'));
+  yes?.click();
+  await p.advance();
+  expect(gate).toHaveBeenCalledWith({ kind: 'seat', seatId: 'S1-A-1', flags: ['wheelchair'], rule: 'reserved' });
+  expect(p.service.calls.filter((call) => call.method === 'createHold')).toEqual([]);
+});
+
+it('a picker whose host has no gate, or has taken it away, holds the space at the yes', async () => {
+  const p = await page({ confirmAccessibleRequest: () => false });
+  p.picker.setOptions({ confirmAccessibleRequest: undefined });
+  await p.open('Stalls');
+  p.seat('S1-A-1').click();
+  [...p.container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === formatString(undefined, 'wheelchair.confirm'))?.click();
+  await p.advance();
+  expect(ids(p.picker.getHold())).toEqual(['S1-A-1']);
 });

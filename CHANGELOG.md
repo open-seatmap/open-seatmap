@@ -2,6 +2,37 @@
 
 What changes in each version of the package, the newest first. Versions follow [Semantic Versioning](https://semver.org/) as [`docs/versioning.md`](docs/versioning.md) applies it, and each section has the headings "Breaking", "Added", "Changed", "Fixed", "New string keys" and "Spec", where they have an entry.
 
+## 0.2.0
+
+A release that adds to 0.1.0: a host that calls the picker, its store and its component as 0.1.0 gave them works as it did. A host that implements one of their interfaces itself, such as a test double, adds what "Breaking" lists.
+
+### Breaking
+
+- `Picker` has three new members, `getState()`, `subscribe(listener)` and `tryReleaseHold()`: an object of the host's typed as a `Picker` adds them. A host that only calls a picker changes nothing.
+- `PickerState` has a new field, `awaitingHost`: a state the host builds itself, such as one of a test double, adds it.
+- `SeatPickerHandle` has three new members, `getState()`, `subscribe(listener)` and `tryReleaseHold()`: an object of the host's typed as a `SeatPickerHandle` adds them.
+
+### Added
+
+- `getState()` and `subscribe(listener)` on `Picker`: the state of the picker's store and its changes, so that a host can disable its way to payment while `busy` is true and show `remainingSeconds`, as "Going on to payment" in `docs/picker.md` asks. `getState()` answers the same object until something changes.
+- `tryReleaseHold()` on `Picker`: the release of `releaseHold()`, which resolves with the store's answer: `true` where the buyer holds nothing now, `false` where the hold is still there, its seats are bought, or nobody can tell. `releaseHold()` is as it was.
+- `confirmAccessibleRequest`, an option a picker takes while it runs: a question of the host's own, asked before a tap that would hold a seat flagged `wheelchair` or `companion`, only while the map keeps those seats `reserved` and after the picker's own question about a wheelchair space, and before a request for the best seats with wheelchair spaces, under both rules. Nothing of it is sent until the answer is `true`, and the request is then made again with every check; `false`, a throw or a rejection sends nothing; a later act of the buyer, `settle()` and `stop()` take its place. `awaitingHost` in the state is the request while the host has not answered, and the list and the map say nothing of its seat's state until then. Without the option, nothing changes.
+- `startHoldCountdown()`: the countdown of a hold that a host read itself, after the picker was stopped, counted as the store counts its own: by the service's clock, from when the request was sent, never going up. Called just before the read; the function it answers takes the answer's `expiresAt` and `now`. `docs/picker.md` says how to count on from `remainingSeconds` with it, never above the store's own count, and how far either may be from the hold's time where the service answers in whole seconds.
+- The handle of `SeatPicker` has `getState()`, `subscribe(listener)` and `tryReleaseHold()` too, and a listener it was given stays with the picker the component runs, through strict mode's second mount. `getState()` is `null` and `tryReleaseHold()` resolves `false` before the component has made its picker; in development, strict mode's second run of a parent's layout effect reaches the first picker, which is destroyed; a handle kept after the component is gone still reaches the picker it made.
+- `useSeatPickerState(handle)` of `open-seatmap/react`: the state of the picker a handle holds, for a component that draws its own controls beside the picker, such as a way to payment that is disabled while `busy` is true or `awaitingHost` is not `null`; `null` before the component has made a picker, and on a server; a handle kept after the component is gone answers the state of the last picker it made.
+- `SeatPicker` hands a new `confirmAccessibleRequest` to its picker, as it does `onHoldChange`.
+
+### Fixed
+
+- A release asked of a store that was stopped, or of a picker that was destroyed, while it was still loading and had not yet looked for the buyer's live hold is answered: the store looks for the hold then, and releases what it finds. Before, the look waited for a chart that a stopped store never reads, and neither `releaseHold()` nor `tryReleaseHold()` resolved.
+- A store started again while a call it was asked for after `stop()` was still on its way, a release or the read of `settle()`, goes on: the new run sends that call again, and the release and `settle()` resolve. Before, the store waited for the call without end, though it no longer took its answer: neither resolved, `busy` stayed true, and nothing the buyer tapped was sent.
+- The handle of `SeatPicker` is one object for as long as the component is mounted. Before, a callback ref written inline, which React hands the handle again at every drawing, was handed a new object each time, so a host that kept it in its state drew itself again without end.
+- The map draws in a theme font given as a custom property of the page (`var(--name)`), which it now resolves in the container as it resolves the colours; before, the canvas refused such a font and drew names in its own. `docs/picker.md` says that every colour of a theme and its font may be such a reference.
+
+### Spec
+
+- `1.0.0`, unchanged: the format of `spec/v1`, as the tag `spec-v1.0.0` marks it.
+
 ## 0.1.0
 
 The first release, on the day of its tag, `v0.1.0`. Its files are on the release of that tag: the package's tarball, which is installed from there (the package is not on the npm registry), the sample arena of 30,000 seats, and `spec/v1/MANIFEST.json`.

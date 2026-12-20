@@ -6,7 +6,7 @@ import type { AdapterResult, AvailabilityDocument, Hold, MapDocument, MapState, 
 import { clockBase, remainingAt, type ClockBase } from './countdown';
 import { newIdempotencyKey } from './ids';
 import { POLL_SECONDS, pollSecondsOf } from './polling';
-import { BALCONY, HALL, MIXED, T0S, THEATRE, copy, deferred, fresh, ids, ok, override, rig, tampering, without } from './rig.test';
+import { BALCONY, HALL, MIXED, T0S, THEATRE, copy, deferred, fresh, ids, ok, override, rig, tampering, without, type Rig } from './rig.test';
 import { READ_DEADLINE_MS, WRITE_DEADLINE_MS, type PickerState } from './store';
 import { defaultTheme } from './theme';
 
@@ -1476,6 +1476,133 @@ describe('stop and start', () => {
     expect(r.calls()).toHaveLength(4);
     await r.store.releaseHold();
     expect(r.state().hold).toBeNull();
+  });
+
+  describe('a call a stopped store began, and start() before its answer came', () => {
+    /** What a promise settled with, or `pending` while it has not. */
+    function seen<T>(promise: Promise<T>): { value: T | 'pending' } {
+      const got: { value: T | 'pending' } = { value: 'pending' };
+      void promise.then((value) => {
+        got.value = value;
+      });
+      return got;
+    }
+
+    /** A store on a service whose every answer takes 100 ms, started and stopped while it still loaded. */
+    async function stoppedLoading(before?: (r: Rig) => Promise<void>): Promise<Rig> {
+      const r = await rig({ current: true, mock: { latencyMs: 100 }, start: false });
+      await before?.(r);
+      r.forget();
+      r.store.start();
+      await r.advance(150);
+      expect(r.state().status).toBe('loading');
+      r.store.stop();
+      return r;
+    }
+
+    /** The store goes on: a tap is sent and held, and `settle()` hands that hold over. */
+    async function goesOn(r: Rig, seat: string): Promise<void> {
+      const creates = r.calls('createHold').length;
+      r.store.toggleSeat(seat);
+      await r.advance(SECOND);
+      expect(ids(r.state().hold)).toEqual([seat]);
+      expect(r.calls('createHold')).toHaveLength(creates + 1);
+      const settled = seen(r.store.settle());
+      await r.advance(SECOND);
+      expect(settled.value).not.toBe('pending');
+      expect(ids(settled.value === 'pending' ? null : settled.value)).toEqual([seat]);
+      expect(r.state().busy).toBe(false);
+    }
+
+    it('a release asked while it loaded: the look for the live hold is made again in the new run, and the release resolves', async () => {
+      const r = await stoppedLoading();
+      const released = seen(r.store.releaseHold());
+      r.store.start();
+      await r.advance(5 * SECOND);
+      expect(released.value).toBe(true);
+      expect(r.state()).toMatchObject({ status: 'ready', hold: null, busy: false });
+      // The look the stopped store sent, and the one of the new run: the answer of the first belonged to a run that had ended.
+      expect(methods(r.holdCalls())).toEqual(['readCurrentHold', 'readCurrentHold']);
+      await goesOn(r, 'S1-B-3');
+    });
+
+    it('a release asked while it loaded, of a live hold made in another window: the new run finds it and releases it', async () => {
+      let theirs = '';
+      const r = await stoppedLoading(async (rigged) => {
+        theirs = ok(await rigged.direct(rigged.window.createHold({ seats: ['S1-B-3'] }, fresh()))).holdId;
+      });
+      const released = seen(r.store.releaseHold());
+      r.store.start();
+      await r.advance(5 * SECOND);
+      expect(released.value).toBe(true);
+      expect(r.calls('releaseHold').map((call) => call.args[0])).toEqual([theirs]);
+      expect(ok(await r.direct(r.window.readHold(theirs))).state).toBe('released');
+      expect(r.state()).toMatchObject({ status: 'ready', hold: null, busy: false });
+      await goesOn(r, 'S1-B-4');
+    });
+
+    /** A store on a service whose every answer takes 100 ms, whose buyer holds a seat, stopped; and the id of that hold. */
+    async function stoppedHolding(): Promise<{ r: Rig; holdId: string }> {
+      const r = await rig({ mock: { latencyMs: 100 } });
+      r.store.toggleSeat('S1-B-3');
+      await r.advance(SECOND);
+      const holdId = r.state().hold?.holdId ?? '';
+      expect(holdId).not.toBe('');
+      r.store.stop();
+      r.forget();
+      return { r, holdId };
+    }
+
+    it('a release of the hold it had, in flight: the release is sent again in the new run and resolves, and a later tap makes a new hold', async () => {
+      const { r, holdId } = await stoppedHolding();
+      const released = seen(r.store.releaseHold());
+      r.store.start();
+      await r.advance(5 * SECOND);
+      expect(released.value).toBe(true);
+      expect(r.state()).toMatchObject({ status: 'ready', hold: null, busy: false });
+      // The answer of the first send belonged to the run that had ended: the release is sent again, and is answered.
+      expect(r.calls('releaseHold').map((call) => call.args[0])).toEqual([holdId, holdId]);
+      expect(ok(await r.direct(r.window.readHold(holdId))).state).toBe('released');
+      await goesOn(r, 'S1-B-4');
+    });
+
+    it('a release of the hold it had that got no answer, and start() while it waits to send it again: the new run sends it, and it resolves', async () => {
+      const { r, holdId } = await stoppedHolding();
+      r.service.failNext('releaseHold', { ok: false, code: 'NETWORK' });
+      const released = seen(r.store.releaseHold());
+      // The answer that did not come is in, and the store waits to send the release again.
+      await r.advance(150);
+      expect(r.calls('releaseHold')).toHaveLength(1);
+      r.store.start();
+      await r.advance(5 * SECOND);
+      expect(released.value).toBe(true);
+      expect(r.state()).toMatchObject({ status: 'ready', hold: null, busy: false });
+      expect(r.calls('releaseHold').map((call) => call.args[0])).toEqual([holdId, holdId]);
+      expect(ok(await r.direct(r.window.readHold(holdId))).state).toBe('released');
+      await goesOn(r, 'S1-B-4');
+    });
+
+    it('settle() asked while it loaded: its read is made again in the new run, and it resolves', async () => {
+      const r = await stoppedLoading();
+      const settled = seen(r.store.settle());
+      r.store.start();
+      await r.advance(5 * SECOND);
+      expect(settled.value).toBeNull();
+      expect(r.state()).toMatchObject({ status: 'ready', hold: null, busy: false });
+      await goesOn(r, 'S1-B-3');
+    });
+
+    it('a call that a second stop() gave up, answered after another call took its place, leaves that call alone: each release is sent once', async () => {
+      const { r, holdId } = await stoppedHolding();
+      const first = seen(r.store.releaseHold());
+      r.store.stop();
+      const second = seen(r.store.releaseHold());
+      await r.advance(5 * SECOND);
+      expect(first.value).toBe(false);
+      expect(second.value).toBe(true);
+      expect(r.calls('releaseHold').map((call) => call.args[0])).toEqual([holdId, holdId]);
+      expect(r.state()).toMatchObject({ hold: null, busy: false });
+    });
   });
 
   it('subscribe answers a function that ends the subscription, and a subscriber that throws stops nothing', async () => {

@@ -8,16 +8,41 @@
 // picker's. The `div` has the class `sp-picker`, by which `picker.css` gives
 // it the height of its container: no inline style, which a content security
 // policy refuses where a server wrote it.
+//
+// The handle passes through to the picker that runs, and to the last one made
+// once the component is gone. The listeners a host gave it are kept by the
+// component and not by a picker: a host subscribes as early as a layout effect
+// or the ref itself, before the component's own effect has made a picker, and
+// strict mode makes two. Each picker the component makes is given them all.
 
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
-import { SettleError, createPicker, type Hold, type Picker, type PickerOptions } from '../picker/index';
+import { SettleError, createPicker, type Hold, type Picker, type PickerOptions, type PickerState } from '../picker/index';
 
-/** What a ref of the component holds. */
+/**
+ * What a ref of the component holds: one object for as long as the component is mounted. One that is kept after the
+ * component is gone still reaches the picker it made last.
+ */
 export interface SeatPickerHandle {
   /** Gives up the buyer's hold. Resolves when the service has answered, or could not be reached. */
   releaseHold(): Promise<void>;
+  /**
+   * Gives up the buyer's hold as `releaseHold()` does, and resolves with the picker's answer: `true` where the buyer
+   * holds nothing now. `false` before the component has made its picker: nothing was released.
+   */
+  tryReleaseHold(): Promise<boolean>;
   /** The hold as the service last answered it, or `null`. */
   getHold(): Hold | null;
+  /**
+   * The state of the picker's store: the store's own object, the same one until something changes. `null` before the
+   * component has made its picker.
+   */
+  getState(): PickerState | null;
+  /**
+   * Calls `listener` after every change of the state, and when the component has made a picker, where `getState()`
+   * answers that picker's state from then on. It may be called before there is a picker, and the listener stays through
+   * strict mode's second mount. Answers a function that ends the subscription; it ends with the component too.
+   */
+  subscribe(listener: () => void): () => void;
   /**
    * What a host goes to payment with (`docs/picker.md`, "Going on to payment"). Before the component has made its
    * picker, it is rejected with a `SettleError` whose code is `STOPPED`: there is no picker that runs to ask.
@@ -31,6 +56,23 @@ export type SeatPickerProps = PickerOptions & {
 };
 
 /**
+ * Calls a listener of the host's as the store does: what it throws stops nothing, and is reported as the store reports
+ * it, with `reportError` in a page and on the console elsewhere, where a `reportError` may end the process.
+ */
+function tell(listener: () => void): void {
+  try {
+    listener();
+  } catch (error) {
+    try {
+      if (typeof reportError === 'function' && typeof document === 'object' && document !== null) reportError(error);
+      else if (typeof console === 'object' && console !== null) console.error(error);
+    } catch {
+      // A report that fails is not let stop the component either.
+    }
+  }
+}
+
+/**
  * The seat picker: the map and the list, drawn from a store on `adapter`, which is
  * started when the component is mounted and stopped when it is unmounted.
  * The `div` fills its container: as wide as it, and as tall as it where the
@@ -42,14 +84,32 @@ export const SeatPicker = forwardRef<SeatPickerHandle, SeatPickerProps>(function
   const { className, ...options } = props;
   const element = useRef<HTMLDivElement>(null);
   const picker = useRef<Picker | null>(null);
+  // The picker that runs. `picker` keeps the last one made, which a handle still reaches once it is destroyed.
+  const running = useRef<Picker | null>(null);
+  // The host's listeners, each with the end of its subscription to the picker that runs, where one runs.
+  const listeners = useRef(new Map<() => void, (() => void) | undefined>());
 
   // Made once, with the options of the first drawing; strict mode runs this twice, with a destroy() between.
   useEffect(() => {
     const container = element.current;
     if (container === null) return undefined;
     const made = createPicker(container, options);
+    const heard = listeners.current;
     picker.current = made;
-    return () => made.destroy();
+    running.current = made;
+    const waiting = [...heard.keys()];
+    for (const listener of waiting) heard.set(listener, made.subscribe(listener));
+    // The state was null, or a destroyed picker's: each is told that there is another to read.
+    for (const listener of waiting) tell(listener);
+    return () => {
+      // First, so that the listeners hear what it changes, such as a question it closes.
+      made.destroy();
+      running.current = null;
+      for (const [listener, end] of heard) {
+        end?.();
+        heard.set(listener, undefined);
+      }
+    };
     // The picker is made once: what changes later goes to setOptions below.
   }, []);
 
@@ -60,18 +120,33 @@ export const SeatPicker = forwardRef<SeatPickerHandle, SeatPickerProps>(function
       onError: options.onError,
       newIdempotencyKey: options.newIdempotencyKey,
       oneCategoryPerHold: options.oneCategoryPerHold,
+      confirmAccessibleRequest: options.confirmAccessibleRequest,
     });
   });
 
-  useImperativeHandle(
-    ref,
-    () => ({
+  // One handle for as long as the component is mounted. React hands a callback ref that is a new function at every
+  // drawing the handle again, which a host may keep in its state: a new object each time would draw the host again
+  // without end.
+  const handle = useRef<SeatPickerHandle | null>(null);
+  if (handle.current === null) {
+    handle.current = {
       releaseHold: () => picker.current?.releaseHold() ?? Promise.resolve(),
+      tryReleaseHold: () => picker.current?.tryReleaseHold() ?? Promise.resolve(false),
       getHold: () => picker.current?.getHold() ?? null,
+      getState: () => picker.current?.getState() ?? null,
+      subscribe: (listener) => {
+        const heard = listeners.current;
+        heard.set(listener, running.current?.subscribe(listener));
+        return () => {
+          heard.get(listener)?.();
+          heard.delete(listener);
+        };
+      },
       settle: () => picker.current?.settle() ?? Promise.reject(new SettleError('STOPPED')),
-    }),
-    [],
-  );
+    };
+  }
+  const stable = handle.current;
+  useImperativeHandle(ref, () => stable, []);
 
   return <div ref={element} className={className === undefined ? 'sp-picker' : `sp-picker ${className}`} />;
 });

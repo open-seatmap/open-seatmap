@@ -16,8 +16,8 @@ The picker draws a chart as a map a buyer drags, pinches and taps, and as a list
 | [`spec/v1`](spec/v1) | the format: its specification, schema, ceilings, samples a reader must accept and files it must refuse, and the vectors of a split. The folder can be copied whole |
 | `open-seatmap/format` | the types of a chart, the reference validator (`parseChart`, `validateChart`) and the split of a chart into an index and one document for each section |
 | `open-seatmap/build` | builders of rows, tables, labels and ranks, which refuse what the format would refuse |
-| `open-seatmap/picker` | `createPicker`, the picker on a page; its store, its list and its map for a host that draws itself; the adapter interface and the table of codes. Styles: `open-seatmap/picker.css` |
-| `open-seatmap/react` | `SeatPicker`, the picker as a React component |
+| `open-seatmap/picker` | `createPicker`, the picker on a page; its store, its list and its map for a host that draws itself; the countdown of a hold the host reads itself (`startHoldCountdown`); the adapter interface and the table of codes. Styles: `open-seatmap/picker.css` |
+| `open-seatmap/react` | `SeatPicker`, the picker as a React component, and `useSeatPickerState`, which follows the state of the picker a handle of it holds |
 | `open-seatmap/mock` | `createMockService`, a seating service kept in memory behind the adapter interface |
 | `open-seatmap/editor` | the model of a chart editor, which needs no library |
 | `open-seatmap/editor/react` | `ChartEditor`, the editor's screen, a React component. Styles: `open-seatmap/editor.css` |

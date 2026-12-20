@@ -222,6 +222,26 @@ test('with ?chart=balcony-2-levels: hold a seat of the stalls, switch to the bal
   for (const seat of seats) await expect(cartItems(page).filter({ hasText: seatWords(seat) })).toHaveCount(1);
 });
 
+test('a theme of custom properties is drawn in what the page gives them: a category colour and the font', async ({ page }) => {
+  await page.addInitScript(() => {
+    const fonts: string[] = [];
+    const own = Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, 'font') as PropertyDescriptor;
+    Object.defineProperty(CanvasRenderingContext2D.prototype, 'font', {
+      configurable: true,
+      get(this: CanvasRenderingContext2D) { return own.get?.call(this) as string; },
+      set(this: CanvasRenderingContext2D, value: string) { own.set?.call(this, value); fonts.push(own.get?.call(this) as string); },
+    });
+    (window as unknown as { fontsTaken: string[] }).fontsTaken = fonts;
+  });
+  await page.goto('/demo/?chart=balcony-2-levels&theme=vars');
+  await ready(page);
+  await find(page, [0, 128, 96], { x: 0, y: 0 });
+  expect(await pixelOf(page, STALLS, { x: 0, y: 0 })).toBeUndefined();
+  const fonts = await page.evaluate(() => (window as unknown as { fontsTaken: string[] }).fontsTaken);
+  expect(fonts.length).toBeGreaterThan(0);
+  for (const font of fonts) expect(font).toContain('Georgia');
+});
+
 test("a two-finger pinch through the browser's touch input zooms in", async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'touch input is sent through the protocol of Chromium');
   await page.goto('/demo/');

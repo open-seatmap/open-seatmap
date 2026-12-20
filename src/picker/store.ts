@@ -30,7 +30,7 @@ import { SECTION_TROUBLE, STOPPED, isName } from './shared';
 import { viewPart } from './view';
 
 export { CURRENT_HOLD_DEADLINE_MS, HAND_OVER_MAX_AGE_SECONDS, HOLD_POLL_SECONDS, HOLD_POLL_SECONDS_MIN, MAX_WAIT_SECONDS, RATE_WAITS, READ_DEADLINE_MS, RESEND_DELAYS_MS, SettleError, WRITE_DEADLINE_MS } from './api';
-export type { CategoryText, PickerMessage, PickerOptions, PickerState, PickerStore } from './api';
+export type { AccessibleRequest, CategoryText, PickerMessage, PickerOptions, PickerState, PickerStore } from './api';
 
 /**
  * Makes a store for one event. Nothing is read until `start()`.
@@ -137,9 +137,12 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     queue.clear(core.held);
     core.releaseAsked = false;
     core.otherAsked = false;
-    // A question that was open is closed, and what the buyer said of a wheelchair space is said for this run only.
+    // A question that was open is closed, the host's own too, and what the buyer said of a wheelchair space is said for
+    // this run only, as the host's yes is.
     core.asking = null;
     core.wheelchairConfirmed = false;
+    core.gating = null;
+    core.hostAgreed = false;
     if (given !== undefined && given.op.kind !== 'read' && given.op.kind !== 'release-other') {
       if (core.state.hold !== null) core.owe(core.state.hold.holdId, { parked: 'act' });
       else core.unanswered(given);

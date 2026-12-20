@@ -15,13 +15,15 @@
 // The store and the list are handed one object of options of the picker's
 // own. What they read once is copied into it from the host's options when the
 // picker is made. What `setOptions` may change is read through it to the last
-// value the host gave: the two callbacks, the maker of idempotency keys, and
-// `oneCategoryPerHold`, which the store reads at each tap. Nothing else can
-// change in a picker that runs, so nothing else is taken: `docs/picker.md`,
-// "A picker on a page", says which options need a new picker.
+// value the host gave: the two callbacks, the maker of idempotency keys,
+// `oneCategoryPerHold`, which the store reads at each tap, and the host's
+// own question before an accessible seat, which it reads at each request
+// that may be asked about. Nothing else can change in a picker that runs, so
+// nothing else is taken: `docs/picker.md`, "A picker on a page", says which
+// options need a new picker.
 
 import type { Hold } from './adapter';
-import type { PickerOptions, PickerStore } from './api';
+import type { PickerOptions, PickerState, PickerStore } from './api';
 import { mountMap } from './canvas/map-view';
 import { newIdempotencyKey } from './ids';
 import { applyTheme, keepTheme } from './list/apply-theme';
@@ -33,31 +35,54 @@ export interface Picker {
   /** Gives up the buyer's hold. Resolves when the service has answered, or could not be reached; never rejected. */
   releaseHold(): Promise<void>;
   /**
+   * Gives up the buyer's hold as `releaseHold()` does, and resolves with the
+   * store's answer. `true`: the buyer holds nothing now. `false`: the hold is
+   * still there, or its seats are bought, or nobody can tell; `getState()`
+   * says which, in its `hold`, its `message` and its `busy`, which is true
+   * while the hold is still to be read. A release that `destroy()` gave up
+   * answers `false` too, and a host takes it that nobody can tell, whatever
+   * the state shows. In the `view` mode nothing is released, and the answer
+   * is `false`. Never rejected.
+   */
+  tryReleaseHold(): Promise<boolean>;
+  /**
    * The hold as the service last answered it, or `null`. A picker shows what
    * this gives; a host goes to payment with what `settle()` gives.
    */
   getHold(): Hold | null;
+  /**
+   * The state of the picker's store: the store's own object, the same one
+   * until something changes. A host reads `busy` and `remainingSeconds` here.
+   */
+  getState(): PickerState;
+  /**
+   * Calls `listener` after every change of the state. Answers a function that
+   * ends the subscription, which `destroy()` does not end.
+   */
+  subscribe(listener: () => void): () => void;
   /** What a host goes to payment with: the store's `settle()` (`docs/picker.md`, "Going on to payment"). */
   settle(): Promise<Hold | null>;
   /**
    * Changes the options that can change while the picker runs: `onHoldChange`,
-   * `onError`, `newIdempotencyKey` and `oneCategoryPerHold`. A key that is
-   * there with `undefined` takes the option away; a key that is not there
-   * leaves it as it is. Every other option is read once, when the picker is
-   * made, and is left as it was: neither a view nor the store is made again.
+   * `onError`, `newIdempotencyKey`, `oneCategoryPerHold` and
+   * `confirmAccessibleRequest`. A key that is there with `undefined` takes
+   * the option away; a key that is not there leaves it as it is. Every other
+   * option is read once, when the picker is made, and is left as it was:
+   * neither a view nor the store is made again.
    */
   setOptions(options: Partial<PickerOptions>): void;
   /**
    * Ends the picker: its views are taken out of the container, which gets
    * back the inline values it had, and the store is stopped, so that nothing
    * more is read and no timer is left. It releases nothing: `releaseHold()` and
-   * `settle()` still work afterwards, as the store's do after `stop()`.
+   * `settle()` still work afterwards, as the store's do after `stop()`. A
+   * release still in flight is given up: a host awaits it first.
    */
   destroy(): void;
 }
 
 /** The options a picker takes while it runs. */
-const LIVE = ['onHoldChange', 'onError', 'newIdempotencyKey', 'oneCategoryPerHold'] as const;
+const LIVE = ['onHoldChange', 'onError', 'newIdempotencyKey', 'oneCategoryPerHold', 'confirmAccessibleRequest'] as const;
 type Live = Pick<PickerOptions, (typeof LIVE)[number]>;
 
 const own = (value: object, key: string): boolean => Object.prototype.hasOwnProperty.call(value, key);
@@ -183,6 +208,8 @@ export function createPicker(container: HTMLElement, options: PickerOptions): Pi
     newIdempotencyKey: () => (live.newIdempotencyKey ?? newIdempotencyKey)(),
   });
   Object.defineProperty(handed, 'oneCategoryPerHold', { get: () => live.oneCategoryPerHold, enumerable: true });
+  // Read as it is, and not called through a function of the picker's: the store asks nobody where the host has none.
+  Object.defineProperty(handed, 'confirmAccessibleRequest', { get: () => live.confirmAccessibleRequest, enumerable: true });
 
   const store = createPickerStore(handed);
   const doc = container.ownerDocument;
@@ -198,7 +225,10 @@ export function createPicker(container: HTMLElement, options: PickerOptions): Pi
     releaseHold: async () => {
       await store.releaseHold();
     },
+    tryReleaseHold: () => store.releaseHold(),
     getHold: () => store.getState().hold,
+    getState: () => store.getState(),
+    subscribe: (listener) => store.subscribe(listener),
     settle: () => store.settle(),
     setOptions: (next) => {
       if (destroyed || typeof next !== 'object' || next === null) return;

@@ -70,6 +70,18 @@ export class SettleError extends Error {
   }
 }
 
+/**
+ * A request a host is asked about before anything of it is sent: a tap that
+ * would add a seat flagged `wheelchair` or `companion` while the map keeps
+ * those seats reserved, or a request for the best seats with wheelchair
+ * spaces. `flags` are the chart's flags of the seat, as they are, and `rule`
+ * is `PickerState.accessibleSeats` when the host is asked: `reserved` for
+ * every seat this version asks about.
+ */
+export type AccessibleRequest =
+  | { kind: 'seat'; seatId: string; flags: readonly SeatFlag[]; rule: 'reserved' | 'released' }
+  | { kind: 'bestAvailable'; category: string; quantity: number; wheelchair: number };
+
 export interface PickerOptions {
   adapter: SeatingAdapter;
   /** The host's texts. The store shows none: it names a text by its key, in `PickerState.message`. */
@@ -88,6 +100,19 @@ export interface PickerOptions {
   maxSeats?: number;
   /** Whether a tap on a seat of another category than the hold's is not sent. The service has the rule; this spares the call. */
   oneCategoryPerHold?: boolean;
+  /**
+   * A question of the host's own before an accessible seat is held. It is
+   * asked before a tap that would add a seat flagged `wheelchair` or
+   * `companion`, only while the map keeps those seats `reserved` and after
+   * the buyer's yes to `confirmation`; and before a request for the best
+   * seats with wheelchair spaces, under both rules. Until it answers,
+   * `PickerState.awaitingHost` is the request, and nothing of it is sent. On
+   * exactly `true` the request is made again with every check, and the host
+   * is not asked again until `stop()`. Any other answer, a throw or a
+   * rejection sends nothing. A later act of the buyer, `settle()` and
+   * `stop()` take its place: an answer that comes after them does nothing.
+   */
+  confirmAccessibleRequest?(request: AccessibleRequest): boolean | Promise<boolean>;
   /** What each of the seller's categories is called and what it costs, by category id, as the host resolved them. */
   categoryText?: Record<string, { name?: string; price?: string }>;
   /** The id of a hold the buyer had before the page was loaded again. It is read once the chart is loaded. */
@@ -234,6 +259,8 @@ export interface PickerState {
    * buyer does about the hold takes the question away.
    */
   confirmation: { kind: 'wheelchair'; seatId: string } | null;
+  /** The request the host was asked about and has not answered, or `null`. Nothing of it is sent until it answers `true`. */
+  awaitingHost: AccessibleRequest | null;
   /**
    * Only while `status` is `unavailable` after `NOT_FOUND` on the map, the
    * chart or availability: the store reads them again by itself, and `at` is
@@ -287,7 +314,9 @@ export interface PickerStore {
    * yes once in this run; a tap that would add a companion seat while no
    * wheelchair space of its row or table is wanted sends nothing and says
    * so; and a tap that removes a wheelchair space removes with it the
-   * companion seats it would leave without one.
+   * companion seats it would leave without one. A tap that would add either
+   * of them then waits for `confirmAccessibleRequest`, where the host has it
+   * and it has not said yes in this run.
    */
   toggleSeat(seatId: string): void;
   /**
@@ -296,7 +325,11 @@ export interface PickerStore {
    * without the question. It does nothing where no question is open.
    */
   acceptConfirmation(): void;
-  /** Says no to `confirmation`: nothing was sent, and nothing is. It does nothing where no question is open. */
+  /**
+   * Says no to `confirmation`: nothing was sent, and nothing is. It does
+   * nothing where no question is open; an open question of the host's own
+   * (`awaitingHost`) is withdrawn by it.
+   */
   declineConfirmation(): void;
   /**
    * Asks the service for the best free seats of one of the seller's
@@ -307,7 +340,9 @@ export interface PickerStore {
    * confirmation is asked for, and once the request is answered the buyer
    * has said yes in the sense of `acceptConfirmation()`. A request without
    * `accessible` is given no wheelchair space and no companion seat while
-   * `accessibleSeats` is `reserved`.
+   * `accessibleSeats` is `reserved`. One with it waits for
+   * `confirmAccessibleRequest` under both rules, where the host has it and
+   * it has not said yes in this run.
    */
   requestBestAvailable(category: string, quantity: number, accessible?: { wheelchair: number }): void;
   /** Sets how many places of a standing area the buyer wants: the number wanted in all, 0 for none. */

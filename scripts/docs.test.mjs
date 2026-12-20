@@ -1,15 +1,18 @@
 // The documents are held to the code they describe, so that neither moves
 // without the other: every text of the picker with its default and its
-// placeholders, the fields of the theme, the small chart of docs/format.md,
+// placeholders, the fields of the theme, the loop that shows a countdown,
+// which is run as it is written, the small chart of docs/format.md,
 // the worked adapter of docs/adapter.md, the editor's colours, draft key and
 // the engine its memory figures were measured in, and the record of the pass
 // by hand with a screen reader.
 
 import { readFileSync } from 'node:fs';
+import { runInThisContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { CATEGORY_COLORS } from '../src/editor/index.ts';
 import { DRAFT_KEY } from '../src/editor/ui/draft.ts';
 import { parseChart } from '../src/format/index.ts';
+import { startHoldCountdown } from '../src/picker/index.ts';
 import { STRING_KEYS, defaultStrings } from '../src/picker/strings.ts';
 import { defaultTheme } from '../src/picker/theme.ts';
 
@@ -56,6 +59,65 @@ describe('docs/picker.md', () => {
     const rows = [...theme.matchAll(/^\| `([^`]+)` \|/gm)].map((match) => match[1]);
     expect(rows.filter((field) => !fields.includes(field))).toEqual([]);
     expect(rows).toHaveLength(fields.length);
+  });
+
+  it("says when the map reads a theme of the page's custom properties, which the list and the map's styled parts follow at once", () => {
+    const theme = section(picker, '## The theme');
+    for (const words of [
+      'The map resolves them when it is shown, the first time and each time again, and when forced colours turn on or off',
+      "reaches at once the list and everything of the map's mode that `picker.css` styles (its buttons, its legend, the cart and the foot), and the canvas only when the map is next shown",
+    ])
+      expect(theme).toContain(words);
+  });
+
+  it("says that declineConfirmation() withdraws a question of the host's own, where acceptConfirmation() does nothing", () => {
+    const accessible = section(picker, '## Accessible seats');
+    expect(accessible).not.toContain('Both do nothing');
+    for (const words of ['`acceptConfirmation()` does nothing where `confirmation` is `null`', "`declineConfirmation()` then only withdraws a question of the host's own"]) expect(accessible).toContain(words);
+  });
+
+  it('the loop that shows a countdown never leaves a second up that is gone, and ends at 0, whenever the answer comes', async () => {
+    const block = /```ts\n([\s\S]*?)```/.exec(section(picker, '## The countdown'))?.[1] ?? '';
+    const code = block.replace("import { startHoldCountdown } from 'open-seatmap/picker';\n", '');
+    const example = runInThisContext(`(async ({ startHoldCountdown, adapter, holdId, showTimeLeft, setTimeout }) => {${code}})`);
+    const END = 10_000;
+    // The answer comes at each millisecond of the hold's last two seconds. The clock goes on while the page works, as
+    // a real one does: by a millisecond whenever it is read, and by three whenever the page draws.
+    for (let before = 1; before <= 2000; before += 1) {
+      let clock = 0;
+      let timer;
+      const shown = [];
+      await example({
+        startHoldCountdown: () => startHoldCountdown({ now: () => clock++ }),
+        adapter: {
+          readHold: async () => {
+            clock = END - before;
+            return { ok: true, value: { expiresAt: END / 1000, now: 0 } };
+          },
+        },
+        holdId: 'h1',
+        showTimeLeft: (seconds) => {
+          shown.push({ seconds, at: clock });
+          clock += 3;
+        },
+        setTimeout: (tick, wait) => {
+          timer = { tick, at: clock + wait };
+        },
+      });
+      for (let ticks = 0; timer !== undefined && ticks < 10; ticks += 1) {
+        const { tick, at } = timer;
+        timer = undefined;
+        clock = Math.max(clock, at);
+        tick();
+      }
+      const start = `the answer came ${before} ms before the end`;
+      expect(timer, start).toBeUndefined();
+      expect(shown[shown.length - 1].seconds, start).toBe(0);
+      // Each number is up until the next is drawn. Its second may be over by then for as long as the page worked.
+      for (let i = 1; i < shown.length; i += 1) {
+        expect(shown[i].at - (END - (shown[i - 1].seconds - 1) * 1000), `${start}: how long ${shown[i - 1].seconds} was up after its second`).toBeLessThanOrEqual(10);
+      }
+    }
   });
 
   it('says what the picker never does, and how a chart is shown with no server', () => {

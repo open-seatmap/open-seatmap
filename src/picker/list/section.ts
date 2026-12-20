@@ -63,6 +63,13 @@ export function knownStatus(state: PickerState, held: ReadonlySet<string>, seatI
   return own || takenKnown(state, placeId) ? seatStatus(state, held, seatId, placeId) : undefined;
 }
 
+/**
+ * Whether a question of the host's own is open about this seat. Until the
+ * host answers, the seat is neither free nor the buyer's: the list and the
+ * map name it without a word for its state.
+ */
+export const askedOfHost = (state: PickerState, seatId: string): boolean => state.awaitingHost?.kind === 'seat' && state.awaitingHost.seatId === seatId;
+
 /** The flags of a seat in words: a seat with both flags is the wheelchair space it is, and no companion seat. */
 export function flagWords(ctx: ListContext, flags: readonly SeatFlag[]): string[] {
   const words: string[] = [];
@@ -297,7 +304,8 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
     );
   }
 
-  function seatNameOf(view: PlaceView, seat: SeatView, current: PickerState, status: SeatStatus): string {
+  /** A seat in words, with the word of its state where it has one to tell (`askedOfHost`). */
+  function seatNameOf(view: PlaceView, seat: SeatView, current: PickerState, status: SeatStatus | undefined): string {
     const place = view.table ?? current.sections[view.id];
     const parts = [view.name];
     if (seat.row !== undefined) parts.push(ctx.text('row.name', { name: seat.row.label }));
@@ -306,19 +314,20 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
     const category = overlayCategory(current.map, view.id, seat.seat.id) ?? (place === undefined ? undefined : seatCategory(seat.seat, seat.row, place));
     const price = category === undefined ? undefined : current.categories[category]?.price;
     if (price !== undefined) parts.push(price);
-    parts.push(...flagWords(ctx, seat.seat.flags), ctx.text(STATUS_KEYS[status]));
+    parts.push(...flagWords(ctx, seat.seat.flags));
+    if (status !== undefined) parts.push(ctx.text(STATUS_KEYS[status]));
     return ctx.join(parts);
   }
 
   function drawSeats(view: PlaceView, current: PickerState): void {
-    const from = [current.hold, current.pending, current.taken[view.id], current.selectable, current.categories, current.map, view.active, held];
+    const from = [current.hold, current.pending, current.taken[view.id], current.selectable, current.categories, current.map, view.active, held, current.awaitingHost];
     if (from.every((value, index) => value === view.drawn[index])) return;
     view.drawn = from;
     for (const row of view.rows) {
       for (const seat of row) {
         const status = seatStatus(current, held, seat.seat.id, view.id);
         const { button } = seat;
-        setAttribute(button, 'aria-label', seatNameOf(view, seat, current, status));
+        setAttribute(button, 'aria-label', seatNameOf(view, seat, current, askedOfHost(current, seat.seat.id) ? undefined : status));
         setAttribute(button, 'aria-pressed', status === 'yours' || status === 'pending' ? 'true' : 'false');
         setAttribute(button, 'aria-disabled', status === 'taken' || !current.selectable ? 'true' : null);
         setAttribute(button, 'class', `sp-seat sp-seat--${status}`);

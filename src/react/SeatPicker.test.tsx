@@ -9,13 +9,14 @@ import { act, cleanup, render } from '@testing-library/react';
 import { createRef, StrictMode, useLayoutEffect, useRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMockService, type MockService } from '../mock/index';
-import { SettleError, formatString, type Hold } from '../picker/index';
+import { SettleError, formatString, type Hold, type PickerState } from '../picker/index';
 import { FRESH, T0, THEATRE, ids } from '../picker/rig.test';
 import { SeatPicker, type SeatPickerHandle } from './index';
 
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 /** Lets every answer that is due arrive, and moves the clock by `ms`. */
@@ -207,5 +208,304 @@ describe('the built react entry', () => {
     // No copy of React's code, and no copy of the list's: one picker for a page that uses both entries.
     expect(text).not.toMatch(/__CLIENT_INTERNALS|react\.production|function mountListView/);
     for (const name of readdirSync(dist).filter((file) => file.endsWith('.js'))) expect(read(name), name).not.toMatch(/\bfrom\s*["']react/);
+  });
+});
+
+describe('the state through the handle', () => {
+  it('a listener subscribed through the handle before strict mode made the picker twice hears the picker that runs', async () => {
+    const service = mock();
+    const heard: (PickerState | null)[] = [];
+    const box: { handle: SeatPickerHandle | null } = { handle: null };
+    function Host() {
+      const ref = useRef<SeatPickerHandle>(null);
+      // A layout effect runs before the component's own effect has made its picker, and strict mode runs both twice.
+      useLayoutEffect(() => {
+        box.handle = ref.current;
+        return ref.current?.subscribe(() => heard.push(ref.current?.getState() ?? null));
+      }, []);
+      return <SeatPicker ref={ref} adapter={service.adapter('buyer-1')} />;
+    }
+    const view = render(<StrictMode><Host /></StrictMode>);
+    await advance();
+    await hold(view.container, 'S1-B-3');
+    const last = heard[heard.length - 1];
+    expect(ids(last?.hold ?? null)).toEqual(['S1-B-3']);
+    expect(last).toBe(box.handle?.getState());
+  });
+
+  it('the function subscribe() answers ends the subscription, made before there is a picker or after', async () => {
+    const service = mock();
+    const heard: string[] = [];
+    const ends: ((() => void) | undefined)[] = [];
+    const ref = createRef<SeatPickerHandle>();
+    function Host() {
+      useLayoutEffect(() => {
+        ends.push(ref.current?.subscribe(() => heard.push('early')));
+        ends.push(ref.current?.subscribe(() => heard.push('ended before a picker was made')));
+        ends[1]?.();
+      }, []);
+      return <SeatPicker ref={ref} adapter={service.adapter('buyer-1')} />;
+    }
+    const view = render(<Host />);
+    await advance();
+    ends.push(ref.current?.subscribe(() => heard.push('late')));
+    heard.length = 0;
+    await hold(view.container, 'S1-B-3');
+    expect(new Set(heard)).toEqual(new Set(['early', 'late']));
+    for (const end of ends) end?.();
+    heard.length = 0;
+    view.container.querySelector<HTMLButtonElement>('button[data-seat="S1-B-4"]')?.click();
+    await advance();
+    expect(ids(ref.current?.getHold() ?? null)).toEqual(['S1-B-3', 'S1-B-4']);
+    expect(heard).toEqual([]);
+  });
+
+  it('a listener is told when the picker is made, and one that throws is reported and stops neither the picker nor another listener', async () => {
+    const reported = vi.fn();
+    vi.stubGlobal('reportError', reported);
+    const service = mock();
+    const thrown = new Error('a listener of the host');
+    const heard: (string | undefined)[] = [];
+    const ref = createRef<SeatPickerHandle>();
+    function Host() {
+      useLayoutEffect(() => {
+        ref.current?.subscribe(() => { throw thrown; });
+        ref.current?.subscribe(() => heard.push(ref.current?.getState()?.status));
+      }, []);
+      return <SeatPicker ref={ref} adapter={service.adapter('buyer-1')} />;
+    }
+    const view = render(<Host />);
+    // Before any answer of the service: the state of the picker that was made just now.
+    expect(heard).toEqual(['loading']);
+    expect(reported.mock.calls).toEqual([[thrown]]);
+    await advance();
+    expect(heard[heard.length - 1]).toBe('ready');
+    expect(view.container.querySelector('.sp-list')).not.toBeNull();
+  });
+
+  it('where the platform has no reportError, what a listener throws as the picker is made is said on the console', async () => {
+    vi.stubGlobal('reportError', undefined);
+    const said = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const service = mock();
+    const thrown = new Error('a listener of the host');
+    let calls = 0;
+    const ref = createRef<SeatPickerHandle>();
+    function Host() {
+      useLayoutEffect(() => ref.current?.subscribe(() => {
+        calls += 1;
+        if (calls === 1) throw thrown;
+      }), []);
+      return <SeatPicker ref={ref} adapter={service.adapter('buyer-1')} />;
+    }
+    const view = render(<Host />);
+    const messages = said.mock.calls.map(([error]) => error as unknown);
+    said.mockRestore();
+    expect(messages).toEqual([thrown]);
+    await advance();
+    expect(view.container.querySelector('.sp-list')).not.toBeNull();
+  });
+
+  it('outside a page, where a reportError would end the process, what a listener throws as the picker is made is said on the console', async () => {
+    const reported = vi.fn();
+    vi.stubGlobal('reportError', reported);
+    const said = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const service = mock();
+    const page = document;
+    const thrown = new Error('a listener of the host');
+    let calls = 0;
+    const ref = createRef<SeatPickerHandle>();
+    function Host() {
+      useLayoutEffect(() => {
+        // The first listener takes the document away as it throws, and the second gives it back.
+        ref.current?.subscribe(() => {
+          calls += 1;
+          if (calls > 1) return;
+          vi.stubGlobal('document', undefined);
+          throw thrown;
+        });
+        ref.current?.subscribe(() => vi.stubGlobal('document', page));
+      }, []);
+      return <SeatPicker ref={ref} adapter={service.adapter('buyer-1')} />;
+    }
+    const view = render(<Host />);
+    const messages = said.mock.calls.map(([error]) => error as unknown);
+    said.mockRestore();
+    expect(reported).not.toHaveBeenCalled();
+    expect(messages).toEqual([thrown]);
+    await advance();
+    expect(view.container.querySelector('.sp-list')).not.toBeNull();
+  });
+
+  it('a report that fails stops neither the component nor another listener', async () => {
+    vi.stubGlobal('reportError', () => {
+      throw new Error('the report');
+    });
+    const service = mock();
+    const heard: (string | undefined)[] = [];
+    const ref = createRef<SeatPickerHandle>();
+    let calls = 0;
+    function Host() {
+      useLayoutEffect(() => {
+        ref.current?.subscribe(() => {
+          calls += 1;
+          if (calls === 1) throw new Error('a listener of the host');
+        });
+        ref.current?.subscribe(() => heard.push(ref.current?.getState()?.status));
+      }, []);
+      return <SeatPicker ref={ref} adapter={service.adapter('buyer-1')} />;
+    }
+    const view = render(<Host />);
+    expect(heard).toEqual(['loading']);
+    await advance();
+    expect(view.container.querySelector('.sp-list')).not.toBeNull();
+  });
+
+  it('a listener hears what the end of the component changes, and nothing of the picker after it', async () => {
+    const service = mock();
+    const ref = createRef<SeatPickerHandle>();
+    const view = render(<SeatPicker ref={ref} adapter={service.adapter('buyer-1')} />);
+    await advance();
+    await hold(view.container, 'S1-B-3');
+    // A wheelchair space: the picker's own question is open, and the end of the component closes it.
+    view.container.querySelector<HTMLButtonElement>('button[data-seat="S1-A-1"]')?.click();
+    await advance();
+    const kept = ref.current;
+    expect(kept?.getState()?.confirmation).not.toBeNull();
+    const heard: unknown[] = [];
+    kept?.subscribe(() => heard.push(kept.getState()?.confirmation));
+    view.unmount();
+    expect(heard).toEqual([null]);
+    kept?.subscribe(() => heard.push('given after the component was gone'));
+    let released: Promise<boolean> | undefined;
+    await act(async () => {
+      released = kept?.tryReleaseHold();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await expect(released).resolves.toBe(true);
+    expect(kept?.getState()?.hold).toBeNull();
+    expect(heard).toEqual([null]);
+  });
+
+  it('the handle is one object for as long as the component is mounted, though a callback ref written inline is handed it at every drawing', async () => {
+    const service = mock();
+    const adapter = service.adapter('buyer-1');
+    const given: (SeatPickerHandle | null)[] = [];
+    const view = render(<SeatPicker ref={(handle) => { given.push(handle); }} adapter={adapter} />);
+    await advance();
+    view.rerender(<SeatPicker ref={(handle) => { given.push(handle); }} adapter={adapter} />);
+    await advance();
+    view.rerender(<SeatPicker ref={(handle) => { given.push(handle); }} adapter={adapter} />);
+    await advance();
+    expect(given.map((handle) => (handle === null ? null : handle === given[0]))).toEqual([true, null, true, null, true]);
+  });
+
+  it("the handle's getState() passes the store's object through, unchanged", async () => {
+    const service = mock();
+    const ref = createRef<SeatPickerHandle>();
+    render(<SeatPicker ref={ref} adapter={service.adapter('buyer-1')} />);
+    await advance();
+    expect(ref.current?.getState()).not.toBeNull();
+    expect(ref.current?.getState()).toBe(ref.current?.getState());
+  });
+
+  it('before the component has made its picker, getState() is null and tryReleaseHold() resolves false', async () => {
+    const service = mock();
+    let state: PickerState | null | undefined;
+    let released: Promise<boolean> | undefined;
+    function Host() {
+      const ref = useRef<SeatPickerHandle>(null);
+      useLayoutEffect(() => {
+        state = ref.current?.getState();
+        released = ref.current?.tryReleaseHold();
+      }, []);
+      return <SeatPicker ref={ref} adapter={service.adapter('buyer-1')} />;
+    }
+    render(<Host />);
+    await advance();
+    expect(state).toBeNull();
+    await expect(released).resolves.toBe(false);
+  });
+
+  it("under strict mode a release a layout effect asks on the second pass, of the first picker, destroyed while it loaded, is answered", async () => {
+    const service = mock();
+    const states: (PickerState | null | undefined)[] = [];
+    const answers: (boolean | 'pending')[] = [];
+    function Host() {
+      const ref = useRef<SeatPickerHandle>(null);
+      useLayoutEffect(() => {
+        states.push(ref.current?.getState());
+        const at = answers.push('pending') - 1;
+        void ref.current?.tryReleaseHold().then((released) => {
+          answers[at] = released;
+        });
+      }, []);
+      return <SeatPicker ref={ref} adapter={service.adapter('buyer-1')} />;
+    }
+    render(<StrictMode><Host /></StrictMode>);
+    await advance(30_000);
+    // The first pass ran before any picker was made; the second reached the first picker, which was destroyed.
+    expect(states.map((state) => (state === null || state === undefined ? state : state.status))).toEqual([null, 'loading']);
+    expect(answers).toEqual([false, true]);
+    expect(service.calls.filter((call) => call.method === 'releaseHold')).toEqual([]);
+  });
+
+  it("the handle's tryReleaseHold() releases and resolves true", async () => {
+    const service = mock();
+    const ref = createRef<SeatPickerHandle>();
+    const view = render(<SeatPicker ref={ref} adapter={service.adapter('buyer-1')} />);
+    await advance();
+    await hold(view.container, 'S1-B-3');
+    let released: Promise<boolean> | undefined;
+    await act(async () => {
+      released = ref.current?.tryReleaseHold();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await expect(released).resolves.toBe(true);
+    expect(ref.current?.getHold()).toBeNull();
+  });
+
+  it('a handle kept after the component is gone still reaches the picker it made: tryReleaseHold() releases', async () => {
+    const service = mock();
+    const ref = createRef<SeatPickerHandle>();
+    const view = render(<SeatPicker ref={ref} adapter={service.adapter('buyer-1')} />);
+    await advance();
+    await hold(view.container, 'S1-B-3');
+    const kept = ref.current;
+    view.unmount();
+    let released: Promise<boolean> | undefined;
+    await act(async () => {
+      released = kept?.tryReleaseHold();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await expect(released).resolves.toBe(true);
+    expect(service.calls.filter((call) => call.method === 'releaseHold')).toHaveLength(1);
+  });
+
+  it('a later confirmAccessibleRequest prop reaches the picker for the next yes', async () => {
+    const service = mock();
+    const gate = vi.fn(() => Promise.resolve(false));
+    const adapter = service.adapter('buyer-1');
+    const view = render(<SeatPicker adapter={adapter} />);
+    await advance();
+    view.rerender(<SeatPicker adapter={adapter} confirmAccessibleRequest={gate} />);
+    view.container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click();
+    await advance();
+    view.container.querySelector<HTMLButtonElement>('button[data-seat="S1-A-1"]')?.click();
+    await advance();
+    [...view.container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === formatString(undefined, 'wheelchair.confirm'))?.click();
+    await advance();
+    expect(gate).toHaveBeenCalledWith({ kind: 'seat', seatId: 'S1-A-1', flags: ['wheelchair'], rule: 'reserved' });
+    expect(service.calls.filter((call) => call.method === 'createHold')).toEqual([]);
+  });
+
+  it('docs/picker.md names every method of the handle in "In React"', async () => {
+    const service = mock();
+    const ref = createRef<SeatPickerHandle>();
+    render(<SeatPicker ref={ref} adapter={service.adapter('buyer-1')} />);
+    await advance();
+    const docs = readFileSync(fileURLToPath(new NodeUrl('../../docs/picker.md', import.meta.url)), 'utf8');
+    const react = docs.slice(docs.indexOf('### In React'), docs.indexOf('## The options'));
+    for (const key of Object.keys(ref.current ?? {})) expect(react, key).toContain(`\`${key}(`);
+    expect(react).toContain('useSeatPickerState(');
   });
 });

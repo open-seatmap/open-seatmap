@@ -229,6 +229,12 @@ export function owedReadPart(core: Core): Pick<Core, 'owe' | 'unpark' | 'clearOw
 
   function settle(): Promise<Hold | null> {
     if (mode === 'view') return Promise.resolve(null);
+    // The buyer goes on to pay with what they have: a question of the host's own that is open gives way, and a yes that
+    // comes later adds nothing to the hold.
+    if (core.gating !== null) {
+      core.gating = null;
+      core.publish();
+    }
     return new Promise((resolve, reject) => {
       // A store that was never started has not read the hold it was to resume: it is read for this.
       if (!core.started && !core.resumed && core.state.hold === null && core.sync === undefined && isName(options.resumeHoldId)) {

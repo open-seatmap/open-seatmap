@@ -145,7 +145,9 @@ export function flightPart(core: Core): Pick<Core, 'pump' | 'resolveAll' | 'stay
         if (next !== null) return next;
       }
       if (core.sync.parked !== false) return null;
-      if (core.sync.gated && core.state.status === 'loading' && settlers.length === 0) return null;
+      // A read owed from the start waits for the chart, unless somebody waits for it: `settle()`, or a release asked
+      // of a store that was stopped before its chart came, which no chart will follow.
+      if (core.sync.gated && core.started && core.state.status === 'loading' && settlers.length === 0) return null;
       return { kind: 'read', holdId: core.sync.holdId, quiet: core.sync.quiet, soft: core.sync.soft, atZero: core.sync.atZero, wished: core.sync.wished, single: core.sync.check || core.sync.soft || core.sync.confirm !== undefined || core.sync.fails > 0 };
     }
     if (core.state.hold?.state === 'locked') return null;
@@ -178,6 +180,18 @@ export function flightPart(core: Core): Pick<Core, 'pump' | 'resolveAll' | 'stay
     }
   }
 
+  /**
+   * A flight whose run has ended takes nothing of its answer: that belongs to the run, not to the one after it. Where it
+   * is still the flight, it was begun after `stop()` (a release, or a read for `settle()` or for a release, asked of a
+   * stopped store), and `start()` came before its answer. It is let go, and what it was for is planned again in the new
+   * run: the release is still asked, the read still owed. Were it kept, nothing would ever be sent again.
+   */
+  function outrun(flying: Flight): void {
+    if (core.flight !== flying) return;
+    core.flight = undefined;
+    pump();
+  }
+
   async function fly(flying: Flight, mine: number): Promise<void> {
     for (let again = false; ; again = true) {
       // Nothing of a request that would break the companion rule is sent: where none of it is left, it is undone below.
@@ -187,9 +201,9 @@ export function flightPart(core: Core): Pick<Core, 'pump' | 'resolveAll' | 'stay
       // answer it, and is not sent.
       const ended = core.ended;
       const result = again && ended !== undefined ? { ok: false, code: ended } : await send(flying);
-      if (mine !== core.run || core.flight !== flying) return;
+      if (mine !== core.run || core.flight !== flying) return outrun(flying);
       const next = await core.answered(flying, result, mine);
-      if (mine !== core.run || core.flight !== flying) return;
+      if (mine !== core.run || core.flight !== flying) return outrun(flying);
       if (next === 'done') break;
     }
     // Whatever the answer was, nothing stays in flight: a request that was neither carried out nor undone would be
