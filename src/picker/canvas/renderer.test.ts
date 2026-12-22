@@ -2768,12 +2768,28 @@ describe('captions, row letters and seat numbers', () => {
     const y = at(0.16).y + (line[1] - 4) / 0.16;
     const over = { id: 'P', name: 'Over', defaultCategory: 'A', rows: [row('P-A', 'A', [seat('P-A-1', 2950, y), seat('P-A-2', 3000, y), seat('P-A-3', 3050, y)])] };
     nameOnly(callsOf(levelWith(wide, { sections: [over] }), at(0.16), { captions: { GA: caption } }), 'under seats');
-    // Under the bar over the canvas's top, or a pixel off its left edge, or its free count a pixel off its right edge:
-    // none of the caption, not the parts that are in sight.
+    // A shallow area, 250 cm deep, with a section in front of it whose caption stands up in the area across the middle
+    // of the line: the section's caption is placed first, and the area's name stands in place of the caption it gave
+    // way to, as with no caption of the area's.
+    const shallow = levelWith([[0, 0], [6000, 0], [6000, 250], [0, 250]], {
+      sections: [{ id: 'S', name: 'Below', defaultCategory: 'A', rows: [row('S-A', 'A', Array.from({ length: 31 }, (_, k) => seat(`S-A-${k + 1}`, 3300 + 50 * k, 290)))] }],
+    });
+    const front = { title: 'Below', detail: 'Band B · $40.00', free: 'Free: 31' };
+    const pit = around(3000, 125, 0.16, 1200, 900);
+    lineOf(callsOf(shallow, pit, { captions: { GA: caption } }), 'shallow, alone');
+    for (const captions of [{ S: front }, { S: front, GA: caption }] as Record<string, Caption>[]) {
+      const calls = callsOf(shallow, pit, { captions });
+      const what = `shallow, captions of ${Object.keys(captions).join(' and ')}`;
+      expect(calls.map((call) => call.args[0]), what).toEqual(expect.arrayContaining(Object.values(front)));
+      nameOnly(calls, what);
+    }
+    // Under the bar over the canvas's top, or a pixel off its left edge, or its free count a pixel off its right edge,
+    // or its foot a pixel below its bottom edge: none of the caption, not the parts that are in sight.
     for (const [what, viewport, change] of [
       ['under the bar', at(0.16), { bandTop: line[1] + 1 }],
       ['off the left edge', { ...at(0.16), x: at(0.16).x + (line[0] + 1) / 0.16 }, {}],
       ['off the right edge', { ...at(0.16), x: at(0.16).x + (line[2] - 1201) / 0.16 }, {}],
+      ['off the bottom edge', { ...at(0.16), y: at(0.16).y + (line[3] - 901) / 0.16 }, {}],
     ] as const) {
       const words = wordsOf(floor, viewport, { captions: { GA: caption }, ...change });
       for (const part of [caption.detail, caption.free]) expect(words, what).not.toContain(part);
@@ -2782,5 +2798,6 @@ describe('captions, row letters and seat numbers', () => {
     lineOf(callsOf(floor, at(0.16), { captions: { GA: caption }, bandTop: line[1] - 0.5 }), 'below the bar');
     lineOf(callsOf(floor, { ...at(0.16), x: at(0.16).x + (line[0] - 0.5) / 0.16 }, { captions: { GA: caption } }), 'on the left edge');
     lineOf(callsOf(floor, { ...at(0.16), x: at(0.16).x + (line[2] - 1199.5) / 0.16 }, { captions: { GA: caption } }), 'on the right edge');
+    lineOf(callsOf(floor, { ...at(0.16), y: at(0.16).y + (line[3] - 899.5) / 0.16 }, { captions: { GA: caption } }), 'on the bottom edge');
   });
 });

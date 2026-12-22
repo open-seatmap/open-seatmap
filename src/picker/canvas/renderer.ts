@@ -91,8 +91,9 @@
 //     it. It is drawn whole or not at all: where every part lies inside the
 //     area, on the canvas below the bar, clear of every shape and of every
 //     seat as a section's caption is; and it is clipped to the area. Where
-//     it is not drawn for any of those, the area's name stands, as it does
-//     with no caption and at the `sections` level.
+//     it is not drawn, for any of those or because it meets a label placed
+//     before it, the area's name stands where it fits, as it does with no
+//     caption and at the `sections` level.
 //   - A row's letter is 600, a quarter of the pitch from 11 to 13 pixels,
 //     its middle 0.92 of the pitch past the end seat of its row. A place's
 //     rows are lettered at both ends or at neither, by every row of it and
@@ -596,10 +597,15 @@ interface Label {
 export const LABEL_ORDER = ['place', 'caption', 'stage', 'area', 'row', 'shape'] as const;
 type LabelKind = (typeof LABEL_ORDER)[number];
 
-/** Labels that are placed together or not at all: one name, a caption, the letters of a place's rows, or the names of a level's places drawn whole. */
+/**
+ * Labels that are placed together or not at all: one name, a caption, the letters of a place's rows, or the names of a
+ * level's places drawn whole. One that stands in for another, a standing area's name for its caption, is placed only
+ * where that one was not (`unless`), which comes before it in the order.
+ */
 interface LabelGroup {
   kind: LabelKind;
   labels: Label[];
+  unless?: LabelGroup;
 }
 
 /** A shape as it is painted: its outline on the canvas and the box of it; a stage and a wall are filled, decor is only its line. */
@@ -618,12 +624,16 @@ const boxOfLabel = (label: Label): Box => {
 /** Whether two boxes meet: overlap, or touch. */
 const boxesMeet = (a: Box, b: Box): boolean => a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3];
 
-/** The groups to draw, in the order of `LABEL_ORDER` and else in the order they were made: each whole, and none of whose boxes meets another's. */
+/**
+ * The groups to draw, in the order of `LABEL_ORDER` and else in the order they were made: each whole, none of whose
+ * boxes meets another's, and none whose `unless` is drawn.
+ */
 function placeLabels(groups: LabelGroup[]): LabelGroup[] {
   const ranked = groups.map((group, at) => ({ group, at })).sort((a, b) => LABEL_ORDER.indexOf(a.group.kind) - LABEL_ORDER.indexOf(b.group.kind) || a.at - b.at);
   const placed: Box[] = [];
   const kept: LabelGroup[] = [];
   for (const { group } of ranked) {
+    if (group.unless !== undefined && kept.includes(group.unless)) continue;
     const boxes = group.labels.map(boxOfLabel);
     const clear = boxes.every((box, at) => !placed.some((other) => boxesMeet(box, other)) && !boxes.some((other, k) => k !== at && boxesMeet(box, other)));
     if (!clear) continue;
@@ -1155,8 +1165,8 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
   const groups: LabelGroup[] = [];
   // The captions, kept apart until every place's seats are drawn: then those clear of every seat join the labels.
   const captionGroups: LabelGroup[] = [];
-  // The standing areas' captions, each with the area's name, which stands instead where seats keep the caption out.
-  const areaCaptions: { group: LabelGroup; instead: LabelGroup[] }[] = [];
+  // The standing areas' captions, kept apart as the places' are.
+  const areaCaptions: LabelGroup[] = [];
 
   // A standing area: whole at the sections level of the level's pitch, as a place is, its corners rounded as a plate's;
   // from the dots level in, a plate.
@@ -1181,15 +1191,15 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
       context.stroke();
       pen.lineDash([]);
     } else plateOn(points, false, plain ? theme.seatFree : colourOf(soldAs(area.id, undefined) ?? area.defaultCategory), share === 0);
-    // From the dots level in, its caption inside it, where the draw has one and it fits whole; else its name.
+    // From the dots level in, its caption inside it, where the draw has one and it fits whole; and its name, which
+    // stands wherever the caption is not drawn: it does not fit, seats keep it out, or it gives way to a label placed
+    // before it.
     const caption = areasWhole ? undefined : captionFor(area.id);
     const group = caption === undefined ? undefined : areaCaption(caption, points);
-    if (group === undefined) named(groups, 'area', area.name, points, false);
-    else {
-      const instead: LabelGroup[] = [];
-      named(instead, 'area', area.name, points, false);
-      areaCaptions.push({ group, instead });
-    }
+    if (group !== undefined) areaCaptions.push(group);
+    const names: LabelGroup[] = [];
+    named(names, 'area', area.name, points, false);
+    for (const name of names) groups.push(group === undefined ? name : { ...name, unless: group });
   }
 
   /**
@@ -1384,9 +1394,9 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
   // A caption over a seat would hide it, and its ink is chosen for the plate or the background under it, not for the
   // seat's colour: one that comes near any seat drawn, its own place's or another's, is left out, all of it.
   for (const group of captionGroups) if (group.labels.every((label) => clearOfSeats(boxOfLabel(label)))) groups.push(group);
-  // A standing area's caption after the places', so that a place's is placed first where two would meet; where seats
-  // keep it out, the area's name, as without a caption.
-  for (const { group, instead } of areaCaptions) groups.push(...(group.labels.every((label) => clearOfSeats(boxOfLabel(label))) ? [group] : instead));
+  // A standing area's caption after the places', so that a place's is placed first where two would meet; where it is
+  // not drawn, its area's name stands (`unless`).
+  for (const group of areaCaptions) if (group.labels.every((label) => clearOfSeats(boxOfLabel(label)))) groups.push(group);
   // Caps and joins as a new context has them, for a caller that strokes over the draw.
   pen.lineCap('butt');
   pen.lineJoin('miter');
