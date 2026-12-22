@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { SeatFlag } from '../../format/index';
+import { defaultTheme } from '../theme';
 import { SvgPathContext, drawMark, markSvg, type MarkColours, type MarkSpec, type MarkState } from './marks';
 import { RecordingContext, type Recorded } from './recording-context';
 import type { DrawContext } from './renderer';
@@ -322,6 +323,29 @@ describe('the marks of a seat', () => {
     expect(fillsOf(yours)).toEqual([{ colour: C.seatYours, shape: 'arcTo', r: 2.6 }]);
     expect(tickWidthOf(yours)).toBe(1.8);
     expect(textsOf(yours)).toEqual([]);
+  });
+
+  it('a free, hovered, focused or releasing circle or diamond carries its number in its middle, 600 at 0.9r from 10 to 13 px, in the ink inkOn gives its fill', () => {
+    const numbers = (spec: MarkSpec, r: number): { text: string; x: number; y: number; font: string; colour: string }[] => textsOf(record((ctx) => drawMark(ctx, 4, -6, r, spec)));
+    // The fixture's blue stands out more from the background than from the text: the number is in the background's.
+    for (const state of ['free', 'hover', 'focused', 'releasing'] as MarkState[]) {
+      for (const flags of [[], ['companion'], ['restricted_view'], ['companion', 'restricted_view']] as SeatFlag[][]) {
+        expect(numbers({ ...mark(state, flags), label: '12' }, 12), `${state} ${flags.join()}`).toEqual([{ text: '12', x: 4, y: -6, font: `600 10.8px ${defaultTheme.font}`, colour: C.background }]);
+      }
+    }
+    // On a light fill, in the text's.
+    for (const state of ['free', 'hover', 'focused', 'releasing'] as MarkState[]) {
+      expect(numbers({ state, flags: [], colours: { ...C, fill: '#F5E6A3' }, label: '7' }, 12).map((text) => text.colour), state).toEqual([C.text]);
+    }
+    // 0.9r between the bounds, and the bound outside them.
+    for (const [r, size] of [[8, 10], [12, 10.8], [14, 12.6], [20, 13]] as const) {
+      expect(numbers({ ...mark('free'), label: '3' }, r).map((text) => text.font), String(r)).toEqual([`600 ${size}px ${defaultTheme.font}`]);
+    }
+    // No number without a label, or with an empty one; none on the other states or on a wheelchair space.
+    expect(numbers(mark('free'), 12)).toEqual([]);
+    expect(numbers({ ...mark('free'), label: '' }, 12)).toEqual([]);
+    for (const state of ['yours', 'pending', 'taken'] as MarkState[]) expect(numbers({ ...mark(state), label: '3' }, 12), state).toEqual([]);
+    for (const state of STATES) expect(numbers({ ...mark(state, ['wheelchair']), label: '3' }, 12), state).toEqual([]);
   });
 
   it('a restricted view adds a bar 1.0r wide and max(1.5, 0.12r) thick in text, centred 0.35r above the mark', () => {

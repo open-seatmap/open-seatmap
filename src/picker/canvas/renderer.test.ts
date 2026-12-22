@@ -268,6 +268,48 @@ describe('the state of a seat', () => {
     expect(compared).toBe(84);
   });
 
+  it("the hovered and the focused seat are painted after every other seat's mark, the focused one last, so that their rings lie over a neighbour's", () => {
+    // A row of seven seats, one in each state, 12 px apart at 0.26: the ring of the buyer's seat reaches 4.9 px from the
+    // focused seat's middle, across its ring, from 5.4 to 7.9 px.
+    const states: [string, MarkState][] = [
+      ['S-A-1', 'yours'],
+      ['S-A-2', 'focused'],
+      ['S-A-3', 'taken'],
+      ['S-A-4', 'hover'],
+      ['S-A-5', 'pending'],
+      ['S-A-6', 'releasing'],
+      ['S-A-7', 'free'],
+    ];
+    const level = levelOf(built(chartOf([sectionLevel([row('S-A', 'A', states.map(([id], k) => seat(id, k * 50, 0)))])])).model, 'L');
+    const viewport = around(150, 0, 12 / 50, 200, 60);
+    const { context } = drawn(level, viewport, {
+      yours: new Set(['S-A-1', 'S-A-6']),
+      releasing: new Set(['S-A-6']),
+      pending: new Set(['S-A-5']),
+      taken: { S: new Set(['S-A-3']) },
+      focused: 'S-A-2',
+      hover: 'S-A-4',
+      seatRadius: 0.26,
+    });
+    const middles = states.map(([, state], k) => ({ state, at: onScreen(viewport, k * 50, 0) }));
+    // Each path filled or stroked, by the seat whose mark it is: the one every point of it lies near, within 0.75 pitch.
+    const painted: MarkState[] = [];
+    let path: Recorded[] = [];
+    for (const call of context.calls) {
+      if (call.op === 'beginPath') path = [];
+      else if (call.op === 'fill' || call.op === 'stroke') {
+        const points = path.flatMap((one) => (one.op === 'closePath' ? [] : [[one.args[0] as number, one.args[1] as number]]));
+        const owner = middles.find(({ at: [x, y] }) => points.length > 0 && points.every(([px, py]) => Math.hypot((px as number) - x, (py as number) - y) <= 9));
+        if (owner !== undefined) painted.push(owner.state);
+      } else path.push(call);
+    }
+    expect(new Set(painted)).toEqual(new Set(states.map(([, state]) => state)));
+    const last = (states: MarkState[]): number => Math.max(...states.map((state) => painted.lastIndexOf(state)));
+    const first = (state: MarkState): number => painted.indexOf(state);
+    expect(first('hover')).toBeGreaterThan(last(['free', 'releasing', 'taken', 'pending', 'yours']));
+    expect(first('focused')).toBeGreaterThan(last(['free', 'releasing', 'taken', 'pending', 'yours', 'hover']));
+  });
+
   it('at the seats level a wheelchair space, a companion seat and a restricted-view seat each draw a mark of their own, by shape and not by colour', () => {
     const plain = seatDrawn({});
     const wheelchair = seatDrawn({}, ['wheelchair']);
