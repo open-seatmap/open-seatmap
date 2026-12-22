@@ -8,7 +8,7 @@ import { defaultTheme } from '../theme';
 import { around, arena, built, chartOf, drawState, drawn, expectSound, fitPhone, hit, knownTaken, levelOf, onScreen, row, sample, seat, sectionLevel } from './canvas-rig.test';
 import { detailOf, dotSide, lodFor } from './lod';
 import { drawMark, type MarkColours, type MarkState } from './marks';
-import { addSection, buildModel, type ModelLevel, type ModelSection } from './model';
+import { addSection, buildModel, tableTop, type ModelLevel, type ModelSection } from './model';
 import { ADVANCE, RecordingContext as RecordingContextClass, type Recorded, type RecordingContext } from './recording-context';
 import { NAME_PX, colourOn, draw, overlayOf, parseColour, textDirection, themeOn, type DrawState } from './renderer';
 import { inConvex, seatAt, sectionAt } from './seat-index';
@@ -1006,15 +1006,39 @@ describe('places, the stage and the shapes', () => {
       expect(cornersOf(path), String(turn)).toEqual(cornersOnScreen(box, view));
     }
     // club-12's table for two: its two seats are one pitch apart, which leaves no room between them for a top 0.6 pitch
-    // clear of each, so none is drawn, and its seats are.
+    // clear of each. The table is drawn on its outline instead, as a plate: rounded, in its category at plateAlpha, with
+    // no stroke, and its seats over it.
     const club = levelOf(built(sample('club-12')).model, 'ground');
     const clubView = around(9.5, 4, 40, 600, 400);
     const clubDraw = drawn(club, clubView);
-    expect(detailOf(sectionOf(club, 'T1'), clubView.scale, knownTaken(club)).lod).toBe('seats');
+    const forTwo = sectionOf(club, 'T1');
+    expect(tableTop(forTwo)).toBeUndefined();
+    expect(detailOf(forTwo, clubView.scale, knownTaken(club)).lod).toBe('seats');
     expect(clubDraw.counts.seats).toBeGreaterThanOrEqual(2);
     expect(clubDraw.context.of('fill').filter((call) => call.globalAlpha === 0.08 && pathOf(clubDraw.context, call).some((one) => one.op === 'arc'))).toEqual([]);
-    // Band A's fills at the plates' strength are the plates of the two sections beside it, and no top of the table's.
-    expect(clubDraw.context.of('fill').filter((call) => call.globalAlpha === 0.08 && call.fillStyle === club.chartColors.A)).toHaveLength(2);
+    // Band A's fills at the plates' strength: the plates of the two sections beside it, and the table's outline.
+    const bandA = clubDraw.context.of('fill').filter((call) => call.globalAlpha === 0.08 && call.fillStyle === club.chartColors.A);
+    expect(bandA).toHaveLength(3);
+    const onOutline = bandA.filter((call) => JSON.stringify(cornersOf(pathOf(clubDraw.context, call))) === JSON.stringify(cornersOnScreen(forTwo.outline, clubView)));
+    expect(onOutline).toHaveLength(1);
+    const outlineRadii = pathOf(clubDraw.context, onOutline[0] as Recorded).filter((call) => call.op === 'arcTo').map((call) => call.args[4] as number);
+    expect(outlineRadii.length).toBe(forTwo.outline.length / 2);
+    for (const radius of outlineRadii) expect(radius).toBeLessThanOrEqual(Math.min(22, 0.5 * forTwo.pitch * clubView.scale));
+    expect(strokedAfter(clubDraw.context, onOutline[0] as Recorded)).toBe(false);
+    // Nothing free at it: the dashed outline of a plate, round the same outline.
+    const soldTable = drawn(club, clubView, { free: { T1: { A: 0 } } }).context;
+    const dashedTable = soldTable.of('stroke').filter((call) => call.lineDash.length > 0);
+    expect(dashedTable.map((call) => [call.strokeStyle, call.lineWidth, call.lineDash])).toEqual([[defaultTheme.seatTaken, 1.5, [4, 3]]]);
+    expect(cornersOf(pathOf(soldTable, dashedTable[0] as Recorded))).toEqual(cornersOnScreen(forTwo.outline, clubView));
+    // A bar of five seats in a line, 60 apart: no rectangle between them, so its outline too.
+    const bar = levelOf(built(chartOf([{ id: 'L', name: 'Level', tables: [{ id: 'T', name: 'Bar', defaultCategory: 'A', seats: [0, 60, 120, 180, 240].map((x, k) => seat(`T-${k + 1}`, 1000 + x, 1000)) }] }])).model, 'L');
+    const counter = sectionOf(bar, 'T');
+    expect(tableTop(counter)).toBeUndefined();
+    const barView = around(1120, 1000, 0.5, 600, 600);
+    const barDraw = drawn(bar, barView).context;
+    const barFills = barDraw.of('fill').filter((call) => call.globalAlpha < 1);
+    expect(barFills.map((call) => [call.fillStyle, call.globalAlpha])).toEqual([[LOWER, 0.08]]);
+    expect(cornersOf(pathOf(barDraw, barFills[0] as Recorded))).toEqual(cornersOnScreen(counter.outline, barView));
   });
 
   it('a standing area is its outline at plateAlpha with rounded corners; a wall is stageFill; decor a 1 px seatTaken line', () => {

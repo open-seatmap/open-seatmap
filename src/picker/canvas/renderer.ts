@@ -20,9 +20,10 @@
 // is free or availability says nothing of it, and down to a quarter where
 // nothing of it is free; a place or a standing area with nothing free has a
 // dashed outline too. At the `dots` and `seats` levels a section is drawn on
-// its plate (`ModelSection.plate`) and a table on its top (`tableTop`), each
-// its category's colour at the theme's `plateAlpha`, its corners rounded and
-// with no outline, but a dashed one where nothing of it is free. A standing
+// its plate (`ModelSection.plate`) and a table on its top (`tableTop`), or on
+// its outline where its seats leave no room for a top, each its category's
+// colour at the theme's `plateAlpha`, its corners rounded and with no
+// outline, but a dashed one where nothing of it is free. A standing
 // area is drawn as a place is, by the level's pitch: whole at the `sections`
 // level, else as a plate. A stage is filled in the theme's `stageFill`, its
 // corners rounded, and the edge of it that faces the level's seats bulges
@@ -1017,7 +1018,8 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
         pen.lineDash([]);
       }
     } else {
-      // Under its seats: a section's plate, or a table's top where its seats leave room for one.
+      // Under its seats: a section's plate, or a table's top where its seats leave room for one, else its outline, so that a
+      // table always has its category's tint and its seats are seen together.
       const colour = plain ? theme.seatFree : colourOf(placeCategory);
       const top = place.kind === 'table' ? tableTop(place) : undefined;
       if (top !== undefined && top.kind === 'disc') {
@@ -1028,7 +1030,7 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
         const ring: number[] = [];
         for (let at = 0; at < 8; at += 1) ring.push(x + r * Math.cos((at * Math.PI) / 4), y + r * Math.sin((at * Math.PI) / 4));
         plateOn(ring, true, colour, share === 0);
-      } else if (top !== undefined || place.kind !== 'table') {
+      } else {
         const plate = top !== undefined ? pixels(top.corners) : place.plate !== null ? pixels(place.plate) : outline;
         if (plate.length >= 6) {
           roundedPath(context, plate, plateCorner(pitchPx));

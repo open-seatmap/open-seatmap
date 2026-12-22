@@ -495,7 +495,7 @@ export type TableTop = { kind: 'disc'; x: number; y: number; r: number } | { kin
  * seats or more lie on a circle about their mean, within `ON_CIRCLE` of the pitch, a disc about it, of their mean
  * distance from it less that; else a rectangle, the box of the seats in the frame of their spread (along the line
  * they lie widest along, and across it) less that on every side. `undefined` where the seats leave no room: one seat,
- * or two a pitch apart.
+ * two a pitch apart, or seats in a line. The map then draws the table on its outline.
  */
 export function tableTop(place: ModelSection): TableTop | undefined {
   const block = place.seats;
