@@ -23,9 +23,9 @@ export interface PickerTheme {
   stageFill: string;
   /** The words on the stage. */
   stageText: string;
-  /** A seat's radius on the map, as a share of the pitch between seats: between 0.2 and 0.45, and else the nearer of them. */
+  /** A seat's radius on the map, as a share of the pitch between seats: between 0.2 and 0.45, and else the nearer of them; the default where it is no finite number. */
   seatRadius: number;
-  /** How strongly a section's plate takes its category's colour, over the map's background: between 0 and 0.3, and else the nearer of them. */
+  /** How strongly a section's plate takes its category's colour, over the map's background: between 0 and 0.3, and else the nearer of them; the default where it is no finite number, and 0 under forced colours. */
   plateAlpha: number;
   /**
    * A colour for a category, by the seller's category id. A category that has

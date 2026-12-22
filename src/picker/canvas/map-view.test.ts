@@ -1757,7 +1757,10 @@ const forcedThemeOf = async (): Promise<PickerTheme> => (await mapRig({ forced: 
 describe('the theme', () => {
   it('the resolved theme copies the new colours, clamps seatRadius to [0.2, 0.45] and plateAlpha to [0, 0.3], and reads a non-finite number as its default', async () => {
     expect(await resolvedThemeOf({ seatRadius: 0.9, plateAlpha: -1 })).toMatchObject({ seatRadius: 0.45, plateAlpha: 0 });
+    expect(await resolvedThemeOf({ seatRadius: 0.1, plateAlpha: 0.9 })).toMatchObject({ seatRadius: 0.2, plateAlpha: 0.3 });
+    expect(await resolvedThemeOf({ seatRadius: 0.26, plateAlpha: 0.06 })).toMatchObject({ seatRadius: 0.26, plateAlpha: 0.06 });
     expect(await resolvedThemeOf({ seatRadius: Number.NaN })).toMatchObject({ seatRadius: 0.38 });
+    expect(await resolvedThemeOf({ seatRadius: Number.POSITIVE_INFINITY, plateAlpha: Number.NEGATIVE_INFINITY })).toMatchObject({ seatRadius: 0.38, plateAlpha: 0.08 });
     expect((await resolvedThemeOf({ stageText: '#010203' })).stageText).toBe('rgb(1, 2, 3)');
   });
 
