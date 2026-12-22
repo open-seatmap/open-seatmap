@@ -939,6 +939,26 @@ describe('places, the stage and the shapes', () => {
     expect(pathOf(ring, ringFill).filter((call) => call.op === 'arcTo')).toHaveLength(4);
   });
 
+  it('a stage whose corners are all above the canvas is drawn while its curved front reaches onto it, and culled past that', () => {
+    const theme = { ...defaultTheme, stageFill: '#ABCDEF' };
+    const level = theatre50();
+    // theatre-50's stage spans y -200 to -50, 550 wide: its front bulges 0.12 × 550 = 66 toward the seats at its
+    // control point, so the curve itself reaches half of that, 33, below y = -50.
+    const stageAt = (top: number): Recorded[] => {
+      const viewport: Viewport = { x: 0, y: top, scale: 1.2, width: 900, height: 600 };
+      const { context } = drawn(level, viewport, { theme });
+      return context.of('fill').flatMap((call) => (call.fillStyle === theme.stageFill ? pathOf(context, call).filter((one) => one.op === 'quadraticCurveTo') : []));
+    };
+    for (const top of [-60, -51, -49, -40, -30, -20]) {
+      const curves = stageAt(top);
+      expect(curves, String(top)).toHaveLength(1);
+      // The control point on the canvas: the curve's middle, halfway to it from the edge, is on it too.
+      expect(curves[0]?.args[1] as number, String(top)).toBeCloseTo((-50 + 66 - top) * 1.2, 9);
+    }
+    // Well past the curve's reach: not drawn.
+    expect(stageAt(100)).toEqual([]);
+  });
+
   it("the stage's label is the chart's, else stageLabel, in stageText at weight 600, 15 px or 13 px compact, centred in the part of the stage below bandTop", () => {
     const level = theatre50();
     const viewport = fit(level, 1200, 900);

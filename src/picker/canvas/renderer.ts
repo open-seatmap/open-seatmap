@@ -958,7 +958,10 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
   // The middle of the level's seats, which a stage's front faces: worked out once, for the first stage on the canvas.
   let middle: [number, number] | undefined | null = null;
   for (const shape of level.shapes) {
-    if (!meets(shape.bounds, 0)) continue;
+    // A stage's curved front reaches beyond its box by half of `APRON` times its width along the edge that faces the
+    // seats, a width no more than its box's diagonal: it is culled that far out, so that the curve does not come and go.
+    const [s0, t0, s1, t1] = shape.bounds;
+    if (!meets(shape.bounds, shape.kind === 'stage' ? APRON * Math.hypot(s1 - s0, t1 - t0) : 0)) continue;
     const points = pixels(pairs(shape.points));
     if (points.length < 6) continue;
     if (shape.kind === 'stage') {
