@@ -2,11 +2,14 @@
 // colours by the seats' states, the seats whose state is not known, the view
 // from a seat, the contact shadows, the frames it owes, and what it frees.
 
-import { BufferGeometry, Color, InstancedMesh, LightShadow, Material, MeshBasicMaterial, RenderTarget, Texture, Vector3, type Mesh, type Object3D, type Scene, type ShaderMaterial } from 'three';
+import { BufferGeometry, Color, InstancedMesh, LightShadow, Material, Matrix4, MeshBasicMaterial, RenderTarget, Texture, Vector3, type DataTexture, type Mesh, type Object3D, type Scene, type ShaderMaterial } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { generateArena } from '../samples/arena';
 import { chairLod } from './chair';
-import type { GeoSeat } from './geometry';
-import { COLOURS, behind, built, camera, chairsAt, drawnNow, expectColour, instanceOf, instanceSeats, instances, named, sample, seatOf, show, stateOf } from './scene-rig.test';
+import { buildVenueGeometry, type GeoSeat } from './geometry';
+import { resolveHeights } from './heights';
+import { sceneSteps } from './scene';
+import { COLOURS, behind, built, camera, chairsAt, drawnNow, expectColour, fakeDocument, fakeRenderer, instanceOf, instanceSeats, instances, named, sample, seatOf, show, stateOf } from './scene-rig.test';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -254,6 +257,43 @@ describe('the scene', () => {
     expect(show(r, ['S1-B-3'])).toBe(false);
     expect(show(r, ['S1-B-3'])).toBe(false);
     r.scene.dispose();
+  });
+
+  it('builds the 30,000 seats of the arena in steps: none places more than 500 seats or the ends of 250 rows, or paints more than 16,384 texels', () => {
+    const state = stateOf(generateArena());
+    const geometry = buildVenueGeometry(state, resolveHeights(state));
+    expect(geometry.seats).toHaveLength(30_000);
+    expect(geometry.treads.length).toBeGreaterThanOrEqual(1_000);
+    // A seat's place is a transform composed, and so is each end of a row's tread, where its step light stands. A texture
+    // is painted into the data it was made with, which is what is counted: its texels painted so far.
+    const composed = vi.spyOn(Matrix4.prototype, 'compose');
+    const images = vi.spyOn(Texture.prototype, 'image', 'set');
+    const painted = (): number => {
+      let sum = 0;
+      for (const texture of new Set(images.mock.contexts)) {
+        const { data } = (texture as DataTexture).image as { data: Uint8Array };
+        for (let at = 3; at < data.length; at += 4) if (data[at] !== 0) sum += 1;
+      }
+      return sum;
+    };
+    const steps = sceneSteps(geometry, { tier: 'full', colours: COLOURS, reducedMotion: () => false, doc: fakeDocument().doc, renderer: fakeRenderer() });
+    const places: number[] = [];
+    const texels: number[] = [];
+    for (;;) {
+      const [composedBefore, paintedBefore] = [composed.mock.calls.length, painted()];
+      const step = steps.next();
+      places.push(composed.mock.calls.length - composedBefore);
+      texels.push(painted() - paintedBefore);
+      if (step.done === true) {
+        step.value.dispose();
+        break;
+      }
+    }
+    // Every seat placed and every texture painted, over the steps: what is counted is the work.
+    expect(places.reduce((sum, one) => sum + one, 0)).toBeGreaterThanOrEqual(30_000 + 2 * geometry.treads.length);
+    expect(texels.reduce((sum, one) => sum + one, 0)).toBeGreaterThan(512 * 512 + 256 * 256);
+    expect(Math.max(...places)).toBeLessThanOrEqual(500);
+    expect(Math.max(...texels)).toBeLessThanOrEqual(16_384);
   });
 
   it('dispose frees every geometry, material and texture it made', () => {

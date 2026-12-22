@@ -73,11 +73,21 @@ const bytes = (hex: string): [number, number, number] => {
   return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
 };
 
-/** A texture of `width` × `height` texels from a function of each texel's place, which answers its red, green, blue and alpha. */
-function painted(width: number, height: number, texel: (x: number, y: number) => readonly number[], colour: boolean): DataTexture {
+/** How many texels are painted between two steps of the build, at most. */
+export const TEXELS_PER_STEP = 16_384;
+
+/**
+ * A texture of `width` × `height` texels from a function of each texel's place, which answers its red, green, blue and
+ * alpha: painted a band of rows at a time, the generator yielding after each band of at most `TEXELS_PER_STEP` texels.
+ */
+function* painted(width: number, height: number, texel: (x: number, y: number) => readonly number[], colour: boolean): Generator<void, DataTexture> {
   const data = new Uint8Array(width * height * 4);
-  for (let y = 0; y < height; y += 1) for (let x = 0; x < width; x += 1) data.set(texel(x, y), (y * width + x) * 4);
   const texture = new DataTexture(data, width, height);
+  const band = Math.max(1, Math.floor(TEXELS_PER_STEP / width));
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) data.set(texel(x, y), (y * width + x) * 4);
+    if ((y + 1) % band === 0 || y + 1 === height) yield;
+  }
   texture.wrapS = texture.wrapT = RepeatWrapping;
   texture.magFilter = texture.minFilter = LinearFilter;
   if (colour) texture.colorSpace = SRGBColorSpace;
@@ -92,20 +102,20 @@ function numbers(seed: number): () => number {
 }
 
 /** The carpet's noise, 256 texels square: a grey near white that the carpet's colour is multiplied by. */
-function carpetNoise(): DataTexture {
+function* carpetNoise(): Generator<void, DataTexture> {
   const next = numbers(7);
-  return painted(256, 256, () => {
+  return yield* painted(256, 256, () => {
     const grey = 215 + 40 * next();
     return [grey, grey, grey, 255];
   }, false);
 }
 
 /** The deck's planks, 512 texels square for 4 m of deck: eight planks, each its own shade, with a joint along it and a grain. */
-function deckPlanks(): DataTexture {
+function* deckPlanks(): Generator<void, DataTexture> {
   const next = numbers(11);
   const shades = Array.from({ length: 8 }, () => 0.8 + 0.2 * next());
   const joints = Array.from({ length: 8 }, () => Math.floor(next() * 512));
-  return painted(512, 512, (x, y) => {
+  return yield* painted(512, 512, (x, y) => {
     const plank = y >> 6;
     const edge = (y & 63) === 0 || Math.abs(x - (joints[plank] ?? 0)) < 2;
     const grey = 255 * (shades[plank] ?? 1) * (edge ? 0.55 : 0.96 + 0.04 * Math.sin(x * 0.21 + plank * 1.7) * Math.sin(y * 0.9));
@@ -114,18 +124,18 @@ function deckPlanks(): DataTexture {
 }
 
 /** The curtain's folds, 512 × 64 texels: from its darker colour in a fold to its lighter on a crest, twelve folds across. */
-export function curtainFolds(): DataTexture {
+export function* curtainFolds(): Generator<void, DataTexture> {
   const low = bytes(VENUE.curtainLow);
   const high = bytes(VENUE.curtainHigh);
-  return painted(512, 64, (x) => {
+  return yield* painted(512, 64, (x) => {
     const crest = Math.pow(0.5 + 0.5 * Math.sin((x / 512) * Math.PI * 24), 1.6);
     return [...low.map((value, channel) => Math.round(value + ((high[channel] ?? value) - value) * crest)), 255];
   }, true);
 }
 
 /** A soft round spot, 32 texels square: white, its alpha falling from the middle to nothing at the edge. Contact shadows and glows are drawn with it. */
-export function radialSpot(): DataTexture {
-  return painted(32, 32, (x, y) => {
+export function* radialSpot(): Generator<void, DataTexture> {
+  return yield* painted(32, 32, (x, y) => {
     const reach = Math.min(1, Math.hypot(x - 15.5, y - 15.5) / 16);
     return [255, 255, 255, Math.round(255 * (1 - reach) * (1 - reach))];
   }, false);
@@ -161,16 +171,22 @@ export function upholstery(tier: Tier, house: HouseShare): MeshStandardMaterial 
 
 const standard = (colour: string, roughness: number, metalness = 0): MeshStandardMaterial => new MeshStandardMaterial({ color: colour, roughness, metalness });
 
-/** Every material of the venue but the chairs' upholstery, which `upholstery` makes, and the textures they draw with. */
-export function venueMaterials(): { all: Material[]; textures: DataTexture[]; radial: DataTexture } & Record<
-  'frame' | 'carpet' | 'riser' | 'nosing' | 'wall' | 'pilaster' | 'deck' | 'dark' | 'parapet' | 'rail' | 'tile' | 'plate' | 'decor',
-  MeshStandardMaterial
-> & { step: MeshBasicMaterial; shadow: MeshBasicMaterial; curtain(): MeshStandardMaterial } {
-  const carpetMap = carpetNoise();
+/**
+ * Every material of the venue but the chairs' upholstery, which `upholstery` makes, and the textures they draw with, a
+ * step at a time: the generator yields as its textures are painted, and so does `curtain` the first time.
+ */
+export function* venueMaterials(): Generator<
+  void,
+  { all: Material[]; textures: DataTexture[]; radial: DataTexture } & Record<
+    'frame' | 'carpet' | 'riser' | 'nosing' | 'wall' | 'pilaster' | 'deck' | 'dark' | 'parapet' | 'rail' | 'tile' | 'plate' | 'decor',
+    MeshStandardMaterial
+  > & { step: MeshBasicMaterial; shadow: MeshBasicMaterial; curtain(): Generator<void, MeshStandardMaterial> }
+> {
+  const carpetMap = yield* carpetNoise();
   carpetMap.repeat.set(0.5, 0.5);
-  const deckMap = deckPlanks();
+  const deckMap = yield* deckPlanks();
   deckMap.repeat.set(0.25, 0.25);
-  const radial = radialSpot();
+  const radial = yield* radialSpot();
   const textures = [carpetMap, deckMap, radial];
   const made = {
     frame: standard(VENUE.frame, 0.55, 0.1),
@@ -197,9 +213,9 @@ export function venueMaterials(): { all: Material[]; textures: DataTexture[]; ra
     all,
     textures,
     radial,
-    curtain: () => {
+    *curtain() {
       if (curtain === undefined) {
-        const map = curtainFolds();
+        const map = yield* curtainFolds();
         textures.push(map);
         curtain = new MeshStandardMaterial({ color: VENUE.white, roughness: 1, map, side: DoubleSide });
         all.push(curtain);

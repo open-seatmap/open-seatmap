@@ -99,8 +99,12 @@ export interface SceneOptions {
   renderer: WebGLRenderer;
 }
 
-/** How many chairs are made between two steps of the build. */
+/** How many chairs are placed between two steps of the build. */
 const STEP = 500;
+/** How many points of the rows' treads are laid between two steps. */
+const TREAD_STEP = 500;
+/** How many of the room's pilasters are made between two steps. */
+const PILASTER_STEP = 100;
 const PLATE = 0;
 const CHAIR = 1;
 const TILE = 2;
@@ -202,9 +206,12 @@ function drawCount(mesh: InstancedMesh, count: number): void {
 }
 
 /**
- * The scene of a venue, a step at a time: the generator yields after each
- * level's floors and after every 500 chairs, and returns the scene when it is
- * done.
+ * The scene of a venue, a step at a time, so that no step is long: the
+ * generator yields after each band of a texture it paints, after every 100
+ * pilasters, after the room and after the stage, after every 500 points of
+ * the rows' treads and after each of a level's floors, after every 500
+ * chairs, after each level's chairs are bucketed, and before the seats are
+ * laid out, and returns the scene when it is done.
  */
 export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Generator<void, VenueScene> {
   const { colours, renderer } = options;
@@ -218,7 +225,7 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
     owned.add(made);
     return made;
   };
-  const materials = venueMaterials();
+  const materials = yield* venueMaterials();
   const house = { value: 1 };
   let seatMaterial = upholstery(options.tier, house);
   // Everything takes the shadows of the full tier; only what stands in the house casts one: the chairs, the parapets and
@@ -278,9 +285,14 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
   shell.quad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [0, 0, -1]);
   shell.quad([x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1], [0, -1, 0]);
   add(scene, 'walls', shell.geometry(), materials.wall);
-  const pilasters = room.pilasters.flatMap((z) => [boxAt(0.16, y1 - y0, 0.3, x0 + 0.08, y0, z, 0), boxAt(0.16, y1 - y0, 0.3, x1 - 0.08, y0, z, 0)]);
+  const pilasters: BufferGeometry[] = [];
+  for (const z of room.pilasters) {
+    pilasters.push(boxAt(0.16, y1 - y0, 0.3, x0 + 0.08, y0, z, 0), boxAt(0.16, y1 - y0, 0.3, x1 - 0.08, y0, z, 0));
+    if (pilasters.length % PILASTER_STEP === 0) yield;
+  }
   if (pilasters.length > 0) add(scene, 'pilasters', mergeGeometries(pilasters), materials.pilaster);
   for (const box of pilasters) box.dispose();
+  yield;
 
   // The stage: its deck, and for a stage at the end of the room its extension, proscenium, masking, curtain and lighting bar.
   const { stage } = geometry;
@@ -311,15 +323,18 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
       }
       add(at, 'proscenium', mergeGeometries(parts), materials.dark);
       for (const part of parts) part.dispose();
+      const folds = yield* materials.curtain();
       const [ex, ez, fx, fz] = arch.curtain;
       const span = Math.hypot(fx - ex, fz - ez);
       const curtain = new PlaneGeometry(span, arch.height).translate(0, arch.height / 2, 0).rotateY(angle).translate((ex + fx) / 2, stage.top, (ez + fz) / 2);
-      add(at, 'curtain', curtain, materials.curtain());
+      add(at, 'curtain', curtain, folds);
     }
   }
 
+  yield;
   // Each level's treads, risers and nosings, its aisle step lights, its parapets, tables, standing areas and shapes.
   const stepsOf = new Map<string, Matrix4[]>();
+  let laid = 0;
   for (const [id, group] of levels) {
     const tops = new Surfaces();
     const faces = new Surfaces();
@@ -348,10 +363,18 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
         if (rise) faces.quad(edge(k, tread.front, tread.bottom), edge(k, -tread.back, tread.bottom), edge(k, -tread.back, tread.top), edge(k, tread.front, tread.top), [point.x - ox, 0, point.z - oz]);
         lamps.push(compose(point.x, tread.top + 0.05, point.z, turnOf(tread.facing[0], tread.facing[1]), 1, 1));
       }
+      laid += points.length;
+      if (laid >= TREAD_STEP) {
+        laid = 0;
+        yield;
+      }
     }
     add(group, 'treads', tops.geometry(), materials.carpet);
+    yield;
     add(group, 'risers', faces.geometry(), materials.riser);
+    yield;
     add(group, 'nosings', noses.geometry(), materials.nosing);
+    yield;
     stepsOf.set(id, lamps);
 
     for (const parapet of geometry.parapets) {
@@ -465,7 +488,8 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
   tileShape.lineTo(edge, corner).absarc(corner, corner, edge - corner, 0, 0.5 * Math.PI).lineTo(-corner, edge).absarc(-corner, corner, edge - corner, 0.5 * Math.PI, Math.PI);
   const atlas = own(plaqueAtlas(options.doc, colours.marks));
   const figureMaterial = own(new MeshBasicMaterial({ map: atlas, transparent: true, depthWrite: false, toneMapped: false }));
-  levelIds.forEach((id, at) => {
+  for (let at = 0; at < levelIds.length; at += 1) {
+    const id = levelIds[at] as string;
     const group = levels.get(id) as Group;
     let chairs = 0;
     let ends = 0;
@@ -518,7 +542,8 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
     plates.push(plate);
     tiles.push(tile);
     figures.push(figured);
-  });
+    yield;
+  }
 
   // The plaques, the rings on the floor, and the lights.
   const bounds = new Sphere();
@@ -655,7 +680,8 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
     for (const attribute of [position, size, cell]) attribute.needsUpdate = true;
   }
 
-  function setTier(next: Tier): void {
+  /** What a tier changes but where the seats are: the shadow maps, the upholstery and the room's environment. */
+  function applyTier(next: Tier): void {
     tier = next;
     lights.setShadows(next === 'full', renderer);
     const before = seatMaterial;
@@ -668,10 +694,16 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
       environment = null;
     }
     scene.environment = environment === null ? null : environment.texture;
+  }
+
+  function setTier(next: Tier): void {
+    applyTier(next);
     assign();
   }
 
-  setTier(options.tier);
+  applyTier(options.tier);
+  yield;
+  assign();
 
   return {
     scene,
