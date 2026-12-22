@@ -2636,4 +2636,44 @@ describe('captions, row letters and seat numbers', () => {
     // Not by leaving every caption out: those clear of seats are drawn.
     expect(captions).toBeGreaterThan(40);
   });
+
+  it("a caption is left out where a seat's mark or dot reaches within 2.5 px of it, and drawn where none does", () => {
+    // K: two rows of ten seats at y 200 and 280, its caption a title alone. P, after K among the places: a row of three
+    // seats 50 cm apart, its middle seat right above the middle of K's title, `gap` CSS pixels above the title's box.
+    const ten = (label: string, y: number) => row(`K-${label}`, label, Array.from({ length: 10 }, (_, k) => seat(`K-${label}-${k + 1}`, 50 * k, y)));
+    const kept = { id: 'K', name: 'Kept', defaultCategory: 'A', rows: [ten('A', 200), ten('B', 280)] };
+    const captions = { K: { title: 'Kept', detail: '', free: '' } };
+    const titleOf = (level: ModelLevel, viewport: Viewport): [number, number, number, number] | undefined => {
+      const call = drawn(level, viewport, { captions }).context.of('fillText').find((one) => one.args[0] === 'Kept');
+      return call === undefined ? undefined : boxOf(call);
+    };
+    // At 50 px from seat to seat, the seats level, and at 8, the dots level.
+    for (const scale of [1, 0.16]) {
+      const viewport = around(225, 240, scale, 1200, 800);
+      const title = titleOf(levelOf(built(chartOf([{ id: 'L', name: 'Level', sections: [kept] }])).model, 'L'), viewport);
+      if (title === undefined) throw new Error(`no title drawn at a scale of ${scale}`);
+      const withSeatsAbove = (gap: number): ModelLevel => {
+        const [x, y] = [viewport.x + (title[0] + title[2]) / 2 / scale, viewport.y + (title[1] - gap) / scale];
+        const above = { id: 'P', name: 'Above', defaultCategory: 'A', rows: [row('P-A', 'A', [seat('P-A-1', x - 50, y), seat('P-A-2', x, y), seat('P-A-3', x + 50, y)])] };
+        return levelOf(built(chartOf([{ id: 'L', name: 'Level', sections: [kept, above] }])).model, 'L');
+      };
+      const { lod, radius } = detailOf(sectionOf(withSeatsAbove(100), 'P'), scale, { P: new Set() });
+      expect(lod).toBe(scale === 1 ? 'seats' : 'dots');
+      // As far as P's seat reaches above its middle, whatever its state: its mark (`markExtent`); or its dot, the buyer's
+      // square, 1.6 times it, or the dashed ring about one being given up, 1.5 px out with half its 1.5 px line.
+      const reach = lod === 'seats' ? markExtent(radius) : Math.max(1.6 * radius, radius + 2.25);
+      const drawnAt = (gap: number): boolean => titleOf(withSeatsAbove(gap), viewport) !== undefined;
+      expect(drawnAt(100), `${lod}: far off`).toBe(true);
+      expect(drawnAt(reach - 0.5), `${lod}: under the seat's reach`).toBe(false);
+      expect(drawnAt(reach + 2), `${lod}: within 2.5 px of it`).toBe(false);
+      // A mark's reach and 2.5 px more; a dot's, to its corners and with the snap to the device's pixels, under 12 px.
+      expect(drawnAt(lod === 'seats' ? reach + 3 : 12), `${lod}: clear of it`).toBe(true);
+      if (lod !== 'seats') continue;
+      // Whole or not at all: the free count, at the plate's far end and nowhere near P, goes with the title.
+      const full = { K: { title: 'Kept', detail: 'Band A · $25.00', free: 'Free: 20' } };
+      const words = (gap: number): string[] => drawn(withSeatsAbove(gap), viewport, { captions: full }).context.of('fillText').map((call) => call.args[0] as string);
+      expect(words(100)).toEqual(expect.arrayContaining(Object.values(full.K)));
+      for (const part of Object.values(full.K)) expect(words(reach - 0.5)).not.toContain(part);
+    }
+  });
 });
