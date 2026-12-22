@@ -267,6 +267,19 @@ describe('the scene', () => {
     reduced = true;
     expect(show(r, ['S1-B-3'])).toBe(false);
     expect(show(r, ['S1-B-3'])).toBe(false);
+    // In the view from the one held seat, its ring would lie under the camera, where it is not seen: it is not drawn, and
+    // no frame is owed for it. Another held seat's ring is in sight, and pulses.
+    reduced = false;
+    r.scene.setView('seat', 'S1-B-3', new Set(['main']));
+    expect(show(r, ['S1-B-3'])).toBe(false);
+    expect(show(r, ['S1-B-3'])).toBe(false);
+    expect(instances(r, 'rings')).toBe(0);
+    expect(show(r, ['S1-B-3', 'S1-C-5'])).toBe(true);
+    expect(show(r, ['S1-B-3', 'S1-C-5'])).toBe(true);
+    expect(named(r.scene.scene, 'rings').flatMap((mesh) => instanceSeats(mesh, r.geometry).map((seat) => seat.id))).toEqual(['S1-C-5']);
+    // Back in the overview, the seat's ring is drawn again.
+    r.scene.setView('overview', null, new Set(['main']));
+    expect(instances(r, 'rings')).toBe(2);
     r.scene.dispose();
   });
 

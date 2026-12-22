@@ -33,7 +33,7 @@
 // Drawing on demand: `update` answers whether a frame is owed, which is so
 // only when something drawn changed, or while a held seat's ring pulses
 // (never where motion is reduced). In the view from a seat the seat's own
-// chair is not drawn, where the camera sits, and no plaque is.
+// chair and ring are not drawn, where the camera sits, and no plaque is.
 
 import {
   BoxGeometry,
@@ -626,13 +626,16 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
     placePlaques();
   }
 
-  /** The rings on the floor: one under each held seat that is drawn, at most `RINGS`, and the focused seat's. */
+  /**
+   * The rings on the floor: one under each held seat that is drawn, at most `RINGS`, but in the view from a seat the
+   * seat's own, which would lie under the camera; and the focused seat's. Only a ring drawn makes `update` owe frames.
+   */
   function placeRings(): void {
     ringCount = 0;
     for (const id of held) {
       const i = indexOf.get(id);
       const seat = i === undefined ? undefined : seats[i];
-      if (seat === undefined || i === undefined || kinds[i] === PLATE || !shown.has(seat.levelId) || ringCount >= RINGS) continue;
+      if (seat === undefined || i === undefined || kinds[i] === PLATE || !shown.has(seat.levelId) || (mode === 'seat' && i === viewed) || ringCount >= RINGS) continue;
       const scale = Math.min(1, seat.spacing / CHAIR_WIDTH);
       rings.setMatrixAt(ringCount, compose(seat.x, seat.floor, seat.z, 0, scale, scale));
       ringCount += 1;
