@@ -170,6 +170,17 @@ describe('the scene', () => {
     for (const seat of circle) expect(chairsAt(r, seat.id), seat.id).toBe(1);
     expect(instances(r, 'plates:')).toBe(0);
     r.scene.dispose();
+
+    // A wheelchair space of such a place is a plate too, never its tile in its band's colour, which is how a free one looks.
+    const spaces = built(sample('theatre-50'), { unknown: ['S1'] });
+    show(spaces);
+    spaces.scene.rebucket(behind(seatOf(spaces.geometry, 'S1-B-3'), 10));
+    expect(seatOf(spaces.geometry, 'S1-A-1').flags).toContain('wheelchair');
+    expect(instanceOf(spaces, 'tiles:', 'S1-A-1')).toHaveLength(0);
+    expect(instanceOf(spaces, 'figures:', 'S1-A-1')).toHaveLength(0);
+    expect(instanceOf(spaces, 'plates:', 'S1-A-1')).toHaveLength(1);
+    expect(instances(spaces, 'tiles:')).toBe(0);
+    spaces.scene.dispose();
   });
 
   it("the viewed seat's own chair is hidden in the seat view; the chair in front is not", () => {
