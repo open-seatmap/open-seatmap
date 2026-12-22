@@ -1,7 +1,8 @@
 // The lights: the house, the stage, and the follow spot on the buyer's seat.
 
-import { Color, HemisphereLight, SpotLight, type DirectionalLight } from 'three';
+import { Box3, Color, HemisphereLight, SpotLight, Vector3, type DirectionalLight } from 'three';
 import { describe, expect, it } from 'vitest';
+import { CHAIR_TOP } from './chair';
 import { behind, built, expectColour, sample, seatOf, show } from './scene-rig.test';
 
 describe('the lights', () => {
@@ -31,6 +32,37 @@ describe('the lights', () => {
     show(r, []);
     expect(follow.intensity).toBe(0);
     r.scene.dispose();
+  });
+
+  it("the stage key's shadow map is the deck's alone: its camera holds every corner of the deck and no chair", () => {
+    let checked = 0;
+    for (const name of ['theatre-50', 'balcony-2-levels', 'balcony-heights', 'mixed-floor', 'hall-50', 'club-12']) {
+      const r = built(sample(name), { tier: 'full' });
+      show(r);
+      const key = r.scene.scene.getObjectByName('key');
+      const { stage } = r.geometry;
+      if (!(key instanceof SpotLight) || stage === null) {
+        r.scene.dispose();
+        continue;
+      }
+      checked += 1;
+      expect(key.castShadow, name).toBe(true);
+      expect([key.shadow.mapSize.x, key.shadow.mapSize.y], name).toEqual([512, 512]);
+      // The shadow camera as the renderer places it for the shadow pass.
+      r.scene.scene.updateMatrixWorld(true);
+      key.shadow.updateMatrices(key);
+      const frustum = key.shadow.getFrustum();
+      const deck = [...stage.outline, ...(stage.extension ?? [])];
+      for (let k = 0; k + 1 < deck.length; k += 2) {
+        for (const y of [stage.base, stage.top]) expect(frustum.containsPoint(new Vector3(deck[k], y, deck[k + 1])), `${name}: the deck at ${deck[k]}, ${y}, ${deck[k + 1]}`).toBe(true);
+      }
+      for (const seat of r.geometry.seats) {
+        const chair = new Box3(new Vector3(seat.x - 0.3, seat.floor, seat.z - 0.3), new Vector3(seat.x + 0.3, seat.floor + CHAIR_TOP, seat.z + 0.3));
+        expect(frustum.intersectsBox(chair), `${name}: ${seat.id}`).toBe(false);
+      }
+      r.scene.dispose();
+    }
+    expect(checked).toBe(6);
   });
 
   it('the house lights fall to a share in the view from a seat; the stage lights do not', () => {

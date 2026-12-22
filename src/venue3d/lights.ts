@@ -9,7 +9,8 @@
 //                  (radius 4), bias −0.0005, normal bias 0.02
 //   stage key      a spot, #ffe2bd, 34°, penumbra 0.7, decay 2, 40 cd, from
 //                  the lighting bar to the stage's middle; a 512² shadow map
-//                  on the full tier
+//                  on the full tier, of the deck alone: its camera is fitted
+//                  to the deck, so that no chair is drawn into it
 //   apron fill     a point, #ffd7a8, decay 2, 6 cd, 1.4 m up and 1.4 m in
 //                  front of the stage's edge
 //   follow spot    a spot, #fff1dc, 6°, decay 2, from the lighting bar to the
@@ -37,6 +38,7 @@ import {
   Points,
   PointsMaterial,
   SpotLight,
+  Vector3,
   type Texture,
   type WebGLRenderer,
 } from 'three';
@@ -59,6 +61,42 @@ const APRON = 6;
 /** The follow spot's illuminance at its seat, in lux, over what the seat has already: its intensity is this times the distance squared. */
 const FOLLOW_LUX = 0.9;
 const GLOW = 0.55;
+
+/**
+ * Fits a spot's shadow camera to a deck, an outline of X and Z pairs raised from `base` to `top`: the window of its view,
+ * off its axis where the deck is, as narrow as holds the deck seen from where the spot hangs, its far plane just past
+ * the deck and its near plane halfway to it. Its shadow map then holds the deck and what stands on it up to half the
+ * spot's height over it, and no chair in front of the stage or under the lighting bar.
+ */
+function fitToDeck(light: SpotLight, outline: readonly number[], base: number, top: number): void {
+  const { camera } = light.shadow;
+  camera.position.copy(light.position);
+  camera.lookAt(light.target.position);
+  camera.updateMatrixWorld();
+  // The deck's extent on the plane one metre in front of the camera, and how near and how far it reaches.
+  let [left, right, low, high, near, far] = [Infinity, -Infinity, Infinity, -Infinity, Infinity, 0];
+  const point = new Vector3();
+  for (let k = 0; k + 1 < outline.length; k += 2) {
+    for (const y of [base, top]) {
+      camera.worldToLocal(point.set(outline[k] ?? 0, y, outline[k + 1] ?? 0));
+      const depth = -point.z;
+      if (depth <= 0) continue;
+      [left, right] = [Math.min(left, point.x / depth), Math.max(right, point.x / depth)];
+      [low, high] = [Math.min(low, point.y / depth), Math.max(high, point.y / depth)];
+      [near, far] = [Math.min(near, depth), Math.max(far, depth)];
+    }
+  }
+  if (!(far > 0 && right > left && high > low)) return;
+  [left, right, low, high] = [left - 0.01, right + 0.01, low - 0.01, high + 0.01];
+  // A frustum about the axis that holds the window, and the window within it.
+  const half = Math.max(-low, high);
+  const wide = Math.max(-left, right) / half;
+  light.shadow.focus = Math.atan(half) / light.angle;
+  light.shadow.aspect = wide;
+  camera.near = Math.max(0.1, near / 2);
+  camera.far = far + 0.25;
+  camera.setViewOffset(2 * wide * half, 2 * half, left + wide * half, half - high, right - left, high - low);
+}
 
 export interface VenueLights {
   group: Group;
@@ -126,6 +164,7 @@ export function createLights(geometry: VenueGeometry, radial: Texture): VenueLig
     key.position.set(...hang);
     key.target.position.set(stage.focus[0], stage.top, stage.focus[1]);
     key.shadow.mapSize.set(512, 512);
+    fitToDeck(key, [...stage.outline, ...(stage.extension ?? [])], stage.base, stage.top);
     const apron = new PointLight(LIGHT.apron, APRON, 0, 2);
     apron.name = 'apron';
     apron.position.set(front[0] - stage.upstage[0] * 1.4, stage.base + 1.4, front[1] - stage.upstage[1] * 1.4);
