@@ -1387,8 +1387,8 @@ describe('labels', () => {
     const s1 = sectionOf(level, 'S1');
     const persianRow = 'ا‌ب';
     const persianName = 'نیم‌طبقه';
-    // Near enough for the rows' labels to fit beside their seats.
-    const viewport = around(2, 4.5, 60, 412, 400);
+    // Near enough for the rows' labels to fit beside their seats, clear of the ring a seat at a row's end may have.
+    const viewport = around(2, 4.5, 70, 412, 400);
     const { context } = drawn(level, viewport);
     const texts = context.of('fillText');
     const persian = texts.filter((call) => call.args[0] === persianRow);
@@ -1455,8 +1455,8 @@ describe('labels', () => {
     const close = around(5.5, 4.5, 12, 412, 200);
     expect(lodFor(s1.pitch * close.scale)).toBe('seats');
     expect(rowLabelsOf(drawn(level, close).context)).toEqual([]);
-    // 80 pixels: room at both ends of both rows.
-    const closer = around(5.5, 4.5, 80, 1200, 400);
+    // 100 pixels: room at both ends of both rows, clear of the ring a seat at a row's end may have.
+    const closer = around(5.5, 4.5, 100, 1200, 400);
     const labels = rowLabelsOf(drawn(level, closer).context);
     expect(labels.map((call) => call.args[0]).sort()).toEqual(['Row 1', 'Row 1', 'Row 2', 'Row 2']);
     const outline = outlineOnScreen(s1, closer);
@@ -1623,14 +1623,14 @@ describe('labels', () => {
       const texts = drawn(level, viewport).context.of('fillText').map((call) => call.args[0]);
       expect(texts.filter((text) => labels.includes(text as string)), `${y}`).toEqual([]);
     }
-    // Ten rows of one letter, only the middle four on the canvas. At 12 pixels the first and last rows, off the canvas,
+    // Ten rows of one letter, only the middle four on the canvas. At 28 pixels the first and last rows, off the canvas,
     // stand where the wedge's corners are cut, and their labels do not fit: so none is drawn, those on the canvas
-    // neither. At 14 all fit, and the twelve labels of the rows near the canvas are drawn.
+    // neither. At 29 all fit, and the twelve labels of the rows near the canvas are drawn.
     const ten = 'ABCDEFGHIJ'.split('').map((label, r) => row(`T-${r}`, label, Array.from({ length: 12 }, (_, k) => seat(`T-${r}-${k + 1}`, k * 50, r * 80))));
     const tall = levelOf(built(chartOf([sectionLevel(ten)])).model, 'L');
     const middle = (pitchPx: number): number => drawn(tall, around(275, 360, pitchPx / 50, 2000, Math.round((300 * pitchPx) / 50))).context.of('fillText').length;
-    expect(middle(12)).toBe(0);
-    expect(middle(14)).toBe(12);
+    expect(middle(28)).toBe(0);
+    expect(middle(29)).toBe(12);
     // Without the wide label every row is labelled at both ends.
     const short = labels.slice(0, 5).map((label, r) => row(`S-${r}`, label, Array.from({ length: 12 }, (_, k) => seat(`S-${r}-${k + 1}`, k * 50, r * 80))));
     const fine = levelOf(built(chartOf([sectionLevel(short)])).model, 'L');
@@ -1701,6 +1701,63 @@ describe('labels', () => {
       }
     }
     expect(drawnAt).toBeGreaterThan(0);
+  });
+
+  it("a row's label and a table's name keep clear of the ring of a held or focused seat beside them, at every pitch and share", () => {
+    // Each ring drawn in the buyer's colour, the buyer's seats' and the focused seat's: its middle and its outer edge.
+    const ringsIn = (context: RecordingContext): { x: number; y: number; outer: number }[] =>
+      context.calls.flatMap((call, at) => {
+        if (call.op !== 'stroke' || call.strokeStyle !== defaultTheme.seatYours) return [];
+        const begin = context.calls.map((one) => one.op).lastIndexOf('beginPath', at);
+        return context.calls
+          .slice(begin, at)
+          .filter(wholeArc)
+          .map((arc) => ({ x: arc.args[0] as number, y: arc.args[1] as number, outer: (arc.args[2] as number) + call.lineWidth / 2 }));
+      });
+    const gap = (box: [number, number, number, number], x: number, y: number): number => Math.hypot(Math.max(box[0] - x, 0, x - box[2]), Math.max(box[1] - y, 0, y - box[3]));
+
+    // Three rows of eight seats, 50 cm apart and rows 80 cm apart, the first seat of every row held and the last of row
+    // B focused. A row's label keeps a pixel from the end seat's mark, its ring among it.
+    const letters = ['A', 'B', 'C'];
+    const rows = letters.map((label, r) => row(`S-${label}`, label, Array.from({ length: 8 }, (_, k) => seat(`S-${label}-${k + 1}`, k * 50, r * 80))));
+    const level = levelOf(built(chartOf([sectionLevel(rows)])).model, 'L');
+    const yours = new Set(letters.map((label) => `S-${label}-1`));
+    let labelled = 0;
+    let rings = 0;
+    for (const seatRadius of [0.26, 0.38]) {
+      for (let pitchPx = 10; pitchPx <= 48; pitchPx += 0.5) {
+        const { context } = drawn(level, around(175, 80, pitchPx / 50, 1200, 600), { yours, focused: 'S-B-8', seatRadius });
+        const drawnRings = ringsIn(context);
+        rings += drawnRings.length;
+        for (const label of context.of('fillText').filter((call) => letters.includes(call.args[0] as string))) {
+          labelled += 1;
+          for (const ring of drawnRings) expect(gap(boxOf(label), ring.x, ring.y), `${seatRadius} at ${pitchPx}: ${String(label.args[0])}`).toBeGreaterThanOrEqual(ring.outer + 1 - 1e-9);
+        }
+      }
+    }
+    expect(labelled).toBeGreaterThan(0);
+    expect(rings).toBeGreaterThan(0);
+
+    // Sixteen seats round a table, 150 cm from its middle, one of them held and the one beside it focused. Its name keeps
+    // 2.5 px from every seat's mark, its ring among it.
+    const name = 'Table WW';
+    const seats = Array.from({ length: 16 }, (_, k) => seat(`T-${k + 1}`, 500 + 150 * Math.cos((k * Math.PI) / 8), 500 + 150 * Math.sin((k * Math.PI) / 8)));
+    const tables = levelOf(built(chartOf([{ id: 'L', name: 'Level', tables: [{ id: 'T', name, defaultCategory: 'A', seats }] }])).model, 'L');
+    let named = 0;
+    for (const seatRadius of [0.26, 0.38]) {
+      for (let scale = 0.15; scale <= 0.6; scale += 0.002) {
+        for (const [held, focused] of [['T-1', 'T-2'], ['T-2', 'T-1']]) {
+          const { context } = drawn(tables, around(500, 500, scale, 600, 600), { yours: new Set([held as string]), focused, seatRadius });
+          const drawnRings = ringsIn(context);
+          for (const label of context.of('fillText').filter((call) => call.args[0] === name)) {
+            named += 1;
+            expect(drawnRings.length, `${seatRadius} at ${scale}`).toBe(2);
+            for (const ring of drawnRings) expect(gap(boxOf(label), ring.x, ring.y), `${seatRadius} at ${scale}, ${String(held)} held`).toBeGreaterThanOrEqual(ring.outer + 2.5 - 1e-9);
+          }
+        }
+      }
+    }
+    expect(named).toBeGreaterThan(0);
   });
 
   it('a name of 100 code points is drawn whole only where it fits its section, and never outside it', () => {

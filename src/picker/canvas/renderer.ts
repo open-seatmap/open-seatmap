@@ -174,7 +174,7 @@ const RELEASING_DASH: readonly number[] = [3, 2];
 const FREE_PARTS = 64;
 /** The dash of the outline of a place or a standing area that has nothing free, in CSS pixels. */
 const SOLD_OUT_DASH: readonly number[] = [4, 3];
-/** How far a table's name keeps from the marks of its seats beyond 1.2 of their radius, in CSS pixels. */
+/** How far a table's name keeps from the marks of its seats, in CSS pixels, beyond as far as a mark reaches with its ring (`markExtent`). */
 const OFFSET = 2.5;
 
 const own = (object: object, key: string): boolean => Object.prototype.hasOwnProperty.call(object, key);
@@ -920,12 +920,13 @@ function tableName(
   const [hw, hh] = [width / 2, NAME_PX / 2];
   if (!boxInside(outline, true, x, y, hw, hh) || !clearOfShapes([x - hw, y - hh, x + hw, y + hh])) return;
   for (let index = 0; index < block.count; index += 1) {
-    // The nearest point of the box to the seat, and whether the seat's mark reaches it.
+    // The nearest point of the box to the seat, and whether the seat's mark reaches it, its ring held or focused among it,
+    // whatever its state: so that the name does not come and go as a seat is held or focused.
     const sx2 = toX(block.x[index] as number);
     const sy2 = toY(block.y[index] as number);
     const dx = Math.max(Math.abs(sx2 - x) - hw, 0);
     const dy = Math.max(Math.abs(sy2 - y) - hh, 0);
-    if (dx * dx + dy * dy <= (1.2 * radius + OFFSET) ** 2) return;
+    if (dx * dx + dy * dy <= (markExtent(radius) + OFFSET) ** 2) return;
   }
   groups.push({ kind: 'place', labels: [{ text: name, x, y, size: NAME_PX, width, clip: outline }] });
 }
@@ -975,9 +976,11 @@ function rowLabels(
   let widest = 0;
   for (const row of rows) widest = Math.max(widest, widthOf(row.label));
   if (rows.length === 0 || !(widest > 0)) return;
-  // Clear of the end seat's mark at its widest shape, a diamond's point, by a pixel. The margin of a wedge is one pitch,
-  // so a label needs about half of it and its own width: from about 17 pixels from seat to seat for one letter.
-  const clear = 1.2 * radius + 1;
+  // Clear by a pixel of as far as the end seat's mark reaches, whatever its state: its ring held or focused, about a
+  // wheelchair space's corner (`markExtent`), so that a label does not move or go as a seat is held or focused. The
+  // margin of a wedge is one pitch, so a label needs more than half of it and its own width: for one letter, from about
+  // 29 pixels from seat to seat at the default radius of 0.38 of the pitch, and 18 at 0.26.
+  const clear = markExtent(radius) + 1;
   for (const end of ['first', 'last'] as const) {
     const labels: Label[] = [];
     let fits = true;
