@@ -10,8 +10,8 @@ import { describe, expect, it } from 'vitest';
 import { SIZE_BUDGET, gzipSize, measureSizes, sizeVerdict, staleSources } from './sizes.mjs';
 
 describe('the size budget', () => {
-  it('is 64 KiB for dist/picker.js and 40 KiB for a list-only host, gzipped', () => {
-    expect(SIZE_BUDGET).toEqual({ pickerGzip: 64 * 1024, listOnlyGzip: 40 * 1024 });
+  it('is 80 KiB for dist/picker.js and 40 KiB for a list-only host, gzipped', () => {
+    expect(SIZE_BUDGET).toEqual({ pickerGzip: 80 * 1024, listOnlyGzip: 40 * 1024 });
   });
 
   it("a gzipped size is that of Node's gzip at its default level", () => {
@@ -23,14 +23,14 @@ describe('the size budget', () => {
     expect(gzipSize(bytes)).toBe(gzipSync(bytes).length);
   });
 
-  it('a picker of 64 KiB passes and one byte more fails', () => {
-    const within = { picker: { gzip: 65_536 }, listOnly: { gzip: 40_960 } };
+  it('a picker of 80 KiB passes and one byte more fails', () => {
+    const within = { picker: { gzip: 81_920 }, listOnly: { gzip: 40_960 } };
     expect(sizeVerdict(within)).toEqual({ pass: true, failures: [] });
-    expect(sizeVerdict({ ...within, picker: { gzip: 65_537 } })).toEqual({ pass: false, failures: ['pickerGzip'] });
+    expect(sizeVerdict({ ...within, picker: { gzip: 81_921 } })).toEqual({ pass: false, failures: ['pickerGzip'] });
   });
 
   it('a list-only host of 40 KiB passes and one byte more fails', () => {
-    const within = { picker: { gzip: 65_536 }, listOnly: { gzip: 40_960 } };
+    const within = { picker: { gzip: 81_920 }, listOnly: { gzip: 40_960 } };
     expect(sizeVerdict({ ...within, listOnly: { gzip: 40_961 } })).toEqual({ pass: false, failures: ['listOnlyGzip'] });
     expect(sizeVerdict({ picker: { gzip: NaN }, listOnly: { gzip: 1 } }).failures).toEqual(['pickerGzip']);
     expect(sizeVerdict({ picker: { gzip: 1 }, listOnly: { gzip: NaN } }).failures).toEqual(['listOnlyGzip']);

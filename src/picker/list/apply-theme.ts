@@ -8,8 +8,12 @@
 
 import type { PickerTheme } from '../theme';
 
-/** The fields of a theme that are one value each. `categoryColors` is a colour for each category, and is not one of them. */
-const FIELDS = ['font', 'background', 'text', 'seatFree', 'seatTaken', 'seatYours', 'seatPending', 'sectionStroke', 'focusRing'] as const satisfies readonly (keyof PickerTheme)[];
+/**
+ * The fields of a theme that are one text each. `categoryColors` and
+ * `venueColors` are a colour for each category, and `seatRadius` and
+ * `plateAlpha` are numbers that only the map reads: none of them is one.
+ */
+const FIELDS = ['font', 'background', 'text', 'seatFree', 'seatTaken', 'seatYours', 'seatPending', 'sectionStroke', 'focusRing', 'textMuted', 'seatTakenFill', 'stageFill', 'stageText'] as const satisfies readonly (keyof PickerTheme)[];
 
 /** The custom property of a field: `--sp-` and the field's name in lower case, its words joined by hyphens: `seatFree` is `--sp-seat-free`. */
 const propertyOf = (field: string): string => `--sp-${field.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;

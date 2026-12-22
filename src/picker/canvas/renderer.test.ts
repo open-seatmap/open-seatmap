@@ -1010,7 +1010,7 @@ describe('the colours a theme may hold', () => {
     expect(context.fillStyle).toBe('#123456');
   });
 
-  it("each of the eight colours of the theme, refused by the context, is the default theme's, and the other seven are kept", () => {
+  it("each of the twelve colours of the theme, refused by the context, is the default theme's, and the other eleven are kept", () => {
     // A stand-in that, like a browser's context, keeps its value for a colour it cannot read.
     const refusing = (): Pick<CanvasRenderingContext2D, 'fillStyle'> => {
       let style = '#000000';
@@ -1023,8 +1023,22 @@ describe('the colours a theme may hold', () => {
         },
       };
     };
-    const keys = ['background', 'text', 'seatFree', 'seatTaken', 'seatYours', 'seatPending', 'sectionStroke', 'focusRing'] as const;
-    const own = { ...defaultTheme, background: '#101010', text: '#202020', seatFree: '#303030', seatTaken: '#404040', seatYours: '#505050', seatPending: '#606060', sectionStroke: '#707070', focusRing: '#808080' };
+    const keys = ['background', 'text', 'seatFree', 'seatTaken', 'seatYours', 'seatPending', 'sectionStroke', 'focusRing', 'textMuted', 'seatTakenFill', 'stageFill', 'stageText'] as const;
+    const own = {
+      ...defaultTheme,
+      background: '#101010',
+      text: '#202020',
+      seatFree: '#303030',
+      seatTaken: '#404040',
+      seatYours: '#505050',
+      seatPending: '#606060',
+      sectionStroke: '#707070',
+      focusRing: '#808080',
+      textMuted: '#909090',
+      seatTakenFill: '#A0A0A0',
+      stageFill: '#B0B0B0',
+      stageText: '#C0C0C0',
+    };
     expect(themeOn(refusing(), own)).toBe(own);
     for (const key of keys) {
       const mended = themeOn(refusing(), { ...own, [key]: 'not-a-colour' });

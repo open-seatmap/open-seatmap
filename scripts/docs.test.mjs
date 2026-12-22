@@ -50,12 +50,14 @@ describe('docs/picker.md', () => {
   it('lists every field of the theme, with its custom property and its default', () => {
     const theme = section(picker, '## The theme');
     for (const [field, value] of Object.entries(defaultTheme)) {
-      const property = `--sp-${field.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
-      expect(theme, field).toMatch(new RegExp(`\\n\\| \`${field}\` \\| \`${escape(property)}\` \\| \`${escape(String(value))}\` \\|`));
+      // A number of the theme is no custom property: `applyTheme` sets texts alone, and the cell of its property is empty.
+      const property = typeof value === 'number' ? '' : ` \`--sp-${field.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}\``;
+      expect(theme, field).toMatch(new RegExp(`\\n\\| \`${field}\` \\|${escape(property)} \\| \`${escape(String(value))}\` \\|`));
     }
-    for (const field of ['categoryColors', 'noCategoryColors']) expect(theme).toContain(`| \`${field}\` |`);
+    const optional = ['categoryColors', 'noCategoryColors', 'venueColors'];
+    for (const field of optional) expect(theme).toContain(`| \`${field}\` |`);
     // And no row for a field the theme does not have.
-    const fields = [...Object.keys(defaultTheme), 'categoryColors', 'noCategoryColors'];
+    const fields = [...Object.keys(defaultTheme), ...optional];
     const rows = [...theme.matchAll(/^\| `([^`]+)` \|/gm)].map((match) => match[1]);
     expect(rows.filter((field) => !fields.includes(field))).toEqual([]);
     expect(rows).toHaveLength(fields.length);

@@ -2,6 +2,18 @@
 
 What changes in each version of the package, the newest first. Versions follow [Semantic Versioning](https://semver.org/) as [`docs/versioning.md`](docs/versioning.md) applies it, and each section has the headings "Breaking", "Added", "Changed", "Fixed", "New string keys" and "Spec", where they have an entry.
 
+## 0.3.0
+
+A release that redraws the map, adds a third view and a 3D view of the venue, and lets a host draw its own cart.
+
+### Added
+
+- Theme fields `textMuted`, `seatTakenFill`, `stageFill`, `stageText`, `seatRadius`, `plateAlpha` and `venueColors`.
+
+### Spec
+
+- `1.0.0`, unchanged: the format of `spec/v1`, as the tag `spec-v1.0.0` marks it.
+
 ## 0.2.0
 
 A release that adds to 0.1.0: a host that calls the picker, its store and its component as 0.1.0 gave them works as it did. A host that implements one of their interfaces itself, such as a test double, adds what "Breaking" lists.

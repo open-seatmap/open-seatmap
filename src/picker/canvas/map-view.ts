@@ -121,7 +121,7 @@ export function fitBelowLine(level: ModelLevel, width: number, height: number, t
 }
 
 /** The colours of the theme, which the page resolves before a draw. */
-const COLOUR_FIELDS = ['background', 'text', 'seatFree', 'seatTaken', 'seatYours', 'seatPending', 'sectionStroke', 'focusRing'] as const;
+const COLOUR_FIELDS = ['background', 'text', 'seatFree', 'seatTaken', 'seatYours', 'seatPending', 'sectionStroke', 'focusRing', 'textMuted', 'seatTakenFill', 'stageFill', 'stageText'] as const;
 /** The theme under forced colours: the system's colours, which tell every state by shape. */
 const SYSTEM_COLOURS: Pick<PickerTheme, (typeof COLOUR_FIELDS)[number]> = {
   background: 'Canvas',
@@ -132,7 +132,16 @@ const SYSTEM_COLOURS: Pick<PickerTheme, (typeof COLOUR_FIELDS)[number]> = {
   seatPending: 'Highlight',
   sectionStroke: 'CanvasText',
   focusRing: 'Highlight',
+  textMuted: 'CanvasText',
+  seatTakenFill: 'Canvas',
+  stageFill: 'Canvas',
+  stageText: 'CanvasText',
 };
+/** The least and the most of each number of the theme. */
+const SEAT_RADIUS_RANGE = [0.2, 0.45] as const;
+const PLATE_ALPHA_RANGE = [0, 0.3] as const;
+/** A number of the theme: the one given, held to its range, or the default where what is given is no finite number. */
+const numberIn = (value: unknown, fallback: number, [least, most]: readonly [number, number]): number => (typeof value === 'number' && Number.isFinite(value) ? Math.min(most, Math.max(least, value)) : fallback);
 /** The marks of the legend, with the texts of the list for them. */
 const MARKS = [
   ['taken', 'seat.taken'],
@@ -512,6 +521,14 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     return computed !== '' ? computed : colour;
   }
 
+  /** Each colour of a record of colours a host gave, by id, as `resolve` answers it; nothing where the host gave no record. */
+  function resolveEach(hosted: unknown): Record<string, string> | undefined {
+    if (typeof hosted !== 'object' || hosted === null) return undefined;
+    const colours = record<string>();
+    for (const [id, colour] of Object.entries(hosted)) if (typeof colour === 'string') colours[id] = resolve(colour);
+    return colours;
+  }
+
   /**
    * A font family as the page computes it, where the page can say: so that the canvas is handed a family it can parse,
    * and not a `var()`. Where the page cannot (the probe is in no page, there is no window, or the page refuses the
@@ -543,12 +560,14 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
       const colour = forced ? SYSTEM_COLOURS[field] : typeof value === 'string' && value.trim() !== '' ? value : defaultTheme[field];
       theme[field] = resolve(colour);
     }
-    const hosted = given.categoryColors;
-    if (typeof hosted === 'object' && hosted !== null) {
-      const colours = record<string>();
-      for (const [id, colour] of Object.entries(hosted)) if (typeof colour === 'string') colours[id] = resolve(colour);
-      theme.categoryColors = colours;
-    }
+    theme.seatRadius = numberIn(own(given, 'seatRadius') ? given.seatRadius : undefined, defaultTheme.seatRadius, SEAT_RADIUS_RANGE);
+    // Under forced colours no plate takes a colour: the plates would sit under the system's text.
+    theme.plateAlpha = forced ? 0 : numberIn(own(given, 'plateAlpha') ? given.plateAlpha : undefined, defaultTheme.plateAlpha, PLATE_ALPHA_RANGE);
+    const categoryColors = resolveEach(given.categoryColors);
+    if (categoryColors !== undefined) theme.categoryColors = categoryColors;
+    // The venue's colours are left out under forced colours, as the map leaves out the categories' there.
+    const venueColors = forced ? undefined : resolveEach(given.venueColors);
+    if (venueColors !== undefined) theme.venueColors = venueColors;
     if (forced || given.noCategoryColors === true) theme.noCategoryColors = true;
     themeOf = { key, theme };
     return theme;

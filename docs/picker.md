@@ -261,9 +261,9 @@ The placeholders of each text are the values it is given. A name a text does not
 
 ## The theme
 
-`theme` holds the colours and the font; a field left out is the default's. `applyTheme` sets each one on the picker's container as a custom property, `--sp-` and the field's name with its words joined by hyphens (`seatFree` is `--sp-seat-free`), and `picker.css` reads nothing else. The map draws with the same colours.
+`theme` holds the colours, the font and two numbers of the map's drawing; a field left out is the default's. `applyTheme` sets each colour and the font on the picker's container as a custom property, `--sp-` and the field's name with its words joined by hyphens (`seatFree` is `--sp-seat-free`), and `picker.css` reads nothing else. The map draws with the same colours. The two numbers, `seatRadius` and `plateAlpha`, are the map's alone and no custom property: the map holds each to its range, and reads one that is no finite number as the default.
 
-| Field | Custom property | Default | What it colours |
+| Field | Custom property | Default | What it sets |
 |---|---|---|---|
 | `font` | `--sp-font` | `system-ui, -apple-system, "Segoe UI", Roboto, sans-serif` | every text |
 | `background` | `--sp-background` | `#FFFFFF` | the picker's box and the map |
@@ -274,10 +274,17 @@ The placeholders of each text are the values it is given. A name a text does not
 | `seatPending` | `--sp-seat-pending` | `#9A6700` | a seat on its way, before the service has answered |
 | `sectionStroke` | `--sp-section-stroke` | `#8C959F` | the outline of a place on the map, and lines between parts |
 | `focusRing` | `--sp-focus-ring` | `#0969DA` | the ring of the control that has the keyboard's focus |
+| `textMuted` | `--sp-text-muted` | `#57606A` | text that says less than the rest: a caption, a count, a seat's number |
+| `seatTakenFill` | `--sp-seat-taken-fill` | `#D0D7DE` | the fill of a seat that is taken |
+| `stageFill` | `--sp-stage-fill` | `#D0D7DE` | the stage |
+| `stageText` | `--sp-stage-text` | `#424A53` | the words on the stage |
+| `seatRadius` | | `0.38` | a seat's radius on the map, as a share of the pitch between seats: from 0.2 to 0.45 |
+| `plateAlpha` | | `0.08` | how strongly the plate of a section on the map takes its category's colour, over `background`: from 0 to 0.3, and 0 under forced colours |
 | `categoryColors` | | the chart's colours | the colour of each of the seller's categories, by id |
+| `venueColors` | | none | the colour of the chairs of each of the seller's categories in the venue's 3D view, by id; left out under forced colours |
 | `noCategoryColors` | | `false` | `true` draws every state by its shape alone, with no category's colour: for a theme of system colours |
 
-Each colour, each value of `categoryColors` and the font may be anything the page computes, a reference to one of its own custom properties among them, such as `font: 'var(--font-body)'` or `categoryColors: { A: 'var(--brand)' }`. The list's styles read such a value where it is set, and the map, whose canvas reads no `var()`, resolves each one in the picker's container before it draws: the font as it resolves the colours. A reference to a property the page does not define resolves as CSS resolves it there. The map resolves them when it is shown, the first time and each time again, and when forced colours turn on or off, and draws with what it resolved until then: a property the page changes later, or defines only later, reaches at once the list and everything of the map's mode that `picker.css` styles (its buttons, its legend, the cart and the foot), and the canvas only when the map is next shown. To have the canvas follow at once, a host makes the picker again, as for any other change of the theme; in React, it gives the component a new `key`.
+Each colour, each value of `categoryColors` and `venueColors` and the font may be anything the page computes, a reference to one of its own custom properties among them, such as `font: 'var(--font-body)'` or `categoryColors: { A: 'var(--brand)' }`. The list's styles read such a value where it is set, and the map, whose canvas reads no `var()`, resolves each one in the picker's container before it draws: the font as it resolves the colours. A reference to a property the page does not define resolves as CSS resolves it there. The map resolves them when it is shown, the first time and each time again, and when forced colours turn on or off, and draws with what it resolved until then: a property the page changes later, or defines only later, reaches at once the list and everything of the map's mode that `picker.css` styles (its buttons, its legend, the cart and the foot), and the canvas only when the map is next shown. To have the canvas follow at once, a host makes the picker again, as for any other change of the theme; in React, it gives the component a new `key`.
 
 No state is told by colour alone: a taken seat is struck through and dashed, a seat of the buyer's has a double border and bold text, a seat on its way has a dotted border, and a seat's flags are words; on the map each has a mark of its own, which the legend names. Under forced colours the map draws in the system's colours with `noCategoryColors` on. A colour the canvas refuses is drawn as the default theme's colour of the same name.
 

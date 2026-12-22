@@ -483,7 +483,7 @@ export function colourOn(context: Pick<CanvasRenderingContext2D, 'fillStyle'>, c
 }
 
 /** The colours of a theme. */
-const THEME_COLOURS = ['background', 'text', 'seatFree', 'seatTaken', 'seatYours', 'seatPending', 'sectionStroke', 'focusRing'] as const;
+const THEME_COLOURS = ['background', 'text', 'seatFree', 'seatTaken', 'seatYours', 'seatPending', 'sectionStroke', 'focusRing', 'textMuted', 'seatTakenFill', 'stageFill', 'stageText'] as const;
 
 /** Whether the context takes a colour (`answerOf`). It leaves the fill style as it sets it: it is asked before a draw sets any value. */
 const takes = (context: Pick<CanvasRenderingContext2D, 'fillStyle'>, colour: string): boolean => parseColour(colour) !== undefined || answerOf(context, colour) !== undefined;

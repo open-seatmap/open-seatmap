@@ -209,8 +209,10 @@ Separate from the benchmark, and checked by `npm test` (`scripts/sizes.test.mjs`
 
 | What | At most, gzipped |
 |---|---|
-| `dist/picker.js`, the picker's entry, as the file is | 64 KiB (65,536 bytes) |
+| `dist/picker.js`, the picker's entry, as the file is | 80 KiB (81,920 bytes) |
 | A list-only host: the bundle of a host that imports `createPickerStore` and `mountListView` from `dist/picker.js`, and nothing else | 40 KiB (40,960 bytes) |
+
+0.3.0 draws the map anew (plates, captions, seat numbers, a named stage, a mark for every state), shows three views on one store and frames a 3D view; 0.2.0's 64 KiB left 3,099 bytes.
 
 How they are measured:
 - **Gzipped** means Node's `zlib.gzipSync` at its default level, as a server sends a script.

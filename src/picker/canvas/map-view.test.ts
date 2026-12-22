@@ -1749,7 +1749,31 @@ describe('sections on demand, as the map moves', () => {
   });
 });
 
+/** The theme the map hands `draw` for a host's theme, as the map resolves it. */
+const resolvedThemeOf = async (theme: Partial<PickerTheme>): Promise<PickerTheme> => (await mapRig({ picker: { theme } })).last().state.theme;
+/** The theme the map hands `draw` under forced colours. */
+const forcedThemeOf = async (): Promise<PickerTheme> => (await mapRig({ forced: true })).last().state.theme;
+
 describe('the theme', () => {
+  it('the resolved theme copies the new colours, clamps seatRadius to [0.2, 0.45] and plateAlpha to [0, 0.3], and reads a non-finite number as its default', async () => {
+    expect(await resolvedThemeOf({ seatRadius: 0.9, plateAlpha: -1 })).toMatchObject({ seatRadius: 0.45, plateAlpha: 0 });
+    expect(await resolvedThemeOf({ seatRadius: Number.NaN })).toMatchObject({ seatRadius: 0.38 });
+    expect((await resolvedThemeOf({ stageText: '#010203' })).stageText).toBe('rgb(1, 2, 3)');
+  });
+
+  it('under forced colours the new colours are system colours and plates are not drawn', async () => {
+    // As the page resolves the system's colours, as the theme's others are under forced colours.
+    expect(await forcedThemeOf()).toMatchObject({ textMuted: computed('CanvasText'), seatTakenFill: computed('Canvas'), stageFill: computed('Canvas'), stageText: computed('CanvasText'), plateAlpha: 0 });
+  });
+
+  it("a host's venue colours are resolved as the page resolves them, and left out under forced colours", async () => {
+    const hosted = (await resolvedThemeOf({ venueColors: { A: 'red', B: 'hsl(120 100% 25%)' } })).venueColors;
+    expect([hosted?.A, hosted?.B, Object.keys(hosted ?? {}).length]).toEqual(['rgb(255, 0, 0)', 'rgb(0, 128, 0)', 2]);
+    expect('venueColors' in (await resolvedThemeOf({}))).toBe(false);
+    const forced = (await mapRig({ forced: true, picker: { theme: { venueColors: { A: 'red' } } } })).last().state.theme;
+    expect('venueColors' in forced).toBe(false);
+  });
+
   it("under forced colours the theme is the system's colours, as the page resolves them", async () => {
     const r = await mapRig({ forced: true });
     const { theme } = r.last().state;
