@@ -465,11 +465,12 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     const viewport = level === undefined || !shown ? undefined : viewOf(level);
     if (context === null || level === undefined || viewport === undefined) return;
     const before = lods.get(level.id);
-    const handed: DrawState = { ...inputs, theme: themeNow(), categoryColors: coloursNow(), dpr: size.ratio };
+    const theme = themeNow();
+    const handed: DrawState = { ...inputs, theme, categoryColors: coloursNow(), dpr: size.ratio, seatRadius: theme.seatRadius };
     if (before !== undefined) handed.lods = before;
     draw(context, level, viewport, handed);
     const after = record<Lod>();
-    for (const place of level.places) after[place.id] = detailOf(place, viewport.scale, inputs.taken, before).lod;
+    for (const place of level.places) after[place.id] = detailOf(place, viewport.scale, inputs.taken, before, theme.seatRadius).lod;
     lods.set(level.id, after);
     if (moved) {
       moved = false;
@@ -825,7 +826,8 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     }
     const viewport = viewOf(level) as Viewport;
     const before = lods.get(level.id);
-    const seatId = seatAt(level, viewport, x, y, before === undefined ? { taken: inputs.taken } : { taken: inputs.taken, lods: before });
+    // At the share of the pitch the draw was handed: what is hit is what is drawn.
+    const seatId = seatAt(level, viewport, x, y, before === undefined ? { taken: inputs.taken } : { taken: inputs.taken, lods: before }, undefined, themeNow().seatRadius);
     if (seatId !== null) {
       about = { kind: 'seat', id: seatId };
       tap(seatId);
@@ -834,7 +836,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     const placeId = sectionAt(level, viewport, x, y);
     const place = placeId === null ? undefined : level.places.find((candidate) => candidate.id === placeId);
     if (place !== undefined) {
-      const lod = detailOf(place, viewport.scale, inputs.taken, before).lod;
+      const lod = detailOf(place, viewport.scale, inputs.taken, before, themeNow().seatRadius).lod;
       if (lod === 'seats') return;
       zoomedAt = now;
       if (lod === 'dots') {

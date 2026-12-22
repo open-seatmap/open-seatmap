@@ -3,6 +3,7 @@ import { URL as NodeUrl } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { splitChart, type SectionDocument, type Table } from '../../format/index';
 import { generateArena } from '../../samples/arena';
+import { defaultTheme } from '../theme';
 import { around, arena, built, chartOf, drawState, drawn, hit, knownTaken, onScreen, expectFiniteViewport, expectSound, fitPhone, levelOf, row, sample, seat, sectionLevel, validSampleNames } from './canvas-rig.test';
 import { detailOf, lodAfter, lodFor, type Lod } from './lod';
 import { DEFAULT_PITCH, MARK_CAP, NAME_CLASS_RATIO, addSection, buildModel, hull, type ModelSection } from './model';
@@ -290,10 +291,12 @@ describe('a place sparser than its level', () => {
     // Drawn at 10 CSS pixels from seat to seat in the tight section: the platform's marks are 1.5 times as large, no more.
     const viewport = around(500, 200, 10 / 50, 1200, 400);
     const { context } = drawn(level, viewport);
-    const arcs = context.of('arc').map((call) => call.args[2] as number);
-    const squares = context.of('rect').map((call) => (call.args[2] as number) / 2 / 0.86);
+    // The circles of the seats (not the heads of the wheelchair figures, in the background's colour), and the wheelchair
+    // spaces' rounded squares by their corners, 0.34 of the radius.
+    const arcs = context.of('arc').filter((call) => (call.args[4] as number) - (call.args[3] as number) >= 2 * Math.PI && call.fillStyle !== defaultTheme.background).map((call) => call.args[2] as number);
+    const squares = context.of('arcTo').map((call) => (call.args[4] as number) / 0.34);
     expect(arcs.length).toBe(60);
-    expect(squares.length).toBe(4);
+    expect(squares.length).toBe(4 * 4);
     expect(Math.max(...squares) / Math.max(...arcs)).toBeCloseTo(MARK_CAP, 6);
     // A tap 12 pixels from a platform seat, beyond its mark, is not its seat but within 22 of it, and the neighbour is farther.
     const [px, py] = onScreen(viewport, 600, 0);

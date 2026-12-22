@@ -191,7 +191,7 @@ describe("the screen's copy of the picker's modules", () => {
 
   it('the copy is of the modules the built file names', () => {
     const copied = [...new Set([...read('editor/react.js').matchAll(/\bsrc\/picker\/[\w/.-]+\.tsx?\b/g)].map((match) => match[0]))].sort();
-    expect(copied).toEqual(['src/picker/canvas/gestures.ts', 'src/picker/canvas/lod.ts', 'src/picker/canvas/model.ts', 'src/picker/canvas/renderer.ts', 'src/picker/canvas/seat-index.ts', 'src/picker/canvas/viewport.ts', 'src/picker/theme.ts']);
+    expect(copied).toEqual(['src/picker/canvas/colour.ts', 'src/picker/canvas/gestures.ts', 'src/picker/canvas/lod.ts', 'src/picker/canvas/marks.ts', 'src/picker/canvas/model.ts', 'src/picker/canvas/renderer.ts', 'src/picker/canvas/seat-index.ts', 'src/picker/canvas/viewport.ts', 'src/picker/theme.ts']);
   });
 
   it('keeps no state of its own: a page with a picker and the editor runs two copies of these modules, which must not hold two of anything', () => {

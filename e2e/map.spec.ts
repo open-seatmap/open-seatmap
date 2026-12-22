@@ -386,33 +386,55 @@ for (const gap of [0, 60, 120, 180]) {
 /** The top of an element from the top of the document, in CSS pixels: what a scroll of the page does not change. */
 const topOf = (locator: Locator): Promise<number> => locator.evaluate((element) => element.getBoundingClientRect().top + window.scrollY);
 
-/** Where theatre-50's companion seat is drawn: the second mark of its first row, the first being the wheelchair space. */
+/**
+ * Where theatre-50's companion seat is drawn: the middle of the second mark of
+ * its first row, the first being the wheelchair space. Each mark of the row is
+ * found whole, as the blue pixels joined to one in the row's top band: the
+ * wheelchair space's figure, drawn in white inside its square, leaves the
+ * square one shape.
+ */
 function companionOf(page: Page): Promise<{ x: number; y: number } | undefined> {
   return canvasOf(page).evaluate((canvas: HTMLCanvasElement) => {
     const context = canvas.getContext('2d');
     if (context === null) return undefined;
-    const ratio = canvas.width / canvas.clientWidth;
-    const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    const { width, height } = canvas;
+    const ratio = width / canvas.clientWidth;
+    const data = context.getImageData(0, 0, width, height).data;
     const blue = (x: number, y: number): boolean => {
-      const at = (y * canvas.width + x) * 4;
+      if (x < 0 || y < 0 || x >= width || y >= height) return false;
+      const at = (y * width + x) * 4;
       return Math.abs((data[at] as number) - 0x1f) < 6 && Math.abs((data[at + 1] as number) - 0x6f) < 6 && Math.abs((data[at + 2] as number) - 0xeb) < 6;
     };
     let top = -1;
-    for (let y = Math.round(40 * ratio); y < canvas.height && top < 0; y += 1) for (let x = 0; x < canvas.width; x += 1) if (blue(x, y)) top = y;
-    // Through the middle of the first row's marks: its runs of blue, the second of them the diamond.
-    const y = top + Math.round(8 * ratio);
-    const runs: number[][] = [];
-    let start = -1;
-    for (let x = 0; x < canvas.width; x += 1) {
-      if (blue(x, y)) {
-        if (start < 0) start = x;
-      } else if (start >= 0) {
-        runs.push([start, x]);
-        start = -1;
+    for (let y = Math.round(40 * ratio); y < height && top < 0; y += 1) for (let x = 0; x < width; x += 1) if (blue(x, y)) top = y;
+    if (top < 0) return undefined;
+    // The marks of the first row: each shape of blue with a pixel in the two device pixels under the top, filled out.
+    const seen = new Uint8Array(width * height);
+    const marks: { x0: number; y0: number; x1: number; y1: number }[] = [];
+    for (let y = top; y <= top + 2; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        if (seen[y * width + x] === 1 || !blue(x, y)) continue;
+        const mark = { x0: x, y0: y, x1: x, y1: y };
+        const stack: [number, number][] = [[x, y]];
+        seen[y * width + x] = 1;
+        while (stack.length > 0) {
+          const [px, py] = stack.pop() as [number, number];
+          mark.x0 = Math.min(mark.x0, px);
+          mark.x1 = Math.max(mark.x1, px);
+          mark.y0 = Math.min(mark.y0, py);
+          mark.y1 = Math.max(mark.y1, py);
+          for (const [nx, ny] of [[px + 1, py], [px - 1, py], [px, py + 1], [px, py - 1]] as [number, number][]) {
+            if (!blue(nx, ny) || seen[ny * width + nx] === 1) continue;
+            seen[ny * width + nx] = 1;
+            stack.push([nx, ny]);
+          }
+        }
+        marks.push(mark);
       }
     }
-    const run = runs[1];
-    return run === undefined ? undefined : { x: ((run[0] as number) + (run[1] as number)) / 2 / ratio, y: y / ratio };
+    marks.sort((a, b) => a.x0 - b.x0);
+    const second = marks[1];
+    return second === undefined ? undefined : { x: (second.x0 + second.x1 + 1) / 2 / ratio, y: (second.y0 + second.y1 + 1) / 2 / ratio };
   });
 }
 

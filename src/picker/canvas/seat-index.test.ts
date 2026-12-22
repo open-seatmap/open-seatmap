@@ -30,8 +30,10 @@ vi.mock('./seat-index', async (original) => {
   };
 });
 
-const { around, arena, drawn, fitPhone, hit, levelOf, onScreen } = await import('./canvas-rig.test');
+const { around, arena, drawn, fitPhone, hit, knownTaken, levelOf, onScreen } = await import('./canvas-rig.test');
 const { fit, viewRect } = await import('./viewport');
+const { detailOf } = await import('./lod');
+const { seatAt } = await import('./seat-index');
 
 /** The seats of a block that lie in a box grown by `by` on every side. */
 const withinOf = (block: SeatBlock, [x0, y0, x1, y1]: [number, number, number, number], by: number): number => {
@@ -152,6 +154,25 @@ describe('what the index reads', () => {
     expect(far).toBeLessThanOrEqual(bound);
     expect(far).toBeLessThan(30000 / 10);
     // On the arena: 22 at the seats level, and none at fit, where no seat is drawn as a mark.
+  });
+
+  it('seatAt at every share of the pitch reads only the seats of the cells within the reach that share gives', () => {
+    const block = level.sections[0]!.seats as SeatBlock;
+    const [x, y] = [block.x[150] as number, block.y[150] as number];
+    const viewport = around(x, y, 64 / 50);
+    const taken = knownTaken(level);
+    const [px, py] = onScreen(viewport, x, y);
+    const counts: number[] = [];
+    for (const share of [0.2, 0.26, 0.38, 0.45]) {
+      reads = 0;
+      expect(seatAt(level, viewport, px, py, { taken }, undefined, share)).toBe(block.ids[150]);
+      // The reach is 22 CSS pixels, or 1.22 of the mark's radius at this share where that is more.
+      const reach = Math.max(22, 1.22 * detailOf(level.sections[0]!, viewport.scale, taken, undefined, share).radius) / viewport.scale;
+      expect(reads, String(share)).toBeLessThanOrEqual(withinACell(block, [x - reach, y - reach, x + reach, y + reach]));
+      counts.push(reads);
+    }
+    // A larger share reaches as far or farther, and reads as many seats or more.
+    expect(counts).toEqual([...counts].sort((a, b) => a - b));
   });
 
   it('seatAt reads a bounded number of seats at every scale, the fits into small canvases among them', () => {

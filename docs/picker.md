@@ -286,7 +286,30 @@ The placeholders of each text are the values it is given. A name a text does not
 
 Each colour, each value of `categoryColors` and `venueColors` and the font may be anything the page computes, a reference to one of its own custom properties among them, such as `font: 'var(--font-body)'` or `categoryColors: { A: 'var(--brand)' }`. The list's styles read such a value where it is set, and the map, whose canvas reads no `var()`, resolves each one in the picker's container before it draws: the font as it resolves the colours. A reference to a property the page does not define resolves as CSS resolves it there. The map resolves them when it is shown, the first time and each time again, and when forced colours turn on or off, and draws with what it resolved until then: a property the page changes later, or defines only later, reaches at once the list and everything of the map's mode that `picker.css` styles (its buttons, its legend, the cart and the foot), and the canvas only when the map is next shown. To have the canvas follow at once, a host makes the picker again, as for any other change of the theme; in React, it gives the component a new `key`.
 
-No state is told by colour alone: a taken seat is struck through and dashed, a seat of the buyer's has a double border and bold text, a seat on its way has a dotted border, and a seat's flags are words; on the map each has a mark of its own, which the legend names. Under forced colours the map draws in the system's colours with `noCategoryColors` on. A colour the canvas refuses is drawn as the default theme's colour of the same name.
+No state is told by colour alone: a taken seat is struck through and dashed, a seat of the buyer's has a double border and bold text, a seat on its way has a dotted border, and a seat's flags are words; on the map each has a mark of its own (below), which the legend names. Under forced colours the map draws in the system's colours with `noCategoryColors` on. A colour the canvas refuses is drawn as the default theme's colour of the same name.
+
+## The marks of a seat
+
+Where the map draws a seat as a mark, its radius `r` is the theme's `seatRadius` times the pitch between seats on the screen, and a tap reaches a seat within 22 CSS pixels of its middle, or 1.22 r where that is more: what is hit is what is drawn, at every `seatRadius`. Every size of a mark is a share of `r`, some with a least size in CSS pixels:
+
+| State | Mark |
+|---|---|
+| free | filled in its category's colour (`seatFree` where the category has none, or under `noCategoryColors`) |
+| under a fine pointer | free, with a 1.5 px ring 2.5 px off it, in `seatTaken` |
+| with the focus | free, 6% larger, with a 2.5 px ring max(3.5 px, 0.3 r) off it, in `seatYours` |
+| the buyer's | filled in `seatYours`, with a 2 px ring of it max(3 px, 0.28 r) off it, and a tick max(1.8 px, 0.17 r) wide in `background` |
+| on its way in | filled in `background`, its edge 2 px and dashed in `seatPending`, a dot of 0.28 r of it in the middle |
+| on its way out | free, with a 1.5 px dashed ring 2.5 px off it, in `seatTaken` |
+| taken | filled in `seatTakenFill`, with an × reaching 0.34 r each way, max(1.4 px, 0.13 r) wide, in `seatTaken` |
+
+A seat's flags are in its shape, whatever its state: a wheelchair space is a square of half-side 0.95 r with corners rounded by 0.34 r and, while it is free, a figure of a wheelchair 1.45 r wide in `background`; a companion seat is a square of half-side 0.8 r turned on its corner, its corners rounded by 0.26 r; any other seat is a circle. A ring follows the shape. A seat with a restricted view has a bar r long and max(1.5 px, 0.12 r) thick in `text`, its middle 0.35 r over the top of its mark. Seats from 4 to 10 CSS pixels apart are dots: a free seat a square in its category's colour, a taken one a 1.5 px stroke in `seatTaken`, the buyer's a square 1.6 times as large in `seatYours`, one on its way in a hollow square of 1.5 px in `seatPending`, and one on its way out the square with a dashed ring.
+
+A host draws the same marks for a key or a swatch of its own:
+
+- `drawMark(ctx, x, y, r, mark)` draws the mark of one seat about (x, y), `r` its radius, onto a 2D context of a canvas, a worker's canvas or anything with the methods and values of `DrawContext` (a `Pick` of `CanvasRenderingContext2D`). It sets every value it draws with and uses no `Path2D`.
+- `markSvg(document, mark, sizePx)` answers an `svg` element `sizePx` CSS pixels square with the same mark in its middle, drawn as the map draws a seat at a pitch of `sizePx` with the default `seatRadius`, 0.38: the same commands written as SVG paths, so the swatch cannot drift from the map. Its colours are set through each element's style (`style.setProperty`), so a colour may be a `var()` of the page and no `style` attribute is written as text; a ring that reaches past its box shows (`overflow: visible`). It is `aria-hidden`: the words are the host's, beside it.
+
+`mark` is a `MarkSpec`: `state`, a `MarkState` (`'free'`, `'hover'`, `'focused'`, `'yours'`, `'pending'`, `'releasing'` or `'taken'`); `flags`, the seat's flags as the format writes them; `colours`, a `MarkColours` of `fill` (the seat's category colour) and the theme's `text`, `background`, `seatYours`, `seatPending`, `seatTaken` and `seatTakenFill`; and `label`, the seat's number, which a free, hovered, focused or releasing circle or diamond shows in its middle, 600 at 0.9 r from 10 to 13 px, in `background` or `text`, whichever stands out on `fill`.
 
 ## In a box that scrolls
 

@@ -13,7 +13,7 @@
 // then larger, and a question reads more seats of it.
 
 import type { SeatFlag } from '../../format/index';
-import { MARK_REACH, detailOf, type Lod } from './lod';
+import { MARK_REACH, SEAT_RADIUS, detailOf, type Lod } from './lod';
 import type { ModelLevel, ModelSection } from './model';
 import { usable, type Viewport } from './viewport';
 
@@ -208,12 +208,13 @@ function chartPoint(viewport: Viewport, px: number, py: number): [number, number
  * The id of the seat of the level nearest to the point (px, py) of the
  * canvas, in CSS pixels, when it is within reach of it; else `null`. The
  * reach is `reachPx`, or the size of the seat's mark where that is larger, so
- * that a seat is hit anywhere on its mark. `state` is what the draw was
- * handed, or its `taken` at least, and its `lods` where it had them: a seat
- * is found only where it is drawn as a mark, at the `seats` level
- * (`detailOf`), so never a seat of another level, of a place drawn whole or of
- * one drawn as dots. It reads the seats of the cells that meet a square of
- * the reach about the point, and no other.
+ * that a seat is hit anywhere on its mark: its radius at the share
+ * `radiusShare` of the pitch, the share the draw was handed (`seatRadius`).
+ * `state` is what the draw was handed, or its `taken` at least, and its
+ * `lods` where it had them: a seat is found only where it is drawn as a mark,
+ * at the `seats` level (`detailOf`), so never a seat of another level, of a
+ * place drawn whole or of one drawn as dots. It reads the seats of the cells
+ * that meet a square of the reach about the point, and no other.
  */
 export function seatAt(
   level: ModelLevel,
@@ -222,6 +223,7 @@ export function seatAt(
   py: number,
   state: { taken: Readonly<Record<string, ReadonlySet<string>>>; lods?: Readonly<Record<string, Lod>> },
   reachPx = 22,
+  radiusShare: number = SEAT_RADIUS,
 ): string | null {
   const point = chartPoint(viewport, px, py);
   if (point === undefined) return null;
@@ -232,7 +234,7 @@ export function seatAt(
   let nearest = Infinity;
   for (const place of level.places) {
     const block = place.seats;
-    const detail = detailOf(place, scale, state.taken, state.lods);
+    const detail = detailOf(place, scale, state.taken, state.lods, radiusShare);
     if (block === null || detail.lod !== 'seats') continue;
     const reach = Math.max(given, MARK_REACH * detail.radius);
     const around = reach / scale;

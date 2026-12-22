@@ -22,22 +22,17 @@
 // the `dots` and `seats` levels the wedge is a faint plate under the seats.
 //
 // A seat's state is never in its colour alone. At the `seats` level, which is
-// where a buyer chooses:
-//
-//   free        filled, in its category's colour
-//   taken       hollow, with a stroke across it: the canvas's form of the
-//               list's dashed border and strike, solid, because a dash does
-//               not read on a mark a few pixels across
-//   yours       filled, with a tick in the background colour
-//   pending     hollow, its edge dotted, with a dot in the middle
-//   releasing   filled in its category's colour, with a dashed ring about it:
-//               still held, on its way to being free
-//
-// and its flags are in its outline, whatever its state: a wheelchair space is
-// a square, a companion seat a diamond, any other seat a circle; a seat with
-// a restricted view has a short bar just over it. At the `dots` level a free
+// where a buyer chooses, a seat is its mark (`marks.ts`): free, under a
+// pointer (`DrawState.hover`), with the focus (`DrawState.focused`), the
+// buyer's, on its way in, on its way out, or taken, each with a fill, a ring,
+// a tick, a dot or an × of its own; and its flags are in its shape, whatever
+// its state: a wheelchair space is a rounded square with a figure of a
+// wheelchair, a companion seat a rounded diamond, any other seat a circle; a
+// seat with a restricted view has a bar over it. The radius of a mark is the
+// share of the pitch `DrawState.seatRadius` gives. At the `dots` level a free
 // seat is a small square, a taken one a stroke, the buyer's a larger square,
-// a pending one a hollow square, and one being given up a square with a ring.
+// a pending one a hollow square, and one being given up a square with a
+// dashed ring.
 //
 // The theme's `noCategoryColors` leaves the colours of categories out: places
 // and standing areas are filled with the theme's background, a free seat with
@@ -86,10 +81,14 @@
 //     an English one.
 
 import { defaultTheme, type PickerTheme } from '../theme';
+import { inkOn, parseColour, type Ground } from './colour';
 import { SEAT_RADIUS, detailOf, type Lod } from './lod';
+import { barPaint, markExtent, markPaints, shapeOf, type MarkColours, type MarkPaint, type MarkShape, type MarkState } from './marks';
 import { NAME_PX, type ModelLevel, type ModelSection } from './model';
-import { COMPANION, RESTRICTED_VIEW, WHEELCHAIR, querySeats, type SeatBlock } from './seat-index';
+import { RESTRICTED_VIEW, querySeats, type SeatBlock } from './seat-index';
 import { usable, viewRect, type Viewport } from './viewport';
+
+export { LABEL_CONTRAST, contrastOf, inkOn, parseColour, type Ground } from './colour';
 
 /**
  * What a draw shows of the buyer and of the sale. Each field is the store's
@@ -115,6 +114,12 @@ export interface DrawState {
   dpr: number;
   /** The level of detail each place was drawn at in the frame before, by id, for a caller that draws frame after frame (`lodAfter`). */
   lods?: Readonly<Record<string, Lod>>;
+  /** The seat with the focus, drawn with the focused mark where it is free; none where absent or `null`. */
+  focused?: string | null;
+  /** The seat under a fine pointer, drawn with the hover ring where it is free; none where absent or `null`. */
+  hover?: string | null;
+  /** A seat's radius as a share of its place's pitch (the theme's `seatRadius`); 0.38 where absent or no number above zero. */
+  seatRadius?: number;
 }
 
 /** The part of a 2D context a draw uses: what a canvas of the page, a worker's canvas and a test's stand-in all have. */
@@ -128,6 +133,8 @@ export type DrawContext = Pick<
   | 'moveTo'
   | 'lineTo'
   | 'arc'
+  | 'arcTo'
+  | 'quadraticCurveTo'
   | 'rect'
   | 'fill'
   | 'stroke'
@@ -140,6 +147,8 @@ export type DrawContext = Pick<
   | 'strokeStyle'
   | 'globalAlpha'
   | 'lineWidth'
+  | 'lineCap'
+  | 'lineJoin'
   | 'font'
   | 'textAlign'
   | 'textBaseline'
@@ -157,21 +166,16 @@ export { NAME_PX };
 export { SEAT_RADIUS };
 /** The least and the most size of a row's label, in CSS pixels; between them it is 45% of the pitch. */
 export const ROW_LABEL_PX = [8, 12] as const;
-/** The width of a seat's ring and stroke, in CSS pixels. */
+/** The width of the outline of a dot on its way in or out, and of the stroke of a taken dot, in CSS pixels. */
 const LINE = 1.5;
-/** The width of the bar over a seat with a restricted view, in CSS pixels. */
-const BAR_WIDTH = 1;
-/** The width of the tick on the buyer's seat, in CSS pixels: the same on every seat. */
-export const TICK_WIDTH = 2;
+/** The dash of the ring of a dot being given up, in CSS pixels. */
+const RELEASING_DASH: readonly number[] = [3, 2];
 /** The most parts of a standing area clear of its shapes that are kept, the largest, while they are worked out. */
 const FREE_PARTS = 64;
 /** The dash of the outline of a place or a standing area that has nothing free, in CSS pixels. */
 const SOLD_OUT_DASH: readonly number[] = [4, 3];
-/** How far the ring of a seat being given up stands off it, and the bar of a restricted view above it, in CSS pixels. */
+/** How far a table's name keeps from the marks of its seats beyond 1.2 of their radius, in CSS pixels. */
 const OFFSET = 2.5;
-
-type SeatState = 'free' | 'taken' | 'yours' | 'pending' | 'releasing';
-type Outline = 'circle' | 'square' | 'diamond';
 
 const own = (object: object, key: string): boolean => Object.prototype.hasOwnProperty.call(object, key);
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -212,33 +216,19 @@ export function overlayOf(overlay: unknown): (placeId: string, seatId: string | 
   }
 }
 
-/** The state of a seat, as the list says it: on its way in, on its way out, held, taken, or free. */
-function stateOf(state: DrawState, taken: ReadonlySet<string> | undefined, seatId: string): SeatState {
+/**
+ * The state of a seat, as the list says it: on its way in, on its way out,
+ * held, taken, or free; and a free seat with the focus or under the pointer
+ * is drawn so.
+ */
+function stateOf(state: DrawState, taken: ReadonlySet<string> | undefined, seatId: string): MarkState {
   if (state.pending.has(seatId)) return 'pending';
   if (state.releasing.has(seatId)) return 'releasing';
   if (state.yours.has(seatId)) return 'yours';
   if (taken !== undefined && taken.has(seatId)) return 'taken';
+  if (state.focused === seatId) return 'focused';
+  if (state.hover === seatId) return 'hover';
   return 'free';
-}
-
-const outlineOf = (flags: number): Outline => ((flags & WHEELCHAIR) !== 0 ? 'square' : (flags & COMPANION) !== 0 ? 'diamond' : 'circle');
-
-/** Adds the outline of a seat to the path. */
-function seatPath(context: DrawContext, outline: Outline, x: number, y: number, r: number): void {
-  if (outline === 'square') {
-    const half = 0.86 * r;
-    context.rect(x - half, y - half, 2 * half, 2 * half);
-  } else if (outline === 'diamond') {
-    const half = 1.2 * r;
-    context.moveTo(x, y - half);
-    context.lineTo(x + half, y);
-    context.lineTo(x, y + half);
-    context.lineTo(x - half, y);
-    context.closePath();
-  } else {
-    context.moveTo(x + r, y);
-    context.arc(x, y, r, 0, 2 * Math.PI);
-  }
 }
 
 /** A closed outline of flat CSS-pixel pairs as the path. */
@@ -377,79 +367,6 @@ function placeLabels(groups: LabelGroup[]): LabelGroup[] {
   return kept;
 }
 
-/** A number of a colour function: a number, or a percentage of `full`; `undefined` for anything else. */
-function amount(text: string, full: number): number | undefined {
-  const match = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(%?)$/.exec(text);
-  if (match === null) return undefined;
-  const value = Number(match[1]);
-  return match[2] === '%' ? (value / 100) * full : value;
-}
-
-/** A hue in degrees, written as a number or with `deg`, `grad`, `rad` or `turn`. */
-function hueOf(text: string): number | undefined {
-  const match = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(deg|grad|rad|turn)?$/.exec(text);
-  if (match === null) return undefined;
-  const value = Number(match[1]);
-  const unit = match[2] ?? 'deg';
-  return unit === 'deg' ? value : unit === 'grad' ? value * 0.9 : unit === 'rad' ? (value * 180) / Math.PI : value * 360;
-}
-
-const clamp = (value: number, most: number): number => Math.min(most, Math.max(0, value));
-
-/**
- * A colour as its three channels from 0 to 255 and its opacity from 0 to 1,
- * where it is written in one of these forms, as a theme may hold it: `#RGB`,
- * `#RGBA`, `#RRGGBB` or `#RRGGBBAA`; `rgb()` or `rgba()`, with commas or with
- * spaces and an optional `/ alpha`, each channel a number or a percentage;
- * `hsl()` or `hsla()` the same way, the hue a number or in `deg`, `grad`,
- * `rad` or `turn`. Values out of range are clamped, as CSS clamps them.
- * `undefined` for any other form: a named colour, a system colour, a newer
- * function. A draw has the context read those for it (`readColour`).
- */
-export function parseColour(colour: string): [number, number, number, number] | undefined {
-  const text = typeof colour === 'string' ? colour.trim().toLowerCase() : '';
-  const hex = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/.exec(text);
-  if (hex !== null) {
-    const digits = hex[1] as string;
-    const full = digits.length <= 4 ? [...digits].map((digit) => digit + digit).join('') : digits;
-    const [r, g, b, a] = [0, 2, 4, 6].map((at) => parseInt(full.slice(at, at + 2), 16));
-    return [r as number, g as number, b as number, full.length === 8 ? (a as number) / 255 : 1];
-  }
-  const call = /^(rgba?|hsla?)\((.*)\)$/.exec(text);
-  if (call === null) return undefined;
-  const inner = (call[2] as string).trim();
-  let parts: string[];
-  if (inner.includes(',')) parts = inner.split(',').map((part) => part.trim());
-  else {
-    const [main, alpha, extra] = inner.split('/');
-    if (extra !== undefined || main === undefined) return undefined;
-    parts = main.trim().split(/\s+/);
-    if (alpha !== undefined) parts.push(alpha.trim());
-  }
-  if (parts.length !== 3 && parts.length !== 4) return undefined;
-  const alpha = parts.length === 4 ? amount(parts[3] as string, 1) : 1;
-  if (alpha === undefined) return undefined;
-  if ((call[1] as string).startsWith('rgb')) {
-    const values = parts.slice(0, 3).map((part) => amount(part, 255));
-    if (values.some((value) => value === undefined)) return undefined;
-    const [r, g, b] = values.map((value) => Math.round(clamp(value as number, 255)));
-    return [r as number, g as number, b as number, clamp(alpha, 1)];
-  }
-  const hue = hueOf(parts[0] as string);
-  const saturation = /%$/.test(parts[1] as string) ? amount(parts[1] as string, 1) : undefined;
-  const lightness = /%$/.test(parts[2] as string) ? amount(parts[2] as string, 1) : undefined;
-  if (hue === undefined || saturation === undefined || lightness === undefined) return undefined;
-  const [h, sat, light] = [(((hue % 360) + 360) % 360) / 360, clamp(saturation, 1), clamp(lightness, 1)];
-  const q = light < 0.5 ? light * (1 + sat) : light + sat - light * sat;
-  const p = 2 * light - q;
-  const channel = (t: number): number => {
-    const u = t < 0 ? t + 1 : t > 1 ? t - 1 : t;
-    const value = u < 1 / 6 ? p + (q - p) * 6 * u : u < 1 / 2 ? q : u < 2 / 3 ? p + (q - p) * (2 / 3 - u) * 6 : p;
-    return Math.round(value * 255);
-  };
-  return sat === 0 ? [Math.round(light * 255), Math.round(light * 255), Math.round(light * 255), clamp(alpha, 1)] : [channel(h + 1 / 3), channel(h), channel(h - 1 / 3), clamp(alpha, 1)];
-}
-
 /**
  * What the context answers for a colour set as its fill style, or `undefined`
  * where it refuses it. A colour it refuses leaves the fill style as it was,
@@ -502,52 +419,6 @@ export function themeOn(context: Pick<CanvasRenderingContext2D, 'fillStyle'>, th
     mended[key] = defaultTheme[key];
   }
   return mended ?? theme;
-}
-
-/** The relative luminance of a colour, as WCAG 2 defines it. */
-const luminanceOf = (rgb: readonly number[]): number => {
-  const [r, g, b] = rgb.map((value) => {
-    const c = value / 255;
-    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  }) as [number, number, number];
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-};
-
-/** The contrast ratio of two colours, from 1 to 21, as WCAG 2 defines it. */
-export function contrastOf(a: readonly number[], b: readonly number[]): number {
-  const [la, lb] = [luminanceOf(a), luminanceOf(b)];
-  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
-}
-
-/** The contrast a label has against what is under it, at the least. */
-export const LABEL_CONTRAST = 4.5;
-
-/**
- * The colour of a label on a ground: the theme's text or its background,
- * whichever has the more contrast with the ground, where that is 4.5 to 1 or
- * more; else black or white, whichever has the more, which is always more
- * than 4.5 to 1. Where the ground cannot be read but the fill the label is on
- * can, black or white against that fill. Where neither can be read, the
- * theme's text, which the theme pairs with its background.
- */
-export function inkOn(ground: Ground, theme: PickerTheme, read: (colour: string) => readonly number[] | undefined = parseColour): string {
-  const under = ground.ground ?? ground.fill;
-  if (under === undefined) return theme.text;
-  if (ground.ground !== undefined) {
-    let best: string | undefined;
-    let most = 0;
-    for (const token of [theme.text, theme.background]) {
-      const rgb = read(token);
-      if (rgb === undefined || (rgb[3] ?? 1) < 1) continue;
-      const ratio = contrastOf(rgb, under);
-      if (ratio > most) {
-        best = token;
-        most = ratio;
-      }
-    }
-    if (best !== undefined && most >= LABEL_CONTRAST) return best;
-  }
-  return contrastOf([0, 0, 0], under) >= contrastOf([255, 255, 255], under) ? '#000000' : '#FFFFFF';
 }
 
 /** The points of an outline of the format as flat pairs, those of them that are two numbers; a list that is none is no point. */
@@ -619,16 +490,6 @@ interface Layer {
 }
 
 /**
- * What is painted under a point: `ground`, the colour there, where it can be
- * read; and `fill`, the topmost fill there whose colour can be read, as a
- * fallback where the ground cannot.
- */
-export interface Ground {
-  ground: number[] | undefined;
-  fill: number[] | undefined;
-}
-
-/**
  * The colour painted at a point of the canvas: the background, with each
  * layer that holds the point laid over it in turn. A layer whose colour
  * cannot be read leaves the ground unknown, and an opaque layer whose colour
@@ -664,6 +525,9 @@ class Pen {
   private alpha = -1;
   private width = -1;
   private dash = '';
+  /** Butt caps and mitred joins: a draw sets them first. */
+  private cap: CanvasLineCap | '' = 'butt';
+  private join: CanvasLineJoin | '' = 'miter';
   private font = '';
   private direction = '';
   private readonly context: DrawContext;
@@ -696,6 +560,14 @@ class Pen {
     this.context.setLineDash(value as number[]);
   }
 
+  lineCap(value: CanvasLineCap): void {
+    if (this.cap !== value) this.context.lineCap = this.cap = value;
+  }
+
+  lineJoin(value: CanvasLineJoin): void {
+    if (this.join !== value) this.context.lineJoin = this.join = value;
+  }
+
   fontOf(value: string): void {
     if (this.font !== value) this.context.font = this.font = value;
   }
@@ -708,7 +580,7 @@ class Pen {
   forget(): void {
     this.fill = this.stroke = undefined;
     this.alpha = this.width = -1;
-    this.dash = this.font = this.direction = '';
+    this.dash = this.cap = this.join = this.font = this.direction = '';
   }
 }
 
@@ -725,8 +597,11 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
   const dpr = Number.isFinite(state.dpr) && state.dpr > 0 ? state.dpr : 1;
   context.setTransform(dpr, 0, 0, dpr, 0, 0);
   if (!usable(viewport)) return counts;
-  // Whatever dash the context was left with is not this draw's: the pen takes the context to be without one.
+  // Whatever dash, caps and joins the context was left with are not this draw's: the pen takes the context to be without
+  // a dash, with butt caps and mitred joins, as a new context is.
   context.setLineDash([]);
+  context.lineCap = 'butt';
+  context.lineJoin = 'miter';
 
   const theme = themeOn(context, state.theme);
   const pen = new Pen(context);
@@ -912,7 +787,7 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
     const block = place.seats !== null && place.seats.count > 0 ? place.seats : null;
     if (!meets(place.bounds, 0) || (place.outline.length < 6 && block === null)) continue;
     // Whole where its seats or their state are not known: `detailOf` says when.
-    const { lod, pitchPx, radius } = detailOf(place, scale, state.taken, state.lods);
+    const { lod, pitchPx, radius } = detailOf(place, scale, state.taken, state.lods, state.seatRadius);
     const outline = pixels(place.outline);
     const placeCategory = soldAs(place.id, undefined) ?? place.category;
     if (outline.length >= 6) {
@@ -946,7 +821,7 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
       continue;
     }
     // As far beyond the edge as a mark reaches: its ring, or the bar over it.
-    const margin = (radius * 1.2 + OFFSET + LINE) / scale;
+    const margin = markExtent(radius) / scale;
     const taken = own(state.taken, place.id) ? state.taken[place.id] : undefined;
     querySeats(block, vx0 - margin, vy0 - margin, vx1 + margin, vy1 + margin, (index) => {
       const x = block.x[index] as number;
@@ -963,6 +838,9 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
     if (place.kind === 'table') tableName(context, pen, groups, place.name, block, outline, radius, nameWidth, toX, toY, clearOfShapes);
   }
   seats.draw(context, pen, theme);
+  // Caps and joins as a new context has them, for a caller that strokes over the draw.
+  pen.lineCap('butt');
+  pen.lineJoin('miter');
 
   // The names of the places drawn whole, a class of like size all together or none: every place of the class on the
   // canvas, and the class's tightest place wherever it is, must have its name fit its wedge clear of every shape. So a
@@ -987,7 +865,7 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
       if (boxesMeet(boxOfLabel(label), [0, 0, viewport.width, viewport.height])) labels.push(label);
     }
     const tightest = level.nameClasses[index]?.tightest;
-    if (every && tightest !== undefined && !members.some((member) => member.place === tightest) && detailOf(tightest, scale, state.taken, state.lods).lod === 'sections') {
+    if (every && tightest !== undefined && !members.some((member) => member.place === tightest) && detailOf(tightest, scale, state.taken, state.lods, state.seatRadius).lod === 'sections') {
       every = tightest.name !== '' && fits(tightest, pixels(tightest.outline)) !== undefined;
     }
     if (every && labels.length > 0) groups.push({ kind: 'place', labels });
@@ -1123,11 +1001,19 @@ function rowLabels(
   }
 }
 
-/** The marks of the seats of a draw, gathered by how they are drawn, so that each kind is one path. */
+/**
+ * The marks of the seats of a draw, gathered by how they are drawn, so that
+ * each kind is one path. At the `seats` level a kind is a state, a shape, a
+ * colour and a radius, and each of its paths is a path of `markPaints`, the
+ * one code `drawMark` draws a single mark with: so a seat on the map is the
+ * mark a host's key shows. At the `dots` level a dot is a square, and the
+ * focused and the hovered seat are free ones.
+ */
 class SeatMarks {
-  /** By kind, outline and colour: the x and y of each seat, and its radius. */
-  private readonly groups = new Map<string, { lod: 'dots' | 'seats'; state: SeatState; outline: Outline; colour: string; points: number[] }>();
-  private readonly bars: number[] = [];
+  /** By kind: the x and y of each seat, and at the `dots` level its radius. */
+  private readonly groups = new Map<string, { lod: 'dots' | 'seats'; state: MarkState; shape: MarkShape; colour: string; radius: number; points: number[] }>();
+  /** The bars of the seats with a restricted view, by state, shape and radius: the x and y of each. */
+  private readonly bars = new Map<string, { state: MarkState; shape: MarkShape; radius: number; points: number[] }>();
   private readonly dpr: number;
 
   constructor(dpr: number) {
@@ -1139,68 +1025,79 @@ class SeatMarks {
     return Math.round(value * this.dpr) / this.dpr;
   }
 
-  add(lod: 'dots' | 'seats', state: SeatState, flags: number, colour: string, x: number, y: number, radius: number): void {
-    const outline = lod === 'dots' ? 'square' : outlineOf(flags);
+  add(lod: 'dots' | 'seats', state: MarkState, flags: number, colour: string, x: number, y: number, radius: number): void {
+    const dots = lod === 'dots';
+    const drawn: MarkState = dots && (state === 'focused' || state === 'hover') ? 'free' : state;
+    const shape = dots ? 'square' : shapeOf(flags);
     // Only a free seat and one being given up are in their category's colour: the others are in the colour of their state.
-    const tinted = state === 'free' || state === 'releasing';
-    const key = `${lod}|${state}|${outline}|${tinted ? colour : ''}`;
+    const tinted = drawn === 'free' || drawn === 'releasing' || drawn === 'focused' || drawn === 'hover';
+    const key = dots ? `dots|${drawn}|${tinted ? colour : ''}` : `seats|${drawn}|${shape}|${tinted ? colour : ''}|${radius}`;
     let group = this.groups.get(key);
     if (group === undefined) {
-      group = { lod, state, outline, colour: tinted ? colour : '', points: [] };
+      group = { lod, state: drawn, shape, colour: tinted ? colour : '', radius, points: [] };
       this.groups.set(key, group);
     }
-    group.points.push(x, y, radius);
-    // How far the mark reaches above its middle, as a share of its radius: a circle, a square, a diamond's point.
-    if (lod === 'seats' && (flags & RESTRICTED_VIEW) !== 0) this.bars.push(x, y, radius, outline === 'square' ? 0.86 : outline === 'diamond' ? 1.2 : 1);
+    if (dots) group.points.push(x, y, radius);
+    else group.points.push(x, y);
+    if (dots || (flags & RESTRICTED_VIEW) === 0) return;
+    const barKey = `${drawn}|${shape}|${radius}`;
+    let bar = this.bars.get(barKey);
+    if (bar === undefined) {
+      bar = { state: drawn, shape, radius, points: [] };
+      this.bars.set(barKey, bar);
+    }
+    bar.points.push(x, y);
   }
 
   draw(context: DrawContext, pen: Pen, theme: PickerTheme): void {
-    const order: SeatState[] = ['free', 'releasing', 'taken', 'pending', 'yours'];
+    const order: MarkState[] = ['free', 'releasing', 'taken', 'pending', 'yours', 'hover', 'focused'];
     const groups = [...this.groups.values()].sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state));
+    const colours = (fill: string): MarkColours => ({ fill, text: theme.text, background: theme.background, seatYours: theme.seatYours, seatPending: theme.seatPending, seatTaken: theme.seatTaken, seatTakenFill: theme.seatTakenFill });
     for (const group of groups) {
       if (group.lod === 'dots') this.dots(context, pen, theme, group.state, group.colour, group.points);
-      else this.seats(context, pen, theme, group.state, group.outline, group.colour, group.points);
+      else for (const paint of markPaints(group.state, group.shape, group.radius, colours(group.colour))) this.paint(context, pen, paint, group.points);
     }
-    if (this.bars.length > 0) {
-      // A restricted view: a bar over the seat, in the colour of text, whatever the seat's state: a pixel above the top
-      // of its own mark, whatever the mark's shape, a pixel wide and shorter than the seat. Where rows stand one pitch
-      // apart it stays clear of the seat before it from the seats level up; but for a diamond under a diamond, whose two
-      // points are less than a pixel and a half apart below 17 pixels from seat to seat.
-      pen.lineDash([]);
-      pen.strokeStyle(theme.text);
-      pen.lineWidth(BAR_WIDTH);
-      context.beginPath();
-      for (let index = 0; index < this.bars.length; index += 4) {
-        const [x, y, r, reach] = [this.bars[index] as number, this.bars[index + 1] as number, this.bars[index + 2] as number, this.bars[index + 3] as number];
-        const top = y - reach * r - 1;
-        context.moveTo(x - 0.7 * r, top);
-        context.lineTo(x + 0.7 * r, top);
-      }
-      context.stroke();
-    }
+    // A restricted view: a bar over the seat, in the colour of text, whatever the seat's state, over every mark.
+    for (const bar of this.bars.values()) this.paint(context, pen, barPaint(bar.state, bar.shape, bar.radius, colours('')), bar.points);
     pen.lineDash([]);
+  }
+
+  /** One path of a mark, about every seat of `points` (x and y pairs), painted as `drawMark` paints it. */
+  private paint(context: DrawContext, pen: Pen, paint: MarkPaint, points: number[]): void {
+    if (paint.fill) pen.fillStyle(paint.colour);
+    else {
+      pen.strokeStyle(paint.colour);
+      pen.lineWidth(paint.width);
+      pen.lineDash(paint.dash);
+      pen.lineCap(paint.cap);
+      pen.lineJoin(paint.join);
+    }
+    context.beginPath();
+    for (let index = 0; index + 1 < points.length; index += 2) paint.path(context, points[index] as number, points[index + 1] as number);
+    if (paint.fill) context.fill();
+    else context.stroke();
   }
 
   private each(points: number[], mark: (x: number, y: number, r: number) => void): void {
     for (let index = 0; index < points.length; index += 3) mark(points[index] as number, points[index + 1] as number, points[index + 2] as number);
   }
 
-  private dots(context: DrawContext, pen: Pen, theme: PickerTheme, state: SeatState, colour: string, points: number[]): void {
-    // On the device's pixels: the corner and the side of a dot, and an outline a whole number of device pixels wide,
-    // which is sharp where its edge is on a pixel's middle for an odd width and on a pixel's edge for an even one.
-    const device = Math.max(1, Math.round(this.dpr));
-    const outlineWidth = device / this.dpr;
-    const shift = device % 2 === 1 ? 0.5 / this.dpr : 0;
-    const square = (grow: number, stroked: boolean) => (x: number, y: number, r: number): void => {
-      const side = Math.max(1 / this.dpr, this.snap(2 * r + grow));
+  private dots(context: DrawContext, pen: Pen, theme: PickerTheme, state: MarkState, colour: string, points: number[]): void {
+    // On the device's pixels: the corner and the side of a dot; and an outline, 1.5 px wide, has its edge on a device
+    // pixel's middle where it is an odd number of device pixels wide, so that it is sharp where it can be.
+    const shift = Math.round(LINE * this.dpr) % 2 === 1 ? 0.5 / this.dpr : 0;
+    const square = (side: (r: number) => number, stroked: boolean) => (x: number, y: number, r: number): void => {
+      const length = Math.max(1 / this.dpr, this.snap(side(r)));
       const offset = stroked ? shift : 0;
-      context.rect(this.snap(x - side / 2) + offset, this.snap(y - side / 2) + offset, side, side);
+      context.rect(this.snap(x - length / 2) + offset, this.snap(y - length / 2) + offset, length, length);
     };
     pen.lineDash([]);
+    pen.lineCap('butt');
+    pen.lineJoin('miter');
     if (state === 'taken') {
       // A stroke across where the dot would be, and no dot.
       pen.strokeStyle(theme.seatTaken);
-      pen.lineWidth(1);
+      pen.lineWidth(LINE);
       context.beginPath();
       this.each(points, (x, y, r) => {
         context.moveTo(x - r, y + r);
@@ -1210,76 +1107,27 @@ class SeatMarks {
       return;
     }
     if (state === 'pending') {
+      // A hollow square, a pixel larger than the dot.
       pen.strokeStyle(theme.seatPending);
-      pen.lineWidth(outlineWidth);
+      pen.lineWidth(LINE);
       context.beginPath();
-      this.each(points, square(1, true));
+      this.each(points, square((r) => 2 * r + 1, true));
       context.stroke();
       return;
     }
+    // The buyer's: a square 1.6 times the dot's side.
     pen.fillStyle(state === 'yours' ? theme.seatYours : colour);
     context.beginPath();
-    this.each(points, square(state === 'yours' ? 2 : 0, false));
+    this.each(points, square((r) => (state === 'yours' ? 1.6 * 2 * r : 2 * r), false));
     context.fill();
     if (state === 'releasing') {
-      pen.strokeStyle(theme.seatYours);
-      pen.lineWidth(outlineWidth);
-      context.beginPath();
-      this.each(points, square(3, true));
-      context.stroke();
-    }
-  }
-
-  private seats(context: DrawContext, pen: Pen, theme: PickerTheme, state: SeatState, outline: Outline, colour: string, points: number[]): void {
-    const path = (grow: number) => (x: number, y: number, r: number): void => seatPath(context, outline, x, y, r + grow);
-    if (state === 'free' || state === 'releasing' || state === 'yours') {
-      pen.fillStyle(state === 'yours' ? theme.seatYours : colour);
-      context.beginPath();
-      this.each(points, path(0));
-      context.fill();
-    }
-    if (state === 'yours') {
-      // A tick, in the colour of the background on the colour of the buyer's seats.
-      pen.lineDash([]);
-      pen.strokeStyle(theme.background);
-      context.beginPath();
-      this.each(points, (x, y, r) => {
-        context.moveTo(x - 0.45 * r, y);
-        context.lineTo(x - 0.1 * r, y + 0.35 * r);
-        context.lineTo(x + 0.45 * r, y - 0.35 * r);
-      });
-      pen.lineWidth(TICK_WIDTH);
-      context.stroke();
-    } else if (state === 'releasing') {
-      pen.lineDash([3, 2]);
-      pen.strokeStyle(theme.seatYours);
-      pen.lineWidth(LINE);
-      context.beginPath();
-      this.each(points, path(OFFSET));
-      context.stroke();
-    } else if (state === 'taken') {
-      pen.lineDash([]);
       pen.strokeStyle(theme.seatTaken);
       pen.lineWidth(LINE);
+      pen.lineDash(RELEASING_DASH);
       context.beginPath();
-      this.each(points, path(0));
-      // The stroke across, from the lower left to the upper right.
-      this.each(points, (x, y, r) => {
-        context.moveTo(x - 0.75 * r, y + 0.75 * r);
-        context.lineTo(x + 0.75 * r, y - 0.75 * r);
-      });
+      this.each(points, square((r) => 2 * r + 3, true));
       context.stroke();
-    } else if (state === 'pending') {
-      pen.lineDash([1.5, 2]);
-      pen.strokeStyle(theme.seatPending);
-      pen.lineWidth(LINE);
-      context.beginPath();
-      this.each(points, path(0));
-      context.stroke();
-      pen.fillStyle(theme.seatPending);
-      context.beginPath();
-      this.each(points, (x, y, r) => seatPath(context, 'circle', x, y, 0.3 * r));
-      context.fill();
+      pen.lineDash([]);
     }
   }
 }

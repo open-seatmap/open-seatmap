@@ -6,10 +6,11 @@ import type { MapDocument } from '../adapter';
 import { overlayCategory } from '../documents';
 import { defaultTheme } from '../theme';
 import { around, arena, built, chartOf, drawState, drawn, expectSound, fitPhone, hit, knownTaken, levelOf, onScreen, row, sample, seat, sectionLevel } from './canvas-rig.test';
-import { detailOf, lodFor } from './lod';
+import { detailOf, dotSide, lodFor } from './lod';
+import { drawMark, type MarkColours, type MarkState } from './marks';
 import { addSection, buildModel, type ModelLevel, type ModelSection } from './model';
 import { ADVANCE, RecordingContext as RecordingContextClass, type Recorded, type RecordingContext } from './recording-context';
-import { NAME_PX, TICK_WIDTH, colourOn, draw, overlayOf, parseColour, textDirection, themeOn, type DrawState } from './renderer';
+import { NAME_PX, colourOn, draw, overlayOf, parseColour, textDirection, themeOn, type DrawState } from './renderer';
 import { inConvex, seatAt, sectionAt } from './seat-index';
 import { fit, type Viewport } from './viewport';
 
@@ -129,22 +130,26 @@ describe('the state of a seat', () => {
     const free = seatDrawn({});
     const taken = seatDrawn({ taken: { S: new Set(['S-A-1']) } });
     expect(shapeOf(taken)).not.toEqual(shapeOf(free));
-    // Free: the seat's circle filled. Taken: no fill of it, its circle stroked and a stroke across it.
+    // Free: the seat's circle filled in its category's colour. Taken: its circle filled in the taken fill, and an × over it.
     expect(seatFills(free, LOWER)).toHaveLength(1);
     expect(seatFills(taken, LOWER)).toHaveLength(0);
+    expect(seatFills(taken, defaultTheme.seatTakenFill)).toHaveLength(1);
     const stroke = taken.of('stroke').filter((call) => call.strokeStyle === defaultTheme.seatTaken);
     expect(stroke).toHaveLength(1);
     expect(taken.of('arc')).toHaveLength(1);
-    expect(strokedLines(taken, defaultTheme.seatTaken)).toHaveLength(1);
+    expect(strokedLines(taken, defaultTheme.seatTaken)).toHaveLength(2);
   });
 
-  it("a taken seat's ring and stroke are in the theme's colour for a taken seat, #818B98 by default, and follow a theme that changes it", () => {
+  it("a taken seat's × is in the theme's colour for a taken seat, #818B98 by default, its disc in seatTakenFill, and both follow a theme that changes them", () => {
     expect(defaultTheme.seatTaken).toBe('#818B98');
     const taken = seatDrawn({ taken: { S: new Set(['S-A-1']) } });
     expect(taken.of('stroke').map((call) => call.strokeStyle)).toContain('#818B98');
-    const themed = seatDrawn({ taken: { S: new Set(['S-A-1']) }, theme: { ...defaultTheme, seatTaken: '#123456' } });
+    expect(seatFills(taken, defaultTheme.seatTakenFill)).toHaveLength(1);
+    const themed = seatDrawn({ taken: { S: new Set(['S-A-1']) }, theme: { ...defaultTheme, seatTaken: '#123456', seatTakenFill: '#654321' } });
     expect(themed.of('stroke').map((call) => call.strokeStyle)).toContain('#123456');
     expect(themed.of('stroke').map((call) => call.strokeStyle)).not.toContain('#818B98');
+    expect(seatFills(themed, '#654321')).toHaveLength(1);
+    expect(seatFills(themed, defaultTheme.seatTakenFill)).toHaveLength(0);
   });
 
   it("each state draws a sequence of its own: free, taken, the buyer's, on its way in, and on its way out", () => {
@@ -173,14 +178,61 @@ describe('the state of a seat', () => {
     const mine = seatDrawn({ yours: seats });
     expect(mine.of('fill').map((call) => call.fillStyle)).toContain(defaultTheme.seatYours);
     expect(mine.of('stroke').map((call) => call.strokeStyle)).toContain(defaultTheme.background);
-    // On its way out: in its category's colour, with a dashed ring in the buyer's.
+    // On its way out: in its category's colour, with a dashed ring in the colour of a taken seat's ×.
     const out = seatDrawn({ yours: seats, releasing: seats });
     expect(out.of('fill').map((call) => call.fillStyle)).toContain(LOWER);
-    expect(out.of('stroke').filter((call) => call.strokeStyle === defaultTheme.seatYours && call.lineDash.length > 0)).toHaveLength(1);
-    // On its way in: a dotted ring and a dot, in the colour of a seat that is pending.
+    expect(out.of('stroke').filter((call) => call.strokeStyle === defaultTheme.seatTaken && call.lineDash.length > 0)).toHaveLength(1);
+    // On its way in: a dashed ring and a dot, in the colour of a seat that is pending.
     const going = seatDrawn({ pending: seats });
     expect(going.of('stroke').filter((call) => call.strokeStyle === defaultTheme.seatPending && call.lineDash.length > 0)).toHaveLength(1);
     expect(going.of('fill').map((call) => call.fillStyle)).toContain(defaultTheme.seatPending);
+    // The focused seat and the hovered one are marks of a free seat: over any other state they draw that state.
+    // The two have the same calls, a fill and a ring, of other colours and sizes: told apart by what each is painted with.
+    const painted = (change: Partial<DrawState>): string => JSON.stringify(paintsFor(seatDrawn(change).calls));
+    expect(new Set([painted({ focused: 'S-A-1' }), painted({ hover: 'S-A-1' }), painted({})]).size).toBe(3);
+    expect(painted({ focused: 'S-A-1', hover: 'S-A-1' })).toBe(painted({ focused: 'S-A-1' }));
+    for (const other of [{ yours: seats }, { taken: { S: seats } }, { pending: seats }, { releasing: seats, yours: seats }] as Partial<DrawState>[]) {
+      expect(painted({ ...other, focused: 'S-A-1' })).toBe(painted(other));
+      expect(painted({ ...other, hover: 'S-A-1' })).toBe(painted(other));
+    }
+    // Absent, null or another seat's id: neither mark.
+    for (const other of [null, 'S-A-2', undefined]) expect(painted({ focused: other, hover: other })).toBe(painted({}));
+  });
+
+  it('one seat drawn by the map is drawn as drawMark draws it, in every state, with every flag and at both shares', () => {
+    const seats = new Set(['S-A-1']);
+    const states: [MarkState, Partial<DrawState>][] = [
+      ['free', {}],
+      ['hover', { hover: 'S-A-1' }],
+      ['focused', { focused: 'S-A-1' }],
+      ['yours', { yours: seats }],
+      ['pending', { pending: seats }],
+      ['releasing', { yours: seats, releasing: seats }],
+      ['taken', { taken: { S: seats } }],
+    ];
+    const colours: MarkColours = { fill: LOWER, text: defaultTheme.text, background: defaultTheme.background, seatYours: defaultTheme.seatYours, seatPending: defaultTheme.seatPending, seatTaken: defaultTheme.seatTaken, seatTakenFill: defaultTheme.seatTakenFill };
+    let compared = 0;
+    for (const flags of [[], ['wheelchair'], ['companion'], ['restricted_view'], ['wheelchair', 'restricted_view'], ['companion', 'restricted_view']] as SeatFlag[][]) {
+      const { level, viewport } = oneSeat(flags);
+      const place = level.places[0] as ModelSection;
+      for (const [state, change] of states) {
+        for (const share of [0.38, 0.26]) {
+          const { context } = drawn(level, viewport, { ...change, seatRadius: share });
+          const r = detailOf(place, viewport.scale, knownTaken(level), undefined, share).radius;
+          const reference = new RecordingContextClass();
+          drawMark(reference, ...onScreen(viewport, 0, 0), r, { state, flags, colours });
+          const expected = paintsFor(reference.calls);
+          const got = paintsFor(context.calls);
+          const start = got.findIndex((paint) => JSON.stringify(paint) === JSON.stringify(expected[0]));
+          expect(start, `${state} ${flags.join()} ${share}`).toBeGreaterThan(0);
+          expect(got.slice(start, start + expected.length), `${state} ${flags.join()} ${share}`).toEqual(expected);
+          // And nothing more of the seat after it.
+          expect(got.slice(start + expected.length)).toEqual([]);
+          compared += 1;
+        }
+      }
+    }
+    expect(compared).toBe(84);
   });
 
   it('at the seats level a wheelchair space, a companion seat and a restricted-view seat each draw a mark of their own, by shape and not by colour', () => {
@@ -193,22 +245,25 @@ describe('the state of a seat', () => {
     expect(new Set(sequences).size).toBe(4);
     // The same fill colour for every one of them: the mark is in the shape.
     for (const context of [plain, wheelchair, companion, restricted]) expect(seatFills(context, LOWER)).toHaveLength(1);
-    expect(plain.of('arc')).toHaveLength(1);
-    expect(wheelchair.of('rect')).toHaveLength(1);
-    expect(wheelchair.of('arc')).toHaveLength(0);
-    // A diamond: four corners, closed.
-    expect(companion.of('arc')).toHaveLength(0);
-    expect(companion.of('lineTo').length).toBeGreaterThanOrEqual(3);
+    const inSeatColour = (call: Recorded): boolean => call.op === 'fill' && call.fillStyle === LOWER && call.globalAlpha === 1;
+    expect(pick(shapesIn(plain, inSeatColour))).toEqual({ circles: 1, squares: 0, diamonds: 0 });
+    expect(pick(shapesIn(wheelchair, inSeatColour))).toEqual({ circles: 0, squares: 1, diamonds: 0 });
+    expect(pick(shapesIn(companion, inSeatColour))).toEqual({ circles: 0, squares: 0, diamonds: 1 });
+    expect(plain.of('arcTo')).toHaveLength(0);
+    // The wheelchair space's figure over it, in the background's colour: a head, and a body with a wheel.
+    expect(shapesIn(wheelchair, (call) => call.op === 'fill' && call.fillStyle === defaultTheme.background).circles).toBe(1);
+    expect(shapesIn(wheelchair, (call) => call.op === 'stroke' && call.strokeStyle === defaultTheme.background)).toMatchObject({ lines: 1, arcs: 1 });
     // A bar over the seat, in the colour of text.
     const bar = strokedLines(restricted, defaultTheme.text);
     expect(bar).toHaveLength(1);
     expect((bar[0]?.args[1] as number) < 100).toBe(true);
     // A seat with both flags is the wheelchair space it is.
     expect(shapeOf(both)).toEqual(shapeOf(wheelchair));
-    // The shape stays whatever the state: a taken wheelchair space is a square stroked.
+    // The shape stays whatever the state: a taken wheelchair space is a square in the taken fill, with the × and no figure.
     const takenSpace = seatDrawn({ taken: { S: new Set(['S-A-1']) } }, ['wheelchair']);
-    expect(takenSpace.of('rect')).toHaveLength(1);
+    expect(pick(shapesIn(takenSpace, (call) => call.op === 'fill' && call.fillStyle === defaultTheme.seatTakenFill))).toEqual({ circles: 0, squares: 1, diamonds: 0 });
     expect(takenSpace.of('stroke').filter((call) => call.strokeStyle === defaultTheme.seatTaken)).toHaveLength(1);
+    expect(takenSpace.calls.filter((call) => (call.op === 'fill' || call.op === 'stroke') && (call.op === 'fill' ? call.fillStyle : call.strokeStyle) === defaultTheme.background)).toEqual([]);
   });
 });
 
@@ -364,22 +419,56 @@ function theatre(more: Shape[] = []): ModelLevel {
   return levelOf(built(chartOf([{ id: 'L', name: 'Theatre', sections, shapes: [stage, ...more] }])).model, 'L');
 }
 
-/** The circles, squares and closed four-cornered paths (diamonds) of the paths that end in a fill or a stroke matching `ends`. */
-function shapesIn(context: RecordingContext, ends: (call: Recorded) => boolean): { arcs: number; rects: number; diamonds: number; lines: number } {
-  const found = { arcs: 0, rects: 0, diamonds: 0, lines: 0 };
-  let path: Recorded[] = [];
+/** Whether an `arc` goes all the way round. */
+const wholeArc = (call: Recorded): boolean => call.op === 'arc' && (call.args[4] as number) - (call.args[3] as number) >= 2 * Math.PI;
+
+/**
+ * The shapes of the paths that end in a fill or a stroke matching `ends`, each part of a path from its `moveTo`: a
+ * circle (an arc all the way round), a square (four rounded corners on a box's corners), a diamond (four rounded
+ * corners on its axes), a line (straight lines alone) and an arc (a part of a circle, with lines or without).
+ */
+function shapesIn(context: RecordingContext, ends: (call: Recorded) => boolean): { circles: number; squares: number; diamonds: number; lines: number; arcs: number } {
+  const found = { circles: 0, squares: 0, diamonds: 0, lines: 0, arcs: 0 };
+  const classify = (part: Recorded[]): void => {
+    if (part.length === 0) return;
+    const corners = part.filter((one) => one.op === 'arcTo');
+    if (part.some(wholeArc)) found.circles += 1;
+    else if (corners.length === 4) {
+      const xs = new Set(corners.map((one) => Math.round((one.args[0] as number) * 1e6)));
+      const ys = new Set(corners.map((one) => Math.round((one.args[1] as number) * 1e6)));
+      if (xs.size === 2 && ys.size === 2) found.squares += 1;
+      else found.diamonds += 1;
+    } else if (part.some((one) => one.op === 'arc')) found.arcs += 1;
+    else if (part.some((one) => one.op === 'lineTo')) found.lines += 1;
+  };
+  let parts: Recorded[][] = [];
   for (const call of context.calls) {
-    if (call.op === 'beginPath') path = [];
+    if (call.op === 'beginPath') parts = [];
+    else if (call.op === 'moveTo') parts.push([call]);
     else if (call.op === 'fill' || call.op === 'stroke') {
-      if (ends(call)) {
-        found.arcs += path.filter((one) => one.op === 'arc').length;
-        found.rects += path.filter((one) => one.op === 'rect').length;
-        found.diamonds += path.filter((one) => one.op === 'closePath').length;
-        found.lines += path.filter((one) => one.op === 'moveTo').length - path.filter((one) => one.op === 'arc').length - path.filter((one) => one.op === 'closePath').length;
-      }
-    } else path.push(call);
+      if (ends(call)) parts.forEach(classify);
+    } else if (['lineTo', 'arc', 'arcTo', 'quadraticCurveTo', 'closePath', 'rect'].includes(call.op)) {
+      if (parts.length === 0) parts.push([]);
+      (parts[parts.length - 1] as Recorded[]).push(call);
+    }
   }
   return found;
+}
+
+/** The counts of circles, squares and diamonds of `shapesIn`. */
+const pick = ({ circles, squares, diamonds }: { circles: number; squares: number; diamonds: number }): { circles: number; squares: number; diamonds: number } => ({ circles, squares, diamonds });
+
+/** Each path filled or stroked, from its `beginPath`: its calls with their arguments, and the values it was painted with. */
+function paintsFor(calls: Recorded[]): unknown[] {
+  const paints: unknown[] = [];
+  let path: { op: string; args: unknown[] }[] = [];
+  for (const call of calls) {
+    if (call.op === 'beginPath') path = [];
+    else if (call.op === 'fill') paints.push({ op: 'fill', fillStyle: call.fillStyle, globalAlpha: call.globalAlpha, path });
+    else if (call.op === 'stroke') paints.push({ op: 'stroke', strokeStyle: call.strokeStyle, globalAlpha: call.globalAlpha, lineWidth: call.lineWidth, lineDash: call.lineDash, lineCap: call.lineCap, lineJoin: call.lineJoin, path });
+    else if (['moveTo', 'lineTo', 'arc', 'arcTo', 'quadraticCurveTo', 'closePath', 'rect'].includes(call.op)) path.push({ op: call.op, args: call.args });
+  }
+  return paints;
 }
 
 describe('what each mark is drawn with', () => {
@@ -413,8 +502,8 @@ describe('what each mark is drawn with', () => {
   });
 
   it("every colour a draw uses is one of the theme's, a category's, or the stated fallback of a label, at every site", () => {
-    const theme = { ...defaultTheme, background: '#FEFDFC', text: '#010203', seatFree: '#A1A2A3', seatTaken: '#B1B2B3', seatYours: '#C1C2C3', seatPending: '#D1D2D3', sectionStroke: '#E1E2E3', focusRing: '#F1F2F3' };
-    const tokens = [theme.background, theme.text, theme.seatFree, theme.seatTaken, theme.seatYours, theme.seatPending, theme.sectionStroke];
+    const theme = { ...defaultTheme, background: '#FEFDFC', text: '#010203', seatFree: '#A1A2A3', seatTaken: '#B1B2B3', seatYours: '#C1C2C3', seatPending: '#D1D2D3', sectionStroke: '#E1E2E3', focusRing: '#F1F2F3', seatTakenFill: '#91929A' };
+    const tokens = [theme.background, theme.text, theme.seatFree, theme.seatTaken, theme.seatYours, theme.seatPending, theme.sectionStroke, theme.seatTakenFill];
     const { level, state } = statesLevel();
     const arenaLevel = levelOf(arena().model, 'arena');
     const categories = [...Object.values(level.chartColors), ...Object.values(arenaLevel.chartColors)];
@@ -449,36 +538,53 @@ describe('what each mark is drawn with', () => {
   it('at the seats level every state keeps the shape of every flag, and the bar of a restricted view', () => {
     const { level, state } = statesLevel();
     const { context } = drawn(level, around(225, 220, 20 / 50, 600, 500), state);
-    const twoOfEach = { arcs: 2, rects: 2, diamonds: 2 };
-    const pick = ({ arcs, rects, diamonds }: { arcs: number; rects: number; diamonds: number }) => ({ arcs, rects, diamonds });
+    const twoOfEach = { circles: 2, squares: 2, diamonds: 2 };
+    const fills = (colour: string) => (call: Recorded): boolean => call.op === 'fill' && call.fillStyle === colour && call.globalAlpha === 1;
+    const strokes = (colour: string, dashed: boolean) => (call: Recorded): boolean => call.op === 'stroke' && call.strokeStyle === colour && call.lineDash.length > 0 === dashed;
     // Free: filled in the category's colour at full strength (seats being given up are filled so too: the ring tells them).
-    expect(pick(shapesIn(context, (call) => call.op === 'fill' && call.fillStyle === '#1F6FEB' && call.globalAlpha === 1))).toEqual({ arcs: 4, rects: 4, diamonds: 4 });
-    expect(pick(shapesIn(context, (call) => call.op === 'stroke' && call.strokeStyle === defaultTheme.seatTaken))).toEqual(twoOfEach);
-    expect(pick(shapesIn(context, (call) => call.op === 'fill' && call.fillStyle === defaultTheme.seatYours))).toEqual(twoOfEach);
-    expect(pick(shapesIn(context, (call) => call.op === 'stroke' && call.strokeStyle === defaultTheme.seatPending))).toEqual(twoOfEach);
-    expect(pick(shapesIn(context, (call) => call.op === 'stroke' && call.strokeStyle === defaultTheme.seatYours))).toEqual(twoOfEach);
+    expect(pick(shapesIn(context, fills('#1F6FEB')))).toEqual({ circles: 4, squares: 4, diamonds: 4 });
+    // Taken: filled in the taken fill, with an × of two strokes each; being given up: a dashed ring of the same colour.
+    expect(pick(shapesIn(context, fills(defaultTheme.seatTakenFill)))).toEqual(twoOfEach);
+    expect(shapesIn(context, strokes(defaultTheme.seatTaken, false))).toEqual({ circles: 0, squares: 0, diamonds: 0, lines: 12, arcs: 0 });
+    expect(pick(shapesIn(context, strokes(defaultTheme.seatTaken, true)))).toEqual(twoOfEach);
+    // Yours: filled in the buyer's colour, with a ring of it.
+    expect(pick(shapesIn(context, fills(defaultTheme.seatYours)))).toEqual(twoOfEach);
+    expect(pick(shapesIn(context, strokes(defaultTheme.seatYours, false)))).toEqual(twoOfEach);
+    // On its way: the background's colour, a dashed edge and a dot.
+    expect(pick(shapesIn(context, strokes(defaultTheme.seatPending, true)))).toEqual(twoOfEach);
+    expect(pick(shapesIn(context, fills(defaultTheme.seatPending)))).toEqual({ circles: 6, squares: 0, diamonds: 0 });
     // Fifteen seats have a restricted view, three of each state: fifteen bars.
     expect(shapesIn(context, (call) => call.op === 'stroke' && call.strokeStyle === defaultTheme.text).lines).toBe(15);
   });
 
-  it('the bar of a restricted view sits a pixel over the top of its own mark, whatever the shape', () => {
+  it('the bar of a restricted view stands 0.35r over the top of its own mark, whatever the shape, r long and max(1.5, 0.12r) thick', () => {
     // A circle, a square and a diamond, each with a restricted view, alone in rows far apart.
     const marks = [[], ['wheelchair'], ['companion']] as SeatFlag[][];
     const rows = marks.map((flags, r) => row(`S-${r}`, String(r + 1), [seat(`S-${r}-1`, 0, r * 400, [...flags, 'restricted_view']), seat(`S-${r}-2`, 50, r * 400, flags.includes('companion') ? ['wheelchair'] : [])]));
     const level = levelOf(built(chartOf([sectionLevel(rows)])).model, 'L');
-    const top = [1, 0.86, 1.2];
-    for (const pitchPx of [10, 13, 16, 24, 40]) {
-      const viewport = around(25, 400, pitchPx / 50, 400, 1200);
-      const { context } = drawn(level, viewport);
-      const r = 0.38 * pitchPx;
-      const bars = strokedPaths(context, defaultTheme.text).flatMap((path) => path.filter((one) => one.op === 'lineTo'));
-      expect(bars).toHaveLength(3);
-      for (const [at, call] of bars.entries()) {
-        const markTop = onScreen(viewport, 0, at * 400)[1] - (top[at] as number) * r;
-        const y = call.args[1] as number;
-        // Its lower edge above the mark's top, and no more than two pixels over it.
-        expect(y + 0.5, `${pitchPx} px, mark ${at}`).toBeLessThan(markTop);
-        expect(y, `${pitchPx} px, mark ${at}`).toBeGreaterThan(markTop - 2.5);
+    // How far each shape reaches above its middle, as a share of r: a circle, a square, a rounded diamond's corner.
+    const top = [1, 0.95, 0.8 * Math.SQRT2 - 0.26 * Math.SQRT2 + 0.26];
+    for (const share of [0.38, 0.26]) {
+      for (const pitchPx of [10, 13, 16, 24, 40, 64]) {
+        const viewport = around(25, 400, pitchPx / 50, 400, 1200);
+        const { context } = drawn(level, viewport, { seatRadius: share });
+        const r = share * pitchPx;
+        const paths = strokedPaths(context, defaultTheme.text);
+        const bars = paths.flatMap((path) => path.filter((one) => one.op === 'lineTo'));
+        expect(bars).toHaveLength(3);
+        for (const [at, call] of bars.entries()) {
+          const flat = paths.flatMap((path) => path);
+          const start = flat[flat.indexOf(call) - 1] as Recorded;
+          const where = `${share} at ${pitchPx} px, mark ${at}`;
+          const [mx, my] = onScreen(viewport, 0, at * 400);
+          expect(call.args[1] as number, where).toBeCloseTo(my - (top[at] as number) * r - 0.35 * r, 9);
+          expect(start.args[1], where).toBe(call.args[1]);
+          expect(start.args[0] as number, where).toBeCloseTo(mx - r / 2, 9);
+          expect(call.args[0] as number, where).toBeCloseTo(mx + r / 2, 9);
+          const stroke = context.calls.slice(context.calls.indexOf(call)).find((one) => one.op === 'stroke');
+          expect(stroke?.lineWidth, where).toBeCloseTo(Math.max(1.5, 0.12 * r), 9);
+          expect(stroke?.strokeStyle).toBe(defaultTheme.text);
+        }
       }
     }
   });
@@ -489,9 +595,9 @@ describe('what each mark is drawn with', () => {
     const above = row('S-A', 'A', [seat('S-A-1', 0, 0), seat('S-A-2', 50, 0, ['wheelchair']), seat('S-A-3', 100, 0, ['companion'])]);
     const below = row('S-B', 'B', [seat('S-B-1', 0, 50, ['restricted_view']), seat('S-B-2', 50, 50, ['wheelchair', 'restricted_view']), seat('S-B-3', 100, 50, ['companion', 'restricted_view'])]);
     const level = levelOf(built(chartOf([sectionLevel([above, below])])).model, 'L');
-    // How far each seat of row A reaches below its middle, as a share of its radius: a circle, a square, a diamond.
-    const reach = [1, 0.86, 1.2];
-    for (const pitchPx of [10, 12, 16, 20, 24, 32, 40]) {
+    // How far each seat of row A reaches below its middle, as a share of its radius: a circle, a square, a rounded diamond.
+    const reach = [1, 0.95, 0.8 * Math.SQRT2 - 0.26 * Math.SQRT2 + 0.26];
+    for (const pitchPx of [10, 12, 16, 20, 24, 32, 40, 64]) {
       const viewport = around(50, 25, pitchPx / 50, 400, 300);
       const { context } = drawn(level, viewport);
       const r = 0.38 * pitchPx;
@@ -502,11 +608,9 @@ describe('what each mark is drawn with', () => {
       for (const call of bars) {
         const top = (call.args[1] as number) - width / 2;
         const x = call.args[0] as number;
-        const column = [0, 50, 100].findIndex((cx) => Math.abs(onScreen(viewport, cx, 0)[0] - x) < r * 1.5);
+        const column = [0, 50, 100].findIndex((cx) => Math.abs(onScreen(viewport, cx, 0)[0] + r / 2 - x) < 1e-9);
+        expect(column).toBeGreaterThanOrEqual(0);
         const bottomAbove = onScreen(viewport, 0, 0)[1] + (reach[column] as number) * r;
-        // A diamond under a diamond: below 17 pixels the two points are less than a pixel and a half apart, and a bar
-        // over the lower one's point cannot clear the upper one's; from 17 up it does.
-        if (column === 2 && pitchPx < 17) continue;
         expect(top, `${pitchPx} px, column ${column}`).toBeGreaterThan(bottomAbove);
         // Shorter than the seat, so that it reads as a mark of this seat and not as a line between seats.
         const flat = paths.flatMap((path) => path);
@@ -516,14 +620,46 @@ describe('what each mark is drawn with', () => {
     }
   });
 
-  it('at the dots level the buyer\'s seat, a pending one and one being given up each have their mark', () => {
+  it('a free dot is a square of dotSide(pitch) in its band colour; taken a 1.5 px seatTaken stroke; yours a square 1.6 times the side in seatYours; pending hollow 1.5 px in seatPending; releasing the square with a dashed ring', () => {
     const { level, state } = statesLevel();
-    const { context } = drawn(level, around(225, 220, 6 / 50, 600, 500), state);
-    expect(shapesIn(context, (call) => call.op === 'fill' && call.fillStyle === defaultTheme.seatYours).rects).toBe(6);
-    expect(shapesIn(context, (call) => call.op === 'stroke' && call.strokeStyle === defaultTheme.seatPending).rects).toBe(6);
-    expect(shapesIn(context, (call) => call.op === 'stroke' && call.strokeStyle === defaultTheme.seatYours).rects).toBe(6);
-    expect(shapesIn(context, (call) => call.op === 'fill' && call.fillStyle === '#1F6FEB' && call.globalAlpha === 1).rects).toBe(12);
-    expect(shapesIn(context, (call) => call.op === 'stroke' && call.strokeStyle === defaultTheme.seatTaken).lines).toBe(6);
+    for (const dpr of [1, 2]) {
+      const pitchPx = 8;
+      const { context } = drawn(level, around(225, 220, pitchPx / 50, 600, 500), { ...state, dpr, focused: 'S-free-0', hover: 'S-free-1' });
+      const snap = (value: number): number => Math.round(value * dpr) / dpr;
+      const side = dotSide(pitchPx);
+      expect(side).toBe(4);
+      /** The sides of the squares of the paths painted so. */
+      const sides = (ends: (call: Recorded) => boolean): number[] => {
+        const found: number[] = [];
+        let path: Recorded[] = [];
+        for (const call of context.calls) {
+          if (call.op === 'beginPath') path = [];
+          else if (call.op === 'rect') path.push(call);
+          else if ((call.op === 'fill' || call.op === 'stroke') && ends(call)) found.push(...path.map((one) => one.args[2] as number));
+        }
+        return found;
+      };
+      // Free, and the focused and hovered seats, which are free seats at this level: twelve and the twelve being given up.
+      expect(sides((call) => call.op === 'fill' && call.fillStyle === LOWER && call.globalAlpha === 1)).toEqual(Array(12).fill(snap(side)));
+      // Taken: a stroke across, 1.5 px, and no square.
+      const taken = context.of('stroke').filter((call) => call.strokeStyle === defaultTheme.seatTaken && call.lineDash.length === 0);
+      expect(taken.map((call) => call.lineWidth)).toEqual([1.5]);
+      expect(shapesIn(context, (call) => call === taken[0]).lines).toBe(6);
+      expect(sides((call) => call === taken[0])).toEqual([]);
+      // Yours: a square 1.6 times the side, on the device's pixels.
+      expect(sides((call) => call.op === 'fill' && call.fillStyle === defaultTheme.seatYours)).toEqual(Array(6).fill(snap(1.6 * side)));
+      // On its way: a hollow square, 1.5 px, a pixel larger than the dot.
+      const pending = context.of('stroke').filter((call) => call.strokeStyle === defaultTheme.seatPending);
+      expect(pending.map((call) => [call.lineWidth, call.lineDash])).toEqual([[1.5, []]]);
+      expect(sides((call) => call === pending[0])).toEqual(Array(6).fill(snap(side + 1)));
+      expect(context.of('fill').filter((call) => call.fillStyle === defaultTheme.seatPending)).toEqual([]);
+      // Being given up: the dot, and a dashed ring about it.
+      const releasing = context.of('stroke').filter((call) => call.strokeStyle === defaultTheme.seatTaken && call.lineDash.length > 0);
+      expect(releasing).toHaveLength(1);
+      expect(sides((call) => call === releasing[0])).toEqual(Array(6).fill(snap(side + 3)));
+      // No ring of the focused or hovered mark at this level.
+      expect(context.of('stroke').filter((call) => call.strokeStyle === defaultTheme.seatYours)).toEqual([]);
+    }
   });
 
   it('where two outlines hold a point, sectionAt answers the one drawn later, which is on top', () => {
@@ -567,37 +703,53 @@ describe('what a draw leaves to nobody', () => {
     expect(strokes[0]?.lineDash).toEqual([]);
   });
 
-  it('a dot and the outline of a dot lie on the device pixels at a ratio of 1, the outline a pixel wide', () => {
+  it('a dot and the outline of a dot lie on the device pixels, the outline 1.5 px wide, at a ratio of 1 and of 2', () => {
     const { model } = built(chartOf([sectionLevel([row('S-A', 'A', [0, 1, 2, 3, 4].map((k) => seat(`S-A-${k + 1}`, k * 50 + 0.3, 0.7)))])]));
     const level = levelOf(model, 'L');
     const seats = new Set(['S-A-2', 'S-A-3']);
-    for (const pitchPx of [4.4, 7.3, 9.9]) {
-      const { context } = drawn(level, around(100, 0, pitchPx / 50, 300, 100), { dpr: 1, pending: new Set(['S-A-2']), yours: seats, releasing: new Set(['S-A-3']) });
-      const rects = context.of('rect');
-      expect(rects.length).toBeGreaterThan(5);
-      for (const call of rects) {
-        const [x, y, w, h] = call.args as number[];
-        const stroked = context.calls.slice(context.calls.indexOf(call)).find((one) => one.op === 'fill' || one.op === 'stroke')?.op === 'stroke';
-        const offset = stroked ? 0.5 : 0;
-        for (const value of [x as number, y as number]) expect(Math.abs(value - offset - Math.round(value - offset)), `${pitchPx} ${stroked ? 'outline' : 'dot'}`).toBeLessThan(1e-9);
-        for (const value of [w as number, h as number]) expect(Math.abs(value - Math.round(value))).toBeLessThan(1e-9);
+    for (const dpr of [1, 2]) {
+      for (const pitchPx of [4.4, 7.3, 9.9]) {
+        const { context } = drawn(level, around(100, 0, pitchPx / 50, 300, 100), { dpr, pending: new Set(['S-A-2']), yours: seats, releasing: new Set(['S-A-3']) });
+        const rects = context.of('rect');
+        expect(rects.length).toBeGreaterThan(5);
+        for (const call of rects) {
+          const [x, y, w, h] = (call.args as number[]).map((value) => value * dpr) as [number, number, number, number];
+          const stroked = context.calls.slice(context.calls.indexOf(call)).find((one) => one.op === 'fill' || one.op === 'stroke')?.op === 'stroke';
+          // A line of 1.5 px is 3 device pixels at a ratio of 2: its edge on a pixel's middle, so that it is sharp.
+          const offset = stroked && dpr === 2 ? 0.5 : 0;
+          for (const value of [x, y]) expect(Math.abs(value - offset - Math.round(value - offset)), `${dpr} ${pitchPx} ${stroked ? 'outline' : 'dot'}`).toBeLessThan(1e-9);
+          for (const value of [w, h]) expect(Math.abs(value - Math.round(value))).toBeLessThan(1e-9);
+        }
+        for (const call of context.of('stroke').filter((one) => one.strokeStyle === defaultTheme.seatPending || one.strokeStyle === defaultTheme.seatTaken)) expect(call.lineWidth).toBe(1.5);
       }
-      for (const call of context.of('stroke').filter((one) => one.strokeStyle === defaultTheme.seatPending || one.strokeStyle === defaultTheme.seatYours)) expect(call.lineWidth).toBe(1);
     }
   });
 
-  it("the tick of the buyer's seat is as wide in every place, whatever the first seat drawn", () => {
+  it("the tick of the buyer's seat is max(1.8, 0.17r) wide in each place, whatever the first seat drawn", () => {
     // Two sections, 40 and 60 cm from seat to seat, every seat the buyer's.
     const near = row('A-A', 'A', [0, 1, 2].map((k) => seat(`A-A-${k + 1}`, k * 40, 0)));
     const far = row('B-A', 'A', [0, 1, 2].map((k) => seat(`B-A-${k + 1}`, 400 + k * 60, 0)));
     const level = levelOf(built(chartOf([{ id: 'L', name: 'Level', sections: [{ id: 'A', name: 'A', defaultCategory: 'A', rows: [near] }, { id: 'B', name: 'B', defaultCategory: 'A', rows: [far] }] }])).model, 'L');
     const yours = new Set([...['A-A-1', 'A-A-2', 'A-A-3'], ...['B-A-1', 'B-A-2', 'B-A-3']]);
-    for (const order of [[0, 1], [1, 0]]) {
-      level.places.reverse();
-      const { context } = drawn(level, around(300, 0, 1, 800, 200), { yours });
-      const ticks = context.of('stroke').filter((call) => call.strokeStyle === defaultTheme.background);
-      expect(ticks.length, String(order)).toBeGreaterThan(0);
-      for (const call of ticks) expect(call.lineWidth).toBe(TICK_WIDTH);
+    for (const [scale, widths] of [
+      [1, [0.17 * 0.38 * 40, 0.17 * 0.38 * 60]],
+      [0.3, [1.8, 1.8]],
+    ] as const) {
+      for (const order of [[0, 1], [1, 0]]) {
+        level.places.reverse();
+        const { context } = drawn(level, around(300, 0, scale, 800, 200), { yours });
+        // Each tick by the seat it is drawn on: three in each place, each as wide as its place's radius makes it.
+        const ticks = context.of('stroke').filter((call) => call.strokeStyle === defaultTheme.background);
+        expect(ticks.length, String(order)).toBe(2);
+        const byX = ticks.map((call) => {
+          const path = context.calls.slice(0, context.calls.indexOf(call));
+          const first = path[path.map((one) => one.op).lastIndexOf('beginPath') + 1] as Recorded;
+          return [first.args[0] as number, call.lineWidth] as const;
+        });
+        byX.sort((a, b) => a[0] - b[0]);
+        expect(byX[0]?.[1], `${scale} ${String(order)}`).toBeCloseTo(widths[0], 9);
+        expect(byX[1]?.[1], `${scale} ${String(order)}`).toBeCloseTo(widths[1], 9);
+      }
     }
   });
 
@@ -655,7 +807,8 @@ describe('the device pixel ratio', () => {
     // The same widths and the same circles at every ratio: CSS pixels, scaled once by the transform.
     expect(new Set(widths).size).toBe(1);
     expect(new Set(arcs).size).toBe(1);
-    expect(JSON.parse(widths[0] as string)).toContain(1.5);
+    // The taken seat's ×, at its least width.
+    expect(JSON.parse(widths[0] as string)).toContain(1.4);
   });
 
   it("a dot is put on the device's pixels, at a ratio of 1.5 as at 2", () => {

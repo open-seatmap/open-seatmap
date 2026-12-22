@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { around, arena, built, chartOf, drawn, expectFiniteViewport, expectSound, fitPhone, hit, levelOf, onScreen, row, sample, seat, sectionLevel } from './canvas-rig.test';
-import { SEAT_RADIUS } from './lod';
-import { inConvex, sectionAt } from './seat-index';
+import { around, arena, built, chartOf, drawn, expectFiniteViewport, expectSound, fitPhone, hit, knownTaken, levelOf, onScreen, row, sample, seat, sectionLevel } from './canvas-rig.test';
+import { SEAT_RADIUS, detailOf } from './lod';
+import type { ModelSection } from './model';
+import { inConvex, seatAt, sectionAt } from './seat-index';
 import { fit, type Viewport } from './viewport';
 
 describe('seatAt', () => {
@@ -30,6 +31,39 @@ describe('seatAt', () => {
     // A reach of its own, which is never less than the mark: 1.22 of its radius, 13.9 pixels here.
     expect(hit(level, viewport, 1000 + 15, 0, 5)).toBeNull();
     expect(hit(level, viewport, 1000 + 13, 0, 5)).toBe('T-A-1');
+  });
+
+  it('hit equals draw at seatRadius 0.26: seatAt reaches max(22 px, 1.22r) and detailOf takes the same share', () => {
+    // T-A-1 stands alone, its place's pitch 30 cm like S's.
+    const level = levelOf(
+      built(chartOf([{ id: 'L', name: 'Level', sections: [{ id: 'S', name: 'S', defaultCategory: 'A', rows: [row('S-A', 'A', [seat('S-A-1', 0, 0), seat('S-A-2', 30, 0), seat('S-A-3', 60, 0)])] }, { id: 'T', name: 'T', defaultCategory: 'A', rows: [row('T-A', 'A', [seat('T-A-1', 1000, 0)])] }] }])).model,
+      'L',
+    );
+    const lone = level.places[1] as ModelSection;
+    const taken = knownTaken(level);
+    const at = (pitchPx: number): Viewport => ({ x: 0, y: -100, scale: pitchPx / 30, width: 3000, height: 200 });
+    const [cx, cy] = onScreen(at(44), 1000, 0);
+    for (const [share, pitchPx] of [[0.26, 44], [0.26, 64], [0.38, 44], [0.38, 64]] as const) {
+      const viewport = at(pitchPx);
+      const [x, y] = onScreen(viewport, 1000, 0);
+      // What is drawn: the mark's radius, the share of the pitch, as detailOf gives it at that share.
+      const detail = detailOf(lone, viewport.scale, taken, undefined, share);
+      expect(detail.radius, `${share} at ${pitchPx}`).toBeCloseTo(share * pitchPx, 9);
+      const drawnRadii = drawn(level, viewport, { seatRadius: share }).context.of('arc').map((call) => call.args[2] as number);
+      expect(drawnRadii, `${share} at ${pitchPx}`).toContain(detail.radius);
+      // What is hit: within 22 px of its middle, or 1.22 of that radius where that is more.
+      const reach = Math.max(22, 1.22 * detail.radius);
+      expect(seatAt(level, viewport, x + reach - 0.1, y, { taken }, undefined, share), `${share} at ${pitchPx}`).toBe('T-A-1');
+      expect(seatAt(level, viewport, x + reach + 0.1, y, { taken }, undefined, share), `${share} at ${pitchPx}`).toBeNull();
+    }
+    // At a 44 px pitch and 0.26, r = 11.44 and the reach is 22 px.
+    expect(seatAt(level, at(44), cx + 21.9, cy, { taken }, undefined, 0.26)).toBe('T-A-1');
+    expect(seatAt(level, at(44), cx + 22.1, cy, { taken }, undefined, 0.26)).toBeNull();
+    // At 64 px the share tells: 0.26 reaches 22 px, the default 0.38 reaches 1.22 × 24.32.
+    const [fx, fy] = onScreen(at(64), 1000, 0);
+    expect(seatAt(level, at(64), fx + 25, fy, { taken }, undefined, 0.26)).toBeNull();
+    expect(seatAt(level, at(64), fx + 25, fy, { taken })).toBe('T-A-1');
+    expect(detailOf(lone, at(64).scale, taken).radius).toBeCloseTo(0.38 * 64, 9);
   });
 
   it('a seat drawn as a mark is hit anywhere on its mark, and a seat drawn as a dot or a place drawn whole is not hit', () => {

@@ -253,7 +253,7 @@ export function Canvas(props: CanvasProps): ReactElement {
     const before = state.lods.get(level.id);
     draw(context, level, viewport, { free: {}, taken: drawing.taken, yours: NONE, pending: NONE, releasing: NONE, categoryColors: {}, theme: state.theme, dpr: state.size.ratio, ...(before === undefined ? {} : { lods: before }) });
     const after: Record<string, Lod> = {};
-    for (const place of level.places) after[place.id] = detailOf(place, viewport.scale, drawing.taken, before).lod;
+    for (const place of level.places) after[place.id] = detailOf(place, viewport.scale, drawing.taken, before, defaultTheme.seatRadius).lod;
     state.lods.set(level.id, after);
     const toX = (x: number): number => (x - viewport.x) * viewport.scale;
     const toY = (y: number): number => (y - viewport.y) * viewport.scale;
@@ -322,7 +322,8 @@ export function Canvas(props: CanvasProps): ReactElement {
     if (level === undefined || viewport === undefined) return null;
     const { taken } = latest.current.drawing;
     const lods = held.current.lods.get(level.id);
-    const seat = seatAt(level, viewport, px, py, lods === undefined ? { taken } : { taken, lods });
+    // At the share of the pitch the renderer draws with where the draw is handed none: the default theme's.
+    const seat = seatAt(level, viewport, px, py, lods === undefined ? { taken } : { taken, lods }, undefined, defaultTheme.seatRadius);
     if (seat !== null) return { kind: 'seat', id: seat };
     const place = sectionAt(level, viewport, px, py);
     if (place !== null) return { kind: 'place', id: place };

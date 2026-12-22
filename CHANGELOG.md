@@ -13,6 +13,11 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 ### Added
 
 - Theme fields `textMuted`, `seatTakenFill`, `stageFill`, `stageText`, `seatRadius`, `plateAlpha` and `venueColors`.
+- `drawMark` and `markSvg`, the marks the map draws, for a host's own key or swatch.
+
+### Changed
+
+- Seat marks: a filled taken mark with an ×, a ringed mark for the buyer's seats, a rounded square with a figure for wheelchair spaces, a rounded diamond for companion seats, and a focused mark.
 
 ### Spec
 

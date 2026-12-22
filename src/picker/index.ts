@@ -39,5 +39,8 @@ export { defaultTheme } from './theme';
 export type { PickerTheme } from './theme';
 export { mountListView } from './list/list-view';
 export { mountMapView } from './canvas/map-view';
+export { drawMark, markSvg } from './canvas/marks';
+export type { MarkColours, MarkSpec, MarkState } from './canvas/marks';
+export type { DrawContext } from './canvas/renderer';
 export { applyTheme } from './list/apply-theme';
 export { newIdempotencyKey } from './ids';
