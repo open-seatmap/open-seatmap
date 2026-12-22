@@ -713,15 +713,15 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
   }
 
   /**
-   * The caption of each place of a level, in the host's words (`captionOf`): made again only when what it is made from
-   * changed, so that a draw at each frame of a pan is handed the same captions.
+   * The caption of each place and standing area of a level, in the host's words (`captionOf`): made again only when
+   * what it is made from changed, so that a draw at each frame of a pan is handed the same captions.
    */
   function captionsNow(level: ModelLevel): Record<string, Caption> {
     const from = [level, state?.index, state?.free, state?.map, state?.categories];
     if (captionsOf !== undefined && from.every((value, index) => value === captionsOf?.from[index])) return captionsOf.value;
     const value = record<Caption>();
     if (state !== undefined) {
-      for (const place of level.places) {
+      for (const place of [...level.places, ...level.areas]) {
         const caption = captionOf(place.id, state, options, ctx.text);
         if (caption !== null) value[place.id] = caption;
       }

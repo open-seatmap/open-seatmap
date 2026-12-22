@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { splitChart, type ChartIndex, type Level, type Row, type SeatFlag, type Shape, type Table } from '../../format/index';
+import { splitChart, type ChartIndex, type Level, type Point, type Row, type SeatFlag, type Shape, type Table } from '../../format/index';
 import { generateRows } from '../../build/index';
 import { generateArena } from '../../samples/arena';
 import type { MapDocument } from '../adapter';
@@ -2545,6 +2545,11 @@ describe('captions, row letters and seat numbers', () => {
     const over = wordsOf(floor, { captions: caption });
     expect(over).toEqual(expect.arrayContaining(parts));
     expect(over).not.toContain('Floor');
+    // The area's own caption, where it would meet the place's: the place's is placed first.
+    const both = wordsOf(floor, { captions: { ...caption, GA: { title: 'F', detail: '', free: '' } } });
+    expect(both).toEqual(expect.arrayContaining(parts));
+    expect(both).not.toContain('F');
+    expect(wordsOf(floor, { captions: { GA: { title: 'F', detail: '', free: '' } } })).toContain('F');
     // A wall across where the caption would stand, or a piece of decor whose line crosses its free count: no part of it.
     for (const shape of [
       { kind: 'wall', points: [[-100, 130], [600, 130], [600, 140], [-100, 140]] },
@@ -2553,8 +2558,8 @@ describe('captions, row letters and seat numbers', () => {
       const blocked = wordsOf(levelWith({ shapes: [shape] }), { captions: caption });
       for (const part of parts) expect(blocked, shape.kind).not.toContain(part);
     }
-    // Over the samples and the arena, from the dots level in, a caption for every place: no two labels meet, and no part
-    // of a caption is on a shape.
+    // Over the samples and the arena, from the dots level in, a caption for every place and standing area: no two labels
+    // meet, and no part of a caption is on a shape.
     const scenes: [string, ModelLevel, Viewport][] = [];
     for (const name of ['theatre-50', 'mixed-floor', 'balcony-2-levels', 'hall-50', 'club-12']) {
       for (const level of built(sample(name)).model.levels) {
@@ -2569,7 +2574,7 @@ describe('captions, row letters and seat numbers', () => {
     let captions = 0;
     for (const [what, level, at] of scenes) {
       const every: Record<string, Caption> = {};
-      for (const place of level.places) every[place.id] = { title: place.name, detail: 'Band A · $25.00', free: 'Free: 123' };
+      for (const place of [...level.places, ...level.areas]) every[place.id] = { title: place.name, detail: 'Band A · $25.00', free: 'Free: 123' };
       for (const compact of [false, true]) {
         const { context } = drawn(level, at, { captions: every, compact });
         expectApart(context, `${what}${compact ? ' compact' : ''}`);
@@ -2675,5 +2680,98 @@ describe('captions, row letters and seat numbers', () => {
       expect(words(100)).toEqual(expect.arrayContaining(Object.values(full.K)));
       for (const part of Object.values(full.K)) expect(words(reach - 0.5)).not.toContain(part);
     }
+  });
+
+  it("a standing area's caption stands inside it, at its centroid or beside the shapes over it, from the dots level in: whole, else the area's name alone, as before", () => {
+    const callsOf = (level: ModelLevel, viewport: Viewport, change: Partial<DrawState>): Recorded[] => drawn(level, viewport, change).context.of('fillText');
+    const wordsOf = (level: ModelLevel, viewport: Viewport, change: Partial<DrawState>): string[] => callsOf(level, viewport, change).map((call) => call.args[0] as string);
+    // hall-50's standing area at a desktop's fit: each part of its caption, once; its name is not drawn beside it.
+    const hall = levelOf(built(sample('hall-50')).model, 'main');
+    const standing = { title: 'Standing', detail: 'Band A · $25.00', free: 'Free: 10' };
+    const hallCalls = callsOf(hall, fit(hall, 1200, 900), { captions: { GA1: standing } });
+    for (const part of Object.values(standing)) expect(hallCalls.filter((call) => call.args[0] === part), part).toHaveLength(1);
+    expect(hallCalls.find((call) => call.args[0] === 'Standing')?.font).toMatch(/^650 14px /);
+    // Floor: 6,000 by 2,000 cm, its centroid at (3,000, 1,000). The level's pitch, 50 cm, is that of a row of three seats
+    // far above it.
+    const caption = { title: 'Floor', detail: 'Band A · $25.00', free: 'Free: 120' };
+    const parts = Object.values(caption);
+    const levelWith = (shape: Point[], extra: Partial<Level> = {}): ModelLevel => {
+      const kept = { id: 'K', name: 'Kept', defaultCategory: 'A', rows: [row('K-A', 'A', [seat('K-A-1', 0, -9000), seat('K-A-2', 50, -9000), seat('K-A-3', 100, -9000)])] };
+      return levelOf(built(chartOf([{ id: 'L', name: 'Level', ...extra, sections: [kept, ...(extra.sections ?? [])], areas: [{ id: 'GA', name: 'Floor', capacity: 200, defaultCategory: 'A', shape }] }])).model, 'L');
+    };
+    const wide: Point[] = [[0, 0], [6000, 0], [6000, 2000], [0, 2000]];
+    const floor = levelWith(wide);
+    const at = (scale: number): Viewport => around(3000, 1000, scale, 1200, 900);
+    /** The three parts drawn, each once, and their boxes. */
+    const lineOf = (calls: Recorded[], what: string): Recorded[] =>
+      parts.map((part) => {
+        const found = calls.filter((call) => call.args[0] === part);
+        expect(found, `${what}: ${part}`).toHaveLength(1);
+        return found[0] as Recorded;
+      });
+    // At the dots level (8 px from seat to seat) and the seats level (20), and at a phone's size: one line, the title at
+    // 650, the detail and the free count at 500 in textMuted, 6 px apart, their feet level, the line's middle at the
+    // area's centroid, and every part inside the area.
+    let line: [number, number, number, number] = [0, 0, 0, 0];
+    for (const [scale, compact] of [
+      [0.16, false],
+      [0.4, false],
+      [0.16, true],
+    ] as const) {
+      const what = `${scale}${compact ? ' compact' : ''}`;
+      expect(lodFor(50 * scale), what).not.toBe('sections');
+      const [title, detail, free] = lineOf(callsOf(floor, at(scale), { captions: { GA: caption }, compact }), what) as [Recorded, Recorded, Recorded];
+      expect(title.font, what).toMatch(compact ? /^650 12\.5px / : /^650 14px /);
+      expect(detail.font, what).toMatch(/^500 13px /);
+      expect(free.font, what).toMatch(/^500 13px /);
+      expect([detail.fillStyle, free.fillStyle], what).toEqual([defaultTheme.textMuted, defaultTheme.textMuted]);
+      const [tb, db, fb] = [boxOf(title), boxOf(detail), boxOf(free)];
+      expect(db[0] - tb[2], what).toBeCloseTo(6, 9);
+      expect(fb[0] - db[2], what).toBeCloseTo(6, 9);
+      expect(db[3], what).toBeCloseTo(tb[3], 9);
+      expect(fb[3], what).toBeCloseTo(tb[3], 9);
+      const [cx, cy] = onScreen(at(scale), 3000, 1000);
+      expect((tb[0] + fb[2]) / 2, what).toBeCloseTo(cx, 6);
+      expect((Math.min(tb[1], db[1], fb[1]) + tb[3]) / 2, what).toBeCloseTo(cy, 6);
+      for (const box of [tb, db, fb]) expect(boxInPolygon(box, toPixels(wide, at(scale))), what).toBe(true);
+      if (scale === 0.16 && !compact) line = [tb[0], Math.min(tb[1], db[1], fb[1]), fb[2], tb[3]];
+    }
+    // No captions handed, as in the editor, or at the sections level (3 px from seat to seat): its name alone.
+    for (const [scale, change] of [
+      [0.16, {}],
+      [0.06, { captions: { GA: caption } }],
+    ] as const) {
+      const calls = callsOf(floor, at(scale), change);
+      expect(calls.filter((call) => call.args[0] === 'Floor').map((call) => call.font.startsWith('650 ')), String(scale)).toEqual([false]);
+      for (const part of [caption.detail, caption.free]) expect(calls.map((call) => call.args[0]), String(scale)).not.toContain(part);
+    }
+    // A stage over the centroid: the caption stands beside it, every part inside the area and off the stage.
+    const stage: Point[] = [[2000, 500], [4000, 500], [4000, 1500], [2000, 1500]];
+    for (const call of lineOf(callsOf(levelWith(wide, { shapes: [{ kind: 'stage', points: stage }] }), at(0.16), { captions: { GA: caption } }), 'beside a stage')) {
+      expect(boxInPolygon(boxOf(call), toPixels(wide, at(0.16))), String(call.args[0])).toBe(true);
+      expect(boxMeetsPolygon(boxOf(call), toPixels(stage, at(0.16)), true), String(call.args[0])).toBe(false);
+    }
+    /** That none of the caption is drawn, and the area's name is, once, as a name. */
+    const nameOnly = (calls: Recorded[], what: string): void => {
+      for (const part of [caption.detail, caption.free]) expect(calls.map((call) => call.args[0]), what).not.toContain(part);
+      expect(calls.filter((call) => call.args[0] === 'Floor').map((call) => call.font.startsWith('650 ')), what).toEqual([false]);
+    };
+    // A narrow area, 1,000 cm across, 160 px at the dots level: the line does not fit inside it.
+    nameOnly(callsOf(levelWith([[0, 0], [1000, 0], [1000, 2000], [0, 2000]]), around(500, 1000, 0.16, 1200, 900), { captions: { GA: caption } }), 'narrow');
+    // A row of seats of another section 4 px above the line, inside the area: within their dots' reach.
+    const y = at(0.16).y + (line[1] - 4) / 0.16;
+    const over = { id: 'P', name: 'Over', defaultCategory: 'A', rows: [row('P-A', 'A', [seat('P-A-1', 2950, y), seat('P-A-2', 3000, y), seat('P-A-3', 3050, y)])] };
+    nameOnly(callsOf(levelWith(wide, { sections: [over] }), at(0.16), { captions: { GA: caption } }), 'under seats');
+    // Under the bar over the canvas's top, or a pixel off its left edge: none of the caption.
+    for (const [what, viewport, change] of [
+      ['under the bar', at(0.16), { bandTop: line[1] + 1 }],
+      ['off the canvas', { ...at(0.16), x: at(0.16).x + (line[0] + 1) / 0.16 }, {}],
+    ] as const) {
+      const words = wordsOf(floor, viewport, { captions: { GA: caption }, ...change });
+      for (const part of [caption.detail, caption.free]) expect(words, what).not.toContain(part);
+    }
+    // In sight with the bar and the canvas's edge just clear of it: drawn.
+    lineOf(callsOf(floor, at(0.16), { captions: { GA: caption }, bandTop: line[1] - 0.5 }), 'below the bar');
+    lineOf(callsOf(floor, { ...at(0.16), x: at(0.16).x + (line[0] - 0.5) / 0.16 }, { captions: { GA: caption } }), 'on the canvas');
   });
 });

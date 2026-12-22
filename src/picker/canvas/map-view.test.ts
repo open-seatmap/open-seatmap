@@ -394,6 +394,12 @@ describe('drawing', () => {
     // The toolkit's own words where the host gives none.
     const plain = await mapRig({ width: 1200, height: 800 });
     expect(plain.last().state.captions?.S1).toEqual({ title: 'Stalls', detail: '', free: text('section.free', { count: 30 }) });
+    // A standing area's caption, by its own name: hall-50's, drawn inside it.
+    const hall = await mapRig({ chart: HALL, width: 1200, height: 800, picker: { categoryText: { A: { name: 'Band A', price: '$25.00' } }, strings: { 'section.free': 'Free: {count}' } } });
+    expect(hall.last().state.captions?.GA1).toEqual({ title: 'Standing', detail: 'Band A · $25.00', free: 'Free: 10' });
+    const drawnWords = hall.last().context.of('fillText');
+    expect(drawnWords.map((call) => call.args[0])).toContain('Free: 10');
+    expect(drawnWords.find((call) => call.args[0] === 'Standing')?.font).toMatch(/^650 /);
   });
 
   it('the map hands the draw the places whose seats it numbered in the frame before, so that numbers stay down to 0.9 of 44 px', async () => {

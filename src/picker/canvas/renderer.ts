@@ -60,11 +60,12 @@
 //
 // The labels: the names of sections and tables at the `sections` level, and
 // a table's in its middle at the others where its seats leave room; a
-// section's caption above its plate at the `dots` and `seats` levels, where
-// the draw is handed one (`DrawState.captions`, in the host's words: the
-// renderer writes no word of its own); the letters of a place's rows beyond
-// each end of them at the `seats` level; and the names of standing areas and
-// the labels of shapes at every level.
+// section's caption above its plate at the `dots` and `seats` levels, and a
+// standing area's inside the area, where the draw is handed one
+// (`DrawState.captions`, in the host's words: the renderer writes no word of
+// its own); the letters of a place's rows beyond each end of them at the
+// `seats` level; the names of standing areas, at every level where no caption
+// of theirs is drawn; and the labels of shapes at every level.
 //
 //   - Each is drawn whole or not at all: whole where the box the canvas
 //     measures for it lies inside the outline it names, and it is clipped to
@@ -83,6 +84,15 @@
 //     foot of each 12 pixels above the edge's higher end, 9 at a phone's
 //     size. Where the parts, 6 pixels apart, do not fit between the edge's
 //     ends, none of it is drawn: a caption is never cut.
+//   - A standing area's caption is one line inside the area: the title, the
+//     detail and the free count in those sizes, 6 pixels apart, their feet
+//     level, the line's middle at the area's centroid or, where it does not
+//     fit there, where the area's name would stand beside the shapes over
+//     it. It is drawn whole or not at all: where every part lies inside the
+//     area, on the canvas below the bar, clear of every shape and of every
+//     seat as a section's caption is; and it is clipped to the area. Where
+//     it is not drawn for any of those, the area's name stands, as it does
+//     with no caption and at the `sections` level.
 //   - A row's letter is 600, a quarter of the pitch from 11 to 13 pixels,
 //     its middle 0.92 of the pitch past the end seat of its row. A place's
 //     rows are lettered at both ends or at neither, by every row of it and
@@ -181,7 +191,7 @@ export interface DrawState {
   bandTop?: number;
   /** Whether the map is at a phone's size, where the stage's label and a caption's title are smaller and a caption nearer its plate; `false` where absent. */
   compact?: boolean;
-  /** Each place's caption, by id, drawn above its plate at the `dots` and `seats` levels; none where absent, as in the editor's draw. */
+  /** Each place's caption, by id, drawn above its plate at the `dots` and `seats` levels, and each standing area's, drawn inside it there; none where absent, as in the editor's draw. */
   captions?: Readonly<Record<string, Caption>>;
   /** The places whose seats' marks carried their numbers in the frame before, by id, for a caller that draws frame after frame (`numbersAt`). */
   numbered?: Readonly<Record<string, boolean>>;
@@ -1086,6 +1096,42 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
     }
     groups.push({ kind: 'caption', labels: parts });
   };
+  /**
+   * A standing area's caption, one line inside the area (flat CSS-pixel pairs): its title, its detail `CAPTION_SPACE`
+   * after it and its free count `CAPTION_SPACE` after that, their feet level, the line's middle at the area's centroid
+   * or, where it does not fit there, beside the shapes painted over the area, where the area's name would stand. Placed
+   * whole or not at all: at the first of those points where every part lies inside the area, on the canvas below the
+   * bar, and clear of every shape; else none of it, and `undefined`.
+   */
+  const areaCaption = (caption: Caption, outline: number[]): LabelGroup | undefined => {
+    const parts: { text: string; size: number; weight: number; muted: boolean; width: number }[] = [];
+    for (const [text, size, weight, muted] of [
+      [caption.title, titlePx, CAPTION_TITLE_WEIGHT, false],
+      [caption.detail, CAPTION_TEXT_PX, CAPTION_TEXT_WEIGHT, true],
+      [caption.free, CAPTION_TEXT_PX, CAPTION_TEXT_WEIGHT, true],
+    ] as const) {
+      if (text === '') continue;
+      pen.fontOf(fontOf(size, weight));
+      parts.push({ text, size, weight, muted, width: context.measureText(text).width });
+    }
+    if (parts.length === 0 || outline.length < 6) return undefined;
+    const span = parts.reduce((sum, part) => sum + part.width, CAPTION_SPACE * (parts.length - 1));
+    const tall = Math.max(...parts.map((part) => part.size));
+    for (const [cx, cy] of [centroidOf(outline), ...besideShapes(outline)]) {
+      const labels: Label[] = [];
+      let x = cx - span / 2;
+      for (const part of parts) {
+        const y = cy + tall / 2 - part.size / 2;
+        const label: Label = { text: part.text, x, y, size: part.size, width: part.width, clip: outline, weight: part.weight, align: 'left', ...(part.muted ? { muted: true } : {}) };
+        const box = boxOfLabel(label);
+        if (!boxInside(outline, false, x + part.width / 2, y, part.width / 2, part.size / 2) || box[0] < 0 || box[2] > viewport.width || box[1] < bandTop || box[3] > viewport.height || !clearOfShapes(box)) break;
+        labels.push(label);
+        x += part.width + CAPTION_SPACE;
+      }
+      if (labels.length === parts.length) return { kind: 'caption', labels };
+    }
+    return undefined;
+  };
   // The seats drawn as dots or marks, by place, and how far from a seat's middle a caption keeps: as far as its dot or
   // its mark reaches, whatever its state, and `OFFSET` beyond. Known once every place is drawn.
   const seated: { block: SeatBlock; keep: number }[] = [];
@@ -1109,6 +1155,8 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
   const groups: LabelGroup[] = [];
   // The captions, kept apart until every place's seats are drawn: then those clear of every seat join the labels.
   const captionGroups: LabelGroup[] = [];
+  // The standing areas' captions, each with the area's name, which stands instead where seats keep the caption out.
+  const areaCaptions: { group: LabelGroup; instead: LabelGroup[] }[] = [];
 
   // A standing area: whole at the sections level of the level's pitch, as a place is, its corners rounded as a plate's;
   // from the dots level in, a plate.
@@ -1133,7 +1181,15 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
       context.stroke();
       pen.lineDash([]);
     } else plateOn(points, false, plain ? theme.seatFree : colourOf(soldAs(area.id, undefined) ?? area.defaultCategory), share === 0);
-    named(groups, 'area', area.name, points, false);
+    // From the dots level in, its caption inside it, where the draw has one and it fits whole; else its name.
+    const caption = areasWhole ? undefined : captionFor(area.id);
+    const group = caption === undefined ? undefined : areaCaption(caption, points);
+    if (group === undefined) named(groups, 'area', area.name, points, false);
+    else {
+      const instead: LabelGroup[] = [];
+      named(instead, 'area', area.name, points, false);
+      areaCaptions.push({ group, instead });
+    }
   }
 
   /**
@@ -1328,6 +1384,9 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
   // A caption over a seat would hide it, and its ink is chosen for the plate or the background under it, not for the
   // seat's colour: one that comes near any seat drawn, its own place's or another's, is left out, all of it.
   for (const group of captionGroups) if (group.labels.every((label) => clearOfSeats(boxOfLabel(label)))) groups.push(group);
+  // A standing area's caption after the places', so that a place's is placed first where two would meet; where seats
+  // keep it out, the area's name, as without a caption.
+  for (const { group, instead } of areaCaptions) groups.push(...(group.labels.every((label) => clearOfSeats(boxOfLabel(label))) ? [group] : instead));
   // Caps and joins as a new context has them, for a caller that strokes over the draw.
   pen.lineCap('butt');
   pen.lineJoin('miter');
