@@ -5,7 +5,7 @@
 export const FORMAT_VERSION = 1;
 
 /** The version of the specification under `spec/v1` that this code implements. */
-export const SPEC_VERSION = '1.0.0';
+export const SPEC_VERSION = '1.1.0';
 
 /**
  * Fields that are not the format's own. Flat, at most 16 keys; the format

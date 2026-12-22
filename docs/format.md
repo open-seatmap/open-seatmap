@@ -123,6 +123,19 @@ The sample arena of this repository (`npm run gen:arena -- --out arena.chart.jso
 
 `npm test` holds this chart to the reference validator, so it stays valid as the format reads it.
 
+## Heights, in registered `ext` keys
+
+The format gives `ext` no meaning, but for the keys SPEC.md registers ("Registered keys"). Since 1.1.0 four are registered, for a reader that draws the venue in three dimensions; each is a number in the chart's units, and each is optional:
+
+| Key | Written on | What it is |
+|---|---|---|
+| `elevation` | a level, or a section | the height of the floor under the front row, above the floor of the first level; a section's value is used instead of its level's |
+| `rake` | a section, or a level | how much the floor rises from one row to the next; a section's value is used instead of its level's |
+| `height` | a shape of kind `stage` or `wall` | the height of the stage's deck, or of the wall |
+| `depth` | a shape of kind `stage` | how far the stage's deck reaches past its drawn shape, away from the seats |
+
+A shape has no id, so its keys are on the shape itself. A reader that draws heights uses its own value for a key that is absent, is not a number, or lies outside what it supports; `docs/picker.md`, "The venue's heights", gives the values the picker's 3D view uses. A reader of 1.0 ignores these keys, as it ignores every key it does not know. The sample `balcony-heights` is `balcony-2-levels` with its balcony raised to 4.5 m, rising 0.3 m a row, and a stage 1 m high that reaches 3 m upstage.
+
 ## Reading and checking a chart in code
 
 ```ts

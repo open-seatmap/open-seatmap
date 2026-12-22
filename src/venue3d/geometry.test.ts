@@ -1,0 +1,378 @@
+// The venue in three dimensions, as plain data: where each seat stands and
+// which way it faces, the treads of the rows, the parapets of raised floors,
+// the stage, the room, and the shapes, tables and standing areas of the chart.
+
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { parseChartBytes, splitChart, validateChart, type Chart, type Point } from '../format/index';
+import type { PickerState } from '../picker/index';
+import { generateArena } from '../samples/arena';
+import { buildVenueGeometry, geometrySteps, type GeoSeat, type VenueGeometry } from './geometry';
+import { resolveHeights } from './heights';
+
+const SPEC = new URL('../../spec/v1/', import.meta.url);
+
+/** A sample chart of the format, read from its bytes as a reader reads a chart. */
+function sample(name: string): Chart {
+  const read = parseChartBytes(readFileSync(new URL(`samples/${name}.chart.json`, SPEC)));
+  if (read.chart === null) throw new Error(`${name} is not a valid chart`);
+  return read.chart;
+}
+
+/** The names of the samples a reader must accept, as the format lists them. */
+function validSampleNames(): string[] {
+  const listed = JSON.parse(readFileSync(new URL('samples/invalid/index.json', SPEC), 'utf8')) as { valid: string[] };
+  return listed.valid.map((path) => path.replace('../', '').replace('.chart.json', ''));
+}
+
+/** The state of a store that has read the chart: its index, and the sections open, every one unless `open` names some. */
+function stateOf(chart: Chart, open?: readonly string[]): PickerState {
+  const { index, sections } = splitChart(chart);
+  const shown = sections.filter((document) => open === undefined || open.includes(document.section.id));
+  return {
+    status: 'ready',
+    selectable: true,
+    map: null,
+    index,
+    levels: index.levels.map((level) => ({ id: level.id, name: level.name })),
+    level: index.levels[0]?.id ?? null,
+    sections: Object.fromEntries(shown.map((document) => [document.section.id, document.section])),
+    free: {},
+    taken: {},
+    hold: null,
+    pending: { add: [], remove: [] },
+    otherHold: null,
+    remainingSeconds: null,
+    message: null,
+    stranded: [],
+    maxSeats: 10,
+    busy: false,
+    categories: {},
+    holdFlags: {},
+    holdSections: {},
+    accessibleSeats: 'reserved',
+    confirmation: null,
+    awaitingHost: null,
+  };
+}
+
+/** A copy of a chart that is still valid, changed by `change`. */
+function changed(chart: Chart, change: (copy: Chart) => void): Chart {
+  const copy = structuredClone(chart);
+  change(copy);
+  const problem = validateChart(copy)[0];
+  if (problem !== undefined) throw new Error(`the changed chart is not valid: ${problem.rule} at ${problem.path}`);
+  return copy;
+}
+
+/** The geometry of a state, with the heights of its chart. */
+function geometry(state: PickerState): VenueGeometry {
+  return buildVenueGeometry(state, resolveHeights(state));
+}
+
+/** The seats of a row, in the order of the row. */
+function rowSeats(built: VenueGeometry, rowId: string): GeoSeat[] {
+  return built.seats.filter((seat) => seat.rowId === rowId);
+}
+
+/** The one floor every seat of a row stands on. */
+function floorOfRow(built: VenueGeometry, rowId: string): number {
+  const floors = new Set(rowSeats(built, rowId).map((seat) => seat.floor));
+  expect(floors.size, rowId).toBe(1);
+  return [...floors][0] ?? NaN;
+}
+
+const THEATRE = sample('theatre-50');
+const BALCONY = sample('balcony-2-levels');
+const CLUB = sample('club-12');
+
+describe('buildVenueGeometry', () => {
+  it("theatre-50: the Circle's front row stands higher than the Stalls' back row: the rake runs on across the level's sections", () => {
+    const built = geometry(stateOf(THEATRE));
+    expect(floorOfRow(built, 'S2-D')).toBeGreaterThan(floorOfRow(built, 'S1-C'));
+    // The rows stand 1.5, 2.1, 2.7, 4.5 and 5.1 m from the stage's front edge. The Stalls' front row is the level's
+    // nearest, the median gap between rows is 0.6 m, and the floor rises 0.12 m for each 0.6 m.
+    expect(floorOfRow(built, 'S1-A')).toBeCloseTo(0, 9);
+    expect(floorOfRow(built, 'S1-B')).toBeCloseTo(0.12, 9);
+    expect(floorOfRow(built, 'S1-C')).toBeCloseTo(0.24, 9);
+    expect(floorOfRow(built, 'S2-D')).toBeCloseTo(0.6, 9);
+    expect(floorOfRow(built, 'S2-E')).toBeCloseTo(0.72, 9);
+    // So the Circle needs no parapet: its front row is not a metre above the Stalls' back row in front of it.
+    expect(built.parapets).toEqual([]);
+
+    // Every seat of hall-50 is in front of its stage's front edge (y -50 cm), so a row's distance is taken from that
+    // edge's line: Section 2, beside the stage rather than in front of it (x 8.5 to 13 m, the stage 0 to 5 m), rises
+    // as Section 1 does.
+    const hall = geometry(stateOf(sample('hall-50')));
+    for (const [rowId, floor] of [['S1-A', 0], ['S1-B', 0.12], ['S2-A', 0], ['S2-B', 0.12]] as const) expect(floorOfRow(hall, rowId), rowId).toBeCloseTo(floor, 9);
+
+    // The step is the gap between consecutive rows of one section: two sections 0.9 m from row to row, standing 0.4 m
+    // out of line with each other, rise 0.12 m for each 0.9 m, not for each 0.4 or 0.5 m between their rows together.
+    const staggered = geometry(stateOf(changed(THEATRE, (copy) => {
+      const [stalls, circle] = copy.levels[0]?.sections ?? [];
+      stalls?.rows.forEach((row, k) => row.seats.forEach((seat) => (seat.y = 100 + 90 * k)));
+      circle?.rows.forEach((row, k) => row.seats.forEach((seat) => {
+        seat.x += 600;
+        seat.y = 140 + 90 * k;
+      }));
+    })));
+    expect(floorOfRow(staggered, 'S1-B')).toBeCloseTo(0.12, 9);
+    expect(floorOfRow(staggered, 'S1-C')).toBeCloseTo(0.24, 9);
+    expect(floorOfRow(staggered, 'S2-D')).toBeCloseTo((0.12 * 40) / 90, 9);
+    expect(floorOfRow(staggered, 'S2-E')).toBeCloseTo((0.12 * 130) / 90, 9);
+  });
+
+  it('each row is one flat tread, and every seat faces the stage focus along its row normal', () => {
+    for (const [name, chart] of [
+      ['theatre-50', THEATRE],
+      ['balcony-2-levels', BALCONY],
+      ['the arena of curved rows', generateArena()],
+    ] as const) {
+      const built = geometry(stateOf(chart));
+      const focus = built.stageFocus;
+      if (focus === null) throw new Error(`${name} has no stage focus`);
+      const rows = chart.levels.flatMap((level) => (level.sections ?? []).flatMap((section) => section.rows));
+      expect(built.treads.map((tread) => tread.rowId), name).toEqual(rows.map((row) => row.id));
+      for (const tread of built.treads) {
+        const seats = rowSeats(built, tread.rowId);
+        expect(seats.length, tread.rowId).toBeGreaterThan(0);
+        for (const [index, seat] of seats.entries()) {
+          expect(seat.floor, seat.id).toBe(tread.top);
+          // The tangent from the seat's neighbours in its row, one of them at either end.
+          const before = seats[Math.max(0, index - 1)] ?? seat;
+          const after = seats[Math.min(seats.length - 1, index + 1)] ?? seat;
+          const length = Math.hypot(after.x - before.x, after.z - before.z);
+          const tangent = [(after.x - before.x) / length, (after.z - before.z) / length] as const;
+          expect(Math.hypot(seat.facing[0], seat.facing[1]), seat.id).toBeCloseTo(1, 12);
+          expect(Math.abs(seat.facing[0] * tangent[0] + seat.facing[1] * tangent[1]), seat.id).toBeLessThan(1e-9);
+          expect(seat.facing[0] * (focus[0] - seat.x) + seat.facing[1] * (focus[1] - seat.z), seat.id).toBeGreaterThan(0);
+        }
+      }
+    }
+
+    // A row's tread runs 0.6 m past its end seats and halfway to the rows beside it; theatre-50's are 0.6 m apart, its
+    // seats 0.5 m.
+    const built = geometry(stateOf(THEATRE));
+    const middle = built.treads.find((tread) => tread.rowId === 'S1-B');
+    expect(middle?.path[0]).toBeCloseTo(-2.85, 9);
+    expect(middle?.path[(middle?.path.length ?? 0) - 2]).toBeCloseTo(2.85, 9);
+    expect(middle?.front).toBeCloseTo(0.3, 9);
+    expect(middle?.back).toBeCloseTo(0.3, 9);
+    expect(middle?.bottom).toBe(0);
+    for (const seat of built.seats) {
+      expect(seat.spacing, seat.id).toBeCloseTo(0.5, 9);
+      expect(seat.rowSpacing, seat.id).toBeCloseTo(0.6, 9);
+    }
+
+    // The treads and the rake come from the index, so a section not open yet has its treads, no seats, and changes no
+    // floor of another.
+    const partly = geometry(stateOf(THEATRE, ['S1']));
+    expect(partly.treads.map((tread) => [tread.rowId, tread.top])).toEqual(built.treads.map((tread) => [tread.rowId, tread.top]));
+    expect(partly.seats.map((seat) => seat.id)).toEqual(built.seats.filter((seat) => seat.placeId === 'S1').map((seat) => seat.id));
+  });
+
+  it('balcony-2-levels: the upper level gets a parapet 0.6 m before its front row and a soffit where the stalls lie beneath', () => {
+    const built = geometry(stateOf(BALCONY));
+    expect(built.parapets.map((parapet) => [parapet.levelId, parapet.placeId])).toEqual([
+      ['balcony', 'BL'],
+      ['balcony', 'BR'],
+    ]);
+    for (const parapet of built.parapets) {
+      // The front rows are at y 100 cm, z 1.0 m, and face the stage at z below 0.
+      expect(rowSeats(built, `${parapet.placeId}-A`).every((seat) => Math.abs(seat.z - 1) < 1e-9)).toBe(true);
+      for (let index = 1; index < parapet.path.length; index += 2) expect(parapet.path[index]).toBeCloseTo(0.4, 9);
+      expect(parapet.base).toBeCloseTo(3.2, 9);
+      expect(parapet.top - parapet.base).toBeCloseTo(0.8, 9);
+      expect(parapet.thickness).toBe(0.1);
+      expect(parapet.under.kind).toBe('soffit');
+      expect(parapet.under.top).toBeCloseTo(3.2, 9);
+      expect(parapet.under.bottom).toBeCloseTo(2.9, 9);
+    }
+
+    // Where no level lies beneath, a raised floor stands on a solid block down to the floor: theatre-50's Circle at 2 m.
+    const raised = geometry(stateOf(changed(THEATRE, (copy) => {
+      const circle = copy.levels[0]?.sections?.find((section) => section.id === 'S2');
+      if (circle !== undefined) circle.ext = { elevation: 200 };
+    })));
+    expect(raised.parapets.map((parapet) => [parapet.placeId, parapet.under.kind, parapet.under.bottom])).toEqual([['S2', 'block', 0]]);
+    expect(raised.parapets[0]?.base).toBeCloseTo(2, 9);
+    expect(floorOfRow(raised, 'S2-D')).toBeCloseTo(2, 9);
+
+    // A metre is measured from the floor directly in front: the Circle at 1.2 m stands 0.96 m above the Stalls' back row
+    // (0.24 m, 1.8 m in front of it), and a balcony at 0.5 m stands half a metre above the floor. Neither gets a parapet.
+    const withExt = (chart: Chart, ext: { level?: Record<string, { elevation: number }>; section?: Record<string, { elevation: number }> }): VenueGeometry =>
+      geometry(stateOf(changed(chart, (copy) => {
+        for (const level of copy.levels) {
+          if (ext.level?.[level.id] !== undefined) level.ext = { ...ext.level[level.id] };
+          for (const section of level.sections ?? []) if (ext.section?.[section.id] !== undefined) section.ext = { ...ext.section[section.id] };
+        }
+      })));
+    const low = withExt(THEATRE, { section: { S2: { elevation: 120 } } });
+    expect(floorOfRow(low, 'S2-D')).toBeCloseTo(1.2, 9);
+    expect(low.parapets).toEqual([]);
+    expect(withExt(BALCONY, { level: { balcony: { elevation: 50 } } }).parapets).toEqual([]);
+  });
+
+  it('balcony-heights: the level with elevation 4.5 m has its front row at 4.5 m', () => {
+    const built = geometry(stateOf(sample('balcony-heights')));
+    for (const rowId of ['BL-A', 'BR-A']) expect(floorOfRow(built, rowId)).toBeCloseTo(4.5, 9);
+    // Its sections rise 0.3 m a row, and the stage's deck is 1 m high and reaches 3 m past its drawn back edge (y -200 cm).
+    for (const rowId of ['BL-B', 'BR-B']) expect(floorOfRow(built, rowId)).toBeCloseTo(4.8, 9);
+    expect(built.stage?.top).toBeCloseTo(1, 9);
+    expect(Math.min(...(built.stage?.extension ?? []).filter((_, index) => index % 2 === 1))).toBeCloseTo(-5, 9);
+  });
+
+  it('a convex quadrilateral stage 4 m wide or more gets a proscenium clamp(0.55 × width, 3.5, 9) m tall; a stage of another shape is the deck alone', () => {
+    // theatre-50's seats are all in front of its stage's front edge, y -50 cm.
+    const staged = (points: Point[]): VenueGeometry =>
+      geometry(stateOf(changed(THEATRE, (copy) => {
+        const level = copy.levels[0];
+        if (level !== undefined) level.shapes = [{ kind: 'stage', points }];
+      })));
+    const box = (left: number, right: number): Point[] => [[left, -200], [right, -200], [right, -50], [left, -50]];
+
+    const theatre = geometry(stateOf(THEATRE)).stage;
+    // 5.5 m wide: 0.55 × 5.5 = 3.025, raised to 3.5.
+    expect(theatre?.width).toBeCloseTo(5.5, 9);
+    expect(theatre?.proscenium?.height).toBe(3.5);
+    // The proscenium 0.6 m behind the front edge (z -0.5 m), 0.25 m deep, its opening 0.4 m wider than the stage; the
+    // back curtain at the deck's back edge (z -2 m) moved 1.5 m upstage; the lighting bar 1.5 m in front of the stage's
+    // edge, 0.3 m below the proscenium's top.
+    expect(theatre?.top).toBeCloseTo(0.9, 9);
+    expect(theatre?.proscenium?.opening).toBeCloseTo(5.9, 9);
+    expect(theatre?.proscenium?.depth).toBe(0.25);
+    expect(theatre?.proscenium?.top).toBeCloseTo(4.4, 9);
+    expect(theatre?.proscenium?.line[1]).toBeCloseTo(-1.1, 9);
+    expect(theatre?.proscenium?.line[3]).toBeCloseTo(-1.1, 9);
+    expect(Math.abs((theatre?.proscenium?.line[2] ?? 0) - (theatre?.proscenium?.line[0] ?? 0))).toBeCloseTo(5.9, 9);
+    expect(theatre?.proscenium?.curtain[1]).toBeCloseTo(-3.5, 9);
+    expect(theatre?.proscenium?.bar[1]).toBeCloseTo(1, 9);
+    expect(theatre?.proscenium?.barHeight).toBeCloseTo(4.1, 9);
+
+    expect(staged(box(-125, 875)).stage?.proscenium?.height).toBeCloseTo(5.5, 9); // 10 m
+    expect(staged(box(-625, 1375)).stage?.proscenium?.height).toBe(9); // 20 m: 11, lowered to 9
+    const narrow = staged(box(180, 570)).stage; // 3.9 m
+    expect(narrow?.proscenium).toBeNull();
+    expect(narrow?.extension).toBeNull();
+
+    // A triangle, a pentagon and a quadrilateral that is not convex: each is its deck, extruded, and nothing more.
+    for (const points of [
+      [[100, -200], [650, -200], [375, -50]],
+      [[100, -200], [650, -200], [650, -100], [375, -50], [100, -100]],
+      [[100, -200], [650, -200], [650, -50], [375, -150]],
+    ] as Point[][]) {
+      const stage = staged(points).stage;
+      expect(stage?.proscenium).toBeNull();
+      expect(stage?.extension).toBeNull();
+      expect(stage?.outline).toHaveLength(points.length * 2);
+      expect(stage?.top).toBeCloseTo(0.9, 9);
+    }
+
+    // mixed-floor's stage, 7 m wide and 2 m deep, faces its rows though its tables lie off to one side: its front edge is
+    // the one with the most seats in front of it.
+    const mixed = geometry(stateOf(sample('mixed-floor'))).stage;
+    expect(mixed?.width).toBeCloseTo(7, 9);
+    expect(mixed?.proscenium?.height).toBeCloseTo(3.85, 9);
+
+    // A stage with seats on every side is a stage in the round, not one behind a proscenium: the arena's, 16 m square.
+    const arena = geometry(stateOf(generateArena())).stage;
+    expect(arena?.width).toBeCloseTo(16, 9);
+    expect(arena?.proscenium).toBeNull();
+  });
+
+  it('with no stage anywhere every seat faces −y', () => {
+    const bare = changed(CLUB, (copy) => {
+      for (const level of copy.levels) delete level.shapes;
+    });
+    const built = geometry(stateOf(bare));
+    expect(built.stage).toBeNull();
+    expect(built.stageFocus).toBeNull();
+    const seated = built.seats.filter((seat) => seat.rowId !== null);
+    expect(seated).toHaveLength(8);
+    for (const seat of seated) {
+      expect(seat.facing[0], seat.id).toBeCloseTo(0, 12);
+      expect(seat.facing[1], seat.id).toBeCloseTo(-1, 12);
+    }
+    // A table's seats face its centre, stage or none (the table rule); level 0 with no stage has no rake.
+    expect(built.seats.filter((seat) => seat.placeId === 'T1').map((seat) => seat.facing.map((value) => Math.round(value)))).toEqual([
+      [1, 0],
+      [-1, 0],
+    ]);
+    expect(new Set(built.seats.map((seat) => seat.floor))).toEqual(new Set([0]));
+  });
+
+  it("club-12: the table's seats face its centre, its top is round, and the standing area is a floor zone", () => {
+    const built = geometry(stateOf(CLUB));
+    // club-12 is in metres; its seats run from x 1 to 10, so x is the chart's less 5.5.
+    const table = built.tables.find((candidate) => candidate.id === 'T1');
+    if (table === undefined) throw new Error('club-12 has no table T1');
+    expect(table.centre[0]).toBeCloseTo(4, 9);
+    expect(table.centre[1]).toBeCloseTo(4, 9);
+    const seats = built.seats.filter((seat) => seat.placeId === 'T1');
+    expect(seats.map((seat) => seat.id)).toEqual(['T1-1', 'T1-2']);
+    for (const seat of seats) {
+      expect(seat.rowId).toBeNull();
+      const distance = Math.hypot(table.centre[0] - seat.x, table.centre[1] - seat.z);
+      expect(seat.facing[0]).toBeCloseTo((table.centre[0] - seat.x) / distance, 12);
+      expect(seat.facing[1]).toBeCloseTo((table.centre[1] - seat.z) / distance, 12);
+    }
+    // Both seats 0.5 m from the centre: a round top of 0.5 less 0.45 m, 0.74 m high.
+    expect(table.round).toBe(true);
+    expect(table.radius).toBeCloseTo(0.05, 9);
+    expect(table.top - table.floor).toBeCloseTo(0.74, 9);
+
+    const area = built.areas.find((candidate) => candidate.id === 'GA1');
+    if (area === undefined) throw new Error('club-12 has no area GA1');
+    expect(area.outline).toEqual([-5.5, 6, 2.5, 6, 2.5, 9, -5.5, 9]);
+    expect(area.floor).toBe(0);
+    expect(area.top - area.floor).toBeCloseTo(0.01, 9);
+    expect(area.category).toBe(CLUB.levels[0]?.areas?.[0]?.defaultCategory);
+    expect(area.centroid[0]).toBeCloseTo(-1.5, 9);
+    expect(area.centroid[1]).toBeCloseTo(7.5, 9);
+
+    // Seats that are not on a circle make a rounded rectangle: their box, 0.45 m in from each side. These run to x 11,
+    // so x is the chart's less 6.
+    const long = geometry(stateOf(changed(CLUB, (copy) => {
+      const at = (id: string, label: string, x: number, y: number) => ({ id, label, x, y, rank: 1, flags: [] });
+      const level = copy.levels[0];
+      if (level !== undefined) level.tables = [{ id: 'T1', name: 'Table 1', defaultCategory: 'A', seats: [at('T1-1', '1', 9, 4), at('T1-2', '2', 10, 4), at('T1-3', '3', 11, 4), at('T1-4', '4', 9, 5.2), at('T1-5', '5', 10, 5.2), at('T1-6', '6', 11, 5.2)] }];
+    }))).tables[0];
+    expect(long?.round).toBe(false);
+    expect(long?.box.map((value) => Math.round(value * 100) / 100)).toEqual([3.45, 4.45, 4.55, 4.75]);
+  });
+
+  it('every sample, edges.chart.json included, builds without throwing and inside finite bounds', () => {
+    const names = validSampleNames();
+    expect(names).toEqual(expect.arrayContaining(['edges', 'balcony-heights']));
+    for (const name of names) {
+      const chart = sample(name);
+      const built = geometry(stateOf(chart));
+      const { min, max } = built.bounds;
+      for (const value of [...min, ...max]) expect(Number.isFinite(value), name).toBe(true);
+      const count = chart.levels.reduce((sum, level) => sum + (level.sections ?? []).reduce((inSection, section) => inSection + section.rows.reduce((inRow, row) => inRow + row.seats.length, 0), 0) + (level.tables ?? []).reduce((atTable, table) => atTable + table.seats.length, 0), 0);
+      expect(built.seats, name).toHaveLength(count);
+      for (const seat of built.seats) {
+        for (const [axis, value] of [seat.x, seat.floor, seat.z].entries()) {
+          expect(value >= (min[axis] ?? NaN) && value <= (max[axis] ?? NaN), `${name} ${seat.id}`).toBe(true);
+        }
+        expect(Math.hypot(seat.facing[0], seat.facing[1]), `${name} ${seat.id}`).toBeCloseTo(1, 9);
+        for (const value of [seat.spacing, seat.rowSpacing]) expect(Number.isFinite(value), `${name} ${seat.id}`).toBe(true);
+      }
+      for (const value of [built.room.minX, built.room.maxX, built.room.minZ, built.room.maxZ, built.room.floor, built.room.ceiling]) expect(Number.isFinite(value), name).toBe(true);
+    }
+  });
+
+  it('is built in steps, one after each section, and the steps end with what buildVenueGeometry gives', () => {
+    const state = stateOf(THEATRE);
+    const heights = resolveHeights(state);
+    const steps = geometrySteps(state, heights);
+    let yielded = 0;
+    let step = steps.next();
+    while (step.done !== true) {
+      yielded += 1;
+      step = steps.next();
+    }
+    expect(yielded).toBe(2);
+    expect(step.value).toEqual(buildVenueGeometry(state, heights));
+  });
+});

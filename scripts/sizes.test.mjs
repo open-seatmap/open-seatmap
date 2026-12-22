@@ -1,6 +1,6 @@
 // The budget of the built sizes, on the package as `npm run build` wrote it
-// in `dist/`: build first. The picker's entry, and the bundle of a host that
-// uses the list and the store alone, each gzipped.
+// in `dist/`: build first. The picker's entry, the bundle of a host that uses
+// the list and the store alone, and the 3D view's entry, each gzipped.
 
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,8 +10,8 @@ import { describe, expect, it } from 'vitest';
 import { SIZE_BUDGET, gzipSize, measureSizes, sizeVerdict, staleSources } from './sizes.mjs';
 
 describe('the size budget', () => {
-  it('is 80 KiB for dist/picker.js and 40 KiB for a list-only host, gzipped', () => {
-    expect(SIZE_BUDGET).toEqual({ pickerGzip: 80 * 1024, listOnlyGzip: 40 * 1024 });
+  it('is 80 KiB for dist/picker.js, 40 KiB for a list-only host and 25 KiB for dist/venue3d/index.js, gzipped', () => {
+    expect(SIZE_BUDGET).toEqual({ pickerGzip: 80 * 1024, listOnlyGzip: 40 * 1024, venue3dGzip: 25 * 1024 });
   });
 
   it("a gzipped size is that of Node's gzip at its default level", () => {
@@ -24,16 +24,23 @@ describe('the size budget', () => {
   });
 
   it('a picker of 80 KiB passes and one byte more fails', () => {
-    const within = { picker: { gzip: 81_920 }, listOnly: { gzip: 40_960 } };
+    const within = { picker: { gzip: 81_920 }, listOnly: { gzip: 40_960 }, venue3d: { gzip: 25_600 } };
     expect(sizeVerdict(within)).toEqual({ pass: true, failures: [] });
     expect(sizeVerdict({ ...within, picker: { gzip: 81_921 } })).toEqual({ pass: false, failures: ['pickerGzip'] });
   });
 
   it('a list-only host of 40 KiB passes and one byte more fails', () => {
-    const within = { picker: { gzip: 81_920 }, listOnly: { gzip: 40_960 } };
+    const within = { picker: { gzip: 81_920 }, listOnly: { gzip: 40_960 }, venue3d: { gzip: 25_600 } };
     expect(sizeVerdict({ ...within, listOnly: { gzip: 40_961 } })).toEqual({ pass: false, failures: ['listOnlyGzip'] });
-    expect(sizeVerdict({ picker: { gzip: NaN }, listOnly: { gzip: 1 } }).failures).toEqual(['pickerGzip']);
-    expect(sizeVerdict({ picker: { gzip: 1 }, listOnly: { gzip: NaN } }).failures).toEqual(['listOnlyGzip']);
+    expect(sizeVerdict({ ...within, picker: { gzip: NaN }, listOnly: { gzip: 1 } }).failures).toEqual(['pickerGzip']);
+    expect(sizeVerdict({ ...within, picker: { gzip: 1 }, listOnly: { gzip: NaN } }).failures).toEqual(['listOnlyGzip']);
+  });
+
+  it('a 3D view of 25 KiB passes and one byte more fails', () => {
+    const within = { picker: { gzip: 81_920 }, listOnly: { gzip: 40_960 }, venue3d: { gzip: 25_600 } };
+    expect(sizeVerdict(within)).toEqual({ pass: true, failures: [] });
+    expect(sizeVerdict({ ...within, venue3d: { gzip: 25_601 } })).toEqual({ pass: false, failures: ['venue3dGzip'] });
+    expect(sizeVerdict({ ...within, venue3d: { gzip: NaN } }).failures).toEqual(['venue3dGzip']);
   });
 
   it('a dist/ older than the sources it was built from is refused, and a test written since is no source of it', () => {
@@ -87,9 +94,9 @@ describe('the build', () => {
     }
   });
 
-  it('dist/picker.js and a list-only host are within the size budget', async () => {
+  it('dist/picker.js, a list-only host and dist/venue3d/index.js are within the size budget', async () => {
     const sizes = await measureSizes();
-    const said = `dist/picker.js ${sizes.picker.gzip} bytes gzipped (at most ${SIZE_BUDGET.pickerGzip}); a list-only host ${sizes.listOnly.gzip} (at most ${SIZE_BUDGET.listOnlyGzip})`;
+    const said = `dist/picker.js ${sizes.picker.gzip} bytes gzipped (at most ${SIZE_BUDGET.pickerGzip}); a list-only host ${sizes.listOnly.gzip} (at most ${SIZE_BUDGET.listOnlyGzip}); dist/venue3d/index.js ${sizes.venue3d.gzip} (at most ${SIZE_BUDGET.venue3dGzip})`;
     expect(sizeVerdict(sizes), said).toEqual({ pass: true, failures: [] });
   });
 
@@ -106,11 +113,12 @@ describe('the build', () => {
   });
 
   it('each entry of the package is measured, alone and with the chunks it imports', async () => {
-    const { entries, picker } = await measureSizes();
-    expect(Object.keys(entries)).toEqual(expect.arrayContaining(['format', 'picker', 'react', 'mock', 'build', 'editor', 'editor/react']));
+    const { entries, picker, venue3d } = await measureSizes();
+    expect(Object.keys(entries)).toEqual(expect.arrayContaining(['format', 'picker', 'react', 'venue3d', 'mock', 'build', 'editor', 'editor/react']));
     // The editor's screen takes the model from the model's own entry, which needs no React.
     expect(entries['editor/react'].withChunks.files).toBeGreaterThan(entries.editor.withChunks.files);
     expect(entries.picker.gzip).toBe(picker.gzip);
+    expect(entries.venue3d.gzip).toBe(venue3d.gzip);
     for (const entry of Object.values(entries)) {
       expect(entry.withChunks.bytes).toBeGreaterThanOrEqual(entry.bytes);
       expect(entry.withChunks.gzip).toBeGreaterThanOrEqual(entry.gzip);

@@ -74,7 +74,7 @@ afterEach(() => {
 describe('what the module says of itself', () => {
   it('names the format, the specification and the rules', () => {
     expect(FORMAT_VERSION).toBe(1);
-    expect(SPEC_VERSION).toBe('1.0.0');
+    expect(SPEC_VERSION).toBe('1.1.0');
     expect(RULE_IDS).toEqual([
       'schema',
       'id-safe',

@@ -1,10 +1,11 @@
 {
-  "spec": "1.0.0",
+  "spec": "1.1.0",
   "files": {
-    "SPEC.md": "f35f9ecae6c28561b4b9fdda214d3bd7b4e7bbe4d4261a5a2a671f536514454a",
+    "SPEC.md": "34ee9da94bccbf17a7f5fc288ca2a00dfde012334635bbcd6774f63ec2fee4f2",
     "ceilings.json": "420a824b4369830a63cf78ca3eb6cd423d3509c66553d79b0a1eb9118f61ab14",
     "chart.schema.json": "9e8efacc34e71f205bd9ce9947a3a13a775f3a854a864d83573de68100cea9be",
     "samples/balcony-2-levels.chart.json": "d9a84574997596de8ccaa7801735df50a91725e70490666281f4f23becb57f8c",
+    "samples/balcony-heights.chart.json": "34aac96ab2fc81dd7c91985aa5dffbfe389873f512ee361c82ebc1e1e3af4a9d",
     "samples/club-12-emoji.chart.json": "b359ad1e4929b7fe85c302e524b51ae5ba7846f82ab3aa77d708072390f20921",
     "samples/club-12-fa.chart.json": "dd821d6c1e11fc7582bb052f18441624acf228e89a1aad389ff399157491c2f1",
     "samples/club-12.chart.json": "fc5fb24851843504dad41ea3a6d7a1ac882b74bda814b6ffb9f5c143f74245d2",
@@ -73,7 +74,7 @@
     "samples/invalid/id-seat-twice.chart.json": "9dc6adaf42cb299be382f9e4250c16b1a25c6555839a498a3323922644cec0bb",
     "samples/invalid/id-table-seat-equals-table.chart.json": "b74ec2e95356b55843ce0c5b8fe73a07b2912e132ecc116b3805d6cb1b0ed1d1",
     "samples/invalid/id-trailing-newline.chart.json": "9603735c088565e48152885c2eb75b0b5d10fef322aea805ea93e1784aaf2659",
-    "samples/invalid/index.json": "d9f4431afea56ebfba6fb1e861a85654aeeaff50d79977b5810cd46de20f990c",
+    "samples/invalid/index.json": "c5ab393343223ba13d23c66a19190a36673b8563e2ef498af9d53579ccd87273",
     "samples/invalid/json-comment.chart.json": "0fa10fc774bd19b42d7ba00a4d869a4c96348e5f921b844eb4cbc590a5f2861e",
     "samples/invalid/json-infinity.chart.json": "033b603b425a0af2b0362df81b91e9da0ca86d678f046f981c2f4463ca00c72a",
     "samples/invalid/json-nan.chart.json": "f7bfc48a084d3079d94c7c163d117460be415640c665d6344ee290c4f5410d86",
@@ -145,7 +146,7 @@
     "samples/mixed-floor.chart.json": "e363d8f74e5ea39240597c9aff5a0b33bfe10d5f734e4513d57a4a0bc12acbf8",
     "samples/number-forms.chart.json": "3eef0c5ebc53bd7d2f08334ba3e7b993fe496613332a4960b2be522b7271bc4c",
     "samples/theatre-50.chart.json": "81ae9107a8d9d24b19b32e706ab4bdcd48c1d03c36f3dcc9376b6562b8e94f8d",
-    "split.vectors.json": "c15c6d6ef2ddece1083f2ba4a3cda5fbe42feba86fbdf25ccf8afebe2c029cc5",
+    "split.vectors.json": "b86962eef415629da9d085737835db7e3974f4b0c09efac08fb938c6f209a872",
     "text.json": "b83765cfca62f5df1a7a8a0ae41db9481d19ed0ed3742daa9ddcefdcc96d4804"
   }
 }

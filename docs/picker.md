@@ -311,6 +311,21 @@ A host draws the same marks for a key or a swatch of its own:
 
 `mark` is a `MarkSpec`: `state`, a `MarkState` (`'free'`, `'hover'`, `'focused'`, `'yours'`, `'pending'`, `'releasing'` or `'taken'`); `flags`, the seat's flags as the format writes them; `colours`, a `MarkColours` of `fill` (the seat's category colour) and the theme's `text`, `background`, `seatYours`, `seatPending`, `seatTaken` and `seatTakenFill`; and `label`, the seat's number, which a free, hovered, focused or releasing circle or diamond shows in its middle, 600 at 0.9 r from 10 to 13 px, in `background` or `text`, whichever stands out on `fill`.
 
+## The venue's heights
+
+`open-seatmap/venue3d` is a view of the venue in three dimensions; three is a peer dependency of that entry alone, and no other entry imports it. It reads how high each floor, stage and wall stands from the chart's `ext` keys that `spec/v1/SPEC.md` registers ("Registered keys"), written in the chart's own units like every coordinate. Where a key is absent or is not a number, the default stands; a number outside its range is taken as the nearest end of the range.
+
+| Height | Key, and where it is written | Default | Range |
+|---|---|---|---|
+| The floor of a level, under its front row | `elevation`, on the level | 0 m for the first level, and 3.2 m more for each level after it | 0 to 30 m |
+| The floor of one section, under its front row | `elevation`, on the section | its level's | 0 to 30 m |
+| How much the floor rises from one row to the next | `rake`, on the section, else on its level | 0.12 m on the first level when it has a stage, 0 when it has none; 0.35 m on every level after the first | 0 to 0.6 m |
+| How high a stage's deck is | `height`, on the shape of kind `stage` | 0.9 m | 0 to 2.5 m |
+| How far a stage's deck reaches past its drawn shape, away from the seats | `depth`, on the shape of kind `stage` | 1.5 m | 0 to 20 m |
+| How high a wall is | `height`, on the shape of kind `wall` | 2.4 m | 0 to 20 m |
+
+A shape has no id, so its keys are written on the shape itself. The floor of a level rises row by row from its front row, and goes on rising across its sections, so that a block farther from the stage stands higher than the rows in front of it; a section with an `elevation` of its own rises from its own front row. Nothing guesses a balcony from a gap between rows: a raised floor is one `elevation` on its level or section. Every key is optional, and a reader of the format that draws no heights ignores them all.
+
 ## In a box that scrolls
 
 The picker is as tall as what it shows, and the page scrolls it, unless its container has a height: then the picker scrolls inside it (`SeatPicker` fills its container so). Its foot (the messages, the question about a wheelchair space, the other hold in payment and the line of the hold) stays in sight at the bottom of whatever scrolls, and takes at most 40% of the height of the window, so that larger text or a zoom leaves most of it to the places. A host whose box is much shorter than the window gives the foot a height of its own, with a rule of its page that is more specific than the picker's:

@@ -14,6 +14,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 
 - Theme fields `textMuted`, `seatTakenFill`, `stageFill`, `stageText`, `seatRadius`, `plateAlpha` and `venueColors`.
 - `drawMark` and `markSvg`, the marks the map draws, for a host's own key or swatch.
+- `open-seatmap/venue3d`, a 3D view of the venue (three is an optional peer dependency of this entry only).
 
 ### Changed
 
@@ -22,7 +23,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 
 ### Spec
 
-- `1.0.0`, unchanged: the format of `spec/v1`, as the tag `spec-v1.0.0` marks it.
+- `1.1.0`: registers the `ext` keys `elevation`, `rake`, `height` and `depth`.
 
 ## 0.2.0
 

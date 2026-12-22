@@ -176,8 +176,9 @@ describe('the package', () => {
   };
 
   it('React is an optional peer dependency, of the version the tests run', () => {
-    expect(manifest.peerDependencies).toEqual({ react: '^19.0.0', 'react-dom': '^19.0.0' });
-    expect(manifest.peerDependenciesMeta).toEqual({ react: { optional: true }, 'react-dom': { optional: true } });
+    // three is the other optional peer, of the 3D view's entry alone.
+    expect(manifest.peerDependencies).toEqual({ react: '^19.0.0', 'react-dom': '^19.0.0', three: '>=0.186.0 <0.190.0' });
+    expect(manifest.peerDependenciesMeta).toEqual({ react: { optional: true }, 'react-dom': { optional: true }, three: { optional: true } });
   });
 
   it('publishes the built code and the format, and neither the site nor the browser tests', () => {
