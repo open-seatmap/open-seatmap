@@ -449,6 +449,17 @@ describe('the plate of a place', () => {
     const circle = sectionOf(theatre50, 'S2');
     expect(backEdgeLength(circle.plate) - frontEdgeLength(circle.plate)).toBeCloseTo(0.9 * circle.pitch, 6);
     expect(frontMargin(circle.plate, circle)).toBeCloseTo(0.8 * circle.pitch, 6);
+    // The back is the edge farthest from the stage, wherever the stage is. Behind the rows: the edge in front of row A
+    // is the back, and the front edge is behind row C.
+    const moved = (points: [number, number][]): ModelSection => {
+      const chart = sample('theatre-50');
+      return sectionOf(levelOf(built({ ...chart, levels: chart.levels.map((one) => ({ ...one, shapes: [{ kind: 'stage' as const, points }] })) }).model, 'main'), 'S1');
+    };
+    expect(Array.from(plateOf(moved([[100, 600], [650, 600], [650, 750], [100, 750]])))).toEqual([70, 260, 680, 260, 702.5, 60, 47.5, 60]);
+    // Beside them, to the left: the stalls flare sideways, the end of the rows farthest from the stage the back.
+    const beside = moved([[-400, 0], [-200, 0], [-200, 300], [-400, 300]]);
+    expect(Array.from(plateOf(beside))).toEqual([70, 60, 70, 260, 680, 282.5, 680, 37.5]);
+    expect(backEdgeLength(beside.plate) - frontEdgeLength(beside.plate)).toBeCloseTo(0.9 * beside.pitch, 6);
   });
 
   it('an angled section of the arena gets a plate parallel to its front row, not an axis-aligned box', () => {
@@ -488,6 +499,10 @@ describe('the plate of a place', () => {
       expect(frontMargin(section.plate, section), id).toBeCloseTo(0.8 * section.pitch, 6);
       expect(backMargin(section.plate, section), id).toBeCloseTo(0.8 * section.pitch, 6);
     }
+    // With no stage, the front edge is the first row's side: in front of row A, or of row C where the rows run C, B, A.
+    expect(Array.from(plateOf(sectionOf(level, 'S1')))).toEqual([70, 60, 680, 60, 680, 260, 70, 260]);
+    const reversed = { ...bare, levels: bare.levels.map((one) => ({ ...one, sections: (one.sections ?? []).map((section) => ({ ...section, rows: [...section.rows].reverse() })) })) };
+    expect(Array.from(plateOf(sectionOf(levelOf(built(reversed).model, 'main'), 'S1')))).toEqual([70, 260, 680, 260, 680, 60, 70, 60]);
     // A wall or decor is no stage: no flare.
     const walled = { ...chart, levels: chart.levels.map((one) => ({ ...one, shapes: [{ kind: 'wall' as const, points: [[100, -200], [650, -200], [650, -50], [100, -50]] as [number, number][] }] })) };
     const stalls = sectionOf(levelOf(built(walled).model, 'main'), 'S1');
