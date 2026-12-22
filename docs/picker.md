@@ -290,7 +290,7 @@ No state is told by colour alone: a taken seat is struck through and dashed, a s
 
 ## The marks of a seat
 
-Where the map draws a seat as a mark, its radius `r` is the theme's `seatRadius` times the pitch between seats on the screen, and a tap reaches a seat within 22 CSS pixels of its middle, or 1.22 r where that is more: what is hit is what is drawn, at every `seatRadius`. Every size of a mark is a share of `r`, some with a least size in CSS pixels:
+Where the map draws a seat as a mark, its radius `r` is the theme's `seatRadius` times the pitch between seats on the screen, and a tap reaches a seat within 22 CSS pixels of its middle, or 1.22 r where that is more, and the seat with the focus, whose mark is drawn 6% larger, within 1.06 × 1.22 r where that is more: what is hit is what is drawn, at every `seatRadius`. Every size of a mark is a share of `r`, some with a least size in CSS pixels:
 
 | State | Mark |
 |---|---|

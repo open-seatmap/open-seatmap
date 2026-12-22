@@ -42,7 +42,7 @@
 import type { SeatFlag } from '../../format/index';
 import { defaultTheme } from '../theme';
 import { inkOn, parseColour } from './colour';
-import { SEAT_RADIUS } from './lod';
+import { FOCUSED_GROWTH, SEAT_RADIUS } from './lod';
 import type { DrawContext } from './renderer';
 import { COMPANION, RESTRICTED_VIEW, WHEELCHAIR, flagBits } from './seat-index';
 
@@ -93,8 +93,8 @@ const share = (r: number, hundredths: number): number => (r * hundredths) / 100;
 /** The shape of a seat of these flags (the bits of `flagBits`). A seat that is both is the wheelchair space it is. */
 export const shapeOf = (bits: number): MarkShape => ((bits & WHEELCHAIR) !== 0 ? 'square' : (bits & COMPANION) !== 0 ? 'diamond' : 'circle');
 
-/** The radius a mark is drawn at: 6% more than r for the focused seat. */
-const drawnRadius = (state: MarkState, r: number): number => (state === 'focused' ? share(r, 106) : r);
+/** The radius a mark is drawn at: 6% more than r for the focused seat (`FOCUSED_GROWTH`, which `seatAt` reaches it by too). */
+const drawnRadius = (state: MarkState, r: number): number => (state === 'focused' ? share(r, FOCUSED_GROWTH * 100) : r);
 
 /**
  * Adds the outline of a mark of radius r about (x, y) to the path, `grow`

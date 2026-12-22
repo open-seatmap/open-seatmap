@@ -27,7 +27,14 @@ export const SEATS_FROM_PX = 10;
 
 /** The radius of a seat's mark at the `seats` level, as a share of its place's pitch on the screen, where nothing gives another: the theme's default `seatRadius`. */
 export const SEAT_RADIUS = 0.38;
-/** How far a seat's mark reaches from its middle, as a share of its radius: past the rounded corner of a wheelchair space's square, at 1.2 of it. */
+/** How much larger than another seat's the mark of the seat with the focus is drawn: 6%. */
+export const FOCUSED_GROWTH = 1.06;
+/**
+ * How far a seat's mark reaches from its middle, as a share of its radius:
+ * past the rounded corner of a wheelchair space's square, at 1.2 of it. The
+ * mark of the seat with the focus, drawn `FOCUSED_GROWTH` larger, reaches as
+ * much farther, and `seatAt` reaches it there.
+ */
 export const MARK_REACH = 1.22;
 
 /**

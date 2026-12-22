@@ -13,7 +13,7 @@
 // then larger, and a question reads more seats of it.
 
 import type { SeatFlag } from '../../format/index';
-import { MARK_REACH, SEAT_RADIUS, detailOf, type Lod } from './lod';
+import { FOCUSED_GROWTH, MARK_REACH, SEAT_RADIUS, detailOf, type Lod } from './lod';
 import type { ModelLevel, ModelSection } from './model';
 import { usable, type Viewport } from './viewport';
 
@@ -210,18 +210,21 @@ function chartPoint(viewport: Viewport, px: number, py: number): [number, number
  * reach is `reachPx`, or the size of the seat's mark where that is larger, so
  * that a seat is hit anywhere on its mark: its radius at the share
  * `radiusShare` of the pitch, the share the draw was handed (`seatRadius`).
- * `state` is what the draw was handed, or its `taken` at least, and its
- * `lods` where it had them: a seat is found only where it is drawn as a mark,
- * at the `seats` level (`detailOf`), so never a seat of another level, of a
- * place drawn whole or of one drawn as dots. It reads the seats of the cells
- * that meet a square of the reach about the point, and no other.
+ * `state` is what the draw was handed, or its `taken` at least, its `lods`
+ * where it had them, and its `focused` where it had one: the mark of the seat
+ * with the focus is drawn `FOCUSED_GROWTH` larger, and is reached as much
+ * farther. A seat is found only where it is drawn as a mark, at the `seats`
+ * level (`detailOf`), so never a seat of another level, of a place drawn
+ * whole or of one drawn as dots. It reads the seats of the cells that meet a
+ * square of the reach about the point, the focused seat's where there is
+ * one, and no other.
  */
 export function seatAt(
   level: ModelLevel,
   viewport: Viewport,
   px: number,
   py: number,
-  state: { taken: Readonly<Record<string, ReadonlySet<string>>>; lods?: Readonly<Record<string, Lod>> },
+  state: { taken: Readonly<Record<string, ReadonlySet<string>>>; lods?: Readonly<Record<string, Lod>>; focused?: string | null },
   reachPx = 22,
   radiusShare: number = SEAT_RADIUS,
 ): string | null {
@@ -230,6 +233,7 @@ export function seatAt(
   const [cx, cy] = point;
   const scale = viewport.scale;
   const given = Number.isFinite(reachPx) && reachPx > 0 ? reachPx : 0;
+  const focused = typeof state.focused === 'string' ? state.focused : undefined;
   let best: string | null = null;
   let nearest = Infinity;
   for (const place of level.places) {
@@ -237,7 +241,9 @@ export function seatAt(
     const detail = detailOf(place, scale, state.taken, state.lods, radiusShare);
     if (block === null || detail.lod !== 'seats') continue;
     const reach = Math.max(given, MARK_REACH * detail.radius);
-    const around = reach / scale;
+    // The focused seat's, as far as its larger mark is drawn; the cells are read as far as it, where there is one.
+    const grown = focused === undefined ? reach : Math.max(given, FOCUSED_GROWTH * MARK_REACH * detail.radius);
+    const around = grown / scale;
     const [minX, minY, maxX, maxY] = block.bounds;
     if (cx < minX - around || cx > maxX + around || cy < minY - around || cy > maxY + around) continue;
     querySeats(block, cx - around, cy - around, cx + around, cy + around, (index) => {
@@ -245,9 +251,11 @@ export function seatAt(
       const dx = ((block.x[index] as number) - cx) * scale;
       const dy = ((block.y[index] as number) - cy) * scale;
       const distance = dx * dx + dy * dy;
-      if (distance <= reach * reach && distance < nearest) {
+      const id = block.ids[index] as string;
+      const limit = id === focused ? grown : reach;
+      if (distance <= limit * limit && distance < nearest) {
         nearest = distance;
-        best = block.ids[index] as string;
+        best = id;
       }
     });
   }
