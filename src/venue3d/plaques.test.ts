@@ -72,6 +72,22 @@ describe('the plaques', () => {
     expect([9.99, 10, 20, 30, 40, 100].map(plaqueSize)).toEqual([0, 10, 10, 13.5, 18, 18]);
   });
 
+  it("a plaque is drawn in the device's pixels: at a pixel ratio of 2, twice its size in CSS pixels", () => {
+    for (const ratio of [1, 2]) {
+      const r = built(sample('theatre-50'), { pixelRatio: ratio, taken: { S1: ['S1-B-1'] } });
+      show(r);
+      const taken = seatOf(r.geometry, 'S1-B-1');
+      const focal = 600 / 2 / Math.tan((15 * Math.PI) / 180);
+      // A pitch of 12 CSS pixels, then of 30, then of 60: plaques of 10, 13.5 and 18 CSS pixels.
+      const sizes = [12, 30, 60].map((pitch) => {
+        r.scene.rebucket(behind(taken, (taken.spacing * focal) / pitch));
+        return over(r, 'S1-B-1').map((one) => Math.round(one.size * 10) / 10);
+      });
+      expect(sizes, String(ratio)).toEqual([[10 * ratio], [13.5 * ratio], [18 * ratio]]);
+      r.scene.dispose();
+    }
+  });
+
   it('two plaques on one seat stand side by side from a 24 px pitch; below it, the state wins', () => {
     const r = built(sample('theatre-50'), { taken: { S1: ['S1-A-2'] } });
     show(r);

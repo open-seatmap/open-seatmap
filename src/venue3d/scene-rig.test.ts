@@ -79,8 +79,8 @@ export const COLOURS: VenueColours = {
 /** The drawing buffer the stand-in renderer says it has, in CSS pixels. */
 export const VIEW = { width: 800, height: 600 } as const;
 
-/** A renderer of three as far as the scene and three's PMREMGenerator use one, which draws nothing. */
-export function fakeRenderer(): WebGLRenderer {
+/** A renderer of three as far as the scene and three's PMREMGenerator use one, which draws nothing, at a pixel ratio. */
+export function fakeRenderer(pixelRatio = 1): WebGLRenderer {
   const fake = {
     toneMapping: NoToneMapping,
     toneMappingExposure: 0,
@@ -90,7 +90,7 @@ export function fakeRenderer(): WebGLRenderer {
     xr: { enabled: false },
     state: { buffers: { depth: { getReversed: () => false } } },
     getSize: (target: Vector2) => target.set(VIEW.width, VIEW.height),
-    getPixelRatio: () => 1,
+    getPixelRatio: () => pixelRatio,
     getRenderTarget: () => null,
     getActiveCubeFace: () => 0,
     getActiveMipmapLevel: () => 0,
@@ -130,11 +130,11 @@ export interface Built {
   painted: () => number;
 }
 
-/** The scene of a chart, every section read, on a tier; nothing updated yet. */
-export function built(chart: Chart, options: { tier?: 'full' | 'lite'; reducedMotion?: () => boolean; taken?: Record<string, string[]>; unknown?: readonly string[] } = {}): Built {
+/** The scene of a chart, every section read, on a tier and at a pixel ratio; nothing updated yet. */
+export function built(chart: Chart, options: { tier?: 'full' | 'lite'; pixelRatio?: number; reducedMotion?: () => boolean; taken?: Record<string, string[]>; unknown?: readonly string[] } = {}): Built {
   const state = stateOf(chart, options);
   const geometry = buildVenueGeometry(state, resolveHeights(state));
-  const renderer = fakeRenderer();
+  const renderer = fakeRenderer(options.pixelRatio);
   const { doc, painted } = fakeDocument();
   const scene = createVenueScene(geometry, { tier: options.tier ?? 'lite', colours: COLOURS, reducedMotion: options.reducedMotion ?? (() => false), doc, renderer });
   return { state, geometry, scene, renderer, painted };

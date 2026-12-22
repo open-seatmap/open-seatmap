@@ -1,9 +1,25 @@
 // The lights: the house, the stage, and the follow spot on the buyer's seat.
 
-import { Box3, Color, HemisphereLight, SpotLight, Vector3, type DirectionalLight } from 'three';
+import { Box3, Color, HemisphereLight, Points, PointsMaterial, SpotLight, Vector3, type DirectionalLight, type Material } from 'three';
 import { describe, expect, it } from 'vitest';
 import { CHAIR_TOP } from './chair';
-import { behind, built, expectColour, sample, seatOf, show } from './scene-rig.test';
+import { behind, built, expectColour, named, sample, seatOf, show, type Built } from './scene-rig.test';
+
+/** The share of the house lights the chairs' glow is drawn with: the uniform the upholstery hands its shader. */
+function chairsShare(r: Built): number {
+  const material = named(r.scene.scene, 'chairs:')[0]?.material as Material | undefined;
+  if (material === undefined) throw new Error('no chairs');
+  const shader = { uniforms: {} as Record<string, { value: unknown }>, vertexShader: '', fragmentShader: '' };
+  material.onBeforeCompile(shader as unknown as Parameters<Material['onBeforeCompile']>[0], r.renderer);
+  return shader.uniforms.venueHouse?.value as number;
+}
+
+/** The opacity of the points named so: the sconces or their glows. */
+function opacityOf(r: Built, name: 'sconces' | 'glows'): number {
+  const points = r.scene.scene.getObjectByName(name);
+  if (!(points instanceof Points)) throw new Error(`no ${name}`);
+  return (points.material as PointsMaterial).opacity;
+}
 
 describe('the lights', () => {
   it('the follow spot is 0 with nothing held and aims at the most recently held seat', () => {
@@ -83,12 +99,21 @@ describe('the lights', () => {
     expectColour(house.color, new Color('#fff1e0'));
     expectColour(key.color, new Color('#ffe2bd'));
     expect([key.angle, key.penumbra, key.decay]).toEqual([(34 * Math.PI) / 180, 0.7, 2]);
+    expect([chairsShare(r), opacityOf(r, 'sconces'), opacityOf(r, 'glows')]).toEqual([1, 1, 0.55]);
+    // In the view from a seat: the ambient, the house light, the sconces, their glows and the chairs' glow at 35%.
     r.scene.setHouseLights(0.35);
     expect(ambient.intensity).toBeCloseTo(0.8 * 0.35, 12);
     expect(house.intensity).toBeCloseTo(1.2 * 0.35, 12);
+    expect(chairsShare(r)).toBe(0.35);
+    expect(opacityOf(r, 'sconces')).toBeCloseTo(0.35, 12);
+    expect(opacityOf(r, 'glows')).toBeCloseTo(0.55 * 0.35, 12);
     expect(key.intensity).toBe(40);
+    // On the lite tier too, whose upholstery is made anew.
+    r.scene.setTier('lite');
+    expect(chairsShare(r)).toBe(0.35);
     r.scene.setHouseLights(1);
     expect([ambient.intensity, house.intensity]).toEqual([0.8, 1.2]);
+    expect([chairsShare(r), opacityOf(r, 'sconces'), opacityOf(r, 'glows')]).toEqual([1, 1, 0.55]);
     r.scene.dispose();
   });
 });
