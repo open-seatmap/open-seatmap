@@ -30,7 +30,7 @@ import { SECTION_TROUBLE, STOPPED, isName } from './shared';
 import { viewPart } from './view';
 
 export { CURRENT_HOLD_DEADLINE_MS, HAND_OVER_MAX_AGE_SECONDS, HOLD_POLL_SECONDS, HOLD_POLL_SECONDS_MIN, MAX_WAIT_SECONDS, RATE_WAITS, READ_DEADLINE_MS, RESEND_DELAYS_MS, SettleError, WRITE_DEADLINE_MS } from './api';
-export type { AccessibleRequest, CategoryText, PickerMessage, PickerOptions, PickerState, PickerStore, VenueColours } from './api';
+export type { AccessibleRequest, CategoryText, PickerMessage, PickerOptions, PickerState, PickerStore } from './api';
 
 /**
  * Makes a store for one event. Nothing is read until `start()`.
