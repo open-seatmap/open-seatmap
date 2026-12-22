@@ -142,8 +142,6 @@ const SEAT_RADIUS_RANGE = [0.2, 0.45] as const;
 const PLATE_ALPHA_RANGE = [0, 0.3] as const;
 /** A number of the theme: the one given, held to its range, or the default where what is given is no finite number. */
 const numberIn = (value: unknown, fallback: number, [least, most]: readonly [number, number]): number => (typeof value === 'number' && Number.isFinite(value) ? Math.min(most, Math.max(least, value)) : fallback);
-/** A map narrower than this, in CSS pixels, is drawn at a phone's size: the stage's label is smaller. */
-const COMPACT_BELOW_PX = 768;
 /** The marks of the legend, with the texts of the list for them. */
 const MARKS = [
   ['taken', 'seat.taken'],
@@ -156,6 +154,8 @@ const MARKS = [
 
 const FORCED_COLOURS = '(forced-colors: active)';
 const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
+/** A window narrower than 768 CSS pixels, a phone's: the map is drawn at a phone's size there, its stage's label smaller. */
+const PHONE_WINDOW = '(max-width: 767.98px)';
 
 const own = (object: object, key: string): boolean => Object.prototype.hasOwnProperty.call(object, key);
 const record = <T>(): Record<string, T> => Object.create(null) as Record<string, T>;
@@ -323,6 +323,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
 
   const forcedQuery = typeof view?.matchMedia === 'function' ? view.matchMedia(FORCED_COLOURS) : undefined;
   const reducedMotion = (): boolean => (typeof view?.matchMedia === 'function' ? view.matchMedia(REDUCED_MOTION).matches : false);
+  const phoneQuery = typeof view?.matchMedia === 'function' ? view.matchMedia(PHONE_WINDOW) : undefined;
   const clock = (): number => (typeof view?.performance?.now === 'function' ? view.performance.now() : Date.now());
 
   // ——— What is drawn: the model, the viewports, the frames.
@@ -468,8 +469,9 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     if (context === null || level === undefined || viewport === undefined) return;
     const before = lods.get(level.id);
     const theme = themeNow();
-    // The stage's word is the host's; nothing lies over the canvas's top yet; a map narrower than 768 px is at a phone's size.
-    const handed: DrawState = { ...inputs, theme, categoryColors: coloursNow(), dpr: size.ratio, seatRadius: theme.seatRadius, stageLabel: ctx.text('map.stage'), bandTop: 0, compact: size.width < COMPACT_BELOW_PX };
+    // The stage's word is the host's; nothing lies over the canvas's top yet; in a phone's window the map is at a phone's
+    // size, whatever its own width.
+    const handed: DrawState = { ...inputs, theme, categoryColors: coloursNow(), dpr: size.ratio, seatRadius: theme.seatRadius, stageLabel: ctx.text('map.stage'), bandTop: 0, compact: phoneQuery?.matches === true };
     if (before !== undefined) handed.lods = before;
     draw(context, level, viewport, handed);
     const after = record<Lod>();
@@ -988,6 +990,8 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
   }
 
   forcedQuery?.addEventListener('change', () => invalidateTheme(), { signal: ctx.signal });
+  // A window that crosses 768 px with no new size of the map (a canvas of a fixed width) draws again at the other size.
+  phoneQuery?.addEventListener('change', () => invalidate(), { signal: ctx.signal });
 
   /**
    * A new pixel ratio with no new size (a window moved to another screen, or

@@ -120,11 +120,14 @@ function matchMedia(media: string): MediaQueryList {
 
 const FORCED = '(forced-colors: active)';
 const REDUCED = '(prefers-reduced-motion: reduce)';
+const PHONE = '(max-width: 767.98px)';
 
 interface Browser {
   dpr?: number;
   forced?: boolean;
   reduced?: boolean;
+  /** A window narrower than 768 CSS pixels, a phone's: its media query matches. */
+  narrow?: boolean;
   /** No 2D context: `getContext` answers `null`, and the page has no CanvasRenderingContext2D. */
   noCanvas?: boolean;
 }
@@ -147,6 +150,7 @@ function install(browser: Browser = {}): void {
   vi.stubGlobal('devicePixelRatio', browser.dpr ?? 1);
   queryOf(FORCED).matches = browser.forced === true;
   queryOf(REDUCED).matches = browser.reduced !== false;
+  queryOf(PHONE).matches = browser.narrow === true;
 }
 
 const ended: (() => void)[] = [];
@@ -335,15 +339,25 @@ const levelButton = (r: MapRig, name: string): HTMLButtonElement => r.button(tex
 const lodOf = (drawn: Drawn, placeId: string): Lod => detailOf(placeOf(drawn.level, placeId), drawn.viewport.scale, drawn.state.taken, drawn.state.lods).lod;
 
 describe('drawing', () => {
-  it("the map hands the draw its word for a stage, nothing hidden under a bar, and whether it is narrower than 768 px", async () => {
-    const phone = await mapRig({ width: 412, height: 915 });
+  it("the map hands the draw its word for a stage, nothing hidden under a bar, and whether the window is a phone's, narrower than 768 px", async () => {
+    const phone = await mapRig({ width: 412, height: 915, narrow: true });
     expect(phone.last().state).toMatchObject({ stageLabel: text('map.stage'), bandTop: 0, compact: true });
     // The word on the canvas: theatre-50's stage has no label of its own.
     expect(phone.last().context.of('fillText').map((call) => call.args[0])).toContain(text('map.stage'));
     const desk = await mapRig({ width: 1200, height: 800 });
     expect(desk.last().state).toMatchObject({ stageLabel: text('map.stage'), bandTop: 0, compact: false });
-    expect((await mapRig({ width: 767, height: 800 })).last().state.compact).toBe(true);
-    expect((await mapRig({ width: 768, height: 800 })).last().state.compact).toBe(false);
+    // The window decides, not the map's own width: a desktop of 1,024 px whose map is 568 px wide is not at a phone's
+    // size, and a phone's map is, however wide it is drawn.
+    expect((await mapRig({ width: 568, height: 700 })).last().state.compact).toBe(false);
+    expect((await mapRig({ width: 900, height: 700, narrow: true })).last().state.compact).toBe(true);
+    // The window crossing 768 px, the map's size unchanged: the next draw is at the other size.
+    const turned = await mapRig({ width: 600, height: 700 });
+    setMedia(PHONE, true);
+    await turned.frames(1);
+    expect(turned.last().state.compact).toBe(true);
+    setMedia(PHONE, false);
+    await turned.frames(1);
+    expect(turned.last().state.compact).toBe(false);
     // A host's word for it.
     const own = await mapRig({ picker: { strings: { 'map.stage': 'Bühne' } } });
     expect(own.last().state.stageLabel).toBe('Bühne');
