@@ -672,8 +672,10 @@ describe('what each mark is drawn with', () => {
         }
         return found;
       };
-      // Free, and the focused and hovered seats, which are free seats at this level: twelve and the twelve being given up.
+      // Free, and the focused and hovered seats, which are free seats at this level, with the six being given up: twelve
+      // squares, in two paths, the free seats' one and the others'.
       expect(sides((call) => call.op === 'fill' && call.fillStyle === LOWER && call.globalAlpha === 1)).toEqual(Array(12).fill(snap(side)));
+      expect(context.of('fill').filter((call) => call.fillStyle === LOWER && call.globalAlpha === 1)).toHaveLength(2);
       // Taken: a stroke across, 1.5 px, and no square.
       const taken = context.of('stroke').filter((call) => call.strokeStyle === defaultTheme.seatTaken && call.lineDash.length === 0);
       expect(taken.map((call) => call.lineWidth)).toEqual([1.5]);
