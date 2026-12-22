@@ -846,6 +846,18 @@ describe('places, the stage and the shapes', () => {
     expect(none.of('fill').filter((call) => call.globalAlpha < 1)).toEqual([]);
   });
 
+  it('a corner rounded by less than half a CSS pixel is drawn as a plain corner: the arena at a phone\'s fit draws no rounding', () => {
+    const level = levelOf(arena().model, 'arena');
+    const viewport = fitPhone(level);
+    // Seats under a CSS pixel apart: half of it, the rounding of a wedge's corner, is less than half a pixel.
+    expect(level.pitch * viewport.scale).toBeLessThan(1);
+    const { context } = drawn(level, viewport);
+    expect(context.of('arcTo')).toEqual([]);
+    expect(context.of('lineTo').length).toBeGreaterThan(100 * 8);
+    // At 2 CSS pixels apart, a rounding of 1: rounded.
+    expect(drawn(level, around(14000, 12000, 2 / 50, 1200, 900)).context.of('arcTo').length).toBeGreaterThan(0);
+  });
+
   it('under noCategoryColors a plate is seatFree at plateAlpha', () => {
     const level = theatre50();
     const { context } = drawn(level, fit(level, 1200, 900), { theme: { ...defaultTheme, noCategoryColors: true } });
