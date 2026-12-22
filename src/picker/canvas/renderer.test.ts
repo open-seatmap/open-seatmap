@@ -793,6 +793,15 @@ const strokedAfter = (context: RecordingContext, call: Recorded): boolean => {
   return false;
 };
 
+/** The stroke of the path a fill paints, where it has one: the first stroke after the fill, before the next path begins. */
+const strokeAfter = (context: RecordingContext, call: Recorded): Recorded | undefined => {
+  for (const one of context.calls.slice(context.calls.indexOf(call) + 1)) {
+    if (one.op === 'beginPath') return undefined;
+    if (one.op === 'stroke') return one;
+  }
+  return undefined;
+};
+
 /** The corners a path rounds, as its `arcTo` calls name them, sorted, to six places. */
 const cornersOf = (path: Recorded[]): number[][] =>
   path
@@ -1079,6 +1088,36 @@ describe('places, the stage and the shapes', () => {
     const [dx, dy] = onScreen(viewport, 0.5, 8);
     expect(context.of('fill').filter((call) => pathOf(context, call).some((one) => one.op === 'moveTo' && one.args[0] === dx && one.args[1] === dy))).toEqual([]);
     expect(context.of('stroke').filter((call) => call.strokeStyle === theme.sectionStroke)).toEqual([]);
+  });
+
+  it('under noCategoryColors the stage and a wall are outlined 1 px in sectionStroke: under forced colours stageFill is the background, and the line is what shows them', () => {
+    // The theme the map makes under forced colours: the stage's fill and the background one system colour, no plates.
+    const system = { ...defaultTheme, background: 'Canvas', text: 'CanvasText', seatFree: 'CanvasText', seatTaken: 'GrayText', seatYours: 'Highlight', seatPending: 'Highlight', sectionStroke: 'CanvasText', focusRing: 'Highlight', textMuted: 'CanvasText', seatTakenFill: 'Canvas', stageFill: 'Canvas', stageText: 'CanvasText', plateAlpha: 0, noCategoryColors: true };
+    const wall: Shape = { kind: 'wall', points: [[700, -200], [720, -200], [720, -50], [700, -50]] };
+    const chart = sample('theatre-50');
+    const level = levelOf(built({ ...chart, levels: chart.levels.map((one) => ({ ...one, shapes: [...(one.shapes ?? []), wall] })) }).model, 'main');
+    const outlines = (theme: typeof system, width: number, height: number): Record<'stage' | 'wall', (string | number | number[])[] | undefined> => {
+      const viewport = fit(level, width, height);
+      const { context } = drawn(level, viewport, { theme });
+      const fills = context.of('fill').filter((call) => call.fillStyle === theme.stageFill && call.globalAlpha === 1);
+      const stage = fills.find((call) => pathOf(context, call).some((one) => one.op === 'quadraticCurveTo'));
+      const [wx, wy] = onScreen(viewport, 700, -200);
+      const wallFill = fills.find((call) => pathOf(context, call).some((one) => one.op === 'moveTo' && Math.abs((one.args[0] as number) - wx) < 1e-9 && Math.abs((one.args[1] as number) - wy) < 1e-9));
+      expect([stage !== undefined, wallFill !== undefined], `${width} by ${height}`).toEqual([true, true]);
+      const line = (fill: Recorded): (string | number | number[])[] | undefined => {
+        const stroke = strokeAfter(context, fill);
+        return stroke === undefined ? undefined : [stroke.strokeStyle, stroke.lineWidth, stroke.lineDash];
+      };
+      return { stage: line(stage as Recorded), wall: line(wallFill as Recorded) };
+    };
+    for (const [width, height] of [[1200, 900], [412, 915]] as const) {
+      expect(outlines(system, width, height), `${width} by ${height}`).toEqual({ stage: [system.sectionStroke, 1, []], wall: [system.sectionStroke, 1, []] });
+      // A host's own switch, with the default colours: the same line.
+      const plain = { ...defaultTheme, stageFill: '#E4E4E7', plateAlpha: 0.08, noCategoryColors: true };
+      expect(outlines(plain, width, height)).toEqual({ stage: [plain.sectionStroke, 1, []], wall: [plain.sectionStroke, 1, []] });
+      // With the colours of categories, neither has a line.
+      expect(outlines({ ...plain, noCategoryColors: false }, width, height)).toEqual({ stage: undefined, wall: undefined });
+    }
   });
 });
 

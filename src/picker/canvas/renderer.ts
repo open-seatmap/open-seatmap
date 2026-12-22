@@ -30,7 +30,9 @@
 // toward them; it is named by the chart's label, else by the host's word
 // (`DrawState.stageLabel`), in `stageText`, in the middle of the part of it
 // on the canvas and below the bar over the canvas's top (`DrawState.bandTop`).
-// A wall is filled in `stageFill`, and decor is a line in `seatTaken`.
+// A wall is filled in `stageFill`, and decor is a line in `seatTaken`. Under
+// `noCategoryColors` a stage and a wall have a 1 px line in `sectionStroke`
+// too: under forced colours `stageFill` is the colour of the canvas.
 //
 // A seat's state is never in its colour alone. At the `seats` level, which is
 // where a buyer chooses, a seat is its mark (`marks.ts`): free, under a
@@ -942,6 +944,17 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
     named(groups, 'area', area.name, points, false);
   }
 
+  /**
+   * Without the colours of categories, a 1 px line in `sectionStroke` round the stage or the wall on the path just made:
+   * under forced colours `stageFill` is the colour of the canvas, and the line is what shows it.
+   */
+  const shapeLine = (): void => {
+    if (!plain) return;
+    pen.strokeStyle(theme.sectionStroke);
+    pen.lineWidth(1);
+    pen.lineDash([]);
+    context.stroke();
+  };
   // The middle of the level's seats, which a stage's front faces: worked out once, for the first stage on the canvas.
   let middle: [number, number] | undefined | null = null;
   for (const shape of level.shapes) {
@@ -969,6 +982,7 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
       pen.globalAlpha(1);
       pen.fillStyle(theme.stageFill);
       context.fill();
+      shapeLine();
       layer(points, false, theme.stageFill, 1);
       const word = typeof shape.label === 'string' && shape.label !== '' ? shape.label : state.stageLabel;
       if (typeof word === 'string' && word !== '') stageName(groups, word, points, shape);
@@ -979,6 +993,7 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
     if (shape.kind === 'wall') {
       pen.fillStyle(theme.stageFill);
       context.fill();
+      shapeLine();
       layer(points, false, theme.stageFill, 1);
     } else {
       pen.strokeStyle(theme.seatTaken);

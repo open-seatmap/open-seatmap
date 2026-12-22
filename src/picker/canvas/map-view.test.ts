@@ -432,6 +432,24 @@ describe('drawing', () => {
     expect(hosted.last().state.theme.noCategoryColors).toBe(true);
   });
 
+  it('under forced colours the stage, filled in the colour of the canvas, has a 1 px line in the system text colour round it', async () => {
+    for (const [width, height] of [[1200, 900], [412, 915]] as const) {
+      const r = await mapRig({ forced: true, width, height });
+      const { context, state } = r.last();
+      const { theme } = state;
+      expect(theme.stageFill).toBe(theme.background);
+      const { calls } = context;
+      const ops = calls.map((call) => call.op);
+      // Each fill of the stage, the path of the stage's curved front, in each draw so far; and the stroke that follows it.
+      const stages = calls.flatMap((call, at) => (call.op === 'fill' && call.fillStyle === theme.stageFill && calls.slice(ops.lastIndexOf('beginPath', at), at).some((one) => one.op === 'quadraticCurveTo') ? [at] : []));
+      expect(stages.length, `${width} by ${height}`).toBeGreaterThan(0);
+      for (const at of stages) {
+        const next = calls.slice(at + 1).find((call) => call.op === 'beginPath' || call.op === 'stroke');
+        expect(next && [next.op, next.strokeStyle, next.lineWidth, next.lineDash], `${width} by ${height}`).toEqual(['stroke', theme.sectionStroke, 1, []]);
+      }
+    }
+  });
+
   it('a zoom stops at half the fit and at a seat pitch of 64 CSS pixels', async () => {
     const r = await mapRig();
     const { level } = r.last();
