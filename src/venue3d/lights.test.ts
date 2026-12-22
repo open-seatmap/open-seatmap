@@ -34,7 +34,7 @@ describe('the lights', () => {
     r.scene.dispose();
   });
 
-  it("the stage key's shadow map is the deck's alone: its camera holds every corner of the deck and no chair", () => {
+  it("the stage key's shadow map is the deck's alone: its camera holds every corner of the deck and no chair, and each side of its view and its far plane touch the deck", () => {
     let checked = 0;
     for (const name of ['theatre-50', 'balcony-2-levels', 'balcony-heights', 'mixed-floor', 'hall-50', 'club-12']) {
       const r = built(sample(name), { tier: 'full' });
@@ -53,9 +53,14 @@ describe('the lights', () => {
       key.shadow.updateMatrices(key);
       const frustum = key.shadow.getFrustum();
       const deck = [...stage.outline, ...(stage.extension ?? [])];
-      for (let k = 0; k + 1 < deck.length; k += 2) {
-        for (const y of [stage.base, stage.top]) expect(frustum.containsPoint(new Vector3(deck[k], y, deck[k + 1])), `${name}: the deck at ${deck[k]}, ${y}, ${deck[k + 1]}`).toBe(true);
-      }
+      const corners: Vector3[] = [];
+      for (let k = 0; k + 1 < deck.length; k += 2) for (const y of [stage.base, stage.top]) corners.push(new Vector3(deck[k], y, deck[k + 1]));
+      for (const corner of corners) expect(frustum.containsPoint(corner), `${name}: the deck at ${corner.toArray().join(', ')}`).toBe(true);
+      // Fitted: each of the four sides of the view (three's planes 0 to 3) passes within 0.1 m of a corner, and the far
+      // plane (4) within 0.3 m.
+      const gap = (side: number): number => Math.min(...corners.map((corner) => frustum.planes[side]?.distanceToPoint(corner) ?? Infinity));
+      for (const side of [0, 1, 2, 3]) expect(gap(side), `${name}: side ${side}`).toBeLessThan(0.1);
+      expect(gap(4), `${name}: far`).toBeLessThan(0.3);
       for (const seat of r.geometry.seats) {
         const chair = new Box3(new Vector3(seat.x - 0.3, seat.floor, seat.z - 0.3), new Vector3(seat.x + 0.3, seat.floor + CHAIR_TOP, seat.z + 0.3));
         expect(frustum.intersectsBox(chair), `${name}: ${seat.id}`).toBe(false);
