@@ -6,6 +6,10 @@ What changes in each version of the package, the newest first. Versions follow [
 
 A release that redraws the map, adds a third view and a 3D view of the venue, and lets a host draw its own cart.
 
+### Breaking
+
+- `PickerTheme` has six new fields, `textMuted`, `seatTakenFill`, `stageFill`, `stageText`, `seatRadius` and `plateAlpha`: an object of the host's typed as a `PickerTheme` adds them. A host that passes a theme of some fields, as the `theme` option takes it, changes nothing.
+
 ### Added
 
 - Theme fields `textMuted`, `seatTakenFill`, `stageFill`, `stageText`, `seatRadius`, `plateAlpha` and `venueColors`.

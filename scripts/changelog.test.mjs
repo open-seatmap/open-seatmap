@@ -4,6 +4,7 @@
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { defaultTheme } from '../src/picker/theme.ts';
 
 const changelog = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8');
 const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -56,6 +57,24 @@ describe('CHANGELOG.md', () => {
       const order = newer.findIndex((part, place) => part !== older[place]);
       expect(order === -1 ? false : newer[order] > older[order]).toBe(true);
     }
+  });
+
+  it('a field a version adds to the theme, which every theme has, is named under its "Breaking"', () => {
+    // An object of the host's typed as the whole theme adds such a field, as docs/versioning.md says of a minor before 1.0.0.
+    const everyThemeHas = (name) => Object.prototype.hasOwnProperty.call(defaultTheme, name);
+    let named = 0;
+    for (const section of sectionsOf(changelog)) {
+      const added = section.headings.find((heading) => heading.name === 'Added')?.lines ?? [];
+      const breaking = (section.headings.find((heading) => heading.name === 'Breaking')?.lines ?? []).join('\n');
+      for (const line of added.filter((entry) => /^- Theme fields? /.test(entry))) {
+        for (const [, name] of line.matchAll(/`(\w+)`/g)) {
+          if (!everyThemeHas(name)) continue;
+          named += 1;
+          expect(breaking, `${section.version} ${name}`).toContain(`\`${name}\``);
+        }
+      }
+    }
+    expect(named).toBeGreaterThan(0);
   });
 
   it('the specification a version ships is the one spec/v1/MANIFEST.json names', () => {
