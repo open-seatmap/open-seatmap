@@ -7,7 +7,7 @@ import { overlayCategory } from '../documents';
 import { defaultTheme } from '../theme';
 import { around, arena, built, chartOf, drawState, drawn, expectSound, fitPhone, hit, knownTaken, levelOf, onScreen, row, sample, seat, sectionLevel } from './canvas-rig.test';
 import { NUMBERS_FROM_PX, detailOf, dotSide, lodFor, numbersAt } from './lod';
-import { drawMark, numberFits, type MarkColours, type MarkState } from './marks';
+import { drawMark, markExtent, numberFits, type MarkColours, type MarkState } from './marks';
 import { addSection, buildModel, tableTop, type ModelLevel, type ModelSection } from './model';
 import { ADVANCE, RecordingContext as RecordingContextClass, type Recorded, type RecordingContext } from './recording-context';
 import { LABEL_ORDER, NAME_PX, colourOn, draw, inkOn, overlayOf, parseColour, textDirection, themeOn, type Caption, type DrawState } from './renderer';
@@ -2582,5 +2582,58 @@ describe('captions, row letters and seat numbers', () => {
       }
     }
     expect(captions).toBeGreaterThan(30);
+  });
+
+  it("a caption keeps off every seat's mark and dot, its own place's and every other's, or is left out whole", () => {
+    // The arena's sections stand in rings, its side ones turned: the edge of a plate that faces up the canvas most nearly
+    // has the seats of the ring beyond it close above it. A caption for every place, about sections all round the
+    // rings, at the dots and seats levels, at a desktop's size and a phone's.
+    const level = levelOf(arena().model, 'arena');
+    const every: Record<string, Caption> = {};
+    for (const place of level.places) every[place.id] = { title: `T-${place.id}`, detail: 'Band A · $25.00', free: `Free: ${place.id}` };
+    const views: [string, number][] = [
+      ['S221', 20],
+      ['S111', 20],
+      ['S111', 30],
+      ['S131', 20],
+    ];
+    for (const [at, section] of level.sections.entries()) if (at % 8 === 0) for (const pitchPx of [6, 8, 12, 30, 44]) views.push([section.id, pitchPx]);
+    const taken = knownTaken(level);
+    const over: string[] = [];
+    let captions = 0;
+    for (const [id, pitchPx] of views) {
+      const [x0, y0, x1, y1] = sectionOf(level, id).bounds;
+      const viewport = around((x0 + x1) / 2, (y0 + y1) / 2, pitchPx / 50, 1200, 900);
+      // Each place drawn with its seats, and how far a seat's mark or dot reaches from its middle there, whatever its
+      // state: a mark as far as `markExtent`; a dot as far as the buyer's square, 1.6 times it, or the dashed ring about
+      // one being given up, 1.5 px out with half its 1.5 px line.
+      const seated = level.places.flatMap((place) => {
+        const { lod, radius } = detailOf(place, viewport.scale, taken);
+        return place.seats === null || lod === 'sections' ? [] : [{ block: place.seats, dots: lod === 'dots', reach: lod === 'seats' ? markExtent(radius) : Math.max(1.6 * radius, radius + 2.25) }];
+      });
+      for (const compact of [false, true]) {
+        const { context } = drawn(level, viewport, { captions: every, compact });
+        for (const call of context.of('fillText')) {
+          const text = call.args[0] as string;
+          if (!text.startsWith('T-') && text !== 'Band A · $25.00' && !text.startsWith('Free: ')) continue;
+          captions += 1;
+          const [b0, b1, b2, b3] = boxOf(call);
+          for (const { block, dots, reach } of seated) {
+            const [s0, t0] = onScreen(viewport, block.bounds[0], block.bounds[1]);
+            const [s1, t1] = onScreen(viewport, block.bounds[2], block.bounds[3]);
+            if (s1 + reach < b0 || s0 - reach > b2 || t1 + reach < b1 || t0 - reach > b3) continue;
+            for (let at = 0; at < block.count; at += 1) {
+              const [sx, sy] = onScreen(viewport, block.x[at] as number, block.y[at] as number);
+              const [dx, dy] = [Math.max(b0 - sx, 0, sx - b2), Math.max(b1 - sy, 0, sy - b3)];
+              // A dot is a square: its side meets the box; a mark lies within its reach of its middle.
+              if (dots ? dx < reach && dy < reach : Math.hypot(dx, dy) < reach) over.push(`${id} at ${pitchPx}${compact ? ' compact' : ''}: "${text}" over ${block.ids[at] as string}`);
+            }
+          }
+        }
+      }
+    }
+    expect(over.slice(0, 8)).toEqual([]);
+    // Not by leaving every caption out: those clear of seats are drawn.
+    expect(captions).toBeGreaterThan(40);
   });
 });

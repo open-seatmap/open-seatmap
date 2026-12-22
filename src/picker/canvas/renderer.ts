@@ -71,7 +71,10 @@
 //     that outline as well, so that what the measure misses of a glyph stays
 //     inside. A row's letter names its place's plate. A caption stands
 //     outside its plate: it is drawn where every part of it lies on the
-//     canvas, below the bar over its top, and is clipped to the canvas.
+//     canvas, below the bar over its top, and clear of every seat drawn as a
+//     dot or a mark, its own place's or another's, by as far as the seat's
+//     dot or mark reaches in any state and 2.5 pixels more; and it is clipped
+//     to the canvas.
 //   - A caption is one line above the edge of the plate that faces up the
 //     canvas most nearly, the plate's front where its seats face up it: the
 //     title from the edge's left end, at 650 and 14 pixels (12.5 at a
@@ -252,6 +255,12 @@ const NUMBER_CELL = 32;
 const LINE = 1.5;
 /** The dash of the ring of a dot being given up, in CSS pixels. */
 const RELEASING_DASH: readonly number[] = [3, 2];
+/**
+ * How far a dot of half side r reaches from its middle, whatever its seat's state: to the corner of the larger of the
+ * buyer's square, 1.6 times the dot, and the dashed ring about one being given up, 1.5 px out with half its line, each
+ * side a pixel and a quarter farther out for the snap to the device's pixels.
+ */
+const dotExtent = (r: number): number => (Math.max(1.6 * r, r + 1.5 + LINE / 2) + 1.25) * Math.SQRT2;
 /** The most parts of a standing area clear of its shapes that are kept, the largest, while they are worked out. */
 const FREE_PARTS = 64;
 /** The dash of the outline of a place or a standing area that has nothing free, in CSS pixels. */
@@ -1077,6 +1086,20 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
     }
     groups.push({ kind: 'caption', labels: parts });
   };
+  // The seats drawn as dots or marks, by place, and how far from a seat's middle a caption keeps: as far as its dot or
+  // its mark reaches, whatever its state, and `OFFSET` beyond. Known once every place is drawn.
+  const seated: { block: SeatBlock; keep: number }[] = [];
+  /** Whether a box on the canvas keeps clear of every seat drawn: none of them lies within its `keep` of the box. */
+  const clearOfSeats = (box: Box): boolean =>
+    seated.every(({ block, keep }) => {
+      let clear = true;
+      querySeats(block, viewport.x + (box[0] - keep) / scale, viewport.y + (box[1] - keep) / scale, viewport.x + (box[2] + keep) / scale, viewport.y + (box[3] + keep) / scale, (index) => {
+        const [x, y] = [toX(block.x[index] as number), toY(block.y[index] as number)];
+        const [dx, dy] = [Math.max(box[0] - x, 0, x - box[2]), Math.max(box[1] - y, 0, y - box[3])];
+        if (dx * dx + dy * dy < keep * keep) clear = false;
+      });
+      return clear;
+    });
 
   // The background, then from the bottom up: standing areas, shapes (a stage stands in a standing area), places, seats,
   // labels.
@@ -1084,6 +1107,8 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
   pen.fillStyle(theme.background);
   context.fillRect(0, 0, viewport.width, viewport.height);
   const groups: LabelGroup[] = [];
+  // The captions, kept apart until every place's seats are drawn: then those clear of every seat join the labels.
+  const captionGroups: LabelGroup[] = [];
 
   // A standing area: whole at the sections level of the level's pitch, as a place is, its corners rounded as a plate's;
   // from the dots level in, a plate.
@@ -1264,7 +1289,7 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
       }
       // Its caption above its plate, where the draw was handed one.
       const caption = sectionPlate === undefined ? undefined : captionFor(place.id);
-      if (caption !== undefined && sectionPlate !== undefined) captioned(groups, caption, sectionPlate);
+      if (caption !== undefined && sectionPlate !== undefined) captioned(captionGroups, caption, sectionPlate);
     }
     if (outline.length >= 6) counts.sections += 1;
     if (lod === 'sections' || block === null) {
@@ -1278,6 +1303,7 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
     }
     // As far beyond the edge as a mark reaches: its ring, or the bar over it.
     const margin = markExtent(radius) / scale;
+    seated.push({ block, keep: (lod === 'seats' ? markExtent(radius) : dotExtent(radius)) + OFFSET });
     const taken = own(state.taken, place.id) ? state.taken[place.id] : undefined;
     // Its seats' numbers on their marks, from 44 px; down to a tenth below where its marks carried them in the frame before.
     const numbersOn = lod === 'seats' && numbersAt(pitchPx, numberedBefore !== undefined && own(numberedBefore, place.id) ? numberedBefore[place.id] === true : undefined);
@@ -1299,6 +1325,9 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
     if (place.kind === 'table') tableName(context, pen, groups, place.name, block, outline, radius, nameWidth, toX, toY, clearOfShapes);
   }
   marks.draw(context, pen, theme, fontOf, readColour);
+  // A caption over a seat would hide it, and its ink is chosen for the plate or the background under it, not for the
+  // seat's colour: one that comes near any seat drawn, its own place's or another's, is left out, all of it.
+  for (const group of captionGroups) if (group.labels.every((label) => clearOfSeats(boxOfLabel(label)))) groups.push(group);
   // Caps and joins as a new context has them, for a caller that strokes over the draw.
   pen.lineCap('butt');
   pen.lineJoin('miter');
