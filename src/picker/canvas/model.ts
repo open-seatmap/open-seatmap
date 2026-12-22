@@ -251,6 +251,9 @@ function union(a: Bounds | undefined, b: Bounds | undefined): Bounds | undefined
 
 const finite = (...values: number[]): boolean => values.every((value) => typeof value === 'number' && Number.isFinite(value));
 
+/** A seat's label as a mark shows it: the chart's, and none where that is no text. */
+const labelOf = (label: unknown): string => (typeof label === 'string' ? label : '');
+
 /**
  * The objects of a list: none where it is no list, and never an item that is
  * `null` or no object. The store hands over an index of its own reading's
@@ -459,7 +462,7 @@ function tablePlace(table: Table, pitch: number): ModelSection {
   const block: BlockSeat[] = seats.map((seat) => {
     const category = seatCategory(seat, undefined, table);
     counts[category] = (own(counts, category) ? (counts[category] as number) : 0) + 1;
-    return { id: seat.id, x: seat.x, y: seat.y, flags: flagBits(Array.isArray(seat.flags) ? seat.flags : []), category };
+    return { id: seat.id, label: labelOf(seat.label), x: seat.x, y: seat.y, flags: flagBits(Array.isArray(seat.flags) ? seat.flags : []), category };
   });
   const made = blockOf(block, pitch);
   return {
@@ -658,7 +661,7 @@ export function addSection(model: CanvasModel, part: SectionDocument): void {
   for (const row of items(section.rows)) {
     for (const seat of items(row.seats)) {
       if (!finite(seat.x, seat.y)) continue;
-      seats.push({ id: seat.id, x: seat.x, y: seat.y, flags: flagBits(Array.isArray(seat.flags) ? seat.flags : []), category: seatCategory(seat, row, section) });
+      seats.push({ id: seat.id, label: labelOf(seat.label), x: seat.x, y: seat.y, flags: flagBits(Array.isArray(seat.flags) ? seat.flags : []), category: seatCategory(seat, row, section) });
     }
   }
   place.seats = blockOf(seats, place.pitch);

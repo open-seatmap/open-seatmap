@@ -51,6 +51,8 @@ export interface SeatGrid {
 export interface SeatBlock {
   count: number;
   ids: string[];
+  /** Each seat's label, its number as the chart writes it, at the same index as its id. */
+  labels: string[];
   x: Float64Array;
   y: Float64Array;
   /** `WHEELCHAIR`, `COMPANION` and `RESTRICTED_VIEW`. */
@@ -66,6 +68,7 @@ export interface SeatBlock {
 /** A seat as a block is made from: a seat whose x and y are finite. */
 export interface BlockSeat {
   id: string;
+  label: string;
   x: number;
   y: number;
   flags: number;
@@ -87,12 +90,14 @@ export function blockOf(seats: readonly BlockSeat[], pitch: number): SeatBlock {
   const categories: string[] = [];
   const known = new Map<string, number>();
   const ids: string[] = [];
+  const labels: string[] = [];
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
   kept.forEach((seat, index) => {
     ids.push(seat.id);
+    labels.push(seat.label);
     x[index] = seat.x;
     y[index] = seat.y;
     flags[index] = seat.flags;
@@ -109,7 +114,7 @@ export function blockOf(seats: readonly BlockSeat[], pitch: number): SeatBlock {
     if (seat.y > maxY) maxY = seat.y;
   });
   const bounds: [number, number, number, number] = count === 0 ? [0, 0, 0, 0] : [minX, minY, maxX, maxY];
-  return { count, ids, x, y, flags, category, categories, bounds, grid: gridOf(x, y, bounds, pitch) };
+  return { count, ids, labels, x, y, flags, category, categories, bounds, grid: gridOf(x, y, bounds, pitch) };
 }
 
 function gridOf(x: Float64Array, y: Float64Array, bounds: [number, number, number, number], pitch: number): SeatGrid {

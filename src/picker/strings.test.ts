@@ -101,6 +101,17 @@ describe('the strings of the picker', () => {
     expect(formatString({ 'map.stage': 'Bühne' }, 'map.stage')).toBe('Bühne');
   });
 
+  it("has the words of a place's caption: section.category, {name} · {price}, and section.summary, {category} · {free}", () => {
+    const keys: readonly string[] = STRING_KEYS;
+    expect(keys).toContain('section.category');
+    expect(keys).toContain('section.summary');
+    expect(defaultStrings['section.category']).toBe('{name} · {price}');
+    expect(defaultStrings['section.summary']).toBe('{category} · {free}');
+    expect(formatString(undefined, 'section.category', { name: 'Band A', price: '$25.00' })).toBe('Band A · $25.00');
+    expect(formatString(undefined, 'section.summary', { category: 'Band A · $25.00', free: 'Free: 23' })).toBe('Band A · $25.00 · Free: 23');
+    expect(formatString({ 'section.category': '{price} ({name})' }, 'section.category', { name: 'A석', price: '₩25,000' })).toBe('₩25,000 (A석)');
+  });
+
   it('a section is named by its own name; the separator and the clock give the English forms', () => {
     expect(formatString(undefined, 'section.name', { name: 'Section 1' })).toBe('Section 1');
     expect(defaultStrings['text.separator']).toBe(', ');

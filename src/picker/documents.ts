@@ -137,16 +137,17 @@ export function readMapDocument(value: unknown): MapDocument | undefined {
 
 /**
  * What a map's reserved `overlay` says a seat is sold as: the category of the
- * seat when it names one, else the category of its section. `undefined` when
- * the map has no overlay, when it names neither, or when it is not of its
- * shape: the field is reserved, and a picker goes without it.
+ * seat when it names one, else the category of its section; with no seat,
+ * the category of the section. `undefined` when the map has no overlay, when
+ * it names neither, or when it is not of its shape: the field is reserved,
+ * and a picker goes without it.
  */
-export function overlayCategory(map: MapDocument | null, sectionId: string, seatId: string): string | undefined {
+export function overlayCategory(map: MapDocument | null, sectionId: string, seatId?: string): string | undefined {
   return guarded(() => {
     const overlay: unknown = map?.overlay;
     if (!isObject(overlay)) return undefined;
     const { seats, sections } = overlay;
-    if (isObject(seats) && own(seats, seatId) && isText(seats[seatId])) return seats[seatId];
+    if (seatId !== undefined && isObject(seats) && own(seats, seatId) && isText(seats[seatId])) return seats[seatId];
     if (isObject(sections) && own(sections, sectionId) && isText(sections[sectionId])) return sections[sectionId];
     return undefined;
   });

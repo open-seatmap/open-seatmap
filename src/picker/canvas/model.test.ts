@@ -102,6 +102,30 @@ describe('the model', () => {
     expect(levelOf(model, 'balcony').sections.every((section) => section.seats === null)).toBe(true);
   });
 
+  it("a seat block carries each seat's label in order", () => {
+    // A section's seats, as addSection reads them, row after row; and a table's, as the index gives them.
+    const theatre = sample('theatre-50');
+    const stalls = levelOf(built(theatre).model, 'main').sections[0]?.seats;
+    const rows = theatre.levels[0]?.sections?.[0]?.rows ?? [];
+    expect(stalls?.labels).toEqual(rows.flatMap((one) => one.seats.map((s) => s.label)));
+    expect(stalls?.labels).toHaveLength(stalls?.ids.length ?? -1);
+    expect(stalls?.labels.slice(0, 3)).toEqual(['1', '2', '3']);
+    const club = sample('club-12');
+    const table = levelOf(built(club).model, 'ground').places.find((place) => place.kind === 'table')?.seats;
+    const seats = club.levels[0]?.tables?.[0]?.seats ?? [];
+    expect(table?.labels).toEqual(seats.map((s) => s.label));
+    expect(table?.labels.length).toBeGreaterThan(0);
+    // Index-aligned with ids where a part read later has a seat with no number for a coordinate, which is left out.
+    const plain = [row('S-A', 'A', [seat('S-A-1', 0, 0), seat('S-A-2', 50, 0), seat('S-A-3', 100, 0)])];
+    const { model, sections } = built(chartOf([sectionLevel(plain)]), false);
+    const [part] = sections as [SectionDocument];
+    const rowsWithAGap = [row('S-A', 'A', [seat('S-A-1', 0, 0), { ...seat('S-A-2', 50, 0), x: Number.NaN }, seat('S-A-3', 100, 0)])];
+    addSection(model, { ...part, section: { ...part.section, rows: rowsWithAGap } });
+    const gap = levelOf(model, 'L').sections[0]?.seats;
+    expect(gap?.ids).toEqual(['S-A-1', 'S-A-3']);
+    expect(gap?.labels).toEqual(['1', '3']);
+  });
+
   it('a seat keeps its own category, else its row\'s, else its section\'s', () => {
     const { model } = built(sample('mixed-floor'));
     const block = levelOf(model, 'floor').sections[0]?.seats;

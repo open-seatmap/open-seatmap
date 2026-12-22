@@ -33,7 +33,8 @@
 // its middle 0.35r over the top of its mark. A seat's number, where one is
 // given, is drawn in the middle of a free, hovered, focused or releasing
 // circle or diamond, 600 at 0.9r, from 10 px to 13 px, in `background` or
-// `text`, whichever stands out on the seat's colour (`inkOn`).
+// `text`, whichever stands out on the seat's colour (`inkOn`); the map draws
+// it only where it fits inside the mark (`numberFits`).
 //
 // The marks are paths of `arc`, `arcTo`, `moveTo` and `lineTo`, and no
 // `Path2D`, which a worker's context, a test's and an older browser's may not
@@ -270,7 +271,27 @@ export function barPaint(state: MarkState, shape: MarkShape, r: number, colours:
 }
 
 /** Whether a mark of a state and a shape shows its seat's number: a free, hovered, focused or releasing circle or diamond. */
-const numbered = (state: MarkState, shape: MarkShape): boolean => shape !== 'square' && (state === 'free' || state === 'hover' || state === 'focused' || state === 'releasing');
+export const numbered = (state: MarkState, shape: MarkShape): boolean => shape !== 'square' && (state === 'free' || state === 'hover' || state === 'focused' || state === 'releasing');
+
+/** The size of a seat's number on a mark of radius r, in CSS pixels: 0.9r, from 10 to 13, to a thousandth. */
+export const numberSize = (r: number): number => Math.round(Math.min(13, Math.max(10, share(r, 90))) * 1000) / 1000;
+
+/**
+ * Whether a seat's number, `width` CSS pixels wide as measured in the size it
+ * is drawn in, fits inside a mark of radius r: the box of it, `numberSize(r)`
+ * tall, inside the circle, or inside the diamond (its corners taken sharp); a
+ * wheelchair space's square shows none. The map draws a number only where it
+ * fits: one that spilled out of its mark would stand on the plate in an ink
+ * chosen for the mark's colour, and reach its neighbour's.
+ */
+export function numberFits(width: number, shape: MarkShape, r: number): boolean {
+  const half = width / 2;
+  const tall = numberSize(r) / 2;
+  if (!(half >= 0) || !Number.isFinite(half) || !(r > 0)) return false;
+  if (shape === 'circle') return half * half + tall * tall <= r * r;
+  if (shape === 'diamond') return half + tall <= share(r, 80) * Math.SQRT2;
+  return false;
+}
 
 /** Paints one path of a mark about (x, y), setting every value it is painted with. */
 function paintOne(ctx: DrawContext, paint: MarkPaint, x: number, y: number): void {
@@ -306,7 +327,7 @@ export function drawMark(ctx: DrawContext, x: number, y: number, r: number, mark
   if (typeof mark.label !== 'string' || mark.label === '' || !numbered(mark.state, shape)) return;
   const rgb = parseColour(mark.colours.fill);
   ctx.fillStyle = inkOn({ ground: rgb === undefined || rgb[3] < 1 ? undefined : [rgb[0], rgb[1], rgb[2]], fill: undefined }, mark.colours);
-  ctx.font = `600 ${Math.min(13, Math.max(10, share(r, 90)))}px ${defaultTheme.font}`;
+  ctx.font = `600 ${numberSize(r)}px ${defaultTheme.font}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   // A seat's number is read as a number, left to right.

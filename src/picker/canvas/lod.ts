@@ -71,6 +71,20 @@ export function lodAfter(seatPitchPx: number, before: Lod | undefined): Lod {
   return plain;
 }
 
+/** The seat pitch, in CSS pixels, from which the mark of a seat at the `seats` level carries the seat's number. */
+export const NUMBERS_FROM_PX = 44;
+
+/**
+ * Whether the marks of a place drawn at the `seats` level carry their seats'
+ * numbers at a pitch on the screen: from 44 CSS pixels; for a place whose
+ * marks carried them in the frame before (`before`), down to a tenth below
+ * (`LOD_HYSTERESIS`), 39.6, so that a pinch that rests on 44 does not flip
+ * them at every frame. A pitch that is no number carries none.
+ */
+export function numbersAt(pitchPx: number, before?: boolean): boolean {
+  return pitchPx >= NUMBERS_FROM_PX * (before === true ? 1 - LOD_HYSTERESIS : 1);
+}
+
 /** The side of a dot at the `dots` level, in CSS pixels, for a pitch on the screen: half of it, from 2 to 5. */
 export const dotSide = (pitchPx: number): number => Math.max(2, Math.min(5, pitchPx / 2));
 

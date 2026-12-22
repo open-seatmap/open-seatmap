@@ -23,8 +23,10 @@
 // said in the status region and shown on a line over the top of the canvas,
 // where it is seen with the map and never moves it; the line also names the
 // place in the middle of the map once the map is moved at the dots and seats
-// levels, where the canvas draws no names. A legend names the
-// colours of the categories and the marks of the seats.
+// levels, for a screen reader, which hears nothing of the captions the canvas
+// draws over the plates there. The words are `words.ts`'s, and so are the
+// captions the draw is handed: the canvas writes no word of its own. A
+// legend names the colours of the categories and the marks of the seats.
 //
 // Sections on demand: a place that meets the canvas at the dots level or
 // finer is opened in the store, and one that leaves is closed. The map draws
@@ -50,18 +52,18 @@
 // system's colours without the colours of categories; every colour of the
 // theme, and its font, is resolved by the page before it is handed to `draw`.
 
-import { seatCategory, type Row, type Seat, type Section, type Table } from '../../format/index';
+import type { Section } from '../../format/index';
 import type { PickerOptions, PickerState, PickerStore } from '../api';
-import { overlayCategory } from '../documents';
 import { button, label, make, setAttribute, setText, show, type ListContext } from '../list/dom';
 import { createAreaForm, type AreaForm } from '../list/forms';
 import { mountView } from '../list/list-view';
-import { STATUS_KEYS, askedOfHost, flagWords, knownStatus, type Places } from '../list/section';
+import { knownStatus, type Places } from '../list/section';
 import { defaultTheme, type PickerTheme } from '../theme';
+import { captionOf, freeWords, placeWords, seatName as seatWords, type SeatInfo, type Words } from '../words';
 import { TAP_MS, createGestures, zoomAbout } from './gestures';
-import { DOTS_FROM_PX, LOD_HYSTERESIS, detailOf, lodFor, type Lod } from './lod';
+import { DOTS_FROM_PX, LOD_HYSTERESIS, detailOf, lodFor, numbersAt, type Lod } from './lod';
 import { addSection, buildModel, type CanvasModel, type ModelArea, type ModelLevel, type ModelSection } from './model';
-import { draw, type DrawContext, type DrawState } from './renderer';
+import { draw, type Caption, type DrawContext, type DrawState } from './renderer';
 import { sectionAt, seatAt } from './seat-index';
 import { FIT_PADDING, fit, usable, viewRect, type Viewport } from './viewport';
 
@@ -159,16 +161,6 @@ const PHONE_WINDOW = '(max-width: 767.98px)';
 
 const own = (object: object, key: string): boolean => Object.prototype.hasOwnProperty.call(object, key);
 const record = <T>(): Record<string, T> => Object.create(null) as Record<string, T>;
-
-/** Where a seat of the chart is, for its name: its place, its row, the seat. */
-interface SeatInfo {
-  placeId: string;
-  /** What its place is called: `section.name` of a section, a table's own name. */
-  name: string;
-  row: Row | undefined;
-  seat: Seat;
-  place: Section | Table;
-}
 
 /** What the line over the canvas is about. */
 type About = { kind: 'seat' | 'place' | 'area'; id: string };
@@ -298,6 +290,10 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
   const views = new Map<string, { viewport: Viewport; touched: boolean }>();
   /** The level of detail each place of a level was drawn at in the last frame of it. */
   const lods = new Map<string, Record<string, Lod>>();
+  /** Whether each place of a level was drawn with its seats' numbers in the last frame of it. */
+  const numberedOf = new Map<string, Record<string, boolean>>();
+  /** The captions of the places of the level shown, and what they were made from. */
+  let captionsOf: { from: unknown[]; value: Record<string, Caption> } | undefined;
   /** The canvas's box in CSS pixels, and the ratio of its backing store to it. */
   let size = { width: 0, height: 0, ratio: 1 };
   let shown = true;
@@ -319,6 +315,12 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
   let levelsFrom: unknown;
   let legendFrom: unknown[] = [];
   let themeOf: { key: string; theme: PickerTheme } | undefined;
+  /**
+   * The band of the canvas's top that the line lies over, as last measured, when its words or its size changed: the
+   * draw keeps the stage's label and the captions below it, where the line, once it has words, would cover them. A
+   * frame reads no layout for it.
+   */
+  let lineBand = LINE_BAND_PX;
   let coloursOf: { from: unknown; key: string; value: Record<string, string> } | undefined;
 
   const forcedQuery = typeof view?.matchMedia === 'function' ? view.matchMedia(FORCED_COLOURS) : undefined;
@@ -356,8 +358,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
    * foot lies over, when it shows something there.
    */
   function bandsNow(): { top: number; bottom: number } {
-    const measured = line.getBoundingClientRect().height;
-    const top = Math.max(LINE_BAND_PX, Number.isFinite(measured) ? measured : 0);
+    const top = lineBandNow();
     let bottom = 0;
     const foot = element.parentElement?.querySelector(':scope > .sp-foot');
     if (foot instanceof HTMLElement) {
@@ -366,6 +367,12 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
       if (over.height > 0 && under.height > 0) bottom = Math.max(0, Math.min(under.bottom, over.bottom) - Math.max(under.top, over.top));
     }
     return { top, bottom };
+  }
+
+  /** The band of the canvas's top that the line lies over, measured now: its height, never less than `LINE_BAND_PX`. */
+  function lineBandNow(): number {
+    const measured = line.getBoundingClientRect().height;
+    return Math.max(LINE_BAND_PX, Number.isFinite(measured) ? measured : 0);
   }
 
   const refitted = (level: ModelLevel, width: number, height: number): Viewport => {
@@ -468,15 +475,33 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     const viewport = level === undefined || !shown ? undefined : viewOf(level);
     if (context === null || level === undefined || viewport === undefined) return;
     const before = lods.get(level.id);
+    const numberedBefore = numberedOf.get(level.id);
     const theme = themeNow();
-    // The stage's word is the host's; nothing lies over the canvas's top yet; in a phone's window the map is at a phone's
-    // size, whatever its own width.
-    const handed: DrawState = { ...inputs, theme, categoryColors: coloursNow(), dpr: size.ratio, seatRadius: theme.seatRadius, stageLabel: ctx.text('map.stage'), bandTop: 0, compact: phoneQuery?.matches === true };
+    // The stage's word and the captions are the host's; the line lies over the canvas's top; in a phone's window the map
+    // is at a phone's size, whatever its own width.
+    const handed: DrawState = {
+      ...inputs,
+      theme,
+      categoryColors: coloursNow(),
+      dpr: size.ratio,
+      seatRadius: theme.seatRadius,
+      stageLabel: ctx.text('map.stage'),
+      bandTop: lineBand,
+      compact: phoneQuery?.matches === true,
+      captions: captionsNow(level),
+    };
     if (before !== undefined) handed.lods = before;
+    if (numberedBefore !== undefined) handed.numbered = numberedBefore;
     draw(context, level, viewport, handed);
     const after = record<Lod>();
-    for (const place of level.places) after[place.id] = detailOf(place, viewport.scale, inputs.taken, before, theme.seatRadius).lod;
+    const numbered = record<boolean>();
+    for (const place of level.places) {
+      const detail = detailOf(place, viewport.scale, inputs.taken, before, theme.seatRadius);
+      after[place.id] = detail.lod;
+      numbered[place.id] = detail.lod === 'seats' && numbersAt(detail.pitchPx, numberedBefore?.[place.id]);
+    }
     lods.set(level.id, after);
+    numberedOf.set(level.id, numbered);
     if (moved) {
       moved = false;
       nameMiddle(level, viewport);
@@ -599,6 +624,8 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     seats.clear();
     views.clear();
     lods.clear();
+    numberedOf.clear();
+    captionsOf = undefined;
     flight = undefined;
     sectionsFrom = undefined;
     areaForm = undefined;
@@ -673,57 +700,41 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
 
   // ——— Words.
 
-  /** The free places of each category, in words: the category's name and price where they are known. */
-  function freeWords(counts: Record<string, number> | undefined): string[] {
-    if (state === undefined || counts === undefined) return [];
-    const words: string[] = [];
-    for (const category of new Set([...Object.keys(state.map?.categories ?? {}), ...Object.keys(counts)])) {
-      if (!own(counts, category)) continue;
-      const known = state.categories[category];
-      if (known?.name !== undefined) words.push(known.name);
-      if (known?.price !== undefined) words.push(known.price);
-      words.push(ctx.text('section.free', { count: counts[category] ?? 0 }));
-    }
-    return words;
-  }
+  /** What the words of a seat and of a place are made from, as the store's state is now (`words.ts`). */
+  const words = (): Words => ({ state, held, seats, text: ctx.text, join: ctx.join });
 
-  /**
-   * A seat in words: its place, its row and its label, its price and its
-   * flags, and its state where that is known (`knownStatus`): a seat whose
-   * place the store no longer reads is called neither free nor taken, and
-   * neither is a seat the host is asked about (`askedOfHost`).
-   */
+  /** A seat in words (`words.ts`): its place, row and label, its price and flags, and its state where that is known. */
   function seatName(seatId: string): string | undefined {
-    const info = seats.get(seatId);
-    if (info === undefined || state === undefined) return undefined;
-    const status = knownStatus(state, held, seatId, info.placeId);
-    const parts = [info.name];
-    if (info.row !== undefined) parts.push(ctx.text('row.name', { name: info.row.label }));
-    parts.push(ctx.text('seat.name', { name: info.seat.label }));
-    const category = overlayCategory(state.map, info.placeId, seatId) ?? seatCategory(info.seat, info.row, info.place);
-    const price = state.categories[category]?.price;
-    if (price !== undefined) parts.push(price);
-    parts.push(...flagWords(ctx, info.seat.flags));
-    if (status !== undefined && !askedOfHost(state, seatId)) parts.push(ctx.text(STATUS_KEYS[status]));
-    return ctx.join(parts);
-  }
-
-  function placeWords(level: ModelLevel, placeId: string): string | undefined {
-    const place = level.places.find((candidate) => candidate.id === placeId);
-    if (place === undefined) return undefined;
-    const name = place.kind === 'section' ? ctx.text('section.name', { name: place.name }) : place.name;
-    return ctx.join([name, ...freeWords(state?.free[placeId])]);
+    return seatWords(seatId, words());
   }
 
   function areaWords(area: ModelArea): string {
-    return ctx.join([area.name, ...freeWords(state?.free[area.id])]);
+    return ctx.join([area.name, ...freeWords(state?.free[area.id], words())]);
+  }
+
+  /**
+   * The caption of each place of a level, in the host's words (`captionOf`): made again only when what it is made from
+   * changed, so that a draw at each frame of a pan is handed the same captions.
+   */
+  function captionsNow(level: ModelLevel): Record<string, Caption> {
+    const from = [level, state?.index, state?.free, state?.map, state?.categories];
+    if (captionsOf !== undefined && from.every((value, index) => value === captionsOf?.from[index])) return captionsOf.value;
+    const value = record<Caption>();
+    if (state !== undefined) {
+      for (const place of level.places) {
+        const caption = captionOf(place.id, state, options, ctx.text);
+        if (caption !== null) value[place.id] = caption;
+      }
+    }
+    captionsOf = { from, value };
+    return value;
   }
 
   function wordsOf(subject: About): string | undefined {
     const level = currentLevel();
     if (subject.kind === 'seat') return seatName(subject.id);
     if (level === undefined) return undefined;
-    if (subject.kind === 'place') return placeWords(level, subject.id);
+    if (subject.kind === 'place') return placeWords(level, subject.id, words());
     const area = level.areas.find((candidate) => candidate.id === subject.id);
     return area === undefined ? undefined : areaWords(area);
   }
@@ -754,6 +765,12 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     setAttribute(line, 'role', more ? 'group' : null);
     setAttribute(line, 'aria-label', more ? ctx.text('map.line') : null);
     if (!more && doc.activeElement === line) fitButton.focus();
+    // The page is laid out already, for the question above: the band the line lies over, for the next draw.
+    const band = lineBandNow();
+    if (band !== lineBand) {
+      lineBand = band;
+      invalidate();
+    }
   }
 
   /** Says what a tap found, in the status region, and shows it on the line. */

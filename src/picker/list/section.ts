@@ -71,7 +71,7 @@ export function knownStatus(state: PickerState, held: ReadonlySet<string>, seatI
 export const askedOfHost = (state: PickerState, seatId: string): boolean => state.awaitingHost?.kind === 'seat' && state.awaitingHost.seatId === seatId;
 
 /** The flags of a seat in words: a seat with both flags is the wheelchair space it is, and no companion seat. */
-export function flagWords(ctx: ListContext, flags: readonly SeatFlag[]): string[] {
+export function flagWords(ctx: Pick<ListContext, 'text'>, flags: readonly SeatFlag[]): string[] {
   const words: string[] = [];
   const seat = { flags };
   if (isWheelchair(seat)) words.push(ctx.text('seat.wheelchair'));

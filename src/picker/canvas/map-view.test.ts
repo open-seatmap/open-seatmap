@@ -339,13 +339,21 @@ const levelButton = (r: MapRig, name: string): HTMLButtonElement => r.button(tex
 const lodOf = (drawn: Drawn, placeId: string): Lod => detailOf(placeOf(drawn.level, placeId), drawn.viewport.scale, drawn.state.taken, drawn.state.lods).lod;
 
 describe('drawing', () => {
-  it("the map hands the draw its word for a stage, nothing hidden under a bar, and whether the window is a phone's, narrower than 768 px", async () => {
+  it("the map hands the draw its word for a stage, the band of the line over the canvas's top, and whether the window is a phone's, narrower than 768 px", async () => {
     const phone = await mapRig({ width: 412, height: 915, narrow: true });
-    expect(phone.last().state).toMatchObject({ stageLabel: text('map.stage'), bandTop: 0, compact: true });
+    expect(phone.last().state).toMatchObject({ stageLabel: text('map.stage'), bandTop: LINE_BAND_PX, compact: true });
     // The word on the canvas: theatre-50's stage has no label of its own.
     expect(phone.last().context.of('fillText').map((call) => call.args[0])).toContain(text('map.stage'));
     const desk = await mapRig({ width: 1200, height: 800 });
-    expect(desk.last().state).toMatchObject({ stageLabel: text('map.stage'), bandTop: 0, compact: false });
+    expect(desk.last().state).toMatchObject({ stageLabel: text('map.stage'), bandTop: LINE_BAND_PX, compact: false });
+    // The line grown to two lines of words: the next draw keeps the stage's label and the captions below it.
+    const lineElement = desk.container.querySelector('.sp-map-line') as HTMLElement;
+    vi.spyOn(lineElement, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, top: 0, left: 0, right: 1200, bottom: 80, width: 1200, height: 80, toJSON: () => ({}) } as DOMRect);
+    const stalls = THEATRE.levels[0]?.sections?.[0]?.rows[1]?.seats[2];
+    await desk.tap(...desk.screen(stalls?.x ?? 0, stalls?.y ?? 0));
+    await desk.frames(2);
+    expect(desk.line()).not.toBe('');
+    expect(desk.last().state.bandTop).toBe(80);
     // The window decides, not the map's own width: a desktop of 1,024 px whose map is 568 px wide is not at a phone's
     // size, and a phone's map is, however wide it is drawn.
     expect((await mapRig({ width: 568, height: 700 })).last().state.compact).toBe(false);
@@ -362,6 +370,58 @@ describe('drawing', () => {
     const own = await mapRig({ picker: { strings: { 'map.stage': 'Bühne' } } });
     expect(own.last().state.stageLabel).toBe('Bühne');
     expect(own.last().context.of('fillText').map((call) => call.args[0])).toContain('Bühne');
+  });
+
+  it("captions are built from categoryText, the place's free count and section.free", async () => {
+    const r = await mapRig({ width: 1200, height: 800, picker: { categoryText: { A: { name: 'Band A', price: '$25.00' } }, strings: { 'section.free': 'Free: {count}' } } });
+    // Another buyer takes seven seats of the stalls, and the next poll brings their free count.
+    r.service.takeAsOther(['S1-C-1', 'S1-C-2', 'S1-C-3', 'S1-C-4', 'S1-C-5', 'S1-C-6', 'S1-C-7']);
+    await r.advance(2_000);
+    await r.settle();
+    await r.frames(2);
+    expect(r.state().free.S1).toEqual({ A: 23 });
+    const { state, context } = r.last();
+    expect(state.captions?.S1).toEqual({ title: 'Stalls', detail: 'Band A · $25.00', free: 'Free: 23' });
+    // A category with no text of the host's: no detail.
+    expect(state.captions?.S2).toEqual({ title: 'Circle', detail: '', free: 'Free: 20' });
+    // Drawn on the canvas, from the seats level the map is at.
+    expect(context.of('fillText').map((call) => call.args[0])).toEqual(expect.arrayContaining(['Stalls', 'Band A · $25.00', 'Free: 23', 'Circle', 'Free: 20']));
+    // A store that changes nothing drawn hands the same captions again.
+    const before = r.draws().length;
+    await r.drag(10, 0);
+    expect(r.draws().length).toBeGreaterThan(before);
+    expect(r.last().state.captions).toBe(state.captions);
+    // The toolkit's own words where the host gives none.
+    const plain = await mapRig({ width: 1200, height: 800 });
+    expect(plain.last().state.captions?.S1).toEqual({ title: 'Stalls', detail: '', free: text('section.free', { count: 30 }) });
+  });
+
+  it('the map hands the draw the places whose seats it numbered in the frame before, so that numbers stay down to 0.9 of 44 px', async () => {
+    const r = await mapRig({ width: 1200, height: 800 });
+    const pitch = (): number => placeOf(r.last().level, 'S1').pitch * r.last().viewport.scale;
+    // The canvas's one context records every draw: what a pinch drew is what it recorded since it began.
+    const numbers = (): string[] => r.last().context.of('fillText').map((call) => call.args[0] as string).filter((words) => /^\d+$/.test(words));
+    const pinchTo = async (pitchPx: number): Promise<void> => {
+      const factor = pitchPx / pitch();
+      r.last().context.reset();
+      await r.pinch(600, 400, factor);
+      expect(pitch()).toBeCloseTo(pitchPx, 6);
+    };
+    expect(pitch()).toBeGreaterThanOrEqual(44);
+    expect(numbers().length).toBeGreaterThan(0);
+    // Out to 41 px: the stalls were numbered in the frame before, and are numbered still.
+    await pinchTo(41);
+    expect(r.last().state.numbered?.S1).toBe(true);
+    expect(numbers().length).toBeGreaterThan(0);
+    // Out to 39 px: none.
+    await pinchTo(39);
+    expect(numbers()).toEqual([]);
+    // Back in to 43 px, from below: none; at 44.5: numbered again.
+    await pinchTo(43);
+    expect(r.last().state.numbered?.S1).toBe(false);
+    expect(numbers()).toEqual([]);
+    await pinchTo(44.5);
+    expect(numbers().length).toBeGreaterThan(0);
   });
 
   it('the map view draws nothing when nothing changed between two frames', async () => {

@@ -33,6 +33,8 @@ export const STRING_KEYS = [
   'level.switch',
   'section.name',
   'section.free',
+  'section.category',
+  'section.summary',
   'row.name',
   'seat.name',
   'seat.free',
@@ -112,7 +114,10 @@ export type PickerStrings = Record<StringKey, string | ((vars: Record<string, st
 /**
  * The English texts. The values a text is given: `{max}` in the two limits;
  * `{seconds}` in `code.HOLD_RATE_LIMITED`; `{name}` in the names of a level,
- * a section, a row and a seat; `{count}` in `section.free`, in `cart.places`
+ * a section, a row and a seat; in `section.category`, a category's `{name}`
+ * and `{price}`, as the host's `categoryText` gives them; in
+ * `section.summary`, `{category}`, a category's words, and `{free}`, the
+ * words of what is free; `{count}` in `section.free`, in `cart.places`
  * how many places of a standing area are held, in `cart.count` how many
  * tickets the hold has (its seats and its places to stand, each one), and in
  * `companion.removedWith` how many companion seats went with the wheelchair
@@ -149,6 +154,8 @@ export const defaultStrings: PickerStrings = Object.freeze({
   'level.switch': 'Choose a level',
   'section.name': '{name}',
   'section.free': '{count} free',
+  'section.category': '{name} · {price}',
+  'section.summary': '{category} · {free}',
   'row.name': 'Row {name}',
   'seat.name': 'Seat {name}',
   'seat.free': 'Free',

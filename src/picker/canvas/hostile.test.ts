@@ -37,13 +37,15 @@ describe('hostile and degenerate charts', () => {
     const pitch = level.sections[0]?.pitch as number;
     expect(pitch).toBe(50);
     drawsAtEveryLevel(level, 100, 100, pitch, 200);
-    // Near: the twelve marks on one point. The three rows' labels would stand on one spot at each end, so they are
-    // not drawn there: no two labels of a draw meet.
+    // Near: the twelve marks on one point. The three rows' letters would stand on one spot at each end, so they are
+    // not drawn there; of the twelve seats' numbers, which would stand on one another, one is: no two labels of a draw
+    // meet.
     const viewport = around(100, 100, 1);
     const { counts, context } = drawn(level, viewport);
     expect(counts.seats).toBe(12);
     const spots = context.of('fillText').map((call) => `${String(call.args[1])},${String(call.args[2])}`);
     expect(new Set(spots).size).toBe(spots.length);
+    expect(spots).toEqual([`${onScreen(viewport, 100, 100).join(',')}`]);
     expectSound(context, 200);
   });
 
