@@ -103,9 +103,22 @@ function treadTops(built: VenueGeometry): Record<string, number> {
   return Object.fromEntries(built.treads.map((tread) => [tread.rowId, tread.top]));
 }
 
+/** The length of each segment of a path given as X and Z pairs. */
+function segments(path: readonly number[]): number[] {
+  const lengths: number[] = [];
+  for (let k = 2; k + 1 < path.length; k += 2) lengths.push(Math.hypot((path[k] ?? NaN) - (path[k - 2] ?? NaN), (path[k + 1] ?? NaN) - (path[k - 1] ?? NaN)));
+  return lengths;
+}
+
 const THEATRE = sample('theatre-50');
 const BALCONY = sample('balcony-2-levels');
 const CLUB = sample('club-12');
+
+// Four rows of twenty seats on arcs of 4 m and more about one point, with the stage around that point: the front row
+// bends through more than a third of a turn, so a line through a row's end and middle seats leaves most seats.
+const CURVE_SHAPE: Omit<RowsSpec, 'origin'> = { idPrefix: 'C', rows: 4, seatsPerRow: 20, seatPitch: 50, rowPitch: 90, angle: 0, curvature: 400, rowLabels: { kind: 'letter', start: 'A' }, seatLabels: { kind: 'number', start: 1, step: 1 }, rank: 1 };
+const CURVE_ROWS = generateRows({ ...CURVE_SHAPE, origin: originFor(CURVE_SHAPE, [0, 400]) });
+const CURVE_STAGE: Point[] = [[-300, -100], [300, -100], [300, 100], [-300, 100]];
 
 describe('buildVenueGeometry', () => {
   it("theatre-50: the Circle's front row stands higher than the Stalls' back row: the rake runs on across the level's sections", () => {
@@ -212,16 +225,12 @@ describe('buildVenueGeometry', () => {
   });
 
   it("a tightly curved row's tread runs under every seat, and the parapet before it stands 0.6 m before every seat of its front row", () => {
-    // Four rows of twenty seats on arcs of 4 m and more about one point, with the stage around that point: the front
-    // row bends through more than a third of a turn, so a line through a row's end and middle seats leaves most seats.
-    const shape: Omit<RowsSpec, 'origin'> = { idPrefix: 'C', rows: 4, seatsPerRow: 20, seatPitch: 50, rowPitch: 90, angle: 0, curvature: 400, rowLabels: { kind: 'letter', start: 'A' }, seatLabels: { kind: 'number', start: 1, step: 1 }, rank: 1 };
-    const rows = generateRows({ ...shape, origin: originFor(shape, [0, 400]) });
     const curved = (ext?: { elevation: number }): Chart =>
       changed(THEATRE, (copy) => {
         const level = copy.levels[0];
         if (level === undefined) return;
-        level.shapes = [{ kind: 'stage', points: [[-300, -100], [300, -100], [300, 100], [-300, 100]] }];
-        level.sections = [{ id: 'C', name: 'Curve', defaultCategory: 'A', rows, ...(ext === undefined ? {} : { ext }) }];
+        level.shapes = [{ kind: 'stage', points: CURVE_STAGE }];
+        level.sections = [{ id: 'C', name: 'Curve', defaultCategory: 'A', rows: CURVE_ROWS, ...(ext === undefined ? {} : { ext }) }];
       });
 
     const built = geometry(stateOf(curved()));
@@ -249,6 +258,34 @@ describe('buildVenueGeometry', () => {
     for (const seat of front) {
       expect(distanceToPath(seat.x, seat.z, path), seat.id).toBeCloseTo(0.6, 4);
       expect(distanceToPath(seat.x + 0.6 * seat.facing[0], seat.z + 0.6 * seat.facing[1], path), seat.id).toBeLessThan(1e-9);
+    }
+  });
+
+  it("a row's tread leaves out a seat at the same point as the one before it, so it reaches 0.6 m past its ends whether its section is read or not", () => {
+    // theatre-50 with S1-A's second seat on its first, and with S1-A cut to three seats, all at its first seat's point.
+    const doubled = changed(THEATRE, (copy) => {
+      const [first, second] = copy.levels[0]?.sections?.[0]?.rows[0]?.seats ?? [];
+      if (first === undefined || second === undefined) return;
+      second.x = first.x;
+      second.y = first.y;
+    });
+    const piled = changed(THEATRE, (copy) => {
+      const row = copy.levels[0]?.sections?.[0]?.rows[0];
+      const first = row?.seats[0];
+      if (row === undefined || first === undefined) return;
+      row.seats = row.seats.slice(0, 3).map((seat) => ({ ...seat, x: first.x, y: first.y }));
+    });
+    for (const open of [[], undefined]) {
+      const read = open === undefined ? 'read' : 'not read';
+      const tread = geometry(stateOf(doubled, open)).treads.find((candidate) => candidate.rowId === 'S1-A');
+      const steps = segments(tread?.path ?? []);
+      expect(steps[0], read).toBeCloseTo(0.6, 9);
+      expect(steps[steps.length - 1], read).toBeCloseTo(0.6, 9);
+      expect(Math.min(...steps), read).toBeGreaterThan(0);
+      // A row at one point: its tread runs 0.6 m either way across the way it faces.
+      const lone = geometry(stateOf(piled, open)).treads.find((candidate) => candidate.rowId === 'S1-A');
+      expect(lone?.path, read).toHaveLength(6);
+      expect(segments(lone?.path ?? []), read).toEqual([expect.closeTo(0.6, 9), expect.closeTo(0.6, 9)]);
     }
   });
 
@@ -389,6 +426,49 @@ describe('buildVenueGeometry', () => {
     // balcony-heights' highest floor is its balcony's back row at 4.8 m, so the ceiling is 3.2 m above that, over its
     // proscenium's top plus 1 m (5.575 m) and 6 m.
     expect(geometry(stateOf(sample('balcony-heights'))).room.ceiling).toBeCloseTo(8, 9);
+  });
+
+  it("the room and the bounds come from the chart's index alone, so reading a section moves neither, and the room holds every tread and parapet as drawn", () => {
+    // The curved rows on the first level; the same rows on a level above it, raised by their level rather than by a key
+    // of their own, behind a parapet (the first level keeps one seat 30 m back); and the arena of curved rows.
+    const curved = changed(THEATRE, (copy) => {
+      const level = copy.levels[0];
+      if (level === undefined) return;
+      level.shapes = [{ kind: 'stage', points: CURVE_STAGE }];
+      level.sections = [{ id: 'C', name: 'Curve', defaultCategory: 'A', rows: CURVE_ROWS }];
+    });
+    const upstairs = changed(THEATRE, (copy) => {
+      const level = copy.levels[0];
+      if (level === undefined) return;
+      level.shapes = [{ kind: 'stage', points: CURVE_STAGE }];
+      level.sections = [{ id: 'F', name: 'Far', defaultCategory: 'A', rows: [{ id: 'F-A', label: 'A', seats: [{ id: 'F-A-1', label: '1', x: 0, y: 3000, rank: 1, flags: [] }] }] }];
+      copy.levels.push({ id: 'upper', name: 'Upper', sections: [{ id: 'C', name: 'Curve', defaultCategory: 'A', rows: CURVE_ROWS }] });
+    });
+    expect(geometry(stateOf(upstairs)).parapets.map((parapet) => [parapet.placeId, parapet.under.kind])).toEqual([['C', 'block']]);
+
+    for (const [name, chart, unreadOpen] of [
+      ['the curved rows', curved, []],
+      ['the curved rows upstairs', upstairs, ['F']],
+      ['the arena of curved rows', generateArena(), []],
+    ] as const) {
+      const unread = geometry(stateOf(chart, unreadOpen));
+      const read = geometry(stateOf(chart));
+      expect(read.seats.length, name).toBeGreaterThan(unread.seats.length);
+      expect(read.room, name).toEqual(unread.room);
+      expect(read.bounds, name).toEqual(unread.bounds);
+      const { room } = read;
+      const within = (outline: readonly number[], what: string): void => {
+        for (let k = 0; k + 1 < outline.length; k += 2) {
+          const [x, z] = [outline[k] ?? NaN, outline[k + 1] ?? NaN];
+          expect(x >= room.minX && x <= room.maxX && z >= room.minZ && z <= room.maxZ, `${name}: ${what} at ${x}, ${z}`).toBe(true);
+        }
+      };
+      for (const tread of read.treads) within(tread.path, `the tread of ${tread.rowId}`);
+      for (const parapet of read.parapets) {
+        within(parapet.path, `the parapet of ${parapet.placeId}`);
+        within(parapet.under.outline, `the floor under ${parapet.placeId}`);
+      }
+    }
   });
 
   it("a wall rises from its level's floor to its height, 2.4 m unless its own ext says otherwise, and a decor shape is a floor inlay 5 mm high", () => {

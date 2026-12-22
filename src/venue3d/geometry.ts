@@ -19,7 +19,10 @@
 //   A row's floor is `elevation + rake * (d - d0) / s`, one flat tread for
 //   the whole row, and the rake runs on across the sections of a level.
 // - A row's tread runs through each of its seats once its section is read,
-//   and through its first, middle and last seat until then.
+//   and through its first, middle and last seat until then, leaving out a
+//   seat at the same point as the one before it either way.
+// - The room and the bounds are measured from the index alone, so reading a
+//   section moves neither, but for a section with keys of its own.
 // - A section on a level above the first, or with an elevation of its own,
 //   whose front row stands a metre or more above the floor in front of it,
 //   gets a parapet before that row; under it a soffit where another level's
@@ -80,8 +83,9 @@ export interface GeoTread {
   placeId: string;
   rowId: string;
   /**
-   * X and Z of each seat of the row, or of its first, middle and last seat while its section is not read, with a point
-   * 0.6 m past either end seat.
+   * X and Z of each seat of the row, or of its first, middle and last seat while its section is not read, leaving out a
+   * seat at the same point as the one before it, with a point 0.6 m past either end seat (across the way the row faces
+   * where its seats are all at one point).
    */
   path: readonly number[];
   /** The way the row faces, at its middle. */
@@ -296,6 +300,12 @@ interface RowFacts {
   front: number;
   back: number;
   spacing: number;
+}
+
+/** A row's path, X and Z of each point, with the way the row faces at each. */
+interface RowPath {
+  path: number[];
+  facings: [number, number][];
 }
 
 /** The middle of a polygon by its area, or of its points where it has none. */
@@ -635,6 +645,22 @@ export function* geometrySteps(state: PickerState, heights: VenueHeights): Gener
     return count;
   };
 
+  /**
+   * Puts the seats of a row, in the chart's units, in the scratch arrays for its path, leaving out a seat at the same
+   * point as the one before it, as the index's points do; answers how many it put.
+   */
+  const loadPath = (seatsOfRow: readonly { readonly x: number; readonly y: number }[]): number => {
+    scratch(seatsOfRow.length);
+    let count = 0;
+    for (const seat of seatsOfRow) {
+      if (count > 0 && seat.x === scratchX[count - 1] && seat.y === scratchY[count - 1]) continue;
+      scratchX[count] = seat.x;
+      scratchY[count] = seat.y;
+      count += 1;
+    }
+    return count;
+  };
+
   /** Puts points, in the chart's units, in the scratch arrays, and answers how many there are. */
   const loadPoints = (points: readonly Point[]): number => {
     const count = points.length;
@@ -647,7 +673,7 @@ export function* geometrySteps(state: PickerState, heights: VenueHeights): Gener
   };
 
   /** A row's path, X and Z, 0.6 m past its ends, with the facing at each point; from the first `count` points of the scratch arrays. */
-  const pathOf = (count: number, stage: StageRef | null): { path: number[]; facings: [number, number][] } => {
+  const pathOf = (count: number, stage: StageRef | null): RowPath => {
     const facings: [number, number][] = [];
     const path: number[] = [];
     for (let k = 0; k < count; k += 1) {
@@ -671,7 +697,9 @@ export function* geometrySteps(state: PickerState, heights: VenueHeights): Gener
   const seats: GeoSeat[] = [];
   const treads: GeoTread[] = [];
   const tables: GeoTable[] = [];
-  const paths = new Map<string, { path: number[]; facings: [number, number][] }>();
+  // Each row's path as drawn, and its path through the index's points alone, which the room is measured from.
+  const paths = new Map<string, RowPath>();
+  const spans = new Map<string, RowPath>();
   let highest = 0;
   let lowest = 0;
 
@@ -684,16 +712,19 @@ export function* geometrySteps(state: PickerState, heights: VenueHeights): Gener
 
     for (const entry of level.sections ?? []) {
       const section = state.sections[entry.id];
-      // A row's tread runs through its seats once the store has read its section; until then, through the first,
-      // middle and last seat the index gives. Its floor is the index's either way.
+      // A row's tread runs through its seats once the store has read its section, leaving out a seat at the same point
+      // as the one before it; until then, through the first, middle and last seat the index gives. Its floor is the
+      // index's either way.
       const read = new Map<string, Row>();
       if (section !== undefined) for (const row of section.rows) read.set(row.id, row);
       for (const row of entry.rows) {
         const facts = rowsOf.get(row.id);
         if (facts === undefined) continue;
         const seatsOfRow = read.get(row.id)?.seats;
-        const made = pathOf(seatsOfRow !== undefined && seatsOfRow.length > 0 ? loadSeats(seatsOfRow) : loadPoints(facts.points), stage);
+        const spanned = pathOf(loadPoints(facts.points), stage);
+        const made = seatsOfRow !== undefined && seatsOfRow.length > 0 ? pathOf(loadPath(seatsOfRow), stage) : spanned;
         paths.set(row.id, made);
+        spans.set(row.id, spanned);
         const middleFacing = made.facings[Math.floor(made.facings.length / 2)] ?? [0, -1];
         treads.push({ levelId: level.id, placeId: entry.id, rowId: row.id, path: made.path, facing: middleFacing, top: facts.floor, bottom: facts.base, front: facts.front, back: facts.back });
         highest = Math.max(highest, facts.floor);
@@ -866,6 +897,8 @@ export function* geometrySteps(state: PickerState, heights: VenueHeights): Gener
 
   // Parapets: a section above the first level, or with an elevation of its own, standing a metre above what is in front.
   const parapets: GeoParapet[] = [];
+  // The outline under each parapet along the index's paths, which the room is measured from.
+  const spanOutlines: number[][] = [];
   const ground = levels[0] === undefined ? 0 : heights.floor(levels[0].id, null).elevation;
   const allRows = [...rowsOf.values()];
   levels.forEach((level, levelAt) => {
@@ -883,15 +916,23 @@ export function* geometrySteps(state: PickerState, heights: VenueHeights): Gener
         inFront = Math.max(inFront, other.floor);
       }
       if (first.floor - inFront < RAISED) continue;
-      const frontPath = paths.get(first.row.id);
-      const backPath = paths.get(last.row.id);
-      if (frontPath === undefined || backPath === undefined) continue;
-      const shifted = (made: { path: number[]; facings: [number, number][] }, by: number): number[] =>
-        made.path.map((value, k) => value + (made.facings[k >> 1]?.[k % 2] ?? 0) * by);
-      const path = shifted(frontPath, PARAPET_BEFORE);
-      const behind = shifted(backPath, -last.back);
-      const outline = [...path];
-      for (let k = behind.length - 2; k >= 0; k -= 2) outline.push(behind[k] ?? 0, behind[k + 1] ?? 0);
+      const shifted = (made: RowPath, by: number): number[] => made.path.map((value, k) => value + (made.facings[k >> 1]?.[k % 2] ?? 0) * by);
+      /** The parapet's path 0.6 m before the front row, and the outline of the floor from it to behind the back row, along the given paths. */
+      const along = (from: Map<string, RowPath>): { path: number[]; outline: number[] } | null => {
+        const frontPath = from.get(first.row.id);
+        const backPath = from.get(last.row.id);
+        if (frontPath === undefined || backPath === undefined) return null;
+        const path = shifted(frontPath, PARAPET_BEFORE);
+        const behind = shifted(backPath, -last.back);
+        const outline = [...path];
+        for (let k = behind.length - 2; k >= 0; k -= 2) outline.push(behind[k] ?? 0, behind[k + 1] ?? 0);
+        return { path, outline };
+      };
+      const drawn = along(paths);
+      const spanned = along(spans);
+      if (drawn === null || spanned === null) continue;
+      spanOutlines.push(spanned.outline);
+      const { path, outline } = drawn;
       const beneath = allRows.some((other) => other.levelAt !== levelAt && other.floor < first.floor && other.points.some(([x, y]) => inside(X(x), Z(y), outline)));
       parapets.push({
         levelId: level.id,
@@ -908,7 +949,10 @@ export function* geometrySteps(state: PickerState, heights: VenueHeights): Gener
   for (const table of tables) highest = Math.max(highest, table.floor);
   for (const area of areas) highest = Math.max(highest, area.floor);
 
-  // The extent of everything, in X and Z: the index's section bounds too, so that the room is the same before a section is read.
+  // The extent of everything, in X and Z, from what the index gives whether a section is read or not: each section's
+  // bounds, which hold its seats, the tables' seats, each row's path through its first, middle and last seat, and the
+  // parapets along those paths. So the room is the same before a section is read. A tread as drawn runs through seats
+  // inside those bounds and reaches 0.6 m past them, well inside the room, which stands at least 1.2 m beyond them.
   let minX = Infinity;
   let maxX = -Infinity;
   let minZ = Infinity;
@@ -931,9 +975,9 @@ export function* geometrySteps(state: PickerState, heights: VenueHeights): Gener
     }
   }
   for (const seat of seats) take(seat.x, seat.z);
-  for (const tread of treads) takeOutline(tread.path);
+  for (const spanned of spans.values()) takeOutline(spanned.path);
+  for (const outline of spanOutlines) takeOutline(outline);
   for (const parapet of parapets) {
-    takeOutline(parapet.under.outline);
     maxY = Math.max(maxY, parapet.top);
     minY = Math.min(minY, parapet.under.bottom);
   }
