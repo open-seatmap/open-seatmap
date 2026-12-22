@@ -5,6 +5,7 @@
 import { BufferGeometry, Color, InstancedMesh, LightShadow, Material, MeshBasicMaterial, RenderTarget, Texture, Vector3, type Mesh, type Object3D, type Scene, type ShaderMaterial } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { chairLod } from './chair';
+import type { GeoSeat } from './geometry';
 import { COLOURS, behind, built, camera, chairsAt, drawnNow, expectColour, instanceOf, instanceSeats, instances, named, sample, seatOf, show, stateOf } from './scene-rig.test';
 
 afterEach(() => {
@@ -89,6 +90,20 @@ describe('the scene', () => {
     // Both levels, and more than one level of detail on each, were drawn.
     expect([...lods].filter((bucket) => bucket.startsWith('stalls:')).length).toBeGreaterThan(1);
     expect([...lods].filter((bucket) => bucket.startsWith('balcony:')).length).toBeGreaterThan(1);
+    // A row's end on its right, as its chairs face, has the right armrest, and no other chair has: one where every chair
+    // is near enough for the frame, unless that end is a wheelchair space, which has no chair.
+    r.scene.rebucket(behind(corner, 12));
+    expect(instances(r, 'chairs:') - named(r.scene.scene, 'chairs:').filter((mesh) => mesh.name.endsWith(':2')).reduce((sum, mesh) => sum + mesh.count, 0)).toBe(r.geometry.seats.length - 1);
+    const rows = new Map<string, GeoSeat[]>();
+    for (const seat of r.geometry.seats) if (seat.rowId !== null) rows.set(seat.rowId, [...(rows.get(seat.rowId) ?? []), seat]);
+    const rightEnds: string[] = [];
+    for (const row of rows.values()) {
+      const [fx, fz] = row[row.length >> 1]?.facing ?? [0, 1];
+      const end = row.reduce((best, seat) => (seat.x * -fz + seat.z * fx > best.x * -fz + best.z * fx ? seat : best));
+      if (!end.flags.includes('wheelchair')) rightEnds.push(end.id);
+    }
+    expect(rightEnds.length).toBeGreaterThan(4);
+    expect(named(r.scene.scene, 'arms:').flatMap((mesh) => instanceSeats(mesh, r.geometry).map((seat) => seat.id)).sort()).toEqual(rightEnds.sort());
     r.scene.scene.traverse((object) => expect(object.frustumCulled, object.name).toBe(true));
     r.scene.dispose();
   });
@@ -121,6 +136,12 @@ describe('the scene', () => {
       expectColour(look(id).colour, colour, id);
       expect(look(id).glow, id).toBeCloseTo(glow, 6);
     }
+    // A wheelchair space has no chair: a tile in its colour at 85% over the carpet.
+    expect(chairsAt(r, 'S1-A-1')).toBe(0);
+    const [tile] = instanceOf(r, 'tiles:', 'S1-A-1');
+    const tiled = new Color();
+    tile?.mesh.getColorAt(tile.index, tiled);
+    expectColour(tiled, new Color('#1c1c21').lerp(twinA, 0.85), 'S1-A-1');
     // Band B highlighted: band A's free seats 70% toward #2a2a2e, B's as they were, and the taken and the buyer's seats too.
     show(r, ['S1-B-3'], state, { highlight: 'B' });
     expectColour(look('S1-B-4').colour, twinA.clone().lerp(new Color('#2a2a2e'), 0.7), 'S1-B-4 under B');
