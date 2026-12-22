@@ -2517,6 +2517,9 @@ describe('captions, row letters and seat numbers', () => {
     const crowded = drawn(level, viewport, { captions: { N: { title: 'n1', detail: '', free: long } } }).context.of('fillText').map((call) => call.args[0]);
     expect(crowded).not.toContain('n1');
     expect(crowded).not.toContain(long);
+    // The long title alone, wider than the narrow place's front: not drawn, neither whole past the plate's end nor cut at it.
+    const alone = drawn(level, viewport, { captions: { N: { title: long, detail: '', free: '' } } }).context.of('fillText').map((call) => call.args[0] as string);
+    for (const text of alone) expect(long.includes(text), text).toBe(false);
   });
 
   it('captions come after place names in the label order and never overlap a shape or another label', () => {

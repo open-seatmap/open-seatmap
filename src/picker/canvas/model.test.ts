@@ -7,7 +7,7 @@ import { defaultTheme } from '../theme';
 import { around, arena, built, chartOf, drawState, drawn, hit, knownTaken, onScreen, expectFiniteViewport, expectSound, fitPhone, levelOf, row, sample, seat, sectionLevel, validSampleNames } from './canvas-rig.test';
 import { detailOf, lodAfter, lodFor, type Lod } from './lod';
 import { DEFAULT_PITCH, MARK_CAP, NAME_CLASS_RATIO, addSection, buildModel, hull, type ModelLevel, type ModelSection } from './model';
-import { inConvex, seatAt } from './seat-index';
+import { blockOf, inConvex, seatAt } from './seat-index';
 import { fit } from './viewport';
 
 describe('the level of detail', () => {
@@ -124,6 +124,17 @@ describe('the model', () => {
     const gap = levelOf(model, 'L').sections[0]?.seats;
     expect(gap?.ids).toEqual(['S-A-1', 'S-A-3']);
     expect(gap?.labels).toEqual(['1', '3']);
+    // And where the block itself is handed such a seat.
+    const block = blockOf(
+      [
+        { id: 'a', label: 'A1', x: 0, y: 0, flags: 0, category: 'A' },
+        { id: 'b', label: 'A2', x: Number.NaN, y: 0, flags: 0, category: 'A' },
+        { id: 'c', label: 'A3', x: 100, y: 0, flags: 0, category: 'A' },
+      ],
+      50,
+    );
+    expect(block.ids).toEqual(['a', 'c']);
+    expect(block.labels).toEqual(['A1', 'A3']);
   });
 
   it('a seat keeps its own category, else its row\'s, else its section\'s', () => {
