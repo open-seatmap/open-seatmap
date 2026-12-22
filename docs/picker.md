@@ -326,6 +326,14 @@ A host draws the same marks for a key or a swatch of its own:
 
 A shape has no id, so its keys are written on the shape itself. The floor of a level rises row by row from its front row, and goes on rising across its sections, so that a block farther from the stage stands higher than the rows in front of it; a section with an `elevation` of its own rises from its own front row. Nothing guesses a balcony from a gap between rows: a raised floor is one `elevation` on its level or section. Every key is optional, and a reader of the format that draws no heights ignores them all.
 
+## For open-seatmap/venue3d: may change in any minor
+
+The picker's entry hands `open-seatmap/venue3d` what it draws the seats with, so that the 3D view says of every seat what the map says. A host may use these too, but each of them may change in any minor version.
+
+- `seatStates(state, held)` answers a function from a seat's id to its state as the map and the 3D view draw it, a `SeatDrawState`, from the store's `state` and the seats of the hold, `held`: `'pending'` for a seat on its way in, `'releasing'` for one on its way out, `'yours'` for a seat of `held`; any other seat `'taken'` or `'free'` by its place's own entry in `taken`, and `'unknown'` where its place has no entry there, as for a place the store has closed, or where the seat is in no section the store has read. No view draws a seat that is `'unknown'` as free: the map draws its place whole, and the 3D view draws a flat plate where its chair would stand. The function carries the sets it tells them from, `pending`, `releasing`, `yours` and `taken`, which the map hands its draw as they are.
+- `VenueColours` are the colours the 3D view draws with, as the page resolved them: colours a canvas reads, never a `var()`. `chairs` is the colour of the chairs of each of the seller's categories, by its id, and `chairDefault` that of a category with none; `yours` is the colour of the buyer's seats; `marks` is the `MarkColours` of the marks the view shows over the seats, which are the map's marks.
+- `drawMark` and `markSvg` draw those marks ("The marks of a seat", above).
+
 ## In a box that scrolls
 
 The picker is as tall as what it shows, and the page scrolls it, unless its container has a height: then the picker scrolls inside it (`SeatPicker` fills its container so). Its foot (the messages, the question about a wheelchair space, the other hold in payment and the line of the hold) stays in sight at the bottom of whatever scrolls, and takes at most 40% of the height of the window, so that larger text or a zoom leaves most of it to the places. A host whose box is much shorter than the window gives the foot a height of its own, with a rule of its page that is more specific than the picker's:

@@ -63,6 +63,7 @@ import { DOTS_FROM_PX, LOD_HYSTERESIS, detailOf, lodFor, type Lod } from './lod'
 import { addSection, buildModel, type CanvasModel, type ModelArea, type ModelLevel, type ModelSection } from './model';
 import { draw, type DrawContext, type DrawState } from './renderer';
 import { sectionAt, seatAt } from './seat-index';
+import { seatStates } from './seat-states';
 import { FIT_PADDING, fit, usable, viewRect, type Viewport } from './viewport';
 
 /** The most the map zooms in: a seat pitch of this many CSS pixels. */
@@ -640,8 +641,9 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     }
     const overlay = next.map?.overlay;
     if (before === undefined || next.free !== inputs.free || next.taken !== inputs.taken || heldNow !== inputs.yours || next.pending !== before.pending || overlay !== inputs.overlay) {
-      const pending = before !== undefined && next.pending === before.pending ? inputs : { pending: new Set(next.pending.add), releasing: new Set(next.pending.remove) };
-      inputs = { free: next.free, taken: next.taken, yours: heldNow, pending: pending.pending, releasing: pending.releasing };
+      // The seats' states as the 3D view has them too: the sets of the seats on their way are kept while `pending` is.
+      const states = seatStates(next, heldNow);
+      inputs = { free: next.free, taken: states.taken, yours: states.yours, pending: states.pending, releasing: states.releasing };
       if (overlay !== undefined) inputs.overlay = overlay;
       changed = true;
     }

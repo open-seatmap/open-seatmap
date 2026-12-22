@@ -1,0 +1,227 @@
+// What the venue is made of, and the colours it starts from: these are the
+// view's defaults, and the only colours it holds of its own; the chairs and
+// the marks take the host's (`VenueColours`). Every texture is made here in
+// code, 512 pixels on a side or smaller, and nothing is fetched.
+//
+//   upholstery   each chair's colour, roughness 0.85; on the full tier a
+//                velvet: sheen 0.6, sheen roughness 0.8, its sheen the chair's
+//                colour 20% toward white. A chair may glow by a share of its
+//                own colour (its `glow`), which the house lights dim
+//   frame        #26262b, roughness 0.55, metalness 0.1
+//   carpet       #1c1c21, roughness 0.95, over a fine noise, tiled
+//   riser        #141417, roughness 0.9, its nosing #2a2a2f
+//   walls        #1a1a1e, roughness 0.9, pilasters #202025
+//   stage deck   planks over #5a432e, roughness 0.55; its fascia, the
+//                proscenium and the masking #0f0f12, roughness 1
+//   curtain      folds from #2a2420 to #4a403a, roughness 1: a warm dark
+//                grey-brown, never red, which would read as an alarm beside
+//                the seats
+//   parapet      #2b2a31, roughness 0.8, its rail glowing #7c766d at 0.4
+//
+// The renderer maps tones with three's Neutral tone mapping at an exposure of
+// 1, which keeps a base colour true, and writes sRGB. On the full tier the
+// room has three's RoomEnvironment as its environment, made once through a
+// PMREMGenerator, at 0.25.
+
+import {
+  Color,
+  DataTexture,
+  DoubleSide,
+  LinearFilter,
+  MeshBasicMaterial,
+  MeshPhysicalMaterial,
+  MeshStandardMaterial,
+  NeutralToneMapping,
+  PMREMGenerator,
+  RepeatWrapping,
+  SRGBColorSpace,
+  ShaderChunk,
+  type Material,
+  type WebGLRenderTarget,
+  type WebGLRenderer,
+} from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import type { Tier } from './chair';
+
+/** The view's own colours. */
+export const VENUE = {
+  background: '#09090b',
+  frame: '#26262b',
+  carpet: '#1c1c21',
+  riser: '#141417',
+  nosing: '#2a2a2f',
+  wall: '#1a1a1e',
+  pilaster: '#202025',
+  deck: '#5a432e',
+  dark: '#0f0f12',
+  curtainLow: '#2a2420',
+  curtainHigh: '#4a403a',
+  parapet: '#2b2a31',
+  rail: '#7c766d',
+  taken: '#45454c',
+  pending: '#fafafa',
+  dim: '#2a2a2e',
+  plate: '#34343b',
+  step: '#ffe3b8',
+  white: '#ffffff',
+  black: '#000000',
+} as const;
+
+/** The bytes of a colour written `#rrggbb`. */
+const bytes = (hex: string): [number, number, number] => {
+  const value = parseInt(hex.slice(1), 16);
+  return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+};
+
+/** A texture of `width` × `height` texels from a function of each texel's place, which answers its red, green, blue and alpha. */
+function painted(width: number, height: number, texel: (x: number, y: number) => readonly number[], colour: boolean): DataTexture {
+  const data = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y += 1) for (let x = 0; x < width; x += 1) data.set(texel(x, y), (y * width + x) * 4);
+  const texture = new DataTexture(data, width, height);
+  texture.wrapS = texture.wrapT = RepeatWrapping;
+  texture.magFilter = texture.minFilter = LinearFilter;
+  if (colour) texture.colorSpace = SRGBColorSpace;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/** The same numbers from 0 to 1 on every machine. */
+function numbers(seed: number): () => number {
+  let state = seed;
+  return () => (state = (state * 16807) % 2147483647) / 2147483647;
+}
+
+/** The carpet's noise, 256 texels square: a grey near white that the carpet's colour is multiplied by. */
+function carpetNoise(): DataTexture {
+  const next = numbers(7);
+  return painted(256, 256, () => {
+    const grey = 215 + 40 * next();
+    return [grey, grey, grey, 255];
+  }, false);
+}
+
+/** The deck's planks, 512 texels square for 4 m of deck: eight planks, each its own shade, with a joint along it and a grain. */
+function deckPlanks(): DataTexture {
+  const next = numbers(11);
+  const shades = Array.from({ length: 8 }, () => 0.8 + 0.2 * next());
+  const joints = Array.from({ length: 8 }, () => Math.floor(next() * 512));
+  return painted(512, 512, (x, y) => {
+    const plank = y >> 6;
+    const edge = (y & 63) === 0 || Math.abs(x - (joints[plank] ?? 0)) < 2;
+    const grey = 255 * (shades[plank] ?? 1) * (edge ? 0.55 : 0.96 + 0.04 * Math.sin(x * 0.21 + plank * 1.7) * Math.sin(y * 0.9));
+    return [grey, grey, grey, 255];
+  }, false);
+}
+
+/** The curtain's folds, 512 × 64 texels: from its darker colour in a fold to its lighter on a crest, twelve folds across. */
+export function curtainFolds(): DataTexture {
+  const low = bytes(VENUE.curtainLow);
+  const high = bytes(VENUE.curtainHigh);
+  return painted(512, 64, (x) => {
+    const crest = Math.pow(0.5 + 0.5 * Math.sin((x / 512) * Math.PI * 24), 1.6);
+    return [...low.map((value, channel) => Math.round(value + ((high[channel] ?? value) - value) * crest)), 255];
+  }, true);
+}
+
+/** A soft round spot, 32 texels square: white, its alpha falling from the middle to nothing at the edge. Contact shadows and glows are drawn with it. */
+export function radialSpot(): DataTexture {
+  return painted(32, 32, (x, y) => {
+    const reach = Math.min(1, Math.hypot(x - 15.5, y - 15.5) / 16);
+    return [255, 255, 255, Math.round(255 * (1 - reach) * (1 - reach))];
+  }, false);
+}
+
+/** The house lights' share of the chairs' glow, which `setHouseLights` sets: one uniform for every material that glows. */
+export interface HouseShare {
+  value: number;
+}
+
+/**
+ * The upholstery of the chairs: a velvet on the full tier, plain on the lite.
+ * Each chair takes its instance's colour, glows by its `glow` share of that
+ * colour times the house lights' share, and on the full tier has a sheen of
+ * its own colour 20% toward white.
+ */
+export function upholstery(tier: Tier, house: HouseShare): MeshStandardMaterial {
+  const material =
+    tier === 'full'
+      ? new MeshPhysicalMaterial({ roughness: 0.85, metalness: 0, sheen: 0.6, sheenRoughness: 0.8, sheenColor: new Color(VENUE.white) })
+      : new MeshStandardMaterial({ roughness: 0.85, metalness: 0 });
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.venueHouse = house;
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', 'attribute float glow;\nvarying float vGlow;\n#include <common>').replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = glow;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', 'uniform float venueHouse;\nvarying float vGlow;\n#include <common>')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vColor.rgb * vGlow * venueHouse;')
+      .replace('#include <lights_physical_fragment>', ShaderChunk.lights_physical_fragment.replace('material.sheenColor = sheenColor;', 'material.sheenColor = sheenColor * mix(vColor.rgb, vec3(1.0), 0.2);'));
+  };
+  material.customProgramCacheKey = () => 'venue-upholstery';
+  return material;
+}
+
+const standard = (colour: string, roughness: number, metalness = 0): MeshStandardMaterial => new MeshStandardMaterial({ color: colour, roughness, metalness });
+
+/** Every material of the venue but the chairs' upholstery, which `upholstery` makes, and the textures they draw with. */
+export function venueMaterials(): { all: Material[]; textures: DataTexture[]; radial: DataTexture } & Record<
+  'frame' | 'carpet' | 'riser' | 'nosing' | 'wall' | 'pilaster' | 'deck' | 'dark' | 'parapet' | 'rail' | 'tile' | 'plate' | 'decor',
+  MeshStandardMaterial
+> & { step: MeshBasicMaterial; shadow: MeshBasicMaterial; curtain(): MeshStandardMaterial } {
+  const carpetMap = carpetNoise();
+  carpetMap.repeat.set(0.5, 0.5);
+  const deckMap = deckPlanks();
+  deckMap.repeat.set(0.25, 0.25);
+  const radial = radialSpot();
+  const textures = [carpetMap, deckMap, radial];
+  const made = {
+    frame: standard(VENUE.frame, 0.55, 0.1),
+    carpet: new MeshStandardMaterial({ color: VENUE.carpet, roughness: 0.95, map: carpetMap }),
+    decor: new MeshStandardMaterial({ color: new Color(VENUE.carpet).lerp(new Color(VENUE.white), 0.08), roughness: 0.95, map: carpetMap }),
+    riser: standard(VENUE.riser, 0.9),
+    nosing: standard(VENUE.nosing, 0.9),
+    wall: standard(VENUE.wall, 0.9),
+    pilaster: standard(VENUE.pilaster, 0.9),
+    deck: new MeshStandardMaterial({ color: VENUE.deck, roughness: 0.55, map: deckMap }),
+    dark: standard(VENUE.dark, 1),
+    parapet: standard(VENUE.parapet, 0.8),
+    rail: new MeshStandardMaterial({ color: VENUE.parapet, roughness: 0.8, emissive: VENUE.rail, emissiveIntensity: 0.4 }),
+    // A wheelchair space's tile takes each instance's colour; a seat whose state is not known, a plain plate.
+    tile: standard(VENUE.white, 0.9),
+    plate: standard(VENUE.plate, 0.9),
+    step: new MeshBasicMaterial({ color: VENUE.step }),
+    shadow: new MeshBasicMaterial({ color: VENUE.black, map: radial, transparent: true, opacity: 0.35, depthWrite: false }),
+  };
+  const all: Material[] = Object.values(made);
+  let curtain: MeshStandardMaterial | undefined;
+  return {
+    ...made,
+    all,
+    textures,
+    radial,
+    curtain: () => {
+      if (curtain === undefined) {
+        const map = curtainFolds();
+        textures.push(map);
+        curtain = new MeshStandardMaterial({ color: VENUE.white, roughness: 1, map, side: DoubleSide });
+        all.push(curtain);
+      }
+      return curtain;
+    },
+  };
+}
+
+/** Sets the renderer's colour: Neutral tone mapping at an exposure of 1, written as sRGB. */
+export function toneRenderer(renderer: WebGLRenderer): void {
+  renderer.toneMapping = NeutralToneMapping;
+  renderer.toneMappingExposure = 1;
+  renderer.outputColorSpace = SRGBColorSpace;
+}
+
+/** The room's environment for soft reflections, made once: three's RoomEnvironment through a PMREMGenerator, whose own parts are freed at once. */
+export function roomEnvironment(renderer: WebGLRenderer): WebGLRenderTarget {
+  const generator = new PMREMGenerator(renderer);
+  const room = new RoomEnvironment();
+  const target = generator.fromScene(room, 0.04);
+  room.dispose();
+  generator.dispose();
+  return target;
+}

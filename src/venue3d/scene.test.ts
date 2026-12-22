@@ -1,0 +1,270 @@
+// The venue's lit scene: the chairs in buckets of level and detail, their
+// colours by the seats' states, the seats whose state is not known, the view
+// from a seat, the contact shadows, the frames it owes, and what it frees.
+
+import { BufferGeometry, Color, InstancedMesh, LightShadow, Material, MeshBasicMaterial, RenderTarget, Texture, Vector3, type Mesh, type Object3D, type Scene, type ShaderMaterial } from 'three';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { chairLod } from './chair';
+import { COLOURS, behind, built, camera, chairsAt, drawnNow, expectColour, instanceOf, instanceSeats, instances, named, sample, seatOf, show, stateOf } from './scene-rig.test';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+/** What a scene holds that it made: every geometry, material, texture and instanced mesh in it, and its lights' shadows. */
+function heldBy(scene: Scene): { geometries: Set<BufferGeometry>; materials: Set<Material>; textures: Set<Texture>; meshes: Set<InstancedMesh>; shadows: Set<LightShadow> } {
+  const geometries = new Set<BufferGeometry>();
+  const materials = new Set<Material>();
+  const textures = new Set<Texture>();
+  const meshes = new Set<InstancedMesh>();
+  const shadows = new Set<LightShadow>();
+  scene.traverse((object: Object3D) => {
+    const { geometry, material } = object as Partial<Mesh>;
+    if (geometry !== undefined) geometries.add(geometry);
+    for (const one of [material ?? []].flat()) materials.add(one);
+    if (object instanceof InstancedMesh) meshes.add(object);
+    const { shadow } = object as { shadow?: unknown };
+    if (shadow instanceof LightShadow) shadows.add(shadow);
+  });
+  for (const material of materials) {
+    const uniforms = Object.values((material as Partial<ShaderMaterial>).uniforms ?? {}).map((uniform) => uniform.value as unknown);
+    for (const value of [...Object.values(material), ...uniforms]) if (value instanceof Texture) textures.add(value);
+  }
+  return { geometries, materials, textures, meshes, shadows };
+}
+
+/** Records every object of these kinds whose `dispose` is called from now on. */
+function disposals(): { geometries: Set<unknown>; materials: Set<unknown>; textures: Set<unknown>; meshes: Set<unknown>; targets: Set<unknown>; shadows: Set<unknown> } {
+  const record = <T extends object>(prototype: T, into: Set<unknown>): void => {
+    const original = (prototype as unknown as { dispose: () => void }).dispose;
+    vi.spyOn(prototype as unknown as { dispose: () => void }, 'dispose').mockImplementation(function (this: unknown) {
+      into.add(this);
+      original.call(this);
+    });
+  };
+  const sets = { geometries: new Set(), materials: new Set(), textures: new Set(), meshes: new Set(), targets: new Set(), shadows: new Set() };
+  record(BufferGeometry.prototype, sets.geometries);
+  record(Material.prototype, sets.materials);
+  record(Texture.prototype, sets.textures);
+  record(InstancedMesh.prototype, sets.meshes);
+  record(RenderTarget.prototype, sets.targets);
+  record(LightShadow.prototype, sets.shadows);
+  return sets;
+}
+
+describe('the scene', () => {
+  it('instances are bucketed by (level, LOD), each with a bounding sphere, and no mesh turns frustum culling off', () => {
+    const r = built(sample('balcony-2-levels'));
+    show(r);
+    const corner = seatOf(r.geometry, 'SL-A-6');
+    const lods = new Set<string>();
+    for (const at of [3, 12, 40]) {
+      const view = behind(corner, at);
+      r.scene.rebucket(view);
+      const seen = new Map<string, string>();
+      for (const mesh of named(r.scene.scene, 'chairs:')) {
+        const [, level, lod] = mesh.name.split(':');
+        if (mesh.count > 0) lods.add(`${level}:${lod}`);
+        expect(mesh.boundingSphere, mesh.name).not.toBeNull();
+        for (const seat of instanceSeats(mesh, r.geometry)) {
+          expect(seat.levelId).toBe(level);
+          expect(String(chairLod(view.position.distanceTo(new Vector3(seat.x, seat.floor, seat.z)), 'lite', seat.spacing))).toBe(lod);
+          expect(seen.has(seat.id), seat.id).toBe(false);
+          seen.set(seat.id, mesh.name);
+          expect(mesh.boundingSphere?.containsPoint(new Vector3(seat.x, seat.floor, seat.z))).toBe(true);
+        }
+      }
+      // Every seat a chair, but the wheelchair space, which is a tile.
+      expect(seen.size).toBe(r.geometry.seats.length - 1);
+      // The frame, the right armrests and the contact shadows are in the same buckets, each with its own sphere.
+      for (const prefix of ['frames:', 'arms:', 'shadows:']) {
+        for (const mesh of named(r.scene.scene, prefix)) {
+          if (mesh.count === 0) continue;
+          expect(lods.has(mesh.name.slice(prefix.length))).toBe(true);
+          expect(mesh.boundingSphere, mesh.name).not.toBeNull();
+          for (const seat of instanceSeats(mesh, r.geometry)) expect(mesh.boundingSphere?.containsPoint(new Vector3(seat.x, seat.floor, seat.z))).toBe(true);
+        }
+      }
+    }
+    // Both levels, and more than one level of detail on each, were drawn.
+    expect([...lods].filter((bucket) => bucket.startsWith('stalls:')).length).toBeGreaterThan(1);
+    expect([...lods].filter((bucket) => bucket.startsWith('balcony:')).length).toBeGreaterThan(1);
+    r.scene.scene.traverse((object) => expect(object.frustumCulled, object.name).toBe(true));
+    r.scene.dispose();
+  });
+
+  it('upholstery by state: free the twin, yours the yours colour with emissive 0.25, taken #45454c, pending #fafafa; another band under a highlight 70% toward #2a2a2e', () => {
+    const r = built(sample('theatre-50'), { taken: { S1: ['S1-B-1'] } });
+    const state = { ...r.state, pending: { add: ['S1-B-2'], remove: [] } };
+    show(r, ['S1-B-3'], state, { focused: 'S1-C-6', hover: 'S1-C-5' });
+    r.scene.rebucket(behind(seatOf(r.geometry, 'S1-B-5'), 10));
+    const look = (id: string): { colour: Color; glow: number } => {
+      const [found] = instanceOf(r, 'chairs:', id);
+      if (found === undefined) throw new Error(`no chair at ${id}`);
+      const colour = new Color();
+      found.mesh.getColorAt(found.index, colour);
+      return { colour, glow: found.mesh.geometry.getAttribute('glow').getX(found.index) };
+    };
+    const twinA = new Color(COLOURS.chairs.A);
+    const twinB = new Color(COLOURS.chairs.B);
+    const cases: [string, Color, number][] = [
+      ['S1-B-4', twinA, 0],
+      ['S1-B-3', new Color(COLOURS.yours), 0.25],
+      ['S1-B-1', new Color('#45454c'), 0],
+      ['S1-B-2', new Color('#fafafa'), 0],
+      // Under a mouse: the twin 30% toward white, emissive 0.10; with the focus: the twin, emissive 0.10.
+      ['S1-C-5', twinA.clone().lerp(new Color(1, 1, 1), 0.3), 0.1],
+      ['S1-C-6', twinA, 0.1],
+      ['S2-D-4', twinB, 0],
+    ];
+    for (const [id, colour, glow] of cases) {
+      expectColour(look(id).colour, colour, id);
+      expect(look(id).glow, id).toBeCloseTo(glow, 6);
+    }
+    // Band B highlighted: band A's free seats 70% toward #2a2a2e, B's as they were, and the taken and the buyer's seats too.
+    show(r, ['S1-B-3'], state, { highlight: 'B' });
+    expectColour(look('S1-B-4').colour, twinA.clone().lerp(new Color('#2a2a2e'), 0.7), 'S1-B-4 under B');
+    expectColour(look('S2-D-4').colour, twinB, 'S2-D-4 under B');
+    expectColour(look('S1-B-1').colour, new Color('#45454c'), 'S1-B-1 under B');
+    expectColour(look('S1-B-3').colour, new Color(COLOURS.yours), 'S1-B-3 under B');
+    r.scene.dispose();
+  });
+
+  it('a place with no taken entry draws no chair coloured free', () => {
+    const r = built(sample('theatre-50'), { unknown: ['S2'] });
+    show(r, ['S2-E-2']);
+    r.scene.rebucket(behind(seatOf(r.geometry, 'S2-D-5'), 10));
+    const circle = r.geometry.seats.filter((seat) => seat.placeId === 'S2');
+    expect(circle).toHaveLength(20);
+    for (const seat of circle) if (seat.id !== 'S2-E-2') expect(chairsAt(r, seat.id), seat.id).toBe(0);
+    // Flat plates of their footprint instead, one at each of them; the buyer's own seat there is the buyer's chair.
+    const plated = named(r.scene.scene, 'plates:').flatMap((mesh) => instanceSeats(mesh, r.geometry).map((seat) => seat.id));
+    expect(plated.sort()).toEqual(circle.map((seat) => seat.id).filter((id) => id !== 'S2-E-2').sort());
+    expect(chairsAt(r, 'S2-E-2')).toBe(1);
+    // Once the store keeps the place's taken seats, they are chairs, and no plate is left.
+    show(r, ['S2-E-2'], stateOf(sample('theatre-50')));
+    for (const seat of circle) expect(chairsAt(r, seat.id), seat.id).toBe(1);
+    expect(instances(r, 'plates:')).toBe(0);
+    r.scene.dispose();
+  });
+
+  it("the viewed seat's own chair is hidden in the seat view; the chair in front is not", () => {
+    const r = built(sample('theatre-50'));
+    show(r);
+    const seat = seatOf(r.geometry, 'S1-B-3');
+    const stage = r.geometry.stageFocus ?? [0, 0];
+    r.scene.setView('seat', 'S1-B-3', new Set(['main']));
+    r.scene.rebucket(camera([seat.x, seat.floor + 1.15, seat.z], [stage[0], seat.floor + 1.2, stage[1]]));
+    expect(chairsAt(r, 'S1-B-3')).toBe(0);
+    expect(instanceOf(r, 'shadows:', 'S1-B-3')).toHaveLength(0);
+    expect(chairsAt(r, 'S1-A-3')).toBe(1);
+    expect(chairsAt(r, 'S1-B-4')).toBe(1);
+    r.scene.setView('overview', null, new Set(['main']));
+    r.scene.rebucket(behind(seat, 10));
+    expect(chairsAt(r, 'S1-B-3')).toBe(1);
+    r.scene.dispose();
+
+    // In the overview, a level that is not shown draws nothing of its own.
+    const two = built(sample('balcony-2-levels'));
+    show(two);
+    two.scene.setView('overview', null, new Set(['stalls']));
+    two.scene.rebucket(behind(seatOf(two.geometry, 'SL-B-3'), 12));
+    for (const mesh of named(two.scene.scene, '')) {
+      const level = mesh.name.split(':')[1];
+      if (level === 'balcony') expect(drawnNow(mesh), mesh.name).toBe(false);
+    }
+    expect(named(two.scene.scene, 'chairs:stalls:').some((mesh) => mesh.count > 0 && drawnNow(mesh))).toBe(true);
+    two.scene.dispose();
+  });
+
+  it('every chair has a contact shadow on both tiers: one instanced quad per chair under it, transparent, depthWrite false, freed by dispose', () => {
+    for (const tier of ['lite', 'full'] as const) {
+      const r = built(sample('theatre-50'), { tier });
+      show(r);
+      r.scene.rebucket(behind(seatOf(r.geometry, 'S1-C-5'), 12));
+      // 50 seats, and the wheelchair space is a tile, not a chair.
+      expect(instances(r, 'chairs:'), tier).toBe(49);
+      expect(instances(r, 'shadows:'), tier).toBe(49);
+      const shadows = named(r.scene.scene, 'shadows:').filter((mesh) => mesh.count > 0);
+      for (const mesh of shadows) {
+        const material = mesh.material as MeshBasicMaterial;
+        expect(material.transparent).toBe(true);
+        expect(material.depthWrite).toBe(false);
+        expect(material.opacity).toBeCloseTo(0.35, 9);
+        expectColour(material.color, new Color(0, 0, 0));
+        expect(material.map).not.toBeNull();
+        mesh.geometry.computeBoundingBox();
+        const size = mesh.geometry.boundingBox?.getSize(new Vector3());
+        expect(size?.x).toBeCloseTo(0.62, 6);
+        expect(size?.z).toBeCloseTo(0.62, 6);
+        expect(size?.y).toBeCloseTo(0, 6);
+        // Under the chair of each seat: the seats of the shadows are the seats of the chairs of the bucket.
+        const chairs = named(r.scene.scene, `chairs:${mesh.name.slice('shadows:'.length)}`)[0];
+        expect(chairs).toBeDefined();
+        if (chairs !== undefined) expect(instanceSeats(mesh, r.geometry).map((seat) => seat.id)).toEqual(instanceSeats(chairs, r.geometry).map((seat) => seat.id));
+      }
+      const made = shadows.flatMap((mesh) => [mesh.geometry, mesh.material as MeshBasicMaterial]);
+      const maps = shadows.map((mesh) => (mesh.material as MeshBasicMaterial).map);
+      const freed = disposals();
+      r.scene.dispose();
+      for (const one of made) expect(freed.geometries.has(one) || freed.materials.has(one), tier).toBe(true);
+      for (const map of maps) expect(freed.textures.has(map), tier).toBe(true);
+      for (const mesh of shadows) expect(freed.meshes.has(mesh), tier).toBe(true);
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('no frame is owed while nothing changes; under reduced motion the pulse ring owes none', () => {
+    let reduced = false;
+    const r = built(sample('theatre-50'), { reducedMotion: () => reduced });
+    expect(show(r)).toBe(true);
+    // A new function of the same states, and the same function again: no frame.
+    expect(show(r)).toBe(false);
+    const none = new Set<string>();
+    const states = (): 'free' => 'free';
+    expect(r.scene.update(states, none, null, null, null)).toBe(false);
+    expect(r.scene.update(states, none, null, null, null)).toBe(false);
+    expect(show(r, [], r.state, { highlight: 'A' })).toBe(true);
+    expect(show(r, [], r.state, { highlight: 'A' })).toBe(false);
+    // A seat held: its floor ring pulses, so every frame is owed, unless motion is reduced.
+    expect(show(r, ['S1-B-3'])).toBe(true);
+    expect(show(r, ['S1-B-3'])).toBe(true);
+    reduced = true;
+    expect(show(r, ['S1-B-3'])).toBe(false);
+    expect(show(r, ['S1-B-3'])).toBe(false);
+    r.scene.dispose();
+  });
+
+  it('dispose frees every geometry, material and texture it made', () => {
+    for (const [name, tier] of [
+      ['theatre-50', 'full'],
+      ['balcony-2-levels', 'lite'],
+      ['club-12', 'full'],
+    ] as const) {
+      const r = built(sample(name), { tier, taken: { S1: ['S1-B-1', 'S1-B-2'] } });
+      const first = r.geometry.seats[3];
+      if (first === undefined) throw new Error('no seat');
+      show(r, [first.id], r.state, { focused: r.geometry.seats[5]?.id });
+      r.scene.rebucket(behind(first, 8));
+      const held = heldBy(r.scene.scene);
+      const environment = r.scene.scene.environment;
+      const freed = disposals();
+      r.scene.dispose();
+      const textures = [...held.textures].filter((texture) => texture !== environment);
+      expect(held.geometries.size, name).toBeGreaterThan(10);
+      expect(textures.length, name).toBeGreaterThanOrEqual(4);
+      // Every one it holds is freed: as many freed as it holds.
+      expect([...held.geometries].filter((one) => freed.geometries.has(one)).length, name).toBe(held.geometries.size);
+      expect([...held.materials].filter((one) => freed.materials.has(one)).length, name).toBe(held.materials.size);
+      expect(textures.filter((one) => freed.textures.has(one)).length, name).toBe(textures.length);
+      expect([...held.meshes].filter((one) => freed.meshes.has(one)).length, name).toBe(held.meshes.size);
+      expect([...held.shadows].filter((one) => freed.shadows.has(one)).length, name).toBe(held.shadows.size);
+      // The room's environment is a render target the scene made on the full tier: freed with it.
+      if (tier === 'full') {
+        expect(environment).not.toBeNull();
+        expect([...freed.targets].some((target) => (target as RenderTarget).texture === environment), name).toBe(true);
+      } else expect(environment).toBeNull();
+      vi.restoreAllMocks();
+    }
+  });
+});

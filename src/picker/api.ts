@@ -6,6 +6,7 @@
 
 import type { ChartIndex, SeatFlag, Section } from '../format/index';
 import type { Hold, MapDocument, SeatingAdapter } from './adapter';
+import type { MarkColours } from './canvas/marks';
 import type { PickerStrings, StringKey } from './strings';
 import type { PickerTheme } from './theme';
 
@@ -179,6 +180,20 @@ export interface CategoryText {
   name?: string;
   price?: string;
   color?: string;
+}
+
+/**
+ * The colours the venue's 3D view draws with, as the page resolved them: a
+ * colour a canvas reads, never a `var()`. `chairs` is the colour of the
+ * chairs of each category, by its id, and `chairDefault` that of a category
+ * it has none for; `yours` is the buyer's seats'; `marks` are the colours of
+ * the marks it shows over the seats, as the map draws them.
+ */
+export interface VenueColours {
+  chairs: Record<string, string>;
+  chairDefault: string;
+  yours: string;
+  marks: MarkColours;
 }
 
 export interface PickerState {

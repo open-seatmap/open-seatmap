@@ -15,6 +15,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 - Theme fields `textMuted`, `seatTakenFill`, `stageFill`, `stageText`, `seatRadius`, `plateAlpha` and `venueColors`.
 - `drawMark` and `markSvg`, the marks the map draws, for a host's own key or swatch.
 - `open-seatmap/venue3d`, a 3D view of the venue (three is an optional peer dependency of this entry only).
+- `seatStates` and the types `SeatDrawState` and `VenueColours`: the state of each seat as the map and the 3D view draw it, a seat of a place whose taken seats are not known being `'unknown'` and never drawn as free, and the colours the 3D view draws with. `docs/picker.md` lists them under "For open-seatmap/venue3d: may change in any minor".
 
 ### Changed
 
