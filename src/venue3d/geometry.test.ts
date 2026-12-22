@@ -5,10 +5,10 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { generateRows, originFor, type RowsSpec } from '../build/index';
-import { parseChartBytes, splitChart, validateChart, type Chart, type Point } from '../format/index';
+import { parseChartBytes, splitChart, validateChart, type Chart, type Point, type Row, type Seat } from '../format/index';
 import type { PickerState } from '../picker/index';
 import { generateArena } from '../samples/arena';
-import { buildVenueGeometry, geometrySteps, type GeoSeat, type VenueGeometry } from './geometry';
+import { buildVenueGeometry, geometrySteps, type GeoSeat, type GeoTread, type VenueGeometry } from './geometry';
 import { resolveHeights } from './heights';
 
 const SPEC = new URL('../../spec/v1/', import.meta.url);
@@ -108,6 +108,41 @@ function segments(path: readonly number[]): number[] {
   const lengths: number[] = [];
   for (let k = 2; k + 1 < path.length; k += 2) lengths.push(Math.hypot((path[k] ?? NaN) - (path[k - 2] ?? NaN), (path[k + 1] ?? NaN) - (path[k - 1] ?? NaN)));
   return lengths;
+}
+
+/**
+ * The edges of a tread as a view draws it, X and Z pairs: each point of its path moved `front` toward the stage focus
+ * and `back` away from it, across the path there.
+ */
+function treadEdges(tread: GeoTread, focus: readonly [number, number] | null): number[] {
+  const { path } = tread;
+  const count = path.length / 2;
+  const edges: number[] = [];
+  for (let k = 0; k < count; k += 1) {
+    const before = Math.max(0, k - 1);
+    const after = Math.min(count - 1, k + 1);
+    const tx = (path[2 * after] ?? NaN) - (path[2 * before] ?? NaN);
+    const tz = (path[2 * after + 1] ?? NaN) - (path[2 * before + 1] ?? NaN);
+    const length = Math.hypot(tx, tz);
+    const x = path[2 * k] ?? NaN;
+    const z = path[2 * k + 1] ?? NaN;
+    let [nx, nz] = [-tz / length, tx / length];
+    const [toX, toZ] = focus === null ? [0, -1] : [focus[0] - x, focus[1] - z];
+    if (nx * toX + nz * toZ < 0) [nx, nz] = [-nx, -nz];
+    edges.push(x + nx * tread.front, z + nz * tread.front, x - nx * tread.back, z - nz * tread.back);
+  }
+  return edges;
+}
+
+/** A row of seats 0.5 m apart on an arc of `radius`, in cm, about the chart's origin, from `span` degrees one side of +y to `span` the other. */
+function arcRow(id: string, radius: number, span: number): Row {
+  const count = Math.round((radius * 2 * span * Math.PI) / 180 / 50) + 1;
+  const seats: Seat[] = [];
+  for (let k = 0; k < count; k += 1) {
+    const angle = ((-span + (2 * span * k) / (count - 1)) * Math.PI) / 180;
+    seats.push({ id: `${id}-${k + 1}`, label: String(k + 1), x: Math.round(radius * Math.sin(angle) * 100) / 100, y: Math.round(radius * Math.cos(angle) * 100) / 100, rank: 1, flags: [] });
+  }
+  return { id, label: id.slice(-1), seats };
 }
 
 const THEATRE = sample('theatre-50');
@@ -428,7 +463,7 @@ describe('buildVenueGeometry', () => {
     expect(geometry(stateOf(sample('balcony-heights'))).room.ceiling).toBeCloseTo(8, 9);
   });
 
-  it("the room and the bounds come from the chart's index alone, so reading a section moves neither, and the room holds every tread and parapet as drawn", () => {
+  it("the room and the bounds come from the chart's index alone, so reading a section moves neither, and the room holds every tread and parapet as drawn, rows far apart included", () => {
     // The curved rows on the first level; the same rows on a level above it, raised by their level rather than by a key
     // of their own, behind a parapet (the first level keeps one seat 30 m back); and the arena of curved rows.
     const curved = changed(THEATRE, (copy) => {
@@ -445,28 +480,59 @@ describe('buildVenueGeometry', () => {
       copy.levels.push({ id: 'upper', name: 'Upper', sections: [{ id: 'C', name: 'Curve', defaultCategory: 'A', rows: CURVE_ROWS }] });
     });
     expect(geometry(stateOf(upstairs)).parapets.map((parapet) => [parapet.placeId, parapet.under.kind])).toEqual([['C', 'block']]);
+    // Two rows that wrap around a small stage, from 150° one side of the way to it to 150° the other, so that a row's
+    // outermost seat stands in its middle and faces across the room: 3 m apart, the floor behind the back row and the
+    // tread behind it reach 1.5 m past that seat, farther than the room's margin of 1.2 m. On a level above the first,
+    // behind a parapet (the first level keeps one seat 40 m back), and on the first level; and 0.9 m apart, a margin's
+    // reach or less, where the room stays 1.2 m beyond the outermost seat.
+    const wrapped = (gap: number, upper: boolean): Chart =>
+      changed(THEATRE, (copy) => {
+        const level = copy.levels[0];
+        if (level === undefined) return;
+        level.shapes = [{ kind: 'stage', points: [[-100, -100], [100, -100], [100, 100], [-100, 100]] }];
+        const section = { id: 'W', name: 'Wrapped', defaultCategory: 'A', rows: [arcRow('W-A', 600, 150), arcRow('W-B', 600 + gap, 150)] };
+        if (!upper) level.sections = [section];
+        else {
+          level.sections = [{ id: 'F', name: 'Far', defaultCategory: 'A', rows: [{ id: 'F-A', label: 'A', seats: [{ id: 'F-A-1', label: '1', x: 0, y: 4000, rank: 1, flags: [] }] }] }];
+          copy.levels.push({ id: 'upper', name: 'Upper', sections: [section] });
+        }
+      });
+    const wrappedUpstairs = wrapped(300, true);
+    expect(geometry(stateOf(wrappedUpstairs)).parapets.map((parapet) => [parapet.placeId, parapet.under.kind])).toEqual([['W', 'block']]);
+    const close = geometry(stateOf(wrapped(90, false)));
+    expect(close.treads.map((tread) => tread.back)).toEqual([expect.closeTo(0.45, 2), expect.closeTo(0.45, 2)]);
+    expect(close.room.minX).toBeCloseTo(Math.min(...close.seats.map((seat) => seat.x)) - 1.2, 9);
+    expect(close.room.maxX).toBeCloseTo(Math.max(...close.seats.map((seat) => seat.x)) + 1.2, 9);
 
     for (const [name, chart, unreadOpen] of [
       ['the curved rows', curved, []],
       ['the curved rows upstairs', upstairs, ['F']],
       ['the arena of curved rows', generateArena(), []],
+      ['the wrapped rows 3 m apart upstairs', wrappedUpstairs, ['F']],
+      ['the wrapped rows 3 m apart', wrapped(300, false), []],
+      ['the wrapped rows 0.9 m apart', wrapped(90, false), []],
     ] as const) {
       const unread = geometry(stateOf(chart, unreadOpen));
       const read = geometry(stateOf(chart));
       expect(read.seats.length, name).toBeGreaterThan(unread.seats.length);
       expect(read.room, name).toEqual(unread.room);
       expect(read.bounds, name).toEqual(unread.bounds);
-      const { room } = read;
-      const within = (outline: readonly number[], what: string): void => {
-        for (let k = 0; k + 1 < outline.length; k += 2) {
-          const [x, z] = [outline[k] ?? NaN, outline[k + 1] ?? NaN];
-          expect(x >= room.minX && x <= room.maxX && z >= room.minZ && z <= room.maxZ, `${name}: ${what} at ${x}, ${z}`).toBe(true);
+      for (const [state, built] of [['unread', unread], ['read', read]] as const) {
+        const { room } = built;
+        const within = (outline: readonly number[], what: string): void => {
+          for (let k = 0; k + 1 < outline.length; k += 2) {
+            const [x, z] = [outline[k] ?? NaN, outline[k + 1] ?? NaN];
+            expect(x >= room.minX && x <= room.maxX && z >= room.minZ && z <= room.maxZ, `${name}, ${state}: ${what} at ${x}, ${z}`).toBe(true);
+          }
+        };
+        for (const tread of built.treads) {
+          within(tread.path, `the tread of ${tread.rowId}`);
+          within(treadEdges(tread, built.stageFocus), `the edges of the tread of ${tread.rowId}`);
         }
-      };
-      for (const tread of read.treads) within(tread.path, `the tread of ${tread.rowId}`);
-      for (const parapet of read.parapets) {
-        within(parapet.path, `the parapet of ${parapet.placeId}`);
-        within(parapet.under.outline, `the floor under ${parapet.placeId}`);
+        for (const parapet of built.parapets) {
+          within(parapet.path, `the parapet of ${parapet.placeId}`);
+          within(parapet.under.outline, `the floor under ${parapet.placeId}`);
+        }
       }
     }
   });

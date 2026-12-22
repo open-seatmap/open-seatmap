@@ -22,7 +22,11 @@
 //   and through its first, middle and last seat until then, leaving out a
 //   seat at the same point as the one before it either way.
 // - The room and the bounds are measured from the index alone, so reading a
-//   section moves neither, but for a section with keys of its own.
+//   section moves neither, but for a section with keys of its own. The room
+//   holds every tread and parapet as drawn: its side walls stand 1.2 m beyond
+//   the outermost seat or shape and its back wall 1.5 m behind the last row,
+//   and farther around a section whose rows stand so far apart that a tread,
+//   or the floor under a parapet, reaches past those.
 // - A section on a level above the first, or with an elevation of its own,
 //   whose front row stands a metre or more above the floor in front of it,
 //   gets a parapet before that row; under it a soffit where another level's
@@ -952,7 +956,11 @@ export function* geometrySteps(state: PickerState, heights: VenueHeights): Gener
   // The extent of everything, in X and Z, from what the index gives whether a section is read or not: each section's
   // bounds, which hold its seats, the tables' seats, each row's path through its first, middle and last seat, and the
   // parapets along those paths. So the room is the same before a section is read. A tread as drawn runs through seats
-  // inside those bounds and reaches 0.6 m past them, well inside the room, which stands at least 1.2 m beyond them.
+  // inside those bounds, 0.6 m past its end seats, and its `front` and `back` either side of them; a parapet stands
+  // 0.6 m before its front row, and the floor under it reaches the back row's `back` behind that row. So nothing drawn
+  // lies farther than `hypot(0.6, the most of those)` from a seat inside the bounds, and where that reaches past the
+  // room's margin of 1.2 m, as it does behind rows more than about 2 m apart, the section's bounds are taken that much
+  // wider. Each of those is a fact of the index too.
   let minX = Infinity;
   let maxX = -Infinity;
   let minZ = Infinity;
@@ -970,8 +978,11 @@ export function* geometrySteps(state: PickerState, heights: VenueHeights): Gener
   };
   for (const level of levels) {
     for (const section of level.sections ?? []) {
-      take(X(section.bounds[0]), Z(section.bounds[1]));
-      take(X(section.bounds[2]), Z(section.bounds[3]));
+      let reach = PARAPET_BEFORE;
+      for (const facts of sectionRows.get(section.id) ?? []) reach = Math.max(reach, facts.front, facts.back);
+      const wider = Math.max(0, Math.hypot(TREAD_PAST_END, reach) - ROOM_SIDE);
+      take(X(section.bounds[0]) - wider, Z(section.bounds[1]) - wider);
+      take(X(section.bounds[2]) + wider, Z(section.bounds[3]) + wider);
     }
   }
   for (const seat of seats) take(seat.x, seat.z);
