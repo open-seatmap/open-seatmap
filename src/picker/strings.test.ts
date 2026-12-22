@@ -94,6 +94,13 @@ describe('the strings of the picker', () => {
     expect(formatString(undefined, 'cart.places', { count: 3 })).toMatch(/\b3\b/);
   });
 
+  it("has the map's word for a stage the chart does not name: map.stage, Stage, with no placeholder", () => {
+    const keys: readonly string[] = STRING_KEYS;
+    expect(keys).toContain('map.stage');
+    expect(defaultStrings['map.stage']).toBe('Stage');
+    expect(formatString({ 'map.stage': 'Bühne' }, 'map.stage')).toBe('Bühne');
+  });
+
   it('a section is named by its own name; the separator and the clock give the English forms', () => {
     expect(formatString(undefined, 'section.name', { name: 'Section 1' })).toBe('Section 1');
     expect(defaultStrings['text.separator']).toBe(', ');

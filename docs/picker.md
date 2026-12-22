@@ -246,6 +246,7 @@ The placeholders of each text are the values it is given. A name a text does not
 | `map.zoomOut` | Zoom out |  |
 | `map.fit` | Show the whole map |  |
 | `map.line` | Map details |  |
+| `map.stage` | Stage |  |
 | `status.loading` | Loading the seat map |  |
 | `status.unavailable` | This seat map is not available. |  |
 | `status.viewOnly` | Seats cannot be chosen right now. You can look at the map. |  |
@@ -269,17 +270,17 @@ The placeholders of each text are the values it is given. A name a text does not
 | `background` | `--sp-background` | `#FFFFFF` | the picker's box and the map |
 | `text` | `--sp-text` | `#1F2328` | every text and border of a control |
 | `seatFree` | `--sp-seat-free` | `#57606A` | a seat that can be chosen, where its category gives it no colour |
-| `seatTaken` | `--sp-seat-taken` | `#818B98` | a seat that is taken (3.45:1 against white, as a border that tells a state must be at least 3:1) |
+| `seatTaken` | `--sp-seat-taken` | `#818B98` | a seat that is taken (3.45:1 against white, as a border that tells a state must be at least 3:1); on the map also the dashed outline of a plate with nothing free, and decor |
 | `seatYours` | `--sp-seat-yours` | `#1A7F37` | a seat of the buyer's hold |
 | `seatPending` | `--sp-seat-pending` | `#9A6700` | a seat on its way, before the service has answered |
-| `sectionStroke` | `--sp-section-stroke` | `#8C959F` | the outline of a place on the map, and lines between parts |
+| `sectionStroke` | `--sp-section-stroke` | `#8C959F` | the outline of a place the map draws whole, and lines between parts |
 | `focusRing` | `--sp-focus-ring` | `#0969DA` | the ring of the control that has the keyboard's focus |
 | `textMuted` | `--sp-text-muted` | `#57606A` | text that says less than the rest: a caption, a count, a seat's number |
 | `seatTakenFill` | `--sp-seat-taken-fill` | `#D0D7DE` | the fill of a seat that is taken |
-| `stageFill` | `--sp-stage-fill` | `#D0D7DE` | the stage |
-| `stageText` | `--sp-stage-text` | `#424A53` | the words on the stage |
+| `stageFill` | `--sp-stage-fill` | `#D0D7DE` | the stage and walls on the map |
+| `stageText` | `--sp-stage-text` | `#424A53` | the words on the stage (6.2:1 on the default `stageFill`) |
 | `seatRadius` | | `0.38` | a seat's radius on the map, as a share of the pitch between seats: from 0.2 to 0.45 |
-| `plateAlpha` | | `0.08` | how strongly the plate of a section on the map takes its category's colour, over `background`: from 0 to 0.3, and 0 under forced colours |
+| `plateAlpha` | | `0.08` | how strongly the plate of a section, the top of a table and a standing area on the map take their category's colour, over `background`: from 0 to 0.3, and 0 under forced colours |
 | `categoryColors` | | the chart's colours | the colour of each of the seller's categories, by id |
 | `venueColors` | | none | the colour of the chairs of each of the seller's categories in the venue's 3D view, by id; left out under forced colours |
 | `noCategoryColors` | | `false` | `true` draws every state by its shape alone, with no category's colour: for a theme of system colours |
@@ -310,6 +311,18 @@ A host draws the same marks for a key or a swatch of its own:
 - `markSvg(document, mark, sizePx)` answers an `svg` element `sizePx` CSS pixels square with the same mark in its middle, drawn as the map draws a seat at a pitch of `sizePx` with the default `seatRadius`, 0.38: the same commands written as SVG paths, so the swatch cannot drift from the map. Its colours are set through each element's style (`style.setProperty`), so a colour may be a `var()` of the page and no `style` attribute is written as text; a ring that reaches past its box shows (`overflow: visible`). It is `aria-hidden`: the words are the host's, beside it.
 
 `mark` is a `MarkSpec`: `state`, a `MarkState` (`'free'`, `'hover'`, `'focused'`, `'yours'`, `'pending'`, `'releasing'` or `'taken'`); `flags`, the seat's flags as the format writes them; `colours`, a `MarkColours` of `fill` (the seat's category colour) and the theme's `text`, `background`, `seatYours`, `seatPending`, `seatTaken` and `seatTakenFill`; and `label`, the seat's number, which a free, hovered, focused or releasing circle or diamond shows in its middle, 600 at 0.9 r from 10 to 13 px, in `background` or `text`, whichever stands out on `fill`.
+
+## The places and the stage
+
+Where the map draws a level whole (seats less than 4 CSS pixels apart, or a place whose taken seats are not read), a section or a table is its outline, filled in its category's colour as strongly as it is free, from full where all of it is free down to a quarter where nothing is, with a 1 px line in `sectionStroke`, dashed where nothing is free; its corners are rounded by the least of 22 CSS pixels and half the pitch between its seats on the screen.
+
+From the dots level in, a section is drawn on its plate and a table on its top, in its category's colour at the theme's `plateAlpha` (`seatFree` under `noCategoryColors`), with no outline, but one 1.5 px wide, dashed 4 and 3, in `seatTaken` where nothing of it is free; the corners are rounded as above.
+
+- A section's plate is the box of its seats in the frame of its front row (along the row and across it), so a section turned on the floor has a plate turned with it: 1.6 pitches past the ends of its rows, room for their labels, and 0.8 in front of the first row and behind the last. Where the level has a stage, the edge of the box farthest from it is 0.45 pitch longer at each end, so that the plate is a fan facing the stage, sideways for a section beside it. The plate is made from the index alone, and the map fits and culls it whole. A tap, and a section's name where the level is drawn whole, go by the place's outline as before.
+- A table's top keeps 0.6 pitch clear of every seat's middle: a disc where three seats or more lie on a circle about their middle, within a tenth of the pitch, of their mean distance from it less that, and else a rectangle, the box of the seats less that on every side, along the line they lie widest along. Where its seats leave no room, as two seats a pitch apart, it has none.
+- A standing area is drawn as a place is, by the level's pitch: whole, as strong as it is free, where the level is drawn whole; from the dots level in, as a plate, its corners rounded and dashed where nothing of it is free.
+
+A stage is filled in `stageFill`, with no outline, its corners rounded by the least of 16 CSS pixels and 0.32 of the level's pitch on the screen. The edge whose outer side faces the middle of the level's seats most nearly bulges toward them: it is one quadratic curve whose control point is the edge's middle, moved toward the seats by 12% of the stage's width along that edge. A stage with seats all round it has no such edge, and no curve. It is named by the chart's label, or else by the text `map.stage`, at weight 600, 15 CSS pixels or 13 on a map narrower than 768, in `stageText`, in the middle of the part of the stage that is on the canvas, where the label fits there whole and clear of every other shape; otherwise it is not drawn. A wall is filled in `stageFill`; decor is a 1 px line in `seatTaken`; the label a chart gives either is drawn inside it where it fits.
 
 ## In a box that scrolls
 

@@ -19,6 +19,11 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 
 - Seat marks: a filled taken mark with an ×, a ringed mark for the buyer's seats, a rounded square with a figure for wheelchair spaces, a rounded diamond for companion seats, and a focused mark.
 - A row's label and a table's name keep clear of the ring of a held or focused seat beside them, so a row's label needs more room beside its row than before: for one letter, a pitch of about 29 CSS pixels at the default `seatRadius`.
+- Places are drawn as soft plates in their category's tint; the stage is filled, its front edge curved, and named.
+
+### New string keys
+
+- `map.stage`
 
 ### Spec
 

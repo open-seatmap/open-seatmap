@@ -142,6 +142,8 @@ const SEAT_RADIUS_RANGE = [0.2, 0.45] as const;
 const PLATE_ALPHA_RANGE = [0, 0.3] as const;
 /** A number of the theme: the one given, held to its range, or the default where what is given is no finite number. */
 const numberIn = (value: unknown, fallback: number, [least, most]: readonly [number, number]): number => (typeof value === 'number' && Number.isFinite(value) ? Math.min(most, Math.max(least, value)) : fallback);
+/** A map narrower than this, in CSS pixels, is drawn at a phone's size: the stage's label is smaller. */
+const COMPACT_BELOW_PX = 768;
 /** The marks of the legend, with the texts of the list for them. */
 const MARKS = [
   ['taken', 'seat.taken'],
@@ -466,7 +468,8 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     if (context === null || level === undefined || viewport === undefined) return;
     const before = lods.get(level.id);
     const theme = themeNow();
-    const handed: DrawState = { ...inputs, theme, categoryColors: coloursNow(), dpr: size.ratio, seatRadius: theme.seatRadius };
+    // The stage's word is the host's; nothing lies over the canvas's top yet; a map narrower than 768 px is at a phone's size.
+    const handed: DrawState = { ...inputs, theme, categoryColors: coloursNow(), dpr: size.ratio, seatRadius: theme.seatRadius, stageLabel: ctx.text('map.stage'), bandTop: 0, compact: size.width < COMPACT_BELOW_PX };
     if (before !== undefined) handed.lods = before;
     draw(context, level, viewport, handed);
     const after = record<Lod>();

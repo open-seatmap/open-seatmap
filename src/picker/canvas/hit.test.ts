@@ -83,13 +83,13 @@ describe('seatAt', () => {
         const name = `${share} at ${pitchPx}`;
         const r = detailOf(lone, viewport.scale, taken, undefined, share).radius;
         // The square drawn for it, read off the draw: its first rounded corner is drawn towards the box's corner at
-        // (x + half, y - half), with the corner's radius.
+        // (x + half, y - half), with the corner's radius. (The plate under it, at the plates' strength, is not it.)
         const { context } = drawn(level, viewport, { seatRadius: share, focused: 'T-A-1' });
         let path: Recorded[] = [];
         let square: Recorded[] | undefined;
         for (const call of context.calls) {
           if (call.op === 'beginPath') path = [];
-          else if (call.op === 'fill' && square === undefined && path.filter((one) => one.op === 'arcTo').length === 4) square = path.filter((one) => one.op === 'arcTo');
+          else if (call.op === 'fill' && call.globalAlpha === 1 && square === undefined && path.filter((one) => one.op === 'arcTo').length === 4) square = path.filter((one) => one.op === 'arcTo');
           else path.push(call);
         }
         expect(square, name).toBeDefined();
@@ -121,7 +121,8 @@ describe('seatAt', () => {
 
   it('a seat drawn as a mark is hit anywhere on its mark, and a seat drawn as a dot or a place drawn whole is not hit', () => {
     const level = levelOf(built(sample('club-12-fa')).model, 'ground');
-    const viewport = fit(level, 900, 700);
+    // As tall as the level lets it be: the fit is by the height, the plates beside the rows widening the level.
+    const viewport = fit(level, 960, 700);
     const radius = SEAT_RADIUS * (level.sections[0]?.pitch as number) * viewport.scale;
     expect(radius).toBeGreaterThan(27);
     // S1-B-1, a circle: anywhere on it, also beyond 22 pixels from its middle.

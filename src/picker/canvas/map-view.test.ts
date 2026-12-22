@@ -335,6 +335,21 @@ const levelButton = (r: MapRig, name: string): HTMLButtonElement => r.button(tex
 const lodOf = (drawn: Drawn, placeId: string): Lod => detailOf(placeOf(drawn.level, placeId), drawn.viewport.scale, drawn.state.taken, drawn.state.lods).lod;
 
 describe('drawing', () => {
+  it("the map hands the draw its word for a stage, nothing hidden under a bar, and whether it is narrower than 768 px", async () => {
+    const phone = await mapRig({ width: 412, height: 915 });
+    expect(phone.last().state).toMatchObject({ stageLabel: text('map.stage'), bandTop: 0, compact: true });
+    // The word on the canvas: theatre-50's stage has no label of its own.
+    expect(phone.last().context.of('fillText').map((call) => call.args[0])).toContain(text('map.stage'));
+    const desk = await mapRig({ width: 1200, height: 800 });
+    expect(desk.last().state).toMatchObject({ stageLabel: text('map.stage'), bandTop: 0, compact: false });
+    expect((await mapRig({ width: 767, height: 800 })).last().state.compact).toBe(true);
+    expect((await mapRig({ width: 768, height: 800 })).last().state.compact).toBe(false);
+    // A host's word for it.
+    const own = await mapRig({ picker: { strings: { 'map.stage': 'Bühne' } } });
+    expect(own.last().state.stageLabel).toBe('Bühne');
+    expect(own.last().context.of('fillText').map((call) => call.args[0])).toContain('Bühne');
+  });
+
   it('the map view draws nothing when nothing changed between two frames', async () => {
     const r = await mapRig();
     const first = r.draws().length;

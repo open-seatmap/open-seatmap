@@ -324,7 +324,10 @@ describe('the state of a seat', () => {
     expect(pick(shapesIn(plain, inSeatColour))).toEqual({ circles: 1, squares: 0, diamonds: 0 });
     expect(pick(shapesIn(wheelchair, inSeatColour))).toEqual({ circles: 0, squares: 1, diamonds: 0 });
     expect(pick(shapesIn(companion, inSeatColour))).toEqual({ circles: 0, squares: 0, diamonds: 1 });
-    expect(plain.of('arcTo')).toHaveLength(0);
+    // No rounded corner in the plain seat's mark: the only ones drawn are the plate's under it, at the plates' strength.
+    const markCorners = plain.calls.flatMap((call, at) => (call.op === 'fill' && call.globalAlpha === 1 ? plain.calls.slice(plain.ops().lastIndexOf('beginPath', at), at).filter((one) => one.op === 'arcTo') : []));
+    expect(markCorners).toHaveLength(0);
+    expect(plain.of('arcTo')).toHaveLength(4);
     // The wheelchair space's figure over it, in the background's colour: a head, and a body with a wheel.
     expect(shapesIn(wheelchair, (call) => call.op === 'fill' && call.fillStyle === defaultTheme.background).circles).toBe(1);
     expect(shapesIn(wheelchair, (call) => call.op === 'stroke' && call.strokeStyle === defaultTheme.background)).toMatchObject({ lines: 1, arcs: 1 });
@@ -550,11 +553,13 @@ describe('what each mark is drawn with', () => {
   it('a seat is drawn at the point the chart gives it', () => {
     const level = levelOf(built(sample('balcony-2-levels')).model, 'balcony');
     const viewport = fitPhone(level);
-    // By hand: scale min(364 / 750, 867 / 170) = 0.485333, x = 425 - 206 / scale, y = 125 - 457.5 / scale.
-    expect(viewport.scale).toBeCloseTo(364 / 750, 9);
+    // By hand: the plates reach 1.6 pitches, 80, past the rows' ends at 100 and 750, so the level is 810 wide and 170
+    // high (the rail at 40, the wedges to 210): scale min(364 / 810, 867 / 170) = 0.449383, x = 425 - 206 / scale,
+    // y = 125 - 457.5 / scale. The seat at (200, 100) is at (104.889, 446.265).
+    expect(viewport.scale).toBeCloseTo(364 / 810, 9);
     const arcs = drawn(level, viewport).context.of('arc').map((call) => call.args as number[]);
     const expected: [number, number][] = [
-      [96.8, 445.367],
+      [104.889, 446.265],
       [(250 - viewport.x) * viewport.scale, (160 - viewport.y) * viewport.scale],
       [(700 - viewport.x) * viewport.scale, (100 - viewport.y) * viewport.scale],
     ];
@@ -577,14 +582,14 @@ describe('what each mark is drawn with', () => {
   });
 
   it("every colour a draw uses is one of the theme's, a category's, or the stated fallback of a label, at every site", () => {
-    const theme = { ...defaultTheme, background: '#FEFDFC', text: '#010203', seatFree: '#A1A2A3', seatTaken: '#B1B2B3', seatYours: '#C1C2C3', seatPending: '#D1D2D3', sectionStroke: '#E1E2E3', focusRing: '#F1F2F3', seatTakenFill: '#91929A' };
-    const tokens = [theme.background, theme.text, theme.seatFree, theme.seatTaken, theme.seatYours, theme.seatPending, theme.sectionStroke, theme.seatTakenFill];
+    const theme = { ...defaultTheme, background: '#FEFDFC', text: '#010203', seatFree: '#A1A2A3', seatTaken: '#B1B2B3', seatYours: '#C1C2C3', seatPending: '#D1D2D3', sectionStroke: '#E1E2E3', focusRing: '#F1F2F3', seatTakenFill: '#91929A', stageFill: '#C5C6C7', stageText: '#2B2C2D' };
+    const tokens = [theme.background, theme.text, theme.seatFree, theme.seatTaken, theme.seatYours, theme.seatPending, theme.sectionStroke, theme.seatTakenFill, theme.stageFill];
     const { level, state } = statesLevel();
     const arenaLevel = levelOf(arena().model, 'arena');
     const categories = [...Object.values(level.chartColors), ...Object.values(arenaLevel.chartColors)];
-    // Black and white are the stated fallback of a label, and of nothing else.
+    // Black and white are the stated fallback of a label, and of nothing else; the stage's label is in its own colour.
     const allowed = new Set([...tokens, ...categories]);
-    const forLabels = new Set([...tokens, '#000000', '#FFFFFF']);
+    const forLabels = new Set([...tokens, theme.stageText, '#000000', '#FFFFFF']);
     const used = new Set<string>();
     // A seat whose category has no colour anywhere: the theme's colour of a free seat.
     const overlay = { seats: { 'S-free-0': 'NONE' } };
@@ -607,7 +612,7 @@ describe('what each mark is drawn with', () => {
       }
     }
     // And every token is drawn with somewhere, so that every site was drawn.
-    for (const token of tokens) expect(used.has(token), token).toBe(true);
+    for (const token of [...tokens, theme.stageText]) expect(used.has(token), token).toBe(true);
   });
 
   it('at the seats level every state keeps the shape of every flag, and the bar of a restricted view', () => {
@@ -758,14 +763,286 @@ describe('what each mark is drawn with', () => {
     const level = levelOf(built(sample('mixed-floor')).model, 'floor');
     const viewport = fit(level, 1200, 900);
     expect(drawn(level, viewport).context.of('fillText').map((call) => call.args[0])).toContain('Stage');
-    const areaFill = (state: Partial<DrawState>): Recorded | undefined => {
-      const { context } = drawn(level, viewport, state);
+    // By its free share where the level is drawn whole, 3 CSS pixels from seat to seat; from the dots level in, a plate.
+    const far = around(9, 9, 3, 1200, 900);
+    expect(lodFor(level.pitch * far.scale)).toBe('sections');
+    const areaFill = (state: Partial<DrawState>, at: Viewport = far): Recorded | undefined => {
+      const { context } = drawn(level, at, state);
       return context.of('fill').find((call) => call.fillStyle === (state.categoryColors?.VIP ?? level.chartColors.C));
     };
+    expect(areaFill({ free: { GA1: { C: 0 } } }, viewport)?.globalAlpha).toBe(defaultTheme.plateAlpha);
     expect(areaFill({ free: { GA1: { C: 150 } } })?.globalAlpha).toBe(1);
     expect(areaFill({ free: { GA1: { C: 0 } } })?.globalAlpha).toBe(0.25);
     expect(areaFill({ free: { GA1: { C: 75 } } })?.globalAlpha).toBe(0.25 + 0.75 * 0.5);
     expect(areaFill({ overlay: { sections: { GA1: 'VIP' } }, categoryColors: { VIP: '#AA0000' } })).toBeDefined();
+  });
+});
+
+/** The calls of the path a fill or a stroke paints: from its `beginPath` up to it. */
+const pathOf = (context: RecordingContext, call: Recorded): Recorded[] => {
+  const at = context.calls.indexOf(call);
+  return context.calls.slice(context.calls.map((one) => one.op).lastIndexOf('beginPath', at) + 1, at);
+};
+
+/** Whether the path a fill paints is stroked too: a stroke after the fill, before the next path begins. */
+const strokedAfter = (context: RecordingContext, call: Recorded): boolean => {
+  for (const one of context.calls.slice(context.calls.indexOf(call) + 1)) {
+    if (one.op === 'beginPath') return false;
+    if (one.op === 'stroke') return true;
+  }
+  return false;
+};
+
+/** The corners a path rounds, as its `arcTo` calls name them, sorted, to six places. */
+const cornersOf = (path: Recorded[]): number[][] =>
+  path
+    .filter((call) => call.op === 'arcTo')
+    .map((call) => [call.args[0] as number, call.args[1] as number].map((value) => Math.round(value * 1e6) / 1e6))
+    .sort((a, b) => (a[0] as number) - (b[0] as number) || (a[1] as number) - (b[1] as number));
+
+/** Points of the chart as they are on the canvas, sorted and to six places as `cornersOf` gives them. */
+const cornersOnScreen = (points: ArrayLike<number>, viewport: Viewport): number[][] => {
+  const out: number[][] = [];
+  for (let at = 0; at + 1 < points.length; at += 2) out.push(onScreen(viewport, points[at] as number, points[at + 1] as number).map((value) => Math.round(value * 1e6) / 1e6));
+  return out.sort((a, b) => (a[0] as number) - (b[0] as number) || (a[1] as number) - (b[1] as number));
+};
+
+/** theatre-50's level, with its stage's points and label as given. */
+function theatre50(stage?: Partial<Shape>): ModelLevel {
+  const chart = sample('theatre-50');
+  if (stage === undefined) return levelOf(built(chart).model, 'main');
+  const levels = chart.levels.map((one) => ({ ...one, shapes: (one.shapes ?? []).map((shape) => ({ ...shape, ...stage })) }));
+  return levelOf(built({ ...chart, levels }).model, 'main');
+}
+
+describe('places, the stage and the shapes', () => {
+  const BAND_A = '#1F6FEB';
+  const BAND_B = '#D29922';
+
+  it('a plate is its category colour at plateAlpha with no stroke, its corners min(22 px, 0.5 × pitch)', () => {
+    const level = theatre50();
+    const stalls = sectionOf(level, 'S1');
+    for (const [pitchPx, corner] of [[22, 11], [60, 22]] as const) {
+      const viewport = around(375, 160, pitchPx / 50, 1200, 900);
+      expect(detailOf(stalls, viewport.scale, knownTaken(level)).lod).toBe('seats');
+      const { context } = drawn(level, viewport, { theme: { ...defaultTheme, plateAlpha: 0.06 } });
+      // The stalls' plate: the one fill of band A's colour that is not at full strength, which every seat of it is.
+      const plates = context.of('fill').filter((call) => call.fillStyle === BAND_A && call.globalAlpha < 1);
+      expect(plates.map((call) => call.globalAlpha), String(pitchPx)).toEqual([0.06]);
+      const plate = plates[0] as Recorded;
+      const path = pathOf(context, plate);
+      expect(path.filter((call) => call.op === 'arcTo').map((call) => call.args[4]), String(pitchPx)).toEqual([corner, corner, corner, corner]);
+      expect(cornersOf(path)).toEqual(cornersOnScreen(stalls.plate as Float64Array, viewport));
+      expect(strokedAfter(context, plate), String(pitchPx)).toBe(false);
+      // The circle behind, of band B, has its own; and nothing outlines a place that has seats free.
+      expect(context.of('fill').filter((call) => call.fillStyle === BAND_B && call.globalAlpha < 1).map((call) => call.globalAlpha)).toEqual([0.06]);
+      expect(context.of('stroke').filter((call) => call.strokeStyle === defaultTheme.sectionStroke)).toEqual([]);
+    }
+    // At the default theme's 0.08.
+    const { context } = drawn(level, around(375, 160, 22 / 50, 1200, 900));
+    expect(context.of('fill').filter((call) => call.fillStyle === BAND_A && call.globalAlpha < 1).map((call) => call.globalAlpha)).toEqual([0.08]);
+    // A plate of no strength is not drawn.
+    const none = drawn(level, around(375, 160, 22 / 50, 1200, 900), { theme: { ...defaultTheme, plateAlpha: 0 } }).context;
+    expect(none.of('fill').filter((call) => call.globalAlpha < 1)).toEqual([]);
+  });
+
+  it('under noCategoryColors a plate is seatFree at plateAlpha', () => {
+    const level = theatre50();
+    const { context } = drawn(level, fit(level, 1200, 900), { theme: { ...defaultTheme, noCategoryColors: true } });
+    const plates = context.of('fill').filter((call) => call.globalAlpha < 1);
+    expect(plates.map((call) => [call.fillStyle, call.globalAlpha])).toEqual([
+      [defaultTheme.seatFree, 0.08],
+      [defaultTheme.seatFree, 0.08],
+    ]);
+    expect(cornersOf(pathOf(context, plates[0] as Recorded))).toEqual(cornersOnScreen(sectionOf(level, 'S1').plate as Float64Array, fit(level, 1200, 900)));
+    expect(context.of('fill').filter((call) => call.fillStyle === BAND_A || call.fillStyle === BAND_B)).toEqual([]);
+  });
+
+  it('a section with nothing free keeps its dashed outline, 1.5 px, dash [4, 3], in seatTaken', () => {
+    const level = theatre50();
+    const viewport = fit(level, 1200, 900);
+    expect(detailOf(sectionOf(level, 'S1'), viewport.scale, knownTaken(level)).lod).toBe('seats');
+    const { context } = drawn(level, viewport, { free: { S1: { A: 0 }, S2: { B: 12 } } });
+    const dashed = context.of('stroke').filter((call) => call.lineDash.length > 0);
+    expect(dashed.map((call) => [call.strokeStyle, call.lineWidth, call.lineDash])).toEqual([[defaultTheme.seatTaken, 1.5, [4, 3]]]);
+    // The outline of the plate it is drawn on, the stalls'.
+    expect(cornersOf(pathOf(context, dashed[0] as Recorded))).toEqual(cornersOnScreen(sectionOf(level, 'S1').plate as Float64Array, viewport));
+    // Nothing known of what is free, or something free: no outline.
+    expect(drawn(level, viewport).context.of('stroke').filter((call) => call.lineDash.length > 0)).toEqual([]);
+  });
+
+  it('the stage is stageFill with no stroke; the edge that faces the seats is one quadraticCurveTo whose control point is 12% of the stage width toward the seats', () => {
+    const theme = { ...defaultTheme, stageFill: '#E4E4E7' };
+    const curveOf = (level: ModelLevel): { viewport: Viewport; path: Recorded[]; stroked: boolean } => {
+      const viewport = fit(level, 1200, 900);
+      const { context } = drawn(level, viewport, { theme });
+      const fills = context.of('fill').filter((call) => call.fillStyle === theme.stageFill);
+      expect(fills.map((call) => call.globalAlpha)).toEqual([1]);
+      return { viewport, path: pathOf(context, fills[0] as Recorded), stroked: strokedAfter(context, fills[0] as Recorded) };
+    };
+    // theatre-50: the seats below the stage, so its lower edge, from (650, -50) to (100, -50), faces them; the stage is
+    // 550 wide, so the control point is that edge's middle, 66 down toward the seats.
+    const level = theatre50();
+    const { viewport, path, stroked } = curveOf(level);
+    expect(stroked).toBe(false);
+    const curves = path.filter((call) => call.op === 'quadraticCurveTo');
+    expect(curves).toHaveLength(1);
+    const [cx, cy] = onScreen(viewport, 375, -50 + 0.12 * 550);
+    expect(curves[0]?.args[0] as number).toBeCloseTo(cx, 9);
+    expect(curves[0]?.args[1] as number).toBeCloseTo(cy, 9);
+    // It ends on that edge, short of its corner by the corner's rounding, min(16 px, 0.32 × pitch).
+    const corner = Math.min(16, 0.32 * level.pitch * viewport.scale);
+    expect(path.filter((call) => call.op === 'arcTo').map((call) => call.args[4])).toEqual([corner, corner, corner, corner]);
+    expect(curves[0]?.args[3] as number).toBeCloseTo(onScreen(viewport, 0, -50)[1], 9);
+    expect(curves[0]?.args[2] as number).toBeCloseTo(onScreen(viewport, 100, 0)[0] + corner, 9);
+    expect(cornersOf(path)).toEqual(cornersOnScreen([100, -200, 650, -200, 650, -50, 100, -50], viewport));
+    // A stage narrower at its front: the width is the stage's across, 550, not its front edge's 350.
+    const narrowing = curveOf(theatre50({ points: [[100, -200], [650, -200], [550, -50], [200, -50]] }));
+    const [nx, ny] = onScreen(narrowing.viewport, 375, -50 + 0.12 * 550);
+    const narrowCurves = narrowing.path.filter((call) => call.op === 'quadraticCurveTo');
+    expect(narrowCurves).toHaveLength(1);
+    expect(narrowCurves[0]?.args[0] as number).toBeCloseTo(nx, 9);
+    expect(narrowCurves[0]?.args[1] as number).toBeCloseTo(ny, 9);
+    // A stage to the left of the seats: its right edge faces them, and the control point is 12% of its 500 to the right.
+    const beside = curveOf(theatre50({ points: [[-300, 0], [-100, 0], [-100, 500], [-300, 500]] }));
+    const [bx, by] = onScreen(beside.viewport, -100 + 0.12 * 500, 250);
+    const besideCurves = beside.path.filter((call) => call.op === 'quadraticCurveTo');
+    expect(besideCurves).toHaveLength(1);
+    expect(besideCurves[0]?.args[0] as number).toBeCloseTo(bx, 9);
+    expect(besideCurves[0]?.args[1] as number).toBeCloseTo(by, 9);
+    // A stage with seats all round it, the arena's, has no edge that faces them all: no curve.
+    const arenaLevel = levelOf(arena().model, 'arena');
+    const ring = drawn(arenaLevel, fit(arenaLevel, 1200, 900), { theme }).context;
+    const ringFill = ring.of('fill').find((call) => call.fillStyle === theme.stageFill) as Recorded;
+    expect(pathOf(ring, ringFill).filter((call) => call.op === 'quadraticCurveTo')).toEqual([]);
+    expect(pathOf(ring, ringFill).filter((call) => call.op === 'arcTo')).toHaveLength(4);
+  });
+
+  it("the stage's label is the chart's, else stageLabel, in stageText at weight 600, 15 px or 13 px compact, centred in the part of the stage below bandTop", () => {
+    const level = theatre50();
+    const viewport = fit(level, 1200, 900);
+    const [left, top] = onScreen(viewport, 100, -200);
+    const [right, bottom] = onScreen(viewport, 650, -50);
+    const labelOf = (state: Partial<DrawState>, at: ModelLevel = level, view: Viewport = viewport): Recorded[] => drawn(at, view, state).context.of('fillText').filter((call) => call.args[0] === 'Stage' || call.args[0] === 'Podium');
+    // theatre-50's stage has no label, and with no word of the host's (the editor's draw) none is drawn.
+    expect(labelOf({})).toEqual([]);
+    const [named] = labelOf({ stageLabel: 'Stage' });
+    expect(named).toMatchObject({ fillStyle: defaultTheme.stageText, font: `600 15px ${defaultTheme.font}`, textAlign: 'center', textBaseline: 'middle' });
+    expect(named?.args[1] as number).toBeCloseTo((left + right) / 2, 9);
+    expect(named?.args[2] as number).toBeCloseTo((top + bottom) / 2, 9);
+    expect(labelOf({ stageLabel: 'Stage', compact: true })[0]?.font).toBe(`600 13px ${defaultTheme.font}`);
+    // The chart's own label first, whatever the host's word.
+    expect(labelOf({ stageLabel: 'Stage' }, theatre50({ label: 'Podium' })).map((call) => call.args[0])).toEqual(['Podium']);
+    // The top of the stage under a bar 40% of the way down it: the label in the middle of what is below the bar.
+    const bandTop = top + 0.4 * (bottom - top);
+    const [under] = labelOf({ stageLabel: 'Stage', bandTop });
+    expect(under?.args[1] as number).toBeCloseTo((left + right) / 2, 9);
+    expect(under?.args[2] as number).toBeCloseTo((bandTop + bottom) / 2, 9);
+    // The stage half off the left of the canvas: in the middle of the part on it.
+    const shifted = { ...viewport, x: viewport.x + (left + (right - left) / 2) / viewport.scale };
+    const [half] = labelOf({ stageLabel: 'Stage' }, level, shifted);
+    expect(half?.args[1] as number).toBeCloseTo(onScreen(shifted, 650, 0)[0] / 2, 9);
+    // A stage all under the bar shows no label; nor one whose visible part is too small to hold it.
+    expect(labelOf({ stageLabel: 'Stage', bandTop: bottom + 1 })).toEqual([]);
+    expect(labelOf({ stageLabel: 'Stage', bandTop: bottom - 10 })).toEqual([]);
+  });
+
+  it('a table is a disc of the mean seat distance less 0.6 pitch in its category at plateAlpha, or a rounded rectangle when its seats are not on a circle', () => {
+    // mixed-floor: three tables of six seats round them, of category B.
+    const mixed = levelOf(built(sample('mixed-floor')).model, 'floor');
+    const viewport = fit(mixed, 1200, 900);
+    const { context } = drawn(mixed, viewport);
+    const tops = context.of('fill').filter((call) => call.fillStyle === mixed.chartColors.B && call.globalAlpha === 0.08);
+    expect(tops).toHaveLength(3);
+    mixed.tables.forEach((table, at) => {
+      const place = sectionOf(mixed, table.id);
+      expect(detailOf(place, viewport.scale, knownTaken(mixed)).lod).toBe('seats');
+      const [cx, cy] = [table.seats.reduce((sum, one) => sum + one.x, 0) / table.seats.length, table.seats.reduce((sum, one) => sum + one.y, 0) / table.seats.length];
+      const mean = table.seats.reduce((sum, one) => sum + Math.hypot(one.x - cx, one.y - cy), 0) / table.seats.length;
+      const path = pathOf(context, tops[at] as Recorded).filter((call) => call.op !== 'moveTo' && !call.op.startsWith('set '));
+      expect(path.map((call) => call.op), table.id).toEqual(['arc']);
+      const [x, y, r, from, to] = path[0]?.args as [number, number, number, number, number];
+      expect(x).toBeCloseTo(onScreen(viewport, cx, cy)[0], 9);
+      expect(y).toBeCloseTo(onScreen(viewport, cx, cy)[1], 9);
+      expect(r).toBeCloseTo((mean - 0.6 * place.pitch) * viewport.scale, 9);
+      expect(to - from).toBeCloseTo(2 * Math.PI, 12);
+      expect(strokedAfter(context, tops[at] as Recorded)).toBe(false);
+    });
+    // A long table of two sides of four seats, facing across it: not on a circle, so a rounded rectangle, the seats' box
+    // less 0.6 pitch on each side, its corners rounded as a plate's; turned by 30 degrees, the rectangle turns with it.
+    const banquet = (turn: number): ModelLevel => {
+      const [cos, sin] = [Math.cos(turn), Math.sin(turn)];
+      const at = (x: number, y: number): [number, number] => [1000 + x * cos - y * sin, 1000 + x * sin + y * cos];
+      const places = [[0, 0], [60, 0], [120, 0], [180, 0], [180, 160], [120, 160], [60, 160], [0, 160]].map(([x, y], k) => seat(`T-${k + 1}`, ...at((x as number) - 90, (y as number) - 80)));
+      return levelOf(built(chartOf([{ id: 'L', name: 'Level', tables: [{ id: 'T', name: 'Long table', defaultCategory: 'A', seats: places }] }])).model, 'L');
+    };
+    for (const turn of [0, Math.PI / 6]) {
+      const level = banquet(turn);
+      const table = sectionOf(level, 'T');
+      expect(table.pitch).toBeCloseTo(60, 9);
+      const view = around(1000, 1000, 0.5, 600, 600);
+      const drawnTable = drawn(level, view).context;
+      const [top] = drawnTable.of('fill').filter((call) => call.globalAlpha === 0.08);
+      expect(top).toMatchObject({ fillStyle: LOWER });
+      const path = pathOf(drawnTable, top as Recorded);
+      expect(path.filter((call) => call.op === 'arc')).toEqual([]);
+      const radii = path.filter((call) => call.op === 'arcTo').map((call) => call.args[4] as number);
+      expect(radii).toHaveLength(4);
+      for (const radius of radii) expect(radius).toBeCloseTo(15, 9);
+      const [cos, sin] = [Math.cos(turn), Math.sin(turn)];
+      const box = [[-54, -44], [54, -44], [54, 44], [-54, 44]].flatMap(([x, y]) => [1000 + (x as number) * cos - (y as number) * sin, 1000 + (x as number) * sin + (y as number) * cos]);
+      expect(cornersOf(path), String(turn)).toEqual(cornersOnScreen(box, view));
+    }
+    // club-12's table for two: its two seats are one pitch apart, which leaves no room between them for a top 0.6 pitch
+    // clear of each, so none is drawn, and its seats are.
+    const club = levelOf(built(sample('club-12')).model, 'ground');
+    const clubView = around(9.5, 4, 40, 600, 400);
+    const clubDraw = drawn(club, clubView);
+    expect(detailOf(sectionOf(club, 'T1'), clubView.scale, knownTaken(club)).lod).toBe('seats');
+    expect(clubDraw.counts.seats).toBeGreaterThanOrEqual(2);
+    expect(clubDraw.context.of('fill').filter((call) => call.globalAlpha === 0.08 && pathOf(clubDraw.context, call).some((one) => one.op === 'arc'))).toEqual([]);
+    // Band A's fills at the plates' strength are the plates of the two sections beside it, and no top of the table's.
+    expect(clubDraw.context.of('fill').filter((call) => call.globalAlpha === 0.08 && call.fillStyle === club.chartColors.A)).toHaveLength(2);
+  });
+
+  it('a standing area is its outline at plateAlpha with rounded corners; a wall is stageFill; decor a 1 px seatTaken line', () => {
+    const chart = sample('mixed-floor');
+    const wall: Shape = { kind: 'wall', points: [[12, 10], [17, 10], [17, 10.5], [12, 10.5]] };
+    const decor: Shape = { kind: 'decor', points: [[0.5, 8], [3, 8], [3, 10], [0.5, 10]] };
+    const levels = chart.levels.map((one) => ({ ...one, shapes: [...(one.shapes ?? []), wall, decor] }));
+    const level = levelOf(built({ ...chart, levels }).model, 'floor');
+    const viewport = fit(level, 1200, 900);
+    const pitchPx = level.pitch * viewport.scale;
+    expect(pitchPx).toBeGreaterThan(44);
+    const theme = { ...defaultTheme, stageFill: '#E4E4E7', seatTaken: '#71717A' };
+    const { context } = drawn(level, viewport, { theme });
+    // The standing floor, of category C: its six corners rounded by min(22 px, 0.5 × the level's pitch), no stroke.
+    const area = level.areas[0] as (typeof level.areas)[number];
+    const [floor] = context.of('fill').filter((call) => call.fillStyle === level.chartColors.C);
+    expect(floor?.globalAlpha).toBe(0.08);
+    const floorPath = pathOf(context, floor as Recorded);
+    expect(floorPath.filter((call) => call.op === 'arcTo').map((call) => call.args[4])).toEqual(Array.from({ length: 6 }, () => Math.min(22, 0.5 * pitchPx)));
+    expect(cornersOf(floorPath)).toEqual(cornersOnScreen(area.shape.flat(), viewport));
+    expect(strokedAfter(context, floor as Recorded)).toBe(false);
+    // Nothing free on it: the dashed outline of a plate.
+    const sold = drawn(level, viewport, { theme, free: { GA1: { C: 0 } } }).context;
+    const dashed = sold.of('stroke').filter((call) => call.lineDash.length > 0);
+    expect(dashed.map((call) => [call.strokeStyle, call.lineWidth, call.lineDash])).toEqual([[theme.seatTaken, 1.5, [4, 3]]]);
+    expect(cornersOf(pathOf(sold, dashed[0] as Recorded))).toEqual(cornersOnScreen(area.shape.flat(), viewport));
+    // The wall: filled in stageFill at full strength, with no stroke; the stage is the other fill of that colour.
+    const stageFills = context.of('fill').filter((call) => call.fillStyle === theme.stageFill);
+    expect(stageFills.map((call) => call.globalAlpha)).toEqual([1, 1]);
+    const wallFill = stageFills.find((call) => pathOf(context, call).some((one) => one.op === 'moveTo' && Math.abs((one.args[0] as number) - onScreen(viewport, 12, 10)[0]) < 1e-9)) as Recorded;
+    expect(wallFill).toBeDefined();
+    expect(strokedAfter(context, wallFill)).toBe(false);
+    // The decor: a line 1 px wide in seatTaken round its outline, and no fill of it.
+    const lines = context.of('stroke').filter((call) => call.strokeStyle === theme.seatTaken && call.lineWidth === 1);
+    expect(lines).toHaveLength(1);
+    const decorPath = pathOf(context, lines[0] as Recorded);
+    expect(decorPath.filter((call) => call.op === 'moveTo' || call.op === 'lineTo').map((call) => call.args)).toEqual(decor.points.map(([x, y]) => onScreen(viewport, x, y)));
+    const [dx, dy] = onScreen(viewport, 0.5, 8);
+    expect(context.of('fill').filter((call) => pathOf(context, call).some((one) => one.op === 'moveTo' && one.args[0] === dx && one.args[1] === dy))).toEqual([]);
+    expect(context.of('stroke').filter((call) => call.strokeStyle === theme.sectionStroke)).toEqual([]);
   });
 });
 
@@ -979,7 +1256,7 @@ describe('what is drawn over what', () => {
       const { context } = drawn(level, fit(level, width, height));
       const fills = context.calls.map((call, at) => ({ call, at })).filter(({ call }) => call.op === 'fill');
       const floor = fills.find(({ call }) => call.fillStyle === '#D29922');
-      const stage = fills.find(({ call }) => call.fillStyle === defaultTheme.text && call.globalAlpha < 1);
+      const stage = fills.find(({ call }) => call.fillStyle === defaultTheme.stageFill && call.globalAlpha === 1);
       expect(floor && stage && stage.at > floor.at, `${width} by ${height}`).toBe(true);
       expectApart(context, `${width} by ${height}`);
     }
@@ -1160,7 +1437,10 @@ const contrast = (a: number[], b: number[]): number => {
   return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
 };
 
-/** The polygon each recorded fill of a path of straight lines filled, with its colour and opacity; a seat's mark is no polygon here. */
+/**
+ * The polygon each recorded fill of a path of straight lines filled, with its colour and opacity; a seat's mark is no
+ * polygon here. A rounded corner is taken as its corner, and a curved edge as straight.
+ */
 const filledPolygons = (context: RecordingContext): { at: number; points: number[]; colour: string; alpha: number }[] => {
   const found: { at: number; points: number[]; colour: string; alpha: number }[] = [];
   let points: number[] = [];
@@ -1169,7 +1449,8 @@ const filledPolygons = (context: RecordingContext): { at: number; points: number
     if (call.op === 'beginPath') {
       points = [];
       straight = true;
-    } else if (call.op === 'moveTo' || call.op === 'lineTo') points.push(call.args[0] as number, call.args[1] as number);
+    } else if (call.op === 'moveTo' || call.op === 'lineTo' || call.op === 'arcTo') points.push(call.args[0] as number, call.args[1] as number);
+    else if (call.op === 'quadraticCurveTo') points.push(call.args[2] as number, call.args[3] as number);
     else if (call.op === 'arc' || call.op === 'rect') straight = false;
     else if (call.op === 'fill' && straight && points.length >= 6) found.push({ at, points, colour: call.fillStyle, alpha: call.globalAlpha });
     else if (call.op === 'fillRect') found.push({ at, points: [call.args[0], call.args[1], (call.args[0] as number) + (call.args[2] as number), call.args[1], (call.args[0] as number) + (call.args[2] as number), (call.args[1] as number) + (call.args[3] as number), call.args[0], (call.args[1] as number) + (call.args[3] as number)] as number[], colour: call.fillStyle, alpha: call.globalAlpha });
@@ -1340,12 +1621,10 @@ describe('the colours a theme may hold', () => {
         const ink = parseColour(call.fillStyle)?.slice(0, 3) as number[];
         expect(contrast(ink, fill), `${background}: ${String(call.args[0])} in ${call.fillStyle}`).toBeGreaterThanOrEqual(4.5);
       }
-      // The stage on the floor, both opaque enough to read: the stage's tint over the floor at full strength.
+      // The stage, opaque on the floor: its label in stageText on stageFill, whatever the background.
       const stage = drawn(level, fit(level, 1200, 900), { theme: { ...defaultTheme, background } }).context.of('fillText').find((call) => call.args[0] === 'Stage');
-      const floor = channels('#D29922') as number[];
-      const tint = channels(defaultTheme.text) as number[];
-      const under = floor.map((value, at) => 0.12 * (tint[at] as number) + 0.88 * value);
-      expect(contrast(parseColour(stage?.fillStyle as string)?.slice(0, 3) as number[], under), `${background}: Stage`).toBeGreaterThanOrEqual(4.5);
+      expect(stage?.fillStyle, `${background}: Stage`).toBe(defaultTheme.stageText);
+      expect(contrast(channels(defaultTheme.stageText) as number[], channels(defaultTheme.stageFill) as number[]), `${background}: Stage`).toBeGreaterThanOrEqual(4.5);
     }
   });
 });
@@ -1364,7 +1643,7 @@ describe('the colour of a label', () => {
       ['arena near', arenaLevel, around((minX + maxX) / 2, (minY + maxY) / 2, 3.9 / 50, 1600, 1200), { free }],
       ['arena near, all free', arenaLevel, around((minX + maxX) / 2, (minY + maxY) / 2, 3.9 / 50, 1600, 1200), {}],
     ];
-    // A text colour of 4.54 to 1 on white, which the stage's tint of it takes under 4.5: the tint is part of the ground.
+    // A text colour of 4.54 to 1 on white: every label on a plate's tint of a category stays readable.
     const mixed = built(sample('mixed-floor')).model.levels[0] as ModelLevel;
     out.push(['mixed-floor, a grey text', mixed, fit(mixed, 1200, 900), { theme: { ...defaultTheme, text: '#767676' } }]);
     for (const name of ['mixed-floor', 'club-12', 'hall-50']) {
@@ -1388,8 +1667,8 @@ describe('the colour of a label', () => {
   });
 
   it("with the theme's switch for no category colours on, no category colour reaches the context, and every label is the theme's text on the theme's background", () => {
-    const system = { ...defaultTheme, background: 'Canvas', text: 'CanvasText', seatFree: 'CanvasText', seatTaken: 'GrayText', seatYours: 'Highlight', seatPending: 'LinkText', sectionStroke: 'CanvasText', focusRing: 'Highlight', noCategoryColors: true };
-    const tokens = new Set([system.background, system.text, system.seatFree, system.seatTaken, system.seatYours, system.seatPending, system.sectionStroke]);
+    const system = { ...defaultTheme, background: 'Canvas', text: 'CanvasText', seatFree: 'CanvasText', seatTaken: 'GrayText', seatYours: 'Highlight', seatPending: 'LinkText', sectionStroke: 'CanvasText', focusRing: 'Highlight', textMuted: 'CanvasText', seatTakenFill: 'Canvas', stageFill: 'Canvas', stageText: 'CanvasText', noCategoryColors: true };
+    const tokens = new Set([system.background, system.text, system.seatFree, system.seatTaken, system.seatYours, system.seatPending, system.sectionStroke, system.seatTakenFill, system.stageFill]);
     const plain = { ...defaultTheme, noCategoryColors: true };
     let labels = 0;
     for (const [what, level, viewport, state] of scenes()) {
@@ -1399,11 +1678,12 @@ describe('the colour of a label', () => {
         if (call.op === 'stroke') expect(tokens.has(call.strokeStyle), `${what}: stroke in ${call.strokeStyle}`).toBe(true);
       }
       for (const call of context.of('fillText')) expect(call.fillStyle).toBe(system.text);
-      // The same with the default theme's colours: every label on the background, or on a stage's tint of the text.
+      // The same with the default theme's colours: every label the theme's text on the background or a plate, and the
+      // stage's its stageText on its stageFill.
       for (const { call, ground } of groundsOf(drawn(level, viewport, { ...state, theme: plain }).context)) {
         labels += 1;
         expect(contrast(channels(call.fillStyle) as number[], ground as number[]), `${what}: ${String(call.args[0])}`).toBeGreaterThanOrEqual(4.5);
-        expect(call.fillStyle).toBe(plain.text);
+        expect(call.fillStyle).toBe(call.args[0] === 'Stage' ? plain.stageText : plain.text);
       }
     }
     expect(labels).toBeGreaterThan(40);

@@ -40,7 +40,12 @@ describe('docs/picker.md', () => {
       const placeholders = [...new Set([...value.matchAll(/\{(\w+)\}/g)].map((match) => `\`{${match[1]}}\``))].join(', ');
       expect(texts, key).toMatch(new RegExp(`\\n\\| \`${escape(key)}\` \\| ${escape(shown)} \\| ${escape(placeholders)} \\|\\n`));
     }
-    expect(read('CHANGELOG.md')).toContain(`the ${STRING_KEYS.length} that \`docs/picker.md\` lists`);
+    // The first version says how many it lists; each later one names the keys it adds, under "New string keys".
+    const changelog = read('CHANGELOG.md');
+    const first = changelog.indexOf('\n## 0.1.0\n');
+    const added = [...changelog.slice(0, first).matchAll(/\n### New string keys\n\n((?:- .*\n)+)/g)].flatMap((match) => [...match[1].matchAll(/`([^`]+)`/g)].map((key) => key[1]));
+    expect(added.filter((key) => !STRING_KEYS.includes(key))).toEqual([]);
+    expect(changelog.slice(first)).toContain(`the ${STRING_KEYS.length - new Set(added).size} that \`docs/picker.md\` lists`);
     // And no row for a key the picker does not have.
     const rows = [...texts.matchAll(/^\| `([^`]+)` \|/gm)].map((match) => match[1]);
     expect(rows.filter((key) => !STRING_KEYS.includes(key))).toEqual([]);

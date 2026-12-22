@@ -15,11 +15,21 @@
 // (`lod.ts`, `detailOf`): a caller has a section's taken seats before its
 // seats are shown, so that a seat that is sold is never drawn free.
 //
-// At the `sections` level a section or a table is its wedge, filled in its
-// category's colour: at full strength where all of it is free or availability
-// says nothing of it, and down to a quarter where nothing of it is free; a
-// place or a standing area with nothing free has a dashed outline too. At
-// the `dots` and `seats` levels the wedge is a faint plate under the seats.
+// At the `sections` level a section or a table is its wedge, its corners
+// rounded, filled in its category's colour: at full strength where all of it
+// is free or availability says nothing of it, and down to a quarter where
+// nothing of it is free; a place or a standing area with nothing free has a
+// dashed outline too. At the `dots` and `seats` levels a section is drawn on
+// its plate (`ModelSection.plate`) and a table on its top (`tableTop`), each
+// its category's colour at the theme's `plateAlpha`, its corners rounded and
+// with no outline, but a dashed one where nothing of it is free. A standing
+// area is drawn as a place is, by the level's pitch: whole at the `sections`
+// level, else as a plate. A stage is filled in the theme's `stageFill`, its
+// corners rounded, and the edge of it that faces the level's seats bulges
+// toward them; it is named by the chart's label, else by the host's word
+// (`DrawState.stageLabel`), in `stageText`, in the middle of the part of it
+// on the canvas and below the bar over the canvas's top (`DrawState.bandTop`).
+// A wall is filled in `stageFill`, and decor is a line in `seatTaken`.
 //
 // A seat's state is never in its colour alone. At the `seats` level, which is
 // where a buyer chooses, a seat is its mark (`marks.ts`): free, under a
@@ -82,9 +92,9 @@
 
 import { defaultTheme, type PickerTheme } from '../theme';
 import { inkOn, parseColour, type Ground } from './colour';
-import { SEAT_RADIUS, detailOf, type Lod } from './lod';
+import { SEAT_RADIUS, detailOf, lodFor, type Lod } from './lod';
 import { barPaint, markExtent, markPaints, shapeOf, type MarkColours, type MarkPaint, type MarkShape, type MarkState } from './marks';
-import { NAME_PX, type ModelLevel, type ModelSection } from './model';
+import { NAME_PX, tableTop, type ModelLevel, type ModelSection } from './model';
 import { RESTRICTED_VIEW, querySeats, type SeatBlock } from './seat-index';
 import { usable, viewRect, type Viewport } from './viewport';
 
@@ -120,6 +130,12 @@ export interface DrawState {
   hover?: string | null;
   /** A seat's radius as a share of its place's pitch (the theme's `seatRadius`); 0.38 where absent or no number above zero. */
   seatRadius?: number;
+  /** The word on a stage the chart gives no label (the host's text `map.stage`); where absent, a stage is named by the chart's label alone. */
+  stageLabel?: string;
+  /** How many CSS pixels at the top of the canvas a bar lies over, which the stage's label keeps below; 0 where absent or no number above zero. */
+  bandTop?: number;
+  /** Whether the map is at a phone's size, where the stage's label is smaller; `false` where absent. */
+  compact?: boolean;
 }
 
 /** The part of a 2D context a draw uses: what a canvas of the page, a worker's canvas and a test's stand-in all have. */
@@ -176,6 +192,20 @@ const FREE_PARTS = 64;
 const SOLD_OUT_DASH: readonly number[] = [4, 3];
 /** How far a table's name keeps from the marks of its seats, in CSS pixels, beyond as far as a mark reaches with its ring (`markExtent`). */
 const OFFSET = 2.5;
+/** The width of the dashed outline of a plate, a table's top or a standing area that has nothing free, at the `dots` and `seats` levels, in CSS pixels. */
+const SOLD_OUT_LINE = 1.5;
+/** The most a plate's corner, a table's top's or a standing area's is rounded by: 22 CSS pixels, and half the pitch on the screen. */
+const PLATE_CORNER: readonly [number, number] = [22, 0.5];
+/** The most a stage's corner is rounded by: 16 CSS pixels, and 0.32 of its level's pitch on the screen. */
+const STAGE_CORNER: readonly [number, number] = [16, 0.32];
+/** How far the middle of the edge of a stage that faces the seats bulges toward them, as a share of the stage's width. */
+const APRON = 0.12;
+/** The size of the stage's label, in CSS pixels, and at a phone's size; and its weight. */
+const STAGE_LABEL_PX = 15;
+const STAGE_LABEL_COMPACT_PX = 13;
+const STAGE_LABEL_WEIGHT = 600;
+/** A corner is drawn rounded where its rounding is at least this many CSS pixels: less is not seen, and a draw is shorter without it. */
+const LEAST_ROUNDING = 0.5;
 
 const own = (object: object, key: string): boolean => Object.prototype.hasOwnProperty.call(object, key);
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -237,6 +267,110 @@ function polygonPath(context: DrawContext, points: readonly number[]): void {
   context.moveTo(points[0] as number, points[1] as number);
   for (let index = 2; index + 1 < points.length; index += 2) context.lineTo(points[index] as number, points[index + 1] as number);
   context.closePath();
+}
+
+/**
+ * A closed outline of flat CSS-pixel pairs as the path, each corner rounded by `radius` (`arcTo`), or by less where the
+ * edges beside it are short: a corner takes no more than half of either edge. Where `radius` is less than
+ * `LEAST_ROUNDING`, the outline as it is. `curve`, where given, is the edge from corner `curve.edge` to the next drawn as
+ * one `quadraticCurveTo` through the point (`curve.x`, `curve.y`).
+ */
+function roundedPath(context: DrawContext, points: readonly number[], radius: number, curve?: { edge: number; x: number; y: number }): void {
+  const count = Math.floor(points.length / 2);
+  if (!(radius >= LEAST_ROUNDING) && curve === undefined) {
+    polygonPath(context, points);
+    return;
+  }
+  const at = (index: number): [number, number] => {
+    const k = ((index % count) + count) % count;
+    return [points[2 * k] as number, points[2 * k + 1] as number];
+  };
+  // Each corner's rounding, and how far from the corner along each edge it begins.
+  const radii: number[] = [];
+  const reach: number[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const [px, py] = at(index);
+    const [ax, ay] = at(index - 1);
+    const [bx, by] = at(index + 1);
+    const [before, after] = [Math.hypot(ax - px, ay - py), Math.hypot(bx - px, by - py)];
+    const half = before > 0 && after > 0 ? Math.acos(Math.max(-1, Math.min(1, ((ax - px) * (bx - px) + (ay - py) * (by - py)) / (before * after)))) / 2 : 0;
+    const tan = Math.tan(half);
+    const r = radius >= LEAST_ROUNDING && tan > 1e-9 && Number.isFinite(tan) ? Math.min(radius, (tan * Math.min(before, after)) / 2) : 0;
+    radii.push(r);
+    reach.push(r > 0 ? r / tan : 0);
+  }
+  /** The point `distance` along the edge from corner `from` toward corner `to`. */
+  const along = (from: number, to: number, distance: number): [number, number] => {
+    const [fx, fy] = at(from);
+    const [tx, ty] = at(to);
+    const length = Math.hypot(tx - fx, ty - fy);
+    return length > 0 ? [fx + ((tx - fx) * distance) / length, fy + ((ty - fy) * distance) / length] : [fx, fy];
+  };
+  context.beginPath();
+  context.moveTo(...along(0, 1, reach[0] as number));
+  for (let step = 1; step <= count; step += 1) {
+    const index = step % count;
+    // The edge into this corner, up to where its rounding begins; then the rounding, which ends on the edge out of it.
+    const [ex, ey] = along(index, index - 1, reach[index] as number);
+    if (curve !== undefined && curve.edge === step - 1) context.quadraticCurveTo(curve.x, curve.y, ex, ey);
+    else context.lineTo(ex, ey);
+    const [cx, cy] = at(index);
+    const [nx, ny] = at(index + 1);
+    if ((radii[index] as number) > 0) context.arcTo(cx, cy, nx, ny, radii[index] as number);
+  }
+  context.closePath();
+}
+
+/**
+ * The edge of a stage's outline (flat pairs) that faces a point: of the edges the point lies beyond, the one whose
+ * outward normal points most nearly at it, by its first corner's index, with that normal. `undefined` where the point
+ * lies beyond no edge, as the middle of seats all round a stage does.
+ */
+function facingEdge(points: readonly number[], px: number, py: number): { edge: number; nx: number; ny: number } | undefined {
+  const count = Math.floor(points.length / 2);
+  let twice = 0;
+  for (let index = 0; index < count; index += 1) {
+    const next = (index + 1) % count;
+    twice += (points[2 * index] as number) * (points[2 * next + 1] as number) - (points[2 * next] as number) * (points[2 * index + 1] as number);
+  }
+  if (!(Math.abs(twice) > 0)) return undefined;
+  // The outward side of an edge is to its right where the corners run so that the area is positive, else to its left.
+  const side = twice > 0 ? 1 : -1;
+  let found: { edge: number; nx: number; ny: number } | undefined;
+  let best = 0;
+  for (let index = 0; index < count; index += 1) {
+    const next = (index + 1) % count;
+    const [ax, ay, bx, by] = [points[2 * index] as number, points[2 * index + 1] as number, points[2 * next] as number, points[2 * next + 1] as number];
+    const length = Math.hypot(bx - ax, by - ay);
+    const [mx, my] = [(ax + bx) / 2, (ay + by) / 2];
+    const distance = Math.hypot(px - mx, py - my);
+    if (!(length > 0) || !(distance > 0)) continue;
+    const [nx, ny] = [(side * (by - ay)) / length, (side * -(bx - ax)) / length];
+    const facing = ((px - mx) * nx + (py - my) * ny) / distance;
+    if (facing > best) {
+      best = facing;
+      found = { edge: index, nx, ny };
+    }
+  }
+  return found;
+}
+
+/** The middle of a level's seats, from the index: the middle seat of each row as many times as the row has seats, and each seat of a table. */
+function seatsMiddle(level: ModelLevel): [number, number] | undefined {
+  let [x, y, count] = [0, 0, 0];
+  for (const place of level.places) {
+    if (place.kind === 'table') {
+      const block = place.seats;
+      for (let at = 0; block !== null && at < block.count; at += 1) [x, y, count] = [x + (block.x[at] as number), y + (block.y[at] as number), count + 1];
+      continue;
+    }
+    for (const row of place.rows) {
+      const [, , mx, my] = row.span;
+      const seats = row.seatCount;
+      if (Number.isFinite(mx) && Number.isFinite(my) && typeof seats === 'number' && seats > 0 && Number.isFinite(seats)) [x, y, count] = [x + mx * seats, y + my * seats, count + seats];
+    }
+  }
+  return count > 0 ? [x / count, y / count] : undefined;
 }
 
 /** Whether a point lies in a convex outline of flat pairs, or on its edge. */
@@ -313,7 +447,11 @@ function boxInside(points: readonly number[], convex: boolean, cx: number, cy: n
   return true;
 }
 
-/** A label to draw: its text, where its middle is, its size, its width as measured in that size, and the outline it names, which it is clipped to. */
+/**
+ * A label to draw: its text, where its middle is, its size, its width as measured in that size, and the outline it
+ * names, which it is clipped to; its weight, where it has one, and its colour, where it is not the ink that stands out
+ * on what is under it (`inkOn`).
+ */
 interface Label {
   text: string;
   x: number;
@@ -321,6 +459,8 @@ interface Label {
   size: number;
   width: number;
   clip: number[];
+  weight?: number;
+  ink?: string;
 }
 
 /**
@@ -643,7 +783,7 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
     for (let index = 0; index + 1 < points.length; index += 2) out.push(toX(points[index] as number), toY(points[index + 1] as number));
     return out;
   };
-  const fontOf = (size: number): string => `${size}px ${theme.font}`;
+  const fontOf = (size: number, weight?: number): string => (weight === undefined ? `${size}px ${theme.font}` : `${weight} ${size}px ${theme.font}`);
   const nameWidths = new Map<string, number>();
   /** The width of a name in the size of names, measured once a draw. */
   const nameWidth = (text: string): number => {
@@ -717,13 +857,55 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
     return read.get(colour);
   };
 
-  // Without the colours of categories, places and areas are the background, and a free seat the theme's own colour.
+  // Without the colours of categories, places and areas drawn whole are the background, a plate the theme's colour of a
+  // free seat at the plates' strength, and a free seat that colour.
   const plain = theme.noCategoryColors === true;
   // What is filled, in the order it is painted, for the colour of the labels over it.
   const layers: Layer[] = [];
   const layer = (points: number[], convex: boolean, colour: string, alpha: number): void => {
     const box = boundsOfPoints(points);
     if (box !== undefined) layers.push({ points, convex, box, colour, alpha });
+  };
+  // How strongly a plate takes its colour: the theme's (which the map holds to its range), the default where it is none.
+  const plateAlpha = typeof theme.plateAlpha === 'number' && theme.plateAlpha >= 0 && Number.isFinite(theme.plateAlpha) ? Math.min(1, theme.plateAlpha) : defaultTheme.plateAlpha;
+  /** How much a plate's corners are rounded at a pitch on the screen. */
+  const plateCorner = (pitchPx: number): number => Math.min(PLATE_CORNER[0], PLATE_CORNER[1] * pitchPx);
+  /** A plate on the path just made: filled at the plates' strength, unless that is none, and outlined dashed where nothing of it is free. */
+  const plateOn = (points: number[], convex: boolean, colour: string, soldOut: boolean): void => {
+    if (plateAlpha > 0) {
+      pen.globalAlpha(plateAlpha);
+      pen.fillStyle(colour);
+      context.fill();
+      layer(points, convex, colour, plateAlpha);
+    }
+    pen.globalAlpha(1);
+    if (!soldOut) return;
+    pen.strokeStyle(theme.seatTaken);
+    pen.lineWidth(SOLD_OUT_LINE);
+    pen.lineDash(SOLD_OUT_DASH);
+    context.stroke();
+    pen.lineDash([]);
+  };
+  // The level's pitch on the screen: a standing area is drawn whole at the sections level of it, and a stage's corners
+  // are rounded by it.
+  const levelPitchPx = level.pitch * scale;
+  const bandTop = typeof state.bandTop === 'number' && state.bandTop > 0 && Number.isFinite(state.bandTop) ? state.bandTop : 0;
+  /**
+   * A stage's name, in the middle of the part of the stage's box that is on the canvas and below the bar, where it fits
+   * there whole: inside the stage, below the bar, on the canvas, and clear of every other shape.
+   */
+  const stageName = (groups: LabelGroup[], text: string, points: number[], shape: object): void => {
+    const box = boundsOfPoints(points);
+    if (box === undefined) return;
+    const [x0, y0, x1, y1] = [Math.max(box[0], 0), Math.max(box[1], bandTop), Math.min(box[2], viewport.width), Math.min(box[3], viewport.height)];
+    if (!(x1 > x0) || !(y1 > y0)) return;
+    const size = state.compact === true ? STAGE_LABEL_COMPACT_PX : STAGE_LABEL_PX;
+    pen.fontOf(fontOf(size, STAGE_LABEL_WEIGHT));
+    const width = context.measureText(text).width;
+    const [x, y, hw, hh] = [(x0 + x1) / 2, (y0 + y1) / 2, width / 2, size / 2];
+    if (x - hw < 0 || x + hw > viewport.width || y - hh < bandTop || y + hh > viewport.height) return;
+    if (!boxInside(points, false, x, y, hw, hh) || !clearOfShapes([x - hw, y - hh, x + hw, y + hh], shape)) return;
+    groups.push({ kind: 'stage', labels: [{ text, x, y, size, width, clip: points, weight: STAGE_LABEL_WEIGHT, ink: theme.stageText }] });
   };
 
   // The background, then from the bottom up: standing areas, shapes (a stage stands in a standing area), places, seats,
@@ -733,54 +915,79 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
   context.fillRect(0, 0, viewport.width, viewport.height);
   const groups: LabelGroup[] = [];
 
+  // A standing area: whole at the sections level of the level's pitch, as a place is, its corners rounded as a plate's;
+  // from the dots level in, a plate.
+  const areasWhole = lodFor(levelPitchPx) === 'sections';
   for (const area of level.areas) {
     if (!meets(area.bounds, 0)) continue;
     const points = pixels(pairs(area.shape));
     if (points.length < 6) continue;
-    polygonPath(context, points);
+    roundedPath(context, points, plateCorner(levelPitchPx));
     const share = freeShare(area.id, area.capacity);
-    const fill = plain ? theme.background : colourOf(soldAs(area.id, undefined) ?? area.defaultCategory);
-    const alpha = plain ? 1 : shareAlpha(share);
-    pen.globalAlpha(alpha);
-    pen.fillStyle(fill);
-    context.fill();
-    layer(points, false, fill, alpha);
-    pen.globalAlpha(1);
-    pen.strokeStyle(theme.sectionStroke);
-    pen.lineWidth(1);
-    pen.lineDash(share === 0 ? SOLD_OUT_DASH : []);
-    context.stroke();
-    pen.lineDash([]);
+    if (areasWhole) {
+      const fill = plain ? theme.background : colourOf(soldAs(area.id, undefined) ?? area.defaultCategory);
+      const alpha = plain ? 1 : shareAlpha(share);
+      pen.globalAlpha(alpha);
+      pen.fillStyle(fill);
+      context.fill();
+      layer(points, false, fill, alpha);
+      pen.globalAlpha(1);
+      pen.strokeStyle(theme.sectionStroke);
+      pen.lineWidth(1);
+      pen.lineDash(share === 0 ? SOLD_OUT_DASH : []);
+      context.stroke();
+      pen.lineDash([]);
+    } else plateOn(points, false, plain ? theme.seatFree : colourOf(soldAs(area.id, undefined) ?? area.defaultCategory), share === 0);
     named(groups, 'area', area.name, points, false);
   }
 
+  // The middle of the level's seats, which a stage's front faces: worked out once, for the first stage on the canvas.
+  let middle: [number, number] | undefined | null = null;
   for (const shape of level.shapes) {
     if (!meets(shape.bounds, 0)) continue;
     const points = pixels(pairs(shape.points));
     if (points.length < 6) continue;
-    polygonPath(context, points);
     if (shape.kind === 'stage') {
-      pen.globalAlpha(0.12);
-      pen.fillStyle(theme.text);
-      context.fill();
-      layer(points, false, theme.text, 0.12);
+      if (middle === null) middle = seatsMiddle(level);
+      const facing = middle === undefined ? undefined : facingEdge(points, toX(middle[0]), toY(middle[1]));
+      let curve: { edge: number; x: number; y: number } | undefined;
+      if (facing !== undefined) {
+        // The edge's middle, moved toward the seats by 12% of the stage's width along that edge.
+        const next = (facing.edge + 1) % (points.length / 2);
+        const [ax, ay, bx, by] = [points[2 * facing.edge] as number, points[2 * facing.edge + 1] as number, points[2 * next] as number, points[2 * next + 1] as number];
+        const length = Math.hypot(bx - ax, by - ay);
+        let [low, high] = [Infinity, -Infinity];
+        for (let at = 0; at + 1 < points.length; at += 2) {
+          const along = ((points[at] as number) * (bx - ax) + (points[at + 1] as number) * (by - ay)) / length;
+          [low, high] = [Math.min(low, along), Math.max(high, along)];
+        }
+        const bulge = APRON * (high - low);
+        curve = { edge: facing.edge, x: (ax + bx) / 2 + facing.nx * bulge, y: (ay + by) / 2 + facing.ny * bulge };
+      }
+      roundedPath(context, points, Math.min(STAGE_CORNER[0], STAGE_CORNER[1] * levelPitchPx), curve);
       pen.globalAlpha(1);
-      pen.strokeStyle(theme.sectionStroke);
-      pen.lineWidth(1);
-      context.stroke();
-    } else if (shape.kind === 'wall') {
-      pen.fillStyle(theme.sectionStroke);
+      pen.fillStyle(theme.stageFill);
       context.fill();
-      layer(points, false, theme.sectionStroke, 1);
+      layer(points, false, theme.stageFill, 1);
+      const word = typeof shape.label === 'string' && shape.label !== '' ? shape.label : state.stageLabel;
+      if (typeof word === 'string' && word !== '') stageName(groups, word, points, shape);
+      continue;
+    }
+    polygonPath(context, points);
+    pen.globalAlpha(1);
+    if (shape.kind === 'wall') {
+      pen.fillStyle(theme.stageFill);
+      context.fill();
+      layer(points, false, theme.stageFill, 1);
     } else {
-      pen.strokeStyle(theme.sectionStroke);
+      pen.strokeStyle(theme.seatTaken);
       pen.lineWidth(1);
       context.stroke();
     }
-    named(groups, shape.kind === 'stage' ? 'stage' : 'shape', shape.label, points, false, shape);
+    named(groups, 'shape', shape.label, points, false, shape);
   }
 
-  const seats = new SeatMarks(dpr);
+  const marks = new SeatMarks(dpr);
   // The places drawn whole on the canvas, by their class of names.
   const whole = new Map<number, { place: ModelSection; outline: number[] }[]>();
   for (const place of level.places) {
@@ -790,27 +997,46 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
     const { lod, pitchPx, radius } = detailOf(place, scale, state.taken, state.lods, state.seatRadius);
     const outline = pixels(place.outline);
     const placeCategory = soldAs(place.id, undefined) ?? place.category;
-    if (outline.length >= 6) {
-      polygonPath(context, outline);
-      // Whole: the place's colour, as strong as it is free. Under its seats: a faint plate, or none without colours.
-      const share = lod === 'sections' ? freeShare(place.id, place.seatCount) : undefined;
-      const fill = plain ? theme.background : colourOf(placeCategory);
-      const alpha = lod === 'sections' ? (plain ? 1 : shareAlpha(share)) : plain ? 0 : 0.08;
-      if (alpha > 0) {
+    const share = freeShare(place.id, place.seatCount);
+    if (lod === 'sections') {
+      // Whole: its wedge, the place's colour as strong as it is free.
+      if (outline.length >= 6) {
+        roundedPath(context, outline, plateCorner(pitchPx));
+        const fill = plain ? theme.background : colourOf(placeCategory);
+        const alpha = plain ? 1 : shareAlpha(share);
         pen.globalAlpha(alpha);
         pen.fillStyle(fill);
         context.fill();
         layer(outline, true, fill, alpha);
+        pen.globalAlpha(1);
+        pen.strokeStyle(theme.sectionStroke);
+        pen.lineWidth(1);
+        // Nothing free: told by the outline's dash as well as by the tint, which a theme without colours has not.
+        pen.lineDash(share === 0 ? SOLD_OUT_DASH : []);
+        context.stroke();
+        pen.lineDash([]);
       }
-      pen.globalAlpha(1);
-      pen.strokeStyle(theme.sectionStroke);
-      pen.lineWidth(1);
-      // Nothing free: told by the outline's dash as well as by the tint, which a theme without colours has not.
-      pen.lineDash(share === 0 ? SOLD_OUT_DASH : []);
-      context.stroke();
-      pen.lineDash([]);
-      counts.sections += 1;
+    } else {
+      // Under its seats: a section's plate, or a table's top where its seats leave room for one.
+      const colour = plain ? theme.seatFree : colourOf(placeCategory);
+      const top = place.kind === 'table' ? tableTop(place) : undefined;
+      if (top !== undefined && top.kind === 'disc') {
+        const [x, y, r] = [toX(top.x), toY(top.y), top.r * scale];
+        context.beginPath();
+        context.arc(x, y, r, 0, 2 * Math.PI);
+        // What the labels over it see of it: the octagon inside it.
+        const ring: number[] = [];
+        for (let at = 0; at < 8; at += 1) ring.push(x + r * Math.cos((at * Math.PI) / 4), y + r * Math.sin((at * Math.PI) / 4));
+        plateOn(ring, true, colour, share === 0);
+      } else if (top !== undefined || place.kind !== 'table') {
+        const plate = top !== undefined ? pixels(top.corners) : place.plate !== null ? pixels(place.plate) : outline;
+        if (plate.length >= 6) {
+          roundedPath(context, plate, plateCorner(pitchPx));
+          plateOn(plate, true, colour, share === 0);
+        }
+      }
     }
+    if (outline.length >= 6) counts.sections += 1;
     if (lod === 'sections' || block === null) {
       // Its name, with those of its class: below.
       if (outline.length >= 6 && place.nameClass >= 0) {
@@ -830,14 +1056,14 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
       const id = block.ids[index] as string;
       // What the seat is sold as: the overlay's for the seat, else for its place, else the chart's for the seat.
       const category = soldAs(place.id, id) ?? (block.categories[block.category[index] as number] as string);
-      seats.add(lod, stateOf(state, taken, id), block.flags[index] as number, plain ? theme.seatFree : colourOf(category), toX(x), toY(y), radius);
+      marks.add(lod, stateOf(state, taken, id), block.flags[index] as number, plain ? theme.seatFree : colourOf(category), toX(x), toY(y), radius);
       counts.seats += 1;
     });
     if (lod === 'seats') rowLabels(context, pen, groups, place, outline, pitchPx, place.rowGap * scale, radius, fontOf, toX, toY, meets, clearOfShapes);
     // A table's name in its middle, where its seats leave room for it.
     if (place.kind === 'table') tableName(context, pen, groups, place.name, block, outline, radius, nameWidth, toX, toY, clearOfShapes);
   }
-  seats.draw(context, pen, theme);
+  marks.draw(context, pen, theme);
   // Caps and joins as a new context has them, for a caller that strokes over the draw.
   pen.lineCap('butt');
   pen.lineJoin('miter');
@@ -885,9 +1111,9 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
         context.textBaseline = 'middle';
         clipped = label.clip;
       }
-      // In whichever of the theme's text and background stands out from what is painted under it.
-      pen.fillStyle(inkOn(groundAt(theme.background, layers, label.x, label.y, readColour), theme, readColour));
-      pen.fontOf(fontOf(label.size));
+      // In its own colour, or else whichever of the theme's text and background stands out from what is painted under it.
+      pen.fillStyle(label.ink ?? inkOn(groundAt(theme.background, layers, label.x, label.y, readColour), theme, readColour));
+      pen.fontOf(fontOf(label.size, label.weight));
       pen.directionOf(textDirection(label.text));
       context.fillText(label.text, label.x, label.y);
     }
