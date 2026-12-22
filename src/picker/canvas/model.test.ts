@@ -455,11 +455,53 @@ describe('the plate of a place', () => {
       const chart = sample('theatre-50');
       return sectionOf(levelOf(built({ ...chart, levels: chart.levels.map((one) => ({ ...one, shapes: [{ kind: 'stage' as const, points }] })) }).model, 'main'), 'S1');
     };
-    expect(Array.from(plateOf(moved([[100, 600], [650, 600], [650, 750], [100, 750]])))).toEqual([70, 260, 680, 260, 702.5, 60, 47.5, 60]);
+    expect(Array.from(plateOf(moved([[100, 600], [650, 600], [650, 750], [100, 750]])))).toEqual([680, 260, 70, 260, 47.5, 60, 702.5, 60]);
     // Beside them, to the left: the stalls flare sideways, the end of the rows farthest from the stage the back.
     const beside = moved([[-400, 0], [-200, 0], [-200, 300], [-400, 300]]);
-    expect(Array.from(plateOf(beside))).toEqual([70, 60, 70, 260, 680, 282.5, 680, 37.5]);
+    expect(Array.from(plateOf(beside))).toEqual([70, 260, 70, 60, 680, 37.5, 680, 282.5]);
     expect(backEdgeLength(beside.plate) - frontEdgeLength(beside.plate)).toBeCloseTo(0.9 * beside.pitch, 6);
+  });
+
+  it("a plate's corners run front-left, front-right, back-right, back-left, left and right as its seats face out of the front edge: clockwise on the screen wherever the stage is and whichever way the seats are numbered", () => {
+    const chart = sample('theatre-50');
+    /** The stalls' plate with the stage as given (none for `null`), the seats of each row in the chart's order or reversed. */
+    const stalls = (stage: [number, number][] | null, reversed = false): number[] => {
+      const levels = chart.levels.map((one) => ({
+        ...one,
+        shapes: stage === null ? [] : [{ kind: 'stage' as const, points: stage }],
+        sections: (one.sections ?? []).map((section) => (reversed ? { ...section, rows: section.rows.map((each) => ({ ...each, seats: [...each.seats].reverse() })) } : section)),
+      }));
+      return Array.from(plateOf(sectionOf(levelOf(built({ ...chart, levels }).model, 'main'), 'S1')));
+    };
+    const above: [number, number][] = [[100, -200], [650, -200], [650, -50], [100, -50]];
+    // The stage above the stalls: the front edge from the plate's top-left corner to its top-right, then the back.
+    expect(stalls(above)).toEqual([70, 60, 680, 60, 702.5, 260, 47.5, 260]);
+    // The seats numbered from the right: the same plate, corner for corner.
+    expect(stalls(above, true)).toEqual([70, 60, 680, 60, 702.5, 260, 47.5, 260]);
+    // The stage below them: facing down, their left is the screen's right.
+    expect(stalls([[100, 600], [650, 600], [650, 750], [100, 750]])).toEqual([680, 260, 70, 260, 47.5, 60, 702.5, 60]);
+    // The stage to their left: facing left, their left is down; to their right: facing right, their left is up.
+    expect(stalls([[-400, 0], [-200, 0], [-200, 300], [-400, 300]])).toEqual([70, 260, 70, 60, 680, 37.5, 680, 282.5]);
+    expect(stalls([[900, 0], [1100, 0], [1100, 300], [900, 300]])).toEqual([680, 60, 680, 260, 70, 282.5, 70, 37.5]);
+    // No stage: the front is the first row's side, facing up here, the seats numbered either way.
+    expect(stalls(null)).toEqual([70, 60, 680, 60, 680, 260, 70, 260]);
+    expect(stalls(null, true)).toEqual([70, 60, 680, 60, 680, 260, 70, 260]);
+    // Every plate of the arena and of the samples: clockwise on the screen, whose y runs down (a positive shoelace sum),
+    // and its first corner the front edge's end on the left as its seats face out of that edge, away from the back.
+    const levels = [levelOf(arena().model, 'arena'), ...validSampleNames().flatMap((name) => built(sample(name)).model.levels)];
+    let plates = 0;
+    for (const level of levels) {
+      for (const place of level.places) {
+        if (place.plate === null) continue;
+        plates += 1;
+        const [ax, ay, bx, by, cx, cy, dx, dy] = Array.from(place.plate) as [number, number, number, number, number, number, number, number];
+        expect(ax * by - bx * ay + bx * cy - cx * by + cx * dy - dx * cy + dx * ay - ax * dy, `${level.id} ${place.id}`).toBeGreaterThan(0);
+        // The heading, from the back edge's middle to the front edge's; the left of a heading (x, y) on the screen is (y, -x).
+        const [hx, hy] = [(ax + bx - cx - dx) / 2, (ay + by - cy - dy) / 2];
+        expect((ax - bx) * hy - (ay - by) * hx, `${level.id} ${place.id}`).toBeGreaterThan(0);
+      }
+    }
+    expect(plates).toBeGreaterThan(100);
   });
 
   it('an angled section of the arena gets a plate parallel to its front row, not an axis-aligned box', () => {
@@ -502,7 +544,7 @@ describe('the plate of a place', () => {
     // With no stage, the front edge is the first row's side: in front of row A, or of row C where the rows run C, B, A.
     expect(Array.from(plateOf(sectionOf(level, 'S1')))).toEqual([70, 60, 680, 60, 680, 260, 70, 260]);
     const reversed = { ...bare, levels: bare.levels.map((one) => ({ ...one, sections: (one.sections ?? []).map((section) => ({ ...section, rows: [...section.rows].reverse() })) })) };
-    expect(Array.from(plateOf(sectionOf(levelOf(built(reversed).model, 'main'), 'S1')))).toEqual([70, 260, 680, 260, 680, 60, 70, 60]);
+    expect(Array.from(plateOf(sectionOf(levelOf(built(reversed).model, 'main'), 'S1')))).toEqual([680, 260, 70, 260, 70, 60, 680, 60]);
     // A wall or decor is no stage: no flare.
     const walled = { ...chart, levels: chart.levels.map((one) => ({ ...one, shapes: [{ kind: 'wall' as const, points: [[100, -200], [650, -200], [650, -50], [100, -50]] as [number, number][] }] })) };
     const stalls = sectionOf(levelOf(built(walled).model, 'main'), 'S1');

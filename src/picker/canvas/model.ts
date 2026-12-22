@@ -91,8 +91,12 @@ export interface ModelSection {
   outline: Float64Array;
   /**
    * What the section is drawn on at the `dots` and `seats` levels: four corners, as flat x, y pairs in chart units, in
-   * order round it. The first two are the front edge, the one nearest the stage (with no stage, nearest the first row),
-   * from the end of the first seats of the rows to the end of their last; the other two the back edge, back again.
+   * the order front-left, front-right, back-right, back-left. The front edge, the first two, is the side of the seats'
+   * box that faces the stage (with no stage, the first row's side): along the rows where the stage is in front of them
+   * or behind them, and across them, at one end of the rows, where it is beside them. Left and right are as the seats
+   * face out of the front edge, away from the back: with the stage above the seats on the screen, the front-left
+   * corner is the plate's top-left, and with it below them, the plate's bottom-right. So the corners run clockwise on
+   * the screen, wherever the stage is and whichever way the seats are numbered.
    * `null` for a table, whose top is drawn from its seats (`tableTop`), and for a section of no row.
    */
   plate: Float64Array | null;
@@ -399,11 +403,12 @@ function plateOf(rows: ModelRow[], pitch: number, stage: readonly [number, numbe
     back = finite(mx, my) && mx * vx + my * vy > cx * vx + cy * vy ? 0 : 2;
   }
   const flare = flared ? PLATE_FLARE * pitch : 0;
-  // The corners in the frame, the front edge first, from the first seats' end to the last's.
+  // The corners in the frame: front-left, front-right, back-right, back-left, left and right as the seats face out of
+  // the front edge. On the screen, whose y runs down, `v` is `u` turned a quarter clockwise, so these run clockwise.
   const corners: [number, number][] =
     back === 2 ? [[u0, v0], [u1, v0], [u1 + flare, v1], [u0 - flare, v1]]
-    : back === 0 ? [[u0, v1], [u1, v1], [u1 + flare, v0], [u0 - flare, v0]]
-    : back === 1 ? [[u0, v0], [u0, v1], [u1, v1 + flare], [u1, v0 - flare]]
+    : back === 0 ? [[u1, v1], [u0, v1], [u0 - flare, v0], [u1 + flare, v0]]
+    : back === 1 ? [[u0, v1], [u0, v0], [u1, v0 - flare], [u1, v1 + flare]]
     : [[u1, v0], [u1, v1], [u0, v1 + flare], [u0, v0 - flare]];
   return Float64Array.from(corners.flatMap(([u, v]) => [u * ux + v * vx, u * uy + v * vy]));
 }
