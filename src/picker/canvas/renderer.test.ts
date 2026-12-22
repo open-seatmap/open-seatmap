@@ -2751,6 +2751,12 @@ describe('captions, row letters and seat numbers', () => {
       expect(boxInPolygon(boxOf(call), toPixels(wide, at(0.16))), String(call.args[0])).toBe(true);
       expect(boxMeetsPolygon(boxOf(call), toPixels(stage, at(0.16)), true), String(call.args[0])).toBe(false);
     }
+    // A piece of decor 60 px right of the centroid, which the name there would clear and the line does not: the caption
+    // stands beside it, and the name is not drawn as well.
+    const decor: Point[] = [[3375, 875], [3435, 875], [3435, 1125], [3375, 1125]];
+    const besideDecor = lineOf(callsOf(levelWith(wide, { shapes: [{ kind: 'decor', points: decor }] }), at(0.16), { captions: { GA: caption } }), 'beside decor');
+    for (const call of besideDecor) expect(boxMeetsPolygon(boxOf(call), toPixels(decor, at(0.16)), false), String(call.args[0])).toBe(false);
+    expect(boxOf(besideDecor[0] as Recorded)[0]).not.toBeCloseTo(onScreen(at(0.16), 3000, 1000)[0] - (line[2] - line[0]) / 2, 3);
     /** That none of the caption is drawn, and the area's name is, once, as a name. */
     const nameOnly = (calls: Recorded[], what: string): void => {
       for (const part of [caption.detail, caption.free]) expect(calls.map((call) => call.args[0]), what).not.toContain(part);
@@ -2762,16 +2768,19 @@ describe('captions, row letters and seat numbers', () => {
     const y = at(0.16).y + (line[1] - 4) / 0.16;
     const over = { id: 'P', name: 'Over', defaultCategory: 'A', rows: [row('P-A', 'A', [seat('P-A-1', 2950, y), seat('P-A-2', 3000, y), seat('P-A-3', 3050, y)])] };
     nameOnly(callsOf(levelWith(wide, { sections: [over] }), at(0.16), { captions: { GA: caption } }), 'under seats');
-    // Under the bar over the canvas's top, or a pixel off its left edge: none of the caption.
+    // Under the bar over the canvas's top, or a pixel off its left edge, or its free count a pixel off its right edge:
+    // none of the caption, not the parts that are in sight.
     for (const [what, viewport, change] of [
       ['under the bar', at(0.16), { bandTop: line[1] + 1 }],
-      ['off the canvas', { ...at(0.16), x: at(0.16).x + (line[0] + 1) / 0.16 }, {}],
+      ['off the left edge', { ...at(0.16), x: at(0.16).x + (line[0] + 1) / 0.16 }, {}],
+      ['off the right edge', { ...at(0.16), x: at(0.16).x + (line[2] - 1201) / 0.16 }, {}],
     ] as const) {
       const words = wordsOf(floor, viewport, { captions: { GA: caption }, ...change });
       for (const part of [caption.detail, caption.free]) expect(words, what).not.toContain(part);
     }
-    // In sight with the bar and the canvas's edge just clear of it: drawn.
+    // In sight with the bar and the canvas's edges just clear of it: drawn.
     lineOf(callsOf(floor, at(0.16), { captions: { GA: caption }, bandTop: line[1] - 0.5 }), 'below the bar');
-    lineOf(callsOf(floor, { ...at(0.16), x: at(0.16).x + (line[0] - 0.5) / 0.16 }, { captions: { GA: caption } }), 'on the canvas');
+    lineOf(callsOf(floor, { ...at(0.16), x: at(0.16).x + (line[0] - 0.5) / 0.16 }, { captions: { GA: caption } }), 'on the left edge');
+    lineOf(callsOf(floor, { ...at(0.16), x: at(0.16).x + (line[2] - 1199.5) / 0.16 }, { captions: { GA: caption } }), 'on the right edge');
   });
 });
