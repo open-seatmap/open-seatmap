@@ -339,6 +339,12 @@ describe('the marks of a seat', () => {
     expect(bar(mark('free'), 10)).toBeUndefined();
   });
 
+  it('a radius that is no number above zero, or a middle that is no number, draws nothing', () => {
+    for (const [x, r] of [[0, 0], [0, -4], [0, Number.NaN], [0, Infinity], [Number.NaN, 10], [Infinity, 10]] as const) {
+      expect(record((ctx) => drawMark(ctx, x, 0, r, { ...mark('yours', ['restricted_view']), label: '3' })), `${x} ${r}`).toEqual([]);
+    }
+  });
+
   it('every mark sets each value it draws with, and takes nothing from what the context held', () => {
     for (const spec of everyStateAndFlag()) {
       const plain = new RecordingContext();

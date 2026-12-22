@@ -482,6 +482,58 @@ describe('a tap', () => {
     expect(ids(r.state().hold)).toEqual(['S1-B-3']);
   });
 
+  it("the map draws at the theme's seatRadius and a tap reaches a seat as far as the mark it draws there", async () => {
+    // Zoomed in to the most, 64 CSS pixels from seat to seat, where 1.22 of a mark's radius is more than 22 pixels.
+    const zoomed = async (theme: Partial<PickerTheme>): Promise<MapRig> => {
+      const r = await mapRig({ picker: { theme } });
+      for (let turns = 0; turns < 60; turns += 1) r.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -200, clientX: 206, clientY: 400, bubbles: true, cancelable: true }));
+      await r.frames(2);
+      return r;
+    };
+    const wide = await zoomed({ seatRadius: 0.45 });
+    const { level, viewport, state } = wide.last();
+    expect(state.seatRadius).toBe(0.45);
+    expect(state.theme.seatRadius).toBe(0.45);
+    const radius = (share: number): number => detailOf(placeOf(level, 'S1'), viewport.scale, state.taken, state.lods, share).radius;
+    expect(lodOf(wide.last(), 'S1')).toBe('seats');
+    const far = Math.max(22, 1.22 * radius(0.45));
+    const near = Math.max(22, 1.22 * radius(0.38));
+    expect(far - near).toBeGreaterThan(4);
+    // A seat on the canvas with no other seat within the far reach of a point beside it, the near reach short of it.
+    const block = placeOf(level, 'S1').seats as NonNullable<ModelSection['seats']>;
+    const onCanvas = (x: number, y: number): [number, number] => [(x - viewport.x) * viewport.scale, (y - viewport.y) * viewport.scale];
+    const away = (far + near) / 2;
+    let target: { id: string; at: [number, number] } | undefined;
+    for (let index = 0; index < block.count && target === undefined; index += 1) {
+      const [sx, sy] = onCanvas(block.x[index] as number, block.y[index] as number);
+      for (const [dx, dy] of [[away, 0], [-away, 0], [0, away], [0, -away]] as const) {
+        const [px, py] = [sx + dx, sy + dy];
+        if (px < 10 || py < 60 || px > 400 || py > 900) continue;
+        let others = Infinity;
+        for (let other = 0; other < block.count; other += 1) {
+          if (other === index) continue;
+          const [ox, oy] = onCanvas(block.x[other] as number, block.y[other] as number);
+          others = Math.min(others, Math.hypot(ox - px, oy - py));
+        }
+        if (others > far + 1) {
+          target = { id: block.ids[index] as string, at: [px, py] };
+          break;
+        }
+      }
+    }
+    if (target === undefined) throw new Error('no seat stands alone at that reach');
+    const toggle = vi.spyOn(wide.store, 'toggleSeat');
+    await wide.tap(...target.at);
+    expect(toggle.mock.calls).toEqual([[target.id]]);
+    // The default 0.38 draws a smaller mark, and the same point is beyond its reach.
+    const plain = await zoomed({});
+    expect(plain.last().state.seatRadius).toBe(0.38);
+    expect(plain.last().viewport).toEqual(viewport);
+    const untouched = vi.spyOn(plain.store, 'toggleSeat');
+    await plain.tap(...target.at);
+    expect(untouched).not.toHaveBeenCalled();
+  });
+
   it('a tap on a section at fit zoom opens it', async () => {
     const r = await mapRig({ chart: ARENA });
     const { level, viewport, state } = r.last();

@@ -199,6 +199,39 @@ describe('the state of a seat', () => {
     for (const other of [null, 'S-A-2', undefined]) expect(painted({ focused: other, hover: other })).toBe(painted({}));
   });
 
+  it('a seat radius that is no number above zero draws and hits as the default 0.38', () => {
+    const { level, viewport } = oneSeat();
+    const radii = (seatRadius: number | undefined): number[] => drawn(level, viewport, seatRadius === undefined ? {} : { seatRadius }).context.of('arc').map((call) => call.args[2] as number);
+    const plain = radii(undefined);
+    expect(plain).toEqual([0.38 * 20]);
+    for (const share of [0, -0.3, Number.NaN, Infinity, -Infinity]) {
+      expect(radii(share), String(share)).toEqual(plain);
+      expect(detailOf(level.places[0] as ModelSection, viewport.scale, knownTaken(level), undefined, share).radius, String(share)).toBe(0.38 * 20);
+    }
+    expect(radii(0.26)).toEqual([0.26 * 20]);
+  });
+
+  it('a seat just off the canvas whose bar or ring reaches onto it is drawn: the cull margin is as far as a mark reaches', () => {
+    // A seat with a restricted view at 64 px from seat to seat, its middle 33.5 px below the canvas: its bar, 1.35r over
+    // it and 2.9 px thick at r = 24.32, reaches 0.8 px onto the canvas.
+    const { level } = oneSeat(['restricted_view']);
+    const scale = 64 / 50;
+    const below: Viewport = { x: -100 / scale, y: -(200 + 33.5) / scale, scale, width: 200, height: 200 };
+    const { counts, context } = drawn(level, below);
+    expect(counts.seats).toBe(1);
+    const bar = strokedLines(context, defaultTheme.text);
+    expect(bar).toHaveLength(1);
+    const width = context.of('stroke').find((call) => call.strokeStyle === defaultTheme.text)?.lineWidth as number;
+    expect((bar[0]?.args[1] as number) - width / 2).toBeLessThan(200);
+    // The focused ring about a wheelchair space at the least mark, r = 2.6 at 10 px and 0.26: its edge 7.22 px out.
+    const space = oneSeat(['wheelchair']).level;
+    const small = 10 / 50;
+    const left: Viewport = { x: 7.17 / small, y: -100 / small, scale: small, width: 200, height: 200 };
+    const ring = drawn(space, left, { seatRadius: 0.26, focused: 'S-A-1' });
+    expect(ring.counts.seats).toBe(1);
+    expect(ring.context.of('stroke').filter((call) => call.strokeStyle === defaultTheme.seatYours)).toHaveLength(1);
+  });
+
   it('one seat drawn by the map is drawn as drawMark draws it, in every state, with every flag and at both shares', () => {
     const seats = new Set(['S-A-1']);
     const states: [MarkState, Partial<DrawState>][] = [
