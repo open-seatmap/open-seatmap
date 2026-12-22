@@ -10,13 +10,16 @@
 //   from the tangent its neighbours give, so a curved row curves. A table's
 //   seats face its middle.
 // - Floors rise with the rows. On each level a row's distance `d` from the
-//   stage is measured from its first, middle and last seat (the chart's index
-//   has them for every row, read or not, so no floor moves as sections are
-//   read); `d0` is the level's nearest row, or the section's own nearest row
-//   when the section has an elevation of its own; `s` is the median gap
-//   between consecutive rows of a section on the level. A row's floor is
-//   `elevation + rake * (d - d0) / s`, one flat tread for the whole row, and
-//   the rake runs on across the sections of a level.
+//   stage is measured from its first, middle and last seat; `d0` is the
+//   nearest of all the level's rows, or the section's own nearest row when
+//   the section has an elevation of its own; `s` is the median gap between
+//   consecutive rows of a section on the level. The chart's index has those
+//   seats for every row, read or not, so reading a section moves no floor but
+//   its own, and that only when it has keys of its own, which come with it.
+//   A row's floor is `elevation + rake * (d - d0) / s`, one flat tread for
+//   the whole row, and the rake runs on across the sections of a level.
+// - A row's tread runs through each of its seats once its section is read,
+//   and through its first, middle and last seat until then.
 // - A section on a level above the first, or with an elevation of its own,
 //   whose front row stands a metre or more above the floor in front of it,
 //   gets a parapet before that row; under it a soffit where another level's
@@ -76,7 +79,10 @@ export interface GeoTread {
   levelId: string;
   placeId: string;
   rowId: string;
-  /** X and Z of each point along the row, its ends 0.6 m past the end seats. */
+  /**
+   * X and Z of each seat of the row, or of its first, middle and last seat while its section is not read, with a point
+   * 0.6 m past either end seat.
+   */
   path: readonly number[];
   /** The way the row faces, at its middle. */
   facing: readonly [number, number];
@@ -582,8 +588,8 @@ export function* geometrySteps(state: PickerState, heights: VenueHeights): Gener
       }
     }
     const step = gaps.length === 0 ? ROW_STEP * perMetre : median(gaps);
-    const shared = rows.filter((facts) => !ownElevation(facts.sectionId));
-    const levelNearest = Math.min(...(shared.length > 0 ? shared : rows).map((facts) => facts.d));
+    // Over every row of the level, which the index gives read or not, so that reading a section moves no other's floor.
+    const levelNearest = Math.min(...rows.map((facts) => facts.d));
     for (const section of level.sections ?? []) {
       const own = sectionRows.get(section.id) ?? [];
       if (own.length === 0) continue;
@@ -618,16 +624,36 @@ export function* geometrySteps(state: PickerState, heights: VenueHeights): Gener
     return stage === null ? normalOf(tx, ty, 0, -1) : normalOf(tx, ty, stage.centre[0] - x, stage.centre[1] - y);
   };
 
-  /** A row's path, X and Z, 0.6 m past its ends, with the facing at each point; from points in the chart's units. */
-  const pathOf = (points: readonly Point[], stage: StageRef | null): { path: number[]; facings: [number, number][] } => {
+  /** Puts the seats of a row, in the chart's units, in the scratch arrays, and answers how many there are. */
+  const loadSeats = (seatsOfRow: readonly { readonly x: number; readonly y: number }[]): number => {
+    const count = seatsOfRow.length;
+    scratch(count);
+    for (let k = 0; k < count; k += 1) {
+      scratchX[k] = seatsOfRow[k]?.x ?? 0;
+      scratchY[k] = seatsOfRow[k]?.y ?? 0;
+    }
+    return count;
+  };
+
+  /** Puts points, in the chart's units, in the scratch arrays, and answers how many there are. */
+  const loadPoints = (points: readonly Point[]): number => {
     const count = points.length;
     scratch(count);
-    points.forEach(([x, y], k) => {
-      scratchX[k] = x;
-      scratchY[k] = y;
-    });
-    const facings = points.map((_, k) => facingAt(scratchX, scratchY, count, k, stage));
-    const path = points.flatMap(([x, y]) => [X(x), Z(y)]);
+    for (let k = 0; k < count; k += 1) {
+      scratchX[k] = points[k]?.[0] ?? 0;
+      scratchY[k] = points[k]?.[1] ?? 0;
+    }
+    return count;
+  };
+
+  /** A row's path, X and Z, 0.6 m past its ends, with the facing at each point; from the first `count` points of the scratch arrays. */
+  const pathOf = (count: number, stage: StageRef | null): { path: number[]; facings: [number, number][] } => {
+    const facings: [number, number][] = [];
+    const path: number[] = [];
+    for (let k = 0; k < count; k += 1) {
+      facings.push(facingAt(scratchX, scratchY, count, k, stage));
+      path.push(X(scratchX[k] ?? 0), Z(scratchY[k] ?? 0));
+    }
     // Along the row at either end: the tangent there, or across the facing for a row of one point.
     const first = facings[0] ?? [0, -1];
     const last = facings[count - 1] ?? first;
@@ -657,17 +683,22 @@ export function* geometrySteps(state: PickerState, heights: VenueHeights): Gener
     lowest = Math.min(lowest, levelFloor);
 
     for (const entry of level.sections ?? []) {
+      const section = state.sections[entry.id];
+      // A row's tread runs through its seats once the store has read its section; until then, through the first,
+      // middle and last seat the index gives. Its floor is the index's either way.
+      const read = new Map<string, Row>();
+      if (section !== undefined) for (const row of section.rows) read.set(row.id, row);
       for (const row of entry.rows) {
         const facts = rowsOf.get(row.id);
         if (facts === undefined) continue;
-        const made = pathOf(facts.points, stage);
+        const seatsOfRow = read.get(row.id)?.seats;
+        const made = pathOf(seatsOfRow !== undefined && seatsOfRow.length > 0 ? loadSeats(seatsOfRow) : loadPoints(facts.points), stage);
         paths.set(row.id, made);
         const middleFacing = made.facings[Math.floor(made.facings.length / 2)] ?? [0, -1];
         treads.push({ levelId: level.id, placeId: entry.id, rowId: row.id, path: made.path, facing: middleFacing, top: facts.floor, bottom: facts.base, front: facts.front, back: facts.back });
         highest = Math.max(highest, facts.floor);
         lowest = Math.min(lowest, facts.base);
       }
-      const section = state.sections[entry.id];
       if (section !== undefined) for (const row of section.rows) addRow(section, row, level.id, stage);
       yield;
     }
@@ -681,12 +712,7 @@ export function* geometrySteps(state: PickerState, heights: VenueHeights): Gener
   /** The seats of a row of a section the store has read. */
   function addRow(section: Section, row: Row, levelId: string, stage: StageRef | null): void {
     const facts = rowsOf.get(row.id);
-    const count = row.seats.length;
-    scratch(count);
-    row.seats.forEach((seat, k) => {
-      scratchX[k] = seat.x;
-      scratchY[k] = seat.y;
-    });
+    const count = loadSeats(row.seats);
     for (let k = 0; k < count; k += 1) {
       const seat = row.seats[k];
       if (seat === undefined) continue;

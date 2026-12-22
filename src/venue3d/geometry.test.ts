@@ -4,6 +4,7 @@
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { generateRows, originFor, type RowsSpec } from '../build/index';
 import { parseChartBytes, splitChart, validateChart, type Chart, type Point } from '../format/index';
 import type { PickerState } from '../picker/index';
 import { generateArena } from '../samples/arena';
@@ -82,6 +83,26 @@ function floorOfRow(built: VenueGeometry, rowId: string): number {
   return [...floors][0] ?? NaN;
 }
 
+/** How far a point is from a path given as X and Z pairs. */
+function distanceToPath(x: number, z: number, path: readonly number[]): number {
+  let least = Infinity;
+  for (let k = 0; k + 3 < path.length; k += 2) {
+    const ax = path[k] ?? NaN;
+    const az = path[k + 1] ?? NaN;
+    const ex = (path[k + 2] ?? NaN) - ax;
+    const ez = (path[k + 3] ?? NaN) - az;
+    const length = ex * ex + ez * ez;
+    const t = length === 0 ? 0 : Math.min(1, Math.max(0, ((x - ax) * ex + (z - az) * ez) / length));
+    least = Math.min(least, Math.hypot(x - ax - t * ex, z - az - t * ez));
+  }
+  return least;
+}
+
+/** The top of each tread, by its row. */
+function treadTops(built: VenueGeometry): Record<string, number> {
+  return Object.fromEntries(built.treads.map((tread) => [tread.rowId, tread.top]));
+}
+
 const THEATRE = sample('theatre-50');
 const BALCONY = sample('balcony-2-levels');
 const CLUB = sample('club-12');
@@ -120,6 +141,25 @@ describe('buildVenueGeometry', () => {
     expect(floorOfRow(staggered, 'S1-C')).toBeCloseTo(0.24, 9);
     expect(floorOfRow(staggered, 'S2-D')).toBeCloseTo((0.12 * 40) / 90, 9);
     expect(floorOfRow(staggered, 'S2-E')).toBeCloseTo((0.12 * 130) / 90, 9);
+  });
+
+  it('opening the sections of a level one at a time moves no floor but those of a section with keys of its own', () => {
+    // theatre-50 with its Stalls 0.5 m up by a key of their own, and its Circle with none.
+    const chart = changed(THEATRE, (copy) => {
+      const stalls = copy.levels[0]?.sections?.find((section) => section.id === 'S1');
+      if (stalls !== undefined) stalls.ext = { elevation: 50 };
+    });
+    for (const open of [[], ['S2'], ['S1'], ['S1', 'S2']]) {
+      const tops = treadTops(geometry(stateOf(chart, open)));
+      // The Circle rises from the level's nearest row, the Stalls' front row, whichever sections are open.
+      expect(tops['S2-D'], `S2-D with ${open.join(' and ') || 'none'} open`).toBeCloseTo(0.6, 9);
+      expect(tops['S2-E'], `S2-E with ${open.join(' and ') || 'none'} open`).toBeCloseTo(0.72, 9);
+      // The Stalls stand as their level does until their own key is read with them, then 0.5 m up.
+      const up = open.includes('S1') ? 0.5 : 0;
+      for (const [rowId, rise] of [['S1-A', 0], ['S1-B', 0.12], ['S1-C', 0.24]] as const) {
+        expect(tops[rowId], `${rowId} with ${open.join(' and ') || 'none'} open`).toBeCloseTo(up + rise, 9);
+      }
+    }
   });
 
   it('each row is one flat tread, and every seat faces the stage focus along its row normal', () => {
@@ -169,6 +209,47 @@ describe('buildVenueGeometry', () => {
     const partly = geometry(stateOf(THEATRE, ['S1']));
     expect(partly.treads.map((tread) => [tread.rowId, tread.top])).toEqual(built.treads.map((tread) => [tread.rowId, tread.top]));
     expect(partly.seats.map((seat) => seat.id)).toEqual(built.seats.filter((seat) => seat.placeId === 'S1').map((seat) => seat.id));
+  });
+
+  it("a tightly curved row's tread runs under every seat, and the parapet before it stands 0.6 m before every seat of its front row", () => {
+    // Four rows of twenty seats on arcs of 4 m and more about one point, with the stage around that point: the front
+    // row bends through more than a third of a turn, so a line through a row's end and middle seats leaves most seats.
+    const shape: Omit<RowsSpec, 'origin'> = { idPrefix: 'C', rows: 4, seatsPerRow: 20, seatPitch: 50, rowPitch: 90, angle: 0, curvature: 400, rowLabels: { kind: 'letter', start: 'A' }, seatLabels: { kind: 'number', start: 1, step: 1 }, rank: 1 };
+    const rows = generateRows({ ...shape, origin: originFor(shape, [0, 400]) });
+    const curved = (ext?: { elevation: number }): Chart =>
+      changed(THEATRE, (copy) => {
+        const level = copy.levels[0];
+        if (level === undefined) return;
+        level.shapes = [{ kind: 'stage', points: [[-300, -100], [300, -100], [300, 100], [-300, 100]] }];
+        level.sections = [{ id: 'C', name: 'Curve', defaultCategory: 'A', rows, ...(ext === undefined ? {} : { ext }) }];
+      });
+
+    const built = geometry(stateOf(curved()));
+    expect(built.seats).toHaveLength(80);
+    for (const tread of built.treads) {
+      const seats = rowSeats(built, tread.rowId);
+      expect(seats, tread.rowId).toHaveLength(20);
+      for (const seat of seats) {
+        const off = distanceToPath(seat.x, seat.z, tread.path);
+        // On the tread, never past its front or back edge: the tread follows the row through every seat.
+        expect(off, seat.id).toBeLessThan(Math.min(tread.front, tread.back));
+        expect(off, seat.id).toBeLessThan(1e-9);
+      }
+    }
+    // The floors still come from the chart's index, so opening the section moves none of them.
+    expect(treadTops(built)).toEqual(treadTops(geometry(stateOf(curved(), []))));
+
+    // Raised 2 m, the section gets a parapet that follows its front row 0.6 m before each seat. (An end seat faces
+    // across the line to its one neighbour, so the parapet beside it runs a few micrometres nearer.)
+    const raised = geometry(stateOf(curved({ elevation: 200 })));
+    expect(raised.parapets.map((parapet) => [parapet.placeId, parapet.under.kind])).toEqual([['C', 'block']]);
+    const path = raised.parapets[0]?.path ?? [];
+    const front = rowSeats(raised, 'C-R1');
+    expect(front).toHaveLength(20);
+    for (const seat of front) {
+      expect(distanceToPath(seat.x, seat.z, path), seat.id).toBeCloseTo(0.6, 4);
+      expect(distanceToPath(seat.x + 0.6 * seat.facing[0], seat.z + 0.6 * seat.facing[1], path), seat.id).toBeLessThan(1e-9);
+    }
   });
 
   it('balcony-2-levels: the upper level gets a parapet 0.6 m before its front row and a soffit where the stalls lie beneath', () => {
@@ -280,6 +361,56 @@ describe('buildVenueGeometry', () => {
     expect(arena?.proscenium).toBeNull();
   });
 
+  it('the room stands 1.2 m beyond the outermost seat or shape and 1.5 m behind the last row, its ceiling at the highest of the proscenium top plus 1 m, the highest floor plus 3.2 m and 6 m, with pilasters about 1.6 m apart', () => {
+    // theatre-50: across the room its outermost thing is the proscenium, 5.9 m wide about x 0; at the front, the deck's
+    // back edge, z -2 m, moved 1.5 m upstage; at the back, its last row, z 4.6 m.
+    const room = geometry(stateOf(THEATRE)).room;
+    expect(room.minX).toBeCloseTo(-2.95 - 1.2, 9);
+    expect(room.maxX).toBeCloseTo(2.95 + 1.2, 9);
+    expect(room.minZ).toBeCloseTo(-3.5 - 1.2, 9);
+    expect(room.maxZ).toBeCloseTo(4.6 + 1.5, 9);
+    expect(room.floor).toBe(0);
+    // The proscenium's top is 4.4 m and the highest floor 0.72 m: 5.4 m and 3.92 m, both under 6 m.
+    expect(room.ceiling).toBe(6);
+    // 10.8 m from front to back: seven pilasters 1.54 m apart, the end ones half that from the walls.
+    expect(room.pilasters).toHaveLength(7);
+    const gap = 10.8 / 7;
+    expect(Math.abs(gap - 1.6)).toBeLessThan(0.1);
+    room.pilasters.forEach((z, k) => expect(z, `pilaster ${k}`).toBeCloseTo(room.minZ + gap * (k + 0.5), 9));
+
+    // A stage 20 m wide has a proscenium 9 m tall, its top 9.9 m: the ceiling is 1 m above it.
+    const wide = geometry(stateOf(changed(THEATRE, (copy) => {
+      const level = copy.levels[0];
+      if (level !== undefined) level.shapes = [{ kind: 'stage', points: [[-625, -200], [1375, -200], [1375, -50], [-625, -50]] }];
+    })));
+    expect(wide.stage?.proscenium?.top).toBeCloseTo(9.9, 9);
+    expect(wide.room.ceiling).toBeCloseTo(10.9, 9);
+
+    // balcony-heights' highest floor is its balcony's back row at 4.8 m, so the ceiling is 3.2 m above that, over its
+    // proscenium's top plus 1 m (5.575 m) and 6 m.
+    expect(geometry(stateOf(sample('balcony-heights'))).room.ceiling).toBeCloseTo(8, 9);
+  });
+
+  it("a wall rises from its level's floor to its height, 2.4 m unless its own ext says otherwise, and a decor shape is a floor inlay 5 mm high", () => {
+    // balcony-2-levels' rail is the balcony's one shape, standing on the balcony's floor at 3.2 m.
+    const walls = geometry(stateOf(BALCONY)).walls;
+    expect(walls.map((wall) => [wall.levelId, wall.shapeIndex, wall.kind])).toEqual([['balcony', 0, 'wall']]);
+    expect(walls[0]?.base).toBeCloseTo(3.2, 9);
+    expect(walls[0]?.top).toBeCloseTo(3.2 + 2.4, 9);
+    const lower = geometry(stateOf(changed(BALCONY, (copy) => {
+      const rail = copy.levels[1]?.shapes?.[0];
+      if (rail !== undefined) rail.ext = { height: 110 };
+    }))).walls;
+    expect(lower[0]?.top).toBeCloseTo(3.2 + 1.1, 9);
+
+    const decorated = geometry(stateOf(changed(THEATRE, (copy) => {
+      copy.levels[0]?.shapes?.push({ kind: 'decor', label: 'Rug', points: [[275, 300], [475, 300], [475, 350], [275, 350]] });
+    })));
+    expect(decorated.decor.map((decor) => [decor.levelId, decor.shapeIndex, decor.outline])).toEqual([['main', 1, [-1, 3, 1, 3, 1, 3.5, -1, 3.5]]]);
+    expect(decorated.decor[0]?.base).toBe(0);
+    expect(decorated.decor[0]?.top).toBeCloseTo(0.005, 12);
+  });
+
   it('with no stage anywhere every seat faces −y', () => {
     const bare = changed(CLUB, (copy) => {
       for (const level of copy.levels) delete level.shapes;
@@ -339,6 +470,21 @@ describe('buildVenueGeometry', () => {
     }))).tables[0];
     expect(long?.round).toBe(false);
     expect(long?.box.map((value) => Math.round(value * 100) / 100)).toEqual([3.45, 4.45, 4.55, 4.75]);
+
+    // Round means the seats' distances from the middle spread by less than 15% of their mean: two seats 1 m from it and
+    // two 0.862 m spread by 14.8%, and sit at a round top 0.931 less 0.45 m across; at 0.859 m they spread by 15.2%.
+    const spread = (near: number) =>
+      geometry(stateOf(changed(CLUB, (copy) => {
+        const at = (id: string, label: string, x: number, y: number) => ({ id, label, x, y, rank: 1, flags: [] });
+        const level = copy.levels[0];
+        if (level !== undefined) level.tables = [{ id: 'T1', name: 'Table 1', defaultCategory: 'A', seats: [at('T1-1', '1', 9, 4), at('T1-2', '2', 11, 4), at('T1-3', '3', 10, 4 - near), at('T1-4', '4', 10, 4 + near)] }];
+      }))).tables[0];
+    const under = spread(0.862);
+    expect(under?.round).toBe(true);
+    expect(under?.radius).toBeCloseTo(0.931 - 0.45, 9);
+    const over = spread(0.859);
+    expect(over?.round).toBe(false);
+    expect(over?.radius).toBe(0);
   });
 
   it('every sample, edges.chart.json included, builds without throwing and inside finite bounds', () => {
