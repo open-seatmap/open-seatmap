@@ -72,6 +72,8 @@ let introduced = false;
 /** The most work of one slice of the build, in milliseconds; how long the camera is still before it settles. */
 const SLICE_MS = 8;
 const SETTLE_MS = 150;
+/** The longest a build waits for the GPU to finish what it was handed before the build, in milliseconds. */
+const GPU_WAIT_MS = 1000;
 /** How many points of the places' rows are laid, and how many seats taken by their ids, between two steps of the view's own part of the build. */
 const POINT_STEP = 5000;
 const SEAT_STEP = 5000;
@@ -154,6 +156,36 @@ export function* sampleSteps(from: PickerState, geometry: VenueGeometry, metres:
     if (seats.size % SEAT_STEP === 0) yield;
   }
   return { samples, floors, seats };
+}
+
+/**
+ * Whether the GPU has done all it was handed before the build's first turn, or `GPU_WAIT_MS` have gone by since it was
+ * first asked: asked on the first turn, it puts a fence after all that and answers no; asked once on each later turn,
+ * it reads the fence and never waits, as a fence's state changes only between turns.
+ */
+function gpuDone(gl: WebGL2RenderingContext, now: () => number): () => boolean {
+  let fence: WebGLSync | null | undefined;
+  let from: number | undefined;
+  let done = false;
+  return () => {
+    if (done) return true;
+    if (fence === undefined) {
+      fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      done = fence === null;
+      return done;
+    }
+    if (fence === null) return true;
+    // A lost context answers null, not unsignalled: the build goes on, and fails as the context is lost.
+    if (gl.getSyncParameter(fence, gl.SYNC_STATUS) !== gl.UNSIGNALED) done = true;
+    else {
+      const at = now();
+      if (from === undefined) from = at;
+      done = at - from >= GPU_WAIT_MS;
+    }
+    if (done) gl.deleteSync(fence);
+    return done;
+  };
 }
 
 export function createVenueView(element: HTMLElement, store: PickerStore, options: VenueViewOptions): VenueView {
@@ -580,8 +612,16 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
     let made: Built | null = null;
     let ready: Programs | null = null;
     let used = false;
+    // What the GPU was handed before the build (on a first build the context's own making and the drawing buffer's
+    // size, on a later one the frames drawn) the first step that asks the GPU something would wait for, and hold the
+    // page: the build begins once the GPU has done it.
+    const caughtUp = gpuDone(renderer.getContext() as WebGL2RenderingContext, now);
     const slice = (): void => {
       if (gone) return;
+      if (!caughtUp()) {
+        buildTimer = setTimeout(slice, 0);
+        return;
+      }
       const end = now() + SLICE_MS;
       try {
         if (made !== null) {

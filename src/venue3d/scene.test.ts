@@ -2,7 +2,8 @@
 // colours by the seats' states, the seats whose state is not known, the view
 // from a seat, the contact shadows, the frames it owes, and what it frees.
 
-import { BufferGeometry, Color, InstancedMesh, LightShadow, Material, Matrix4, MeshBasicMaterial, Path, RenderTarget, Texture, Vector3, type DataTexture, type Mesh, type Object3D, type Scene, type ShaderMaterial } from 'three';
+import { BackSide, BufferGeometry, Color, InstancedMesh, LightShadow, Material, Matrix4, MeshBasicMaterial, Path, RenderTarget, Texture, Mesh as ThreeMesh, Vector3, type Camera, type DataTexture, type Mesh, type Object3D, type Scene, type ShaderMaterial } from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { generateArena } from '../samples/arena';
 import { chairLod } from './chair';
@@ -373,6 +374,71 @@ describe('the scene', () => {
     expect(Math.max(...made)).toBeLessThanOrEqual(2 * 20);
     expect(Math.max(...joined)).toBeLessThanOrEqual(20);
     expect(Math.max(...laid)).toBeLessThanOrEqual(500 + Math.max(parapet.path.length + parapet.under.outline.length, area.outline.length, wall.outline.length, decor.outline.length) / 2);
+  });
+
+  it("makes the full tier's room environment in steps: each part of the room, and the backdrop three's generator draws behind it, compiled in a step of its own, into a render target among the room's lights; each of their programs used in a step of its own; and the environment drawn in a step that compiles and uses none", () => {
+    const state = stateOf(sample('theatre-50'));
+    const geometry = buildVenueGeometry(state, resolveHeights(state));
+    // A renderer that logs, with the step of the build it came in, each tree compiled (with the scene whose lights it is
+    // compiled among, and the render target then), each material whose program is used, and each draw.
+    type Logged = { kind: 'compile'; root: Object3D; scene: Object3D; target: unknown } | { kind: 'use'; material: Material } | { kind: 'draw'; scene: Object3D };
+    const log: (Logged & { step: number })[] = [];
+    let step = 0;
+    let target: unknown = null;
+    const renderer = Object.assign(fakeRenderer(), {
+      getRenderTarget: () => target,
+      setRenderTarget: (next: unknown) => {
+        target = next;
+      },
+      compile: (...[root, , scene]: [Object3D, Camera, (Object3D | null)?]) => {
+        log.push({ kind: 'compile', root, scene: scene ?? root, target, step });
+      },
+      render: (scene: Object3D) => {
+        log.push({ kind: 'draw', scene, step });
+      },
+      properties: { get: (material: Material) => ({ currentProgram: { getUniforms: () => log.push({ kind: 'use', material, step }), getAttributes: () => undefined } }) },
+    });
+    const steps = sceneSteps(geometry, { tier: 'full', colours: COLOURS, reducedMotion: () => false, doc: fakeDocument().doc, renderer });
+    for (;;) {
+      const next = steps.next();
+      if (next.done === true) {
+        expect(next.value.scene.environment).not.toBeNull();
+        next.value.dispose();
+        break;
+      }
+      step += 1;
+    }
+    const parts: Mesh[] = [];
+    new RoomEnvironment().traverse((object) => {
+      if (object instanceof ThreeMesh) parts.push(object);
+    });
+    expect(parts.length).toBeGreaterThanOrEqual(4);
+    // Every part of the room compiled among the room's lights, and the backdrop alone, as the generator draws each.
+    const compiled = log.flatMap((one) => (one.kind === 'compile' ? [one] : []));
+    expect(compiled).toHaveLength(parts.length + 1);
+    expect(compiled.filter((one) => one.scene instanceof RoomEnvironment && one.root.parent === one.scene)).toHaveLength(parts.length);
+    const backdrops = compiled.filter((one) => one.scene === one.root);
+    expect(backdrops).toHaveLength(1);
+    const backdrop = backdrops[0]?.root;
+    expect(backdrop).toBeInstanceOf(ThreeMesh);
+    const backdropMaterial = (backdrop as Mesh).material as Material;
+    expect([backdropMaterial.type, backdropMaterial.side]).toEqual(['MeshBasicMaterial', BackSide]);
+    // Into a render target, which three draws with no tone mapping, and the generator draws into one; a step each.
+    expect(compiled.filter((one) => one.target === null)).toEqual([]);
+    expect(new Set(compiled.map((one) => one.step)).size).toBe(compiled.length);
+    // Each program then used once, a step each, after every compile.
+    const materials = compiled.flatMap((one) => [(one.root as Mesh).material].flat());
+    const used = log.flatMap((one) => (one.kind === 'use' ? [one] : []));
+    expect(used.map((one) => one.material)).toEqual(materials);
+    expect(new Set(used.map((one) => one.step)).size).toBe(used.length);
+    expect(Math.min(...used.map((one) => one.step))).toBeGreaterThan(Math.max(...compiled.map((one) => one.step)));
+    // The environment drawn and blurred last, in a step of its own that compiles and uses nothing.
+    const drawn = log.flatMap((one) => (one.kind === 'draw' ? [one] : []));
+    expect(drawn.length).toBeGreaterThanOrEqual(6);
+    const drawStep = (drawn[0] as { step: number }).step;
+    expect(drawn.filter((one) => one.step !== drawStep)).toEqual([]);
+    expect(drawStep).toBeGreaterThan(Math.max(...used.map((one) => one.step)));
+    expect(log.filter((one) => one.step === drawStep && one.kind !== 'draw')).toEqual([]);
   });
 
   it('dispose frees every geometry, material and texture it made', () => {

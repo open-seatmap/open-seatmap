@@ -85,7 +85,7 @@ import type { SeatDrawState, VenueColours } from '../picker/index';
 import { CHAIR_TOP, CHAIR_WIDTH, chairFit, chairLod, chairParts, joined, type Lod, type Tier } from './chair';
 import type { GeoSeat, VenueGeometry } from './geometry';
 import { createLights } from './lights';
-import { VENUE, roomEnvironment, toneRenderer, upholstery, venueMaterials } from './materials';
+import { VENUE, roomEnvironment, roomEnvironmentSteps, toneRenderer, upholstery, venueMaterials } from './materials';
 import { PLAQUE, cellUv, createPlaques, plaqueAtlas, plaqueSize } from './plaques';
 
 export interface VenueScene {
@@ -266,8 +266,9 @@ function drawCount(mesh: InstancedMesh, count: number): void {
  * stands on, of the outlines of standing areas, walls and decorations), after
  * each of a level's floors, after every 20 tables made and every 20 of their
  * tops or pedestals joined, after every 500 chairs, after each level's chairs
- * are bucketed, and before the seats are laid out, and returns the scene when
- * it is done.
+ * are bucketed, on the full tier after each step of the room's environment
+ * (`roomEnvironmentSteps`), and before the seats are laid out, and returns the
+ * scene when it is done.
  */
 export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Generator<void, VenueScene> {
   const { colours, renderer } = options;
@@ -858,6 +859,8 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
     assign();
   }
 
+  // The full tier's room environment, in steps of its own, which `applyTier` then takes.
+  if (options.tier === 'full') environment = yield* roomEnvironmentSteps(renderer);
   applyTier(options.tier);
   yield;
   assign();

@@ -66,15 +66,18 @@ export function readyPrograms(renderer: WebGLRenderer, scene: Scene, camera: Cam
     compiled: Promise.all(compiled),
     use() {
       const material = left.shift();
-      if (material !== undefined) {
-        const program = (renderer.properties.get(material) as { currentProgram?: { getUniforms(): unknown; getAttributes(): unknown } } | undefined)?.currentProgram;
-        program?.getUniforms();
-        program?.getAttributes();
-      }
+      if (material !== undefined) useProgram(renderer, material);
       return left.length > 0;
     },
     dispose() {
       for (const depth of depths.values()) depth.dispose();
     },
   };
+}
+
+/** Uses the program `renderer` compiled for `material` once, where it has one: three asks the GPU about it then, and waits for its link. */
+export function useProgram(renderer: WebGLRenderer, material: Material): void {
+  const program = (renderer.properties.get(material) as { currentProgram?: { getUniforms(): unknown; getAttributes(): unknown } } | undefined)?.currentProgram;
+  program?.getUniforms();
+  program?.getAttributes();
 }

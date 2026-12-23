@@ -9,7 +9,7 @@ import type { PickerState } from '../picker/index';
 import { rig, sample } from '../picker/rig.test';
 import { generateArena } from '../samples/arena';
 import { orbitPose } from './camera';
-import { PICTURE_DRAWS, lastRenderer } from './gl-rig.test';
+import { PICTURE_DRAWS, gpu, lastRenderer } from './gl-rig.test';
 import { mountVenueView } from './index';
 import { COLOURS, house, instanceSeats, named, stateOf } from './scene-rig.test';
 import { resolveHeights } from './heights';
@@ -28,6 +28,7 @@ const ended: (() => void)[] = [];
 
 afterEach(() => {
   for (const end of ended.splice(0)) end();
+  Object.assign(gpu, { polls: 0, never: false });
   document.body.replaceChildren();
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -974,6 +975,34 @@ describe('the view', () => {
         expect([...materials].filter((material) => !used.has(material)).map((material) => material.type), tier).toEqual([]);
       }
     }
+  });
+
+  it('a build asks the GPU nothing until the GPU has done what it was handed before: it waits on a fence, asked once on each later turn, and goes on after a second where the fence never signals', async () => {
+    const quiet = (events: { kind: string }[]): string[] => events.flatMap((event) => (event.kind === 'fence' || event.kind === 'poll' ? [] : [event.kind]));
+    for (const tier of ['lite', 'full'] as const) {
+      gpu.polls = 5;
+      const m = await mounted(THEATRE, { tier });
+      ended.push(() => m.view.dispose());
+      const { events } = m.gl;
+      expect(events[0]?.kind, tier).toBe('fence');
+      const polls = events.flatMap((event) => (event.kind === 'poll' ? [event] : []));
+      expect(polls.map((poll) => poll.signalled), tier).toEqual([false, false, false, false, false, true]);
+      // Each on a turn of its own, of the timers' clock.
+      expect(polls.every((poll, i) => i === 0 || poll.at > (polls[i - 1] as { at: number }).at), tier).toBe(true);
+      // Nothing readied or drawn before the GPU is done: on the full tier the room's environment neither, whose programs
+      // are used as it is made.
+      const signalled = events.findIndex((event) => event.kind === 'poll' && event.signalled);
+      expect(quiet(events.slice(0, signalled)), tier).toEqual([]);
+      if (tier === 'full') expect(events.slice(signalled).some((event) => event.kind === 'use' && event.material.type === 'MeshStandardMaterial'), tier).toBe(true);
+      expect(m.gl.drawn.length, tier).toBeGreaterThan(0);
+    }
+    // A fence that never signals: the build waits a second, then goes on.
+    gpu.never = true;
+    const m = await mounted(THEATRE, { run: 900 });
+    ended.push(() => m.view.dispose());
+    expect(quiet(m.gl.events)).toEqual([]);
+    await m.advance(1100);
+    expect(m.gl.drawn.length).toBeGreaterThan(0);
   });
 
   it('inspect() counts the draw calls and triangles of the last frame\'s picture, and leaves out what the frame drew into its shadow maps', async () => {

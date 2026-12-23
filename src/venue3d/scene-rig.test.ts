@@ -138,6 +138,8 @@ export function fakeRenderer(pixelRatio = 1): WebGLRenderer {
     clearDepth: () => undefined,
     compile: () => undefined,
     render: () => undefined,
+    // No program is made: there is none to use.
+    properties: { get: () => ({}) },
   };
   return fake as unknown as WebGLRenderer;
 }

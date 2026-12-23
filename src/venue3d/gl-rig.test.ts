@@ -38,8 +38,14 @@ export interface FakeGl {
    * What was readied and drawn, in order: each tree `compileAsync` was handed and the render target then, when it
    * settled, each material whose program was used, and each frame drawn, by its scene.
    */
-  events: ({ kind: 'compile'; root: Three.Object3D; target: unknown } | { kind: 'compiled'; root: Three.Object3D } | { kind: 'use'; material: Three.Material } | { kind: 'draw'; scene: Three.Scene })[];
+  events: ({ kind: 'compile'; root: Three.Object3D; target: unknown } | { kind: 'compiled'; root: Three.Object3D } | { kind: 'use'; material: Three.Material } | { kind: 'draw'; scene: Three.Scene } | { kind: 'fence' } | { kind: 'poll'; signalled: boolean; at: number })[];
 }
+
+/**
+ * How the stand-in context's fences signal: after `polls` unsignalled answers each, or never. A test sets it before it
+ * mounts a view, and puts it back after.
+ */
+export const gpu = { polls: 0, never: false };
 
 /** What each frame of a stand-in renderer counts as drawn: into its shadow maps, and in its picture. */
 export const SHADOW_DRAWS = { calls: 2, triangles: 1000 } as const;
@@ -72,8 +78,28 @@ export function fakeRenderers(three: typeof Three): typeof Three.WebGLRenderer {
         info.render.triangles += SHADOW_DRAWS.triangles;
       },
     };
+    // A context of fences only: each signals once it has been asked as often as `gpu` says, unless it never does.
+    const context = {
+      SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
+      SYNC_STATUS: 0x9114,
+      UNSIGNALED: 0x9118,
+      SIGNALED: 0x9119,
+      flush: () => undefined,
+      fenceSync: () => {
+        record.events.push({ kind: 'fence' });
+        return { asked: 0 };
+      },
+      getSyncParameter: (fence: { asked: number }) => {
+        fence.asked += 1;
+        const signalled = !gpu.never && fence.asked > gpu.polls;
+        record.events.push({ kind: 'poll', signalled, at: Date.now() });
+        return signalled ? context.SIGNALED : context.UNSIGNALED;
+      },
+      deleteSync: () => undefined,
+    };
     return {
       domElement: params.canvas,
+      getContext: () => context,
       toneMapping: three.NoToneMapping,
       toneMappingExposure: 0,
       outputColorSpace: three.LinearSRGBColorSpace,

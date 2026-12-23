@@ -25,27 +25,32 @@
 // The renderer maps tones with three's Neutral tone mapping at an exposure of
 // 1, which keeps a base colour true, and writes sRGB. On the full tier the
 // room has three's RoomEnvironment as its environment, made once through a
-// PMREMGenerator, at 0.25.
+// PMREMGenerator, in steps, at 0.25.
 
 import {
+  BackSide,
+  BoxGeometry,
   Color,
   DataTexture,
   DoubleSide,
   LinearFilter,
+  Mesh,
   MeshBasicMaterial,
   MeshPhysicalMaterial,
   MeshStandardMaterial,
   NeutralToneMapping,
   PMREMGenerator,
+  PerspectiveCamera,
   RepeatWrapping,
   SRGBColorSpace,
   ShaderChunk,
+  WebGLRenderTarget,
   type Material,
-  type WebGLRenderTarget,
   type WebGLRenderer,
 } from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { Tier } from './chair';
+import { useProgram } from './programs';
 
 /** The view's own colours. */
 export const VENUE = {
@@ -236,12 +241,51 @@ export function toneRenderer(renderer: WebGLRenderer): void {
   renderer.outputColorSpace = SRGBColorSpace;
 }
 
-/** The room's environment for soft reflections, made once: three's RoomEnvironment through a PMREMGenerator, whose own parts are freed at once. */
+/** The room's environment for soft reflections, made once, at once: `roomEnvironmentSteps` run to its end. */
 export function roomEnvironment(renderer: WebGLRenderer): WebGLRenderTarget {
-  const generator = new PMREMGenerator(renderer);
+  const steps = roomEnvironmentSteps(renderer);
+  for (;;) {
+    const step = steps.next();
+    if (step.done === true) return step.value;
+  }
+}
+
+/**
+ * The room's environment, a step at a time: three's RoomEnvironment drawn and blurred through a PMREMGenerator, whose
+ * own parts are freed once it is made. Drawn at once, the call that draws it would compile the programs of the room's
+ * parts and wait for each. So first each part of the room, and the backdrop three's generator draws behind a scene
+ * with no background of its own, is compiled in a step of its own, as the generator draws it: into a render target,
+ * which three draws with no tone mapping, among the room's lights (the backdrop among none); then each program is used
+ * once, a step each; and the environment is drawn in a last step, which compiles only the generator's own programs.
+ */
+export function* roomEnvironmentSteps(renderer: WebGLRenderer): Generator<void, WebGLRenderTarget> {
   const room = new RoomEnvironment();
-  const target = generator.fromScene(room, 0.04);
-  room.dispose();
+  const backdrop = new Mesh(new BoxGeometry(), new MeshBasicMaterial({ side: BackSide, depthWrite: false, depthTest: false }));
+  const camera = new PerspectiveCamera(90, 1, 0.1, 100);
+  const parts: Mesh[] = [];
+  room.traverse((object) => {
+    if (object instanceof Mesh) parts.push(object);
+  });
+  const target = new WebGLRenderTarget(1, 1);
+  const materials: Material[] = [];
+  for (const part of [...parts, backdrop]) {
+    const before = renderer.getRenderTarget();
+    renderer.setRenderTarget(target);
+    renderer.compile(part, camera, part === backdrop ? null : room);
+    renderer.setRenderTarget(before);
+    materials.push(...[part.material as Material | Material[]].flat());
+    yield;
+  }
+  target.dispose();
+  for (const material of materials) {
+    useProgram(renderer, material);
+    yield;
+  }
+  const generator = new PMREMGenerator(renderer);
+  const made = generator.fromScene(room, 0.04);
   generator.dispose();
-  return target;
+  room.dispose();
+  backdrop.geometry.dispose();
+  backdrop.material.dispose();
+  return made;
 }

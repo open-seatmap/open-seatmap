@@ -603,16 +603,16 @@ test('building the 30,000-seat arena makes no long task over 50 ms once the rend
 });
 
 for (const [tier, motion] of [['lite', false], ['full', false], ['full', true]] as const) {
-  test(`${tier}${motion ? '' : ', motion reduced'}: theatre-50's 3D view makes no long task over 50 ms from its first frame to 4 s after it, the frame that first draws its chairs included`, async ({ page }) => {
+  test(`${tier}${motion ? '' : ', motion reduced'}: theatre-50's 3D view makes no long task over 50 ms once the renderer is made, until 4 s after its first frame: the build${tier === 'full' ? ' with the room environment' : ''}, the first frame and the frame that first draws its chairs included`, async ({ page }) => {
     const run = await comingUp(page, `chart=theatre-50&tier=${tier}`, motion, 4000);
-    // The task of the first frame, which ends as the view says it is ready, and every task after it.
-    const frames = run.tasks.filter((task) => task.start + task.duration >= run.ready - 1);
-    const summary = { longTasksAfterMountMs: run.tasks.map((task) => [ms(task.start - run.ready), ms(task.duration)]) };
+    // Every task from the mount's return on: the build, slice after slice, the programs readied, the end turn, the
+    // first frame, which ends as the view says it is ready, and every task after it.
+    const summary = { mountMs: ms(run.mount.ms), mountLongTasksMs: run.mount.tasks.map(ms), longTasksAfterMountMs: run.tasks.map((task) => [ms(task.start - run.ready), ms(task.duration)]) };
     test.info().annotations.push({ type: 'coming up', description: JSON.stringify(summary) });
     expect((await inspect(page)).tier).toBe(tier);
     // The chairs are drawn by then: the sections the view sees were read.
     expect(await page.evaluate(() => Object.keys((window.demo as unknown as Demo).pickers[0]?.getState().taken ?? {}).length)).toBeGreaterThan(0);
-    expect(frames.filter((task) => task.duration > 50), JSON.stringify(summary)).toEqual([]);
+    expect(run.tasks.filter((task) => task.duration > 50), JSON.stringify(summary)).toEqual([]);
   });
 }
 
