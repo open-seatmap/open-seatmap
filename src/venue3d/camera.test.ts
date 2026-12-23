@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CameraPreset } from '../picker/index';
 import { dollyRange, fitPoints, fovRange, orbitPose, seatFov, seatLook } from './camera';
 import { CHAIR_TOP } from './chair';
-import { captionAnchors } from './labels';
+import { captionAnchors, stagePoint } from './labels';
 import { sample } from '../picker/rig.test';
 import { seatOf, stateOf } from './scene-rig.test';
 import { INSETS, SIZES, drag, drawnAt, expectAt, fittedOf, geometryOf, labelAt, mounted, pointer, shownLabels, wheel } from './view-rig.test';
@@ -258,6 +258,29 @@ describe('the cameras', () => {
       }
     }
   });
+});
+
+// What the fit holds, point by point.
+it("the fit holds each row's first, middle and last point and each seat at a table, at its floor and at a chair's top, the stage's front, the stage label's point and every caption's point", () => {
+  for (const chart of [THEATRE, sample('mixed-floor')]) {
+    const g = geometryOf(stateOf(chart));
+    const caption = { point: new Vector3(1, 2, 3) };
+    const points = fitPoints(g, [caption]);
+    const has = (x: number, y: number, z: number): boolean => points.some((point) => point.distanceTo(new Vector3(x, y, z)) < 1e-9);
+    for (const tread of g.treads) {
+      const count = tread.path.length / 2;
+      for (const k of [0, count >> 1, count - 1]) for (const up of [0, CHAIR_TOP]) expect(has(tread.path[2 * k] ?? 0, tread.top + up, tread.path[2 * k + 1] ?? 0)).toBe(true);
+    }
+    const tables = g.seats.filter((seat) => seat.rowId === null);
+    for (const seat of tables) for (const up of [0, CHAIR_TOP]) expect(has(seat.x, seat.floor + up, seat.z)).toBe(true);
+    const stage = g.stage;
+    if (stage === null) throw new Error('no stage');
+    expect([has(stage.front[0], stage.top, stage.front[1]), has(stage.front[2], stage.top, stage.front[3])]).toEqual([true, true]);
+    expect(points).toContain(caption.point);
+    const label = stagePoint(stage);
+    expect(has(label.x, label.y, label.z)).toBe(true);
+    expect(points.length).toBe(g.treads.reduce((sum, tread) => sum + 2 * new Set([0, (tread.path.length / 2) >> 1, tread.path.length / 2 - 1]).size, 0) + 2 * tables.length + 3 + 1);
+  }
 });
 
 // The view from each kind of seat stands at its own height.
