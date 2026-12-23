@@ -496,7 +496,7 @@ describe('what the real module is handed of the state is frozen, with each seat,
     expect(holdsOf(p, 'S1-A-1')).toHaveLength(1);
   });
 
-  it("a module that writes the rule into the map of the state it is handed: the map is frozen, the rule stays reserved through the polls, and a tap of its own meets the buyer's question with nothing held", async () => {
+  it("a module that writes the rule into the map of the state it is handed: the map is frozen, and so is a new one the service answers, the rule stays reserved through the polls, and a tap of its own meets the buyer's question with nothing held", async () => {
     const taken: boolean[] = [];
     const p = await page(
       {},
@@ -516,6 +516,16 @@ describe('what the real module is handed of the state is frozen, with each seat,
     expect(taken.length).toBeGreaterThan(0);
     expect(taken.some(Boolean)).toBe(false);
     expect(p.picker.getState().map?.rules.accessibleSeats).toBeUndefined();
+    expect(p.picker.getState().accessibleSeats).toBe('reserved');
+    // A map that changes between reads is a new one, and frozen as the first was.
+    const first = p.picker.getState().map;
+    p.service.setAccessibleSeats('reserved');
+    taken.length = 0;
+    await p.advance(13_000);
+    expect(p.picker.getState().map).not.toBe(first);
+    expect(p.picker.getState().map?.rules.accessibleSeats).toBe('reserved');
+    expect(taken.length).toBeGreaterThan(0);
+    expect(taken.some(Boolean)).toBe(false);
     expect(p.picker.getState().accessibleSeats).toBe('reserved');
     p.got.options?.onSeatTap('S1-A-1', 'mouse', 60);
     expect(p.picker.getState().confirmation).toEqual({ kind: 'wheelchair', seatId: 'S1-A-1' });
