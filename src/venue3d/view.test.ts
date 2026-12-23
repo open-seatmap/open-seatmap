@@ -181,6 +181,28 @@ describe('the view', () => {
     expect(m.camera().fov).toBeLessThan(m.view.inspect().fovDeg * 1.35 - 1);
   });
 
+  it('onReady comes once, after the first frame, however many follow; a hidden tab draws nothing, and the view draws again once the tab is shown', async () => {
+    const m = await mounted(THEATRE, { preset: 'panel' });
+    ended.push(() => m.view.dispose());
+    expect(m.heard.ready).toEqual([1]);
+    m.view.show('seat', 'S1-C-5');
+    await m.advance(1600);
+    drag(m.canvas, 40, 0);
+    await m.advance(200);
+    expect(m.gl.drawn.length).toBeGreaterThan(20);
+    expect(m.heard.ready).toEqual([1]);
+    const hidden = vi.spyOn(Document.prototype, 'hidden', 'get').mockReturnValue(true);
+    const drawn = m.gl.drawn.length;
+    drag(m.canvas, 40, 0);
+    m.view.show('overview');
+    await m.advance(2000);
+    expect(m.gl.drawn.length).toBe(drawn);
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    await m.advance(50);
+    expect(m.gl.drawn.length).toBeGreaterThan(drawn);
+  });
+
   it('the house lights fall to 35% in the seat view and come back on the way out', async () => {
     const m = await mounted(THEATRE, { preset: 'panel' });
     ended.push(() => m.view.dispose());

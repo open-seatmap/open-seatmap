@@ -8,8 +8,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PickerState } from '../picker/index';
 import { sample } from '../picker/rig.test';
 import { LABELS_MOST, ROW_LETTERS_PX, captionAnchors, createLabels, stagePoint, type LabelSpot } from './labels';
-import { stateOf } from './scene-rig.test';
-import { WORDS, drag, drawnAt, geometryOf, mounted, shownLabels, wheel, type Mounted } from './view-rig.test';
+import { seatOf, stateOf } from './scene-rig.test';
+import { WORDS, drag, drawnAt, expectAt, geometryOf, labelAt, mounted, shownLabels, wheel, type Mounted } from './view-rig.test';
 
 vi.mock('three', async (importOriginal) => {
   const three = await importOriginal<typeof import('three')>();
@@ -118,6 +118,78 @@ describe('the labels', () => {
     });
     expect(inPicture.length).toBeGreaterThan(0);
     expect(shownLabels(m.view)).toEqual([]);
+  });
+
+  it("each label stands where the spec puts it: a row's letter 0.4 m beyond each end seat, a caption 0.8 m before its place's front row and 0.1 m over its floor, the stage's at the top of its proscenium or else 2.5 m over its middle; a pin 1.05 m over its seat, the most recently held one's where pins overlap; a pin and a tooltip over their point, or under it near the top edge", async () => {
+    const m = await mounted(THEATRE, { preset: 'desktop', state: stateOf(THEATRE) });
+    ended.push(() => m.view.dispose());
+    const g = geometryOf(m.state());
+    // Where a label stands, to the thousandth of a pixel its transform is written to.
+    const near = (label: HTMLElement, point: Vector3): boolean => {
+      const [x, y] = labelAt(label);
+      const [px, py] = drawnAt(m.camera(), point, 1280, 800);
+      return Math.hypot(x - px, y - py) < 0.01;
+    };
+    // Each row's letter: 0.4 m beyond either end seat of the row, outward along it, at its tread.
+    const rows = shownLabels(m.view, 'row');
+    expect(rows.length).toBeGreaterThan(0);
+    const ends: { text: string; point: Vector3 }[] = [];
+    for (const tread of g.treads) {
+      const seats = g.seats.filter((seat) => seat.placeId === tread.placeId && seat.rowId === tread.rowId);
+      const along = new Vector3(tread.facing[1], 0, -tread.facing[0]);
+      seats.sort((a, b) => a.x * along.x + a.z * along.z - (b.x * along.x + b.z * along.z));
+      for (const [end, next] of [
+        [seats[0], seats[1]],
+        [seats[seats.length - 1], seats[seats.length - 2]],
+      ]) {
+        if (end === undefined || next === undefined) throw new Error('a row of one seat');
+        const out = new Vector3(end.x - next.x, 0, end.z - next.z).normalize();
+        ends.push({ text: `Row ${tread.rowId}`, point: new Vector3(end.x + out.x * 0.4, tread.top, end.z + out.z * 0.4) });
+      }
+    }
+    for (const label of rows) expect(ends.some((end) => end.text === label.textContent && near(label, end.point))).toBe(true);
+    // Each place's caption: 0.8 m before its front row, along the way the row faces, and 0.1 m over its floor.
+    const captions = shownLabels(m.view, 'caption');
+    expect(captions).toHaveLength(2);
+    for (const label of captions) {
+      const id = (label.textContent ?? '').replace('Place ', '').replace('Band · $25.00', '');
+      const ahead = (tread: (typeof g.treads)[number]): number => (tread.path[0] ?? 0) * tread.facing[0] + (tread.path[1] ?? 0) * tread.facing[1];
+      const front = g.treads.filter((tread) => tread.placeId === id).sort((a, b) => ahead(b) - ahead(a))[0];
+      if (front === undefined) throw new Error(`no rows of ${id}`);
+      const k = (front.path.length >> 2) * 2;
+      expect([id, near(label, new Vector3((front.path[k] ?? 0) + front.facing[0] * 0.8, front.top + 0.1, (front.path[k + 1] ?? 0) + front.facing[1] * 0.8))]).toEqual([id, true]);
+    }
+    // The stage's: at the top of its proscenium, else 2.5 m over its middle.
+    const stage = g.stage;
+    const arch = stage?.proscenium;
+    if (stage === null || arch === null || arch === undefined) throw new Error('no proscenium');
+    expectAt(stagePoint(stage), new Vector3((arch.line[0] + arch.line[2]) / 2, arch.top, (arch.line[1] + arch.line[3]) / 2));
+    expectAt(stagePoint({ ...stage, proscenium: null }), new Vector3(stage.focus[0], stage.top + 2.5, stage.focus[1]));
+    const [stageLabel] = shownLabels(m.view, 'stage');
+    if (stageLabel === undefined) throw new Error('no stage label');
+    expect(near(stageLabel, stagePoint(stage))).toBe(true);
+
+    // Labels of a size: two seats held side by side, their pins overlapping; the one held last is shown, 1.05 m over it.
+    sized(80, 20);
+    m.update(m.state(), ['S1-C-5', 'S1-C-6']);
+    await m.advance(50);
+    const pins = shownLabels(m.view, 'yours');
+    expect(pins).toHaveLength(1);
+    const [x, y] = labelAt(pins[0] as HTMLElement);
+    const last = seatOf(g, 'S1-C-6');
+    const [px, py] = drawnAt(m.camera(), new Vector3(last.x, last.floor + 1.05, last.z), 1280, 800);
+    expect(Math.hypot(x + 40 - px, y + 20 - py)).toBeLessThan(0.01);
+    // A pin and a tooltip stand over their point, and under it where they would cross the top edge.
+    const layer = document.createElement('div');
+    createLabels(layer).draw([
+      { key: 'tooltip', kind: 'tooltip', parts: ['Seat'], x: 300, y: 100 },
+      { key: 'yours:a', kind: 'yours', parts: ['Yours'], x: 600, y: 10 },
+      { key: 'yours:b', kind: 'yours', parts: ['Yours'], x: 900, y: 100 },
+    ]);
+    // (The layer holds them in the order of their kinds: the pins, then the tooltip.)
+    expect([...layer.children].map((label) => (label as HTMLElement).style.getPropertyValue('transform'))).toEqual(['translate(560px, 10px)', 'translate(860px, 80px)', 'translate(260px, 80px)']);
+    createLabels(layer).draw([{ key: 'tooltip', kind: 'tooltip', parts: ['Seat'], x: 300, y: 19 }]);
+    expect((layer.lastElementChild as HTMLElement).style.getPropertyValue('transform')).toBe('translate(260px, 19px)');
   });
 
   it("under a band's highlight, every other band's captions are at 40%, by the category the map sells a place in, else the chart's; the pin, the stage and the rows' letters stay whole", async () => {

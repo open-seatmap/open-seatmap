@@ -10,7 +10,7 @@ import { generateArena } from '../samples/arena';
 import { orbitPose } from './camera';
 import { pickSeat, pitchOf, seatBoxSteps, seatBoxes, seatPoint } from './picking';
 import { seatOf, stateOf } from './scene-rig.test';
-import { drag, drawnAt, fittedOf, geometryOf, mounted, tap } from './view-rig.test';
+import { drag, drawnAt, fittedOf, geometryOf, mounted, pointer, tap } from './view-rig.test';
 
 vi.mock('three', async (importOriginal) => {
   const three = await importOriginal<typeof import('three')>();
@@ -37,6 +37,9 @@ describe('picking', () => {
     const at = m.view.project('S1-C-5');
     if (at === null) throw new Error('S1-C-5 is off the screen');
     expect([at.x, at.y]).toEqual(drawn('S1-C-5'));
+    // A seat's point is 0.62 m over its floor.
+    const held = seatOf(g, 'S1-C-5');
+    expect([at.x, at.y]).toEqual(drawnAt(m.camera(), new Vector3(held.x, held.floor + 0.62, held.z), 1280, 800));
     // A finger a few pixels off the seat: that seat, with how far it is drawn from the nearest seat beside it, which
     // is less than a finger's 44 px over the whole venue.
     tap(m.canvas, at.x + 3, at.y + 2, 'touch');
@@ -90,6 +93,20 @@ describe('picking', () => {
     tap(m.canvas, again.x, again.y, 'mouse');
     tap(m.canvas, again.x, again.y, 'touch');
     expect(m.heard.taps).toHaveLength(2);
+  });
+
+  it('a mouse with no button pressed hovers a seat, at most once a frame; a finger or a pen that moves over one hovers none', async () => {
+    const m = await mounted(THEATRE, { preset: 'desktop', state: stateOf(THEATRE) });
+    ended.push(() => m.view.dispose());
+    const at = m.view.project('S1-C-5');
+    if (at === null) throw new Error('S1-C-5 is off the screen');
+    for (const pointerType of ['touch', 'pen']) pointer(m.canvas, 'pointermove', 3, at.x, at.y, { pointerType, buttons: 0 });
+    await m.advance(50);
+    expect(m.heard.hovers).toEqual([]);
+    pointer(m.canvas, 'pointermove', 3, at.x, at.y, { pointerType: 'mouse', buttons: 0 });
+    pointer(m.canvas, 'pointermove', 3, at.x + 1, at.y, { pointerType: 'mouse', buttons: 0 });
+    await m.advance(50);
+    expect(m.heard.hovers).toEqual(['S1-C-5']);
   });
 
   it('with no box hit, a mouse means the nearest seat within 20 px and a finger the nearest within max(22 px, half the pitch)', async () => {

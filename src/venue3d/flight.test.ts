@@ -121,6 +121,45 @@ describe('the flights', () => {
     expectAt(frames[0]?.eye ?? new Vector3(), seatEye('S1-C-5'));
   });
 
+  it("a zoom step flies 260 ms, straight and eased out (seven eighths of the way at half its time); a tap's zoom flies 380 ms the same way; the view from a seat flies back to the pose of the whole venue the buyer left", async () => {
+    const state = stateOf(THEATRE);
+    const fitted = fittedOf(state, 'panel');
+    const m = await mounted(THEATRE, { preset: 'panel', state });
+    ended.push(() => m.view.dispose());
+    /** Flies the view with `go`, and expects every frame of the flight on the straight line to where it lands, eased out over `ms` from its first frame, and none at its end before then. */
+    const expectStraight = async (go: () => void, ms: number): Promise<Vector3> => {
+      const from = m.eye();
+      const asked = performance.now();
+      go();
+      await m.advance(ms + 200);
+      const to = m.eye();
+      expect(from.distanceTo(to)).toBeGreaterThan(0.5);
+      const frames = since(m.gl, asked);
+      const t0 = frames[0]?.at ?? Infinity;
+      const flown = frames.filter((frame) => frame.at < t0 + ms);
+      expect(flown.length).toBeGreaterThan(ms / 20);
+      for (const frame of flown) {
+        expectAt(frame.eye, from.clone().lerp(to, easeOut((frame.at - t0) / ms)), 5);
+        if (frame.at < t0 + 0.9 * ms) expect(frame.eye.distanceTo(to)).toBeGreaterThan(1e-4);
+      }
+      const half = flown.find((frame) => frame.at - t0 === 128);
+      if (half === undefined) throw new Error('no frame near half the flight');
+      expect(half.eye.distanceTo(from) / to.distanceTo(from)).toBeCloseTo(easeOut(128 / ms), 9);
+      return to;
+    };
+    expectAt(await expectStraight(() => m.view.zoom(1), 260), orbitPose({ ...fitted, dist: fitted.dist / 1.35 }).eye);
+    expect(easeOut(0.5)).toBe(0.875);
+    await expectStraight(() => m.view.zoomToPitch('S1-C-5', 48), 380);
+    // The buyer moved the whole venue (the two zooms); from a seat, the view flies back to that pose, not to the fit.
+    const left = m.eye();
+    m.view.show('seat', 'S1-C-5');
+    await m.advance(1600);
+    m.view.show('overview');
+    await m.advance(1300);
+    expectAt(m.eye(), left);
+    expect(m.heard.cameras[m.heard.cameras.length - 1]).toEqual({ mode: 'overview', moved: true });
+  });
+
   it('a flight to the fitted whole venue lands at the fit of the size and placement the view has as it lands, and a flight to a seat at the field of view of that size', async () => {
     const state = stateOf(THEATRE);
     const resized = (m: Mounted, width: number, height: number): void => {

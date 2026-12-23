@@ -372,3 +372,50 @@ it("a wheel zooms by exp(deltaY × 0.0015), at most twice a turn: the whole venu
   await m.advance(50);
   expect(m.camera().fov / fov).toBeCloseTo(Math.exp(-100 * 0.0015), 9);
 });
+
+// The spec's poses, word for word.
+it("each preset's pose of the whole venue is the spec's: desktop 0.30 rad from the centre line, 0.80 rad from the vertical, 30°; panel 0.24 rad, 0.72 rad, 34°; phone 0.06 rad, 0.45 rad, 28°", async () => {
+  const state = stateOf(THEATRE);
+  for (const [preset, pose] of [
+    ['desktop', [0.3, 0.8, 30]],
+    ['panel', [0.24, 0.72, 34]],
+    ['phone', [0.06, 0.45, 28]],
+  ] as const) {
+    const m = await mounted(THEATRE, { preset, state });
+    ended.push(() => m.view.dispose());
+    const shown = m.view.inspect();
+    expect([preset, shown.yaw, shown.pitch, shown.fovDeg, m.camera().fov]).toEqual([preset, ...pose, pose[2]]);
+    expectAt(m.eye(), orbitPose(fittedOf(state, preset)).eye);
+  }
+});
+
+it('the view from a seat looks 1.2 m over the deck: at the stage\'s middle where the stage is less than 3 m deep, else 1.5 m upstage of the middle of its front; with no stage 10 m ahead along its facing, level; a standing place\'s eye is 1.60 m over its floor', () => {
+  const g = geometryOf(stateOf(THEATRE));
+  const stage = g.stage;
+  if (stage === null) throw new Error('no stage');
+  const seat = seatOf(g, 'S2-E-5');
+  const eye = new Vector3(seat.x - seat.facing[0] * 0.1, seat.floor + 1.15, seat.z - seat.facing[1] * 0.1);
+  /** The way and the tilt from the eye to a point, as the look first has them. */
+  const toward = (point: Vector3): [number, number] => {
+    const d = point.clone().sub(eye);
+    return [Math.atan2(d.x, d.z), Math.atan2(d.y, Math.hypot(d.x, d.z))];
+  };
+  const [ax, az, bx, bz] = stage.front;
+  const [ux, uz] = stage.upstage;
+  const [mx, mz] = [(ax + bx) / 2, (az + bz) / 2];
+  // A deck of the stage's front, reaching `deep` metres upstage of it.
+  const deck = (deep: number): number[] => [ax, az, bx, bz, bx + ux * deep, bz + uz * deep, ax + ux * deep, az + uz * deep];
+  for (const [deep, at] of [
+    [2.9, new Vector3(stage.focus[0], stage.top + 1.2, stage.focus[1])],
+    [3.1, new Vector3(mx + ux * 1.5, stage.top + 1.2, mz + uz * 1.5)],
+  ] as const) {
+    const look = seatLook(seat, { ...g, stage: { ...stage, outline: deck(deep) } }, 4 / 3);
+    expectAt(look.eye, eye);
+    expect([look.yaw0, look.pitch].map((value) => Number(value.toFixed(9)))).toEqual(toward(at).map((value) => Number(value.toFixed(9))));
+  }
+  const bare = seatLook(seat, { ...g, stage: null }, 4 / 3);
+  expect([bare.yaw0, bare.pitch].map((value) => Number(value.toFixed(9)))).toEqual(toward(new Vector3(eye.x + seat.facing[0] * 10, eye.y, eye.z + seat.facing[1] * 10)).map((value) => Number(value.toFixed(9))));
+  expect(bare.pitch).toBe(0);
+  // No seat of the geometry stands; the look of one that would is held to the spec all the same.
+  expect(seatLook({ ...seat, standing: true }, g, 4 / 3).eye.y).toBeCloseTo(seat.floor + 1.6, 9);
+});
