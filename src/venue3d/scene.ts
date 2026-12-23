@@ -19,6 +19,9 @@
 // rule gives them LOD2. They are sorted so when the camera settles there
 // and the eye, the zoom or the picture's size changed, or the look left the
 // margin; and while it turns (`track`), only once the look leaves the margin.
+// On a flight from one seat to another, until it lands, no chair is left out:
+// each goes by its distance from the eye it left, the 1,200 nearest at most
+// in full detail.
 //
 // States, as the map draws them (`seatStates`):
 //
@@ -646,13 +649,15 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
   let ringCount = 0;
   /**
    * What the chairs of the view from a seat on the full tier were sorted for: the eye, the edges of its picture and those
-   * edges widened by the margin, and the camera's inverse. `null` where the chairs go by their distance.
+   * edges widened by the margin, and the camera's inverse. `null` where the chairs go by their distance. On the way to
+   * another seat, until the camera settles there, `wide` is `null`: no chair is left out, as the picture on the way is
+   * not the one they were sorted for.
    */
   let sight: Sight | null = null;
   interface Sight {
     eye: Vector3;
     edges: Edges;
-    wide: Edges;
+    wide: Edges | null;
     inverse: Matrix4;
   }
 
@@ -663,7 +668,7 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
 
   /** Whether a camera at a sight's eye sees only what lies inside its margin: each corner of its picture inside the widened edges. */
   function within(at: Sight, camera: PerspectiveCamera): boolean {
-    if (camera.getWorldPosition(new Vector3()).distanceTo(at.eye) > 1e-3) return false;
+    if (at.wide === null || camera.getWorldPosition(new Vector3()).distanceTo(at.eye) > 1e-3) return false;
     const [l, r, b, t] = edgesOf(camera);
     const [wl, wr, wb, wt] = at.wide;
     const corner = new Vector3();
@@ -680,13 +685,14 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
    * outside the widened picture, or behind the eye. Of the chairs in it, the `SEAT_VIEW_LOD0_CAP` nearest to the eye take
    * LOD0 (LOD1 where seats stand too close for it, as `chairLod` says), and the rest LOD1, or LOD2 where the distance
    * rule gives them LOD2: an arena's far side, thousands of chairs a few pixels wide, would take the full tier past its
-   * triangles at LOD1.
+   * triangles at LOD1. On the way to another seat (`wide` `null`), every chair is drawn by the distance rule, of which
+   * the nearest 1,200 at most take LOD0.
    */
   function seatLods(at: Sight): Int8Array {
     const lods = new Int8Array(count).fill(-1);
     const away = new Float64Array(count);
     const near: number[] = [];
-    const [l, r, b, t] = at.wide;
+    const [l, r, b, t] = at.wide ?? [-Infinity, Infinity, -Infinity, Infinity];
     const [nl, nr, nb, nt] = [l, r, b, t].map((tangent) => REACH * Math.hypot(1, tangent)) as [number, number, number, number];
     const point = new Vector3();
     for (let i = 0; i < count; i += 1) {
@@ -694,7 +700,7 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
       const seat = seats[i] as GeoSeat;
       point.set(seat.x, seat.floor + 0.5, seat.z).applyMatrix4(at.inverse);
       const depth = -point.z;
-      if (depth < -REACH || r * depth - point.x < -nr || point.x - l * depth < -nl || t * depth - point.y < -nt || point.y - b * depth < -nb) continue;
+      if (at.wide !== null && (depth < -REACH || r * depth - point.x < -nr || point.x - l * depth < -nl || t * depth - point.y < -nt || point.y - b * depth < -nb)) continue;
       const distance = Math.hypot(seat.x - at.eye.x, seat.floor - at.eye.y, seat.z - at.eye.z);
       away[i] = distance;
       lods[i] = 1;
@@ -715,7 +721,7 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
       const distance = away[i] as number;
       const finest = distance < last || (distance === last && ties-- > 0);
       const spacing = (seats[i] as GeoSeat).spacing;
-      lods[i] = finest ? chairLod(0, 'full', spacing) : Math.max(1, chairLod(distance, 'full', spacing));
+      lods[i] = finest ? chairLod(at.wide === null ? distance : 0, 'full', spacing) : Math.max(1, chairLod(distance, 'full', spacing));
     }
     return lods;
   }
@@ -916,8 +922,11 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
       return changed || regroup || (ringCount > 0 && !options.reducedMotion());
     },
     setView(next, viewedSeat, shownLevels) {
+      const seat = viewedSeat === null ? -1 : (indexOf.get(viewedSeat) ?? -1);
+      // Away from the picture the chairs were sorted for: none left out until the camera settles again.
+      if (sight !== null && (next !== mode || seat !== viewed)) sight = { ...sight, wide: null };
       mode = next;
-      viewed = viewedSeat === null ? -1 : (indexOf.get(viewedSeat) ?? -1);
+      viewed = seat;
       shown = shownLevels;
       for (const [id, group] of levels) group.visible = shown.has(id);
       assign();

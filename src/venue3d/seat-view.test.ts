@@ -11,6 +11,7 @@ import type { Chart } from '../format/index';
 import { generateArena } from '../samples/arena';
 import { chairLod, triangles } from './chair';
 import { lookPose, placeCamera, seatLook, type Look } from './camera';
+import { RAISE, easeInOut, flight } from './flight';
 import type { GeoSeat } from './geometry';
 import { SEAT_VIEW_CULL_MARGIN_DEG, SEAT_VIEW_LOD0_CAP } from './scene';
 import { VIEW, built, chairsAt, drawnNow, house, instanceSeats, named, seatOf, show, type Built } from './scene-rig.test';
@@ -238,6 +239,47 @@ describe('the view from a seat on the full tier', () => {
       const one = seatOf(full.geometry, id);
       expect(lod, id).toBe(chairLod(orbit.position.distanceTo(new Vector3(one.x, one.floor, one.z)), 'full', one.spacing));
     }
+  });
+
+  it('a flight from one seat to another leaves no chair in its picture undrawn, draws at most 1.5 M triangles on its way, and sorts for the seat it lands at', () => {
+    const cases: [Chart, string, string, string][] = [
+      // Across the aisle to another block and back, a few rows behind, and across the arena.
+      [HOUSES.dense(), 'C-20-20', 'L-20-10', 'L-21-10'],
+      [HOUSES.dense(), 'C-20-20', 'C-23-20', 'C-24-20'],
+      [generateArena(), 'S101-R5-5', 'S120-R5-5', 'S120-R6-5'],
+    ];
+    for (const [chart, from, to, behindTo] of cases) {
+      const r = scene(chart);
+      for (const size of [{ w: 800, h: 600 }, { w: 390, h: 600 }]) {
+        const what = `${from} to ${to} at ${size.w} × ${size.h}`;
+        const look = (id: string): Look => seatLook(seatOf(r.geometry, id), r.geometry, size.w / size.h);
+        fromSeat(r, from, {}, size);
+        // The flight's first frame asks for the seat it goes to; the camera settles there once it lands.
+        r.scene.setView('seat', to, new Set(r.geometry.seats.map((one) => one.levelId)));
+        const path = flight(lookPose(look(from)), lookPose(look(to)), easeInOut, RAISE.seat);
+        const drawn = new Set(chairLods(r).keys());
+        for (let k = 0; k <= 20; k += 1) {
+          const camera = new PerspectiveCamera();
+          placeCamera(camera, path(k / 20), size.w, size.h, INSETS, 2000);
+          camera.updateProjectionMatrix();
+          expect(inView(r, camera, to).filter((seat) => !drawn.has(seat.id)).map((seat) => seat.id), `${what}, at ${k / 20} of the way`).toEqual([]);
+          expect(drawnTriangles(r.scene.scene, camera), `${what}, at ${k / 20} of the way`).toBeLessThanOrEqual(FULL_TRIANGLES);
+        }
+        // Landed: sorted for the seat it came to, so that the chair behind its eye is not drawn.
+        r.scene.rebucket(seatCamera(r, seatOf(r.geometry, to), {}, size));
+        expect(chairsAt(r, behindTo), what).toBe(0);
+      }
+      r.scene.dispose();
+      made.pop();
+    }
+    // A flight out to the whole venue that turns back to the seat it left, and lands where it was: sorted again there.
+    const r = scene(HOUSES.dense());
+    const camera = fromSeat(r, 'C-20-20');
+    r.scene.setView('overview', null, new Set(['main']));
+    expect(chairsAt(r, 'C-21-20')).toBe(1);
+    r.scene.setView('seat', 'C-20-20', new Set(['main']));
+    r.scene.rebucket(camera);
+    expect(chairsAt(r, 'C-21-20')).toBe(0);
   });
 
   it('a turn inside the margin keeps the chairs where they are; a turn past it, or a zoom, sorts them again', () => {

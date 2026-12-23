@@ -912,6 +912,37 @@ describe('the view', () => {
     expect(fresh.filter((id) => !now.includes(id))).toEqual([]);
   });
 
+  it('in the view from a seat on the full tier, a flight to another seat leaves no chair in its picture undrawn at any frame, and sorts for that seat once it lands', async () => {
+    const chart = house(20, 10, 20, 50, 85);
+    const state = stateOf(chart);
+    const geometry = geometryOf(state);
+    const m = await mounted(chart, { preset: 'desktop', tier: 'full', state });
+    ended.push(() => m.view.dispose());
+    m.view.show('seat', 'C-15-10');
+    await m.advance(1600);
+    expect(m.view.inspect().mode).toBe('seat');
+    const drawnChairs = (): Set<string> => new Set(named(m.scene(), 'chairs:').flatMap((mesh) => instanceSeats(mesh, geometry).map((seat) => seat.id)));
+    expect(drawnChairs().has('C-16-10')).toBe(false);
+    // To a seat of the next block, two rows nearer the stage: each frame of the flight, every chair in its picture is drawn.
+    m.view.show('seat', 'L-13-5');
+    let frames = 0;
+    for (let at = 0; at < 900; at += 16) {
+      await m.advance(16);
+      const camera = m.camera();
+      const frustum = new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      const drawn = drawnChairs();
+      const missing = geometry.seats.filter((seat) => seat.id !== 'L-13-5' && frustum.intersectsSphere(new Sphere(new Vector3(seat.x, seat.floor + 0.5, seat.z), 0.7)) && !drawn.has(seat.id));
+      expect(missing.map((seat) => seat.id), `${at + 16} ms into the flight`).toEqual([]);
+      frames += 1;
+    }
+    expect(frames).toBeGreaterThan(50);
+    // Landed and settled: sorted for the seat it came to, so that the chair behind its eye is not drawn.
+    await m.advance(400);
+    expect(m.view.inspect().mode).toBe('seat');
+    expect(drawnChairs().has('L-14-5')).toBe(false);
+    expect(drawnChairs().has('L-12-5')).toBe(true);
+  });
+
   it('inspect() counts the draw calls and triangles of the last frame\'s picture, and leaves out what the frame drew into its shadow maps', async () => {
     const m = await mounted(THEATRE, { tier: 'full' });
     ended.push(() => m.view.dispose());
