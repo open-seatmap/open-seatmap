@@ -1436,6 +1436,36 @@ describe('drawing', () => {
     expect(c.state.pending === b.state.pending && c.state.yours === b.state.yours).toBe(false);
   });
 
+  it('while a change of the hold is on its way, the draw is handed the seat on its way in as pending and the seat on its way out as releasing, and neither once the service has answered', async () => {
+    const r = await mapRig({ mock: { latencyMs: 500 } });
+    const drawn = (): string[][] => (['pending', 'releasing', 'yours'] as const).map((key) => [...r.last().state[key]].sort());
+    // Every write the service has to answer, at 500 ms each.
+    const answered = async (): Promise<void> => {
+      await r.advance(1_500);
+      await r.settle();
+      await r.frames(1);
+    };
+    // Two seats on their way in, then the buyer's.
+    r.store.toggleSeat('S1-B-3');
+    r.store.toggleSeat('S1-B-5');
+    await r.frames(1);
+    expect(r.state().pending).toEqual({ add: ['S1-B-3', 'S1-B-5'], remove: [] });
+    expect(drawn()).toEqual([['S1-B-3', 'S1-B-5'], [], []]);
+    await answered();
+    expect(ids(r.state().hold)).toEqual(['S1-B-3', 'S1-B-5']);
+    expect(drawn()).toEqual([[], [], ['S1-B-3', 'S1-B-5']]);
+    // At once, a seat of the hold on its way out and another seat on its way in; then the service's answers.
+    r.store.toggleSeat('S1-B-3');
+    r.store.toggleSeat('S1-B-4');
+    await r.frames(1);
+    expect(r.state().pending).toEqual({ add: ['S1-B-4'], remove: ['S1-B-3'] });
+    expect(drawn()).toEqual([['S1-B-4'], ['S1-B-3'], ['S1-B-3', 'S1-B-5']]);
+    await answered();
+    expect(ids(r.state().hold)).toEqual(['S1-B-4', 'S1-B-5']);
+    expect(r.state().pending).toEqual({ add: [], remove: [] });
+    expect(drawn()).toEqual([[], [], ['S1-B-4', 'S1-B-5']]);
+  });
+
   it("the canvas's backing store is the size of its box at the ratio the device has, and draw is handed that ratio", async () => {
     const r = await mapRig({ dpr: 2 });
     expect([r.canvas.width, r.canvas.height]).toEqual([824, 1830]);
