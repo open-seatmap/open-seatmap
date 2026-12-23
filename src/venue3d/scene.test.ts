@@ -2,11 +2,11 @@
 // colours by the seats' states, the seats whose state is not known, the view
 // from a seat, the contact shadows, the frames it owes, and what it frees.
 
-import { BufferGeometry, Color, InstancedMesh, LightShadow, Material, Matrix4, MeshBasicMaterial, RenderTarget, Texture, Vector3, type DataTexture, type Mesh, type Object3D, type Scene, type ShaderMaterial } from 'three';
+import { BufferGeometry, Color, InstancedMesh, LightShadow, Material, Matrix4, MeshBasicMaterial, Path, RenderTarget, Texture, Vector3, type DataTexture, type Mesh, type Object3D, type Scene, type ShaderMaterial } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { generateArena } from '../samples/arena';
 import { chairLod } from './chair';
-import { buildVenueGeometry, type GeoSeat } from './geometry';
+import { buildVenueGeometry, type GeoSeat, type VenueGeometry } from './geometry';
 import { resolveHeights } from './heights';
 import { sceneSteps } from './scene';
 import { COLOURS, behind, built, camera, chairsAt, drawnNow, expectColour, fakeDocument, fakeRenderer, instanceOf, instanceSeats, instances, named, sample, seatOf, show, stateOf } from './scene-rig.test';
@@ -318,6 +318,61 @@ describe('the scene', () => {
     expect(texels.reduce((sum, one) => sum + one, 0)).toBeGreaterThan(512 * 512 + 256 * 256);
     expect(Math.max(...places)).toBeLessThanOrEqual(500);
     expect(Math.max(...texels)).toBeLessThanOrEqual(16_384);
+  });
+
+  it('builds a level of 1,000 tables and 200 each of parapets, areas, walls and decorations in steps: none makes more than 20 tables, joins more than 20 of their parts, or lays more than 500 points of outlines but for the last shape', () => {
+    const geometryOf = (name: string): VenueGeometry => {
+      const state = stateOf(sample(name));
+      return buildVenueGeometry(state, resolveHeights(state));
+    };
+    // club-12's table, every other copy with a rectangular top, and its standing area; a parapet and the wall of
+    // balcony-2-levels and the decoration of edges, each copied onto club-12's level.
+    const club = geometryOf('club-12');
+    const balcony = geometryOf('balcony-2-levels');
+    const [table, area, parapet, wall, decor] = [club.tables[0], club.areas[0], balcony.parapets[0], balcony.walls[0], geometryOf('edges').decor[0]];
+    if (table === undefined || area === undefined || parapet === undefined || wall === undefined || decor === undefined) throw new Error('a sample has lost a part');
+    const { levelId } = table;
+    const copies = <T>(made: (k: number) => T, count = 200): T[] => Array.from({ length: count }, (_, k) => made(k));
+    const geometry: VenueGeometry = {
+      ...club,
+      tables: copies((k) => ({ ...table, id: `T${k}`, round: k % 2 === 0, radius: k % 2 === 0 ? table.radius : 0 }), 1_000),
+      parapets: copies(() => ({ ...parapet, levelId })),
+      areas: copies((k) => ({ ...area, id: `A${k}` })),
+      walls: copies((k) => ({ ...wall, levelId, shapeIndex: k })),
+      decor: copies((k) => ({ ...decor, levelId, shapeIndex: k })),
+    };
+    // A table's top and its pedestal are each made and placed where the table stands, and each is freed once it is
+    // joined into the level's one geometry of tops or of pedestals. An outline is laid as a shape made from its points.
+    const placed = vi.spyOn(BufferGeometry.prototype, 'translate');
+    const freed = vi.spyOn(BufferGeometry.prototype, 'dispose');
+    const outlined = vi.spyOn(Path.prototype, 'setFromPoints');
+    const tableParts = (made: unknown[]): number => made.filter((one) => ['CylinderGeometry', 'RoundedBoxGeometry'].includes((one as BufferGeometry).type)).length;
+    const steps = sceneSteps(geometry, { tier: 'full', colours: COLOURS, reducedMotion: () => false, doc: fakeDocument().doc, renderer: fakeRenderer() });
+    const made: number[] = [];
+    const joined: number[] = [];
+    const laid: number[] = [];
+    for (;;) {
+      const [placedBefore, freedBefore, outlinedBefore] = [placed.mock.contexts.length, freed.mock.contexts.length, outlined.mock.calls.length];
+      const step = steps.next();
+      made.push(tableParts(placed.mock.contexts.slice(placedBefore)));
+      joined.push(tableParts(freed.mock.contexts.slice(freedBefore)));
+      laid.push(outlined.mock.calls.slice(outlinedBefore).reduce((sum, [points]) => sum + points.length, 0));
+      if (step.done === true) {
+        expect(step.value.scene.getObjectsByProperty('name', 'tables')).toHaveLength(1);
+        expect(step.value.scene.getObjectsByProperty('name', 'pedestals')).toHaveLength(1);
+        step.value.dispose();
+        break;
+      }
+    }
+    // Every table made and joined, and every outline laid, over the steps: what is counted is the work.
+    const sum = (counts: number[]): number => counts.reduce((total, one) => total + one, 0);
+    expect(sum(made)).toBeGreaterThanOrEqual(2 * 1_000);
+    expect(sum(joined)).toBeGreaterThanOrEqual(2 * 1_000);
+    expect(sum(laid)).toBeGreaterThanOrEqual((200 * (parapet.under.outline.length + area.outline.length + wall.outline.length + decor.outline.length)) / 2);
+    // A table's top and pedestal; a shape's outline, and a parapet's path as well, counted against the 500 points.
+    expect(Math.max(...made)).toBeLessThanOrEqual(2 * 20);
+    expect(Math.max(...joined)).toBeLessThanOrEqual(20);
+    expect(Math.max(...laid)).toBeLessThanOrEqual(500 + Math.max(parapet.path.length + parapet.under.outline.length, area.outline.length, wall.outline.length, decor.outline.length) / 2);
   });
 
   it('dispose frees every geometry, material and texture it made', () => {

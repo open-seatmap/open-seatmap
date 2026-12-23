@@ -69,7 +69,7 @@ import {
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { SeatDrawState, VenueColours } from '../picker/index';
-import { CHAIR_TOP, CHAIR_WIDTH, chairFit, chairLod, chairParts, merged, type Lod, type Tier } from './chair';
+import { CHAIR_TOP, CHAIR_WIDTH, chairFit, chairLod, chairParts, joined, type Lod, type Tier } from './chair';
 import type { GeoSeat, VenueGeometry } from './geometry';
 import { createLights } from './lights';
 import { VENUE, roomEnvironment, toneRenderer, upholstery, venueMaterials } from './materials';
@@ -101,8 +101,10 @@ export interface SceneOptions {
 
 /** How many chairs are placed between two steps of the build. */
 const STEP = 500;
-/** How many points of the rows' treads are laid between two steps. */
-const TREAD_STEP = 500;
+/** How many points are laid between two steps: of the rows' treads, and of a level's parapets, areas, walls and decorations. */
+const POINT_STEP = 500;
+/** How many tables are made between two steps, and how many of their tops or pedestals are joined into one geometry. */
+const TABLE_STEP = 20;
 /** How many of the room's pilasters are made between two steps. */
 const PILASTER_STEP = 100;
 const PLATE = 0;
@@ -208,10 +210,13 @@ function drawCount(mesh: InstancedMesh, count: number): void {
 /**
  * The scene of a venue, a step at a time, so that no step is long: the
  * generator yields after each band of a texture it paints, after every 100
- * pilasters, after the room and after the stage, after every 500 points of
- * the rows' treads and after each of a level's floors, after every 500
- * chairs, after each level's chairs are bucketed, and before the seats are
- * laid out, and returns the scene when it is done.
+ * pilasters, after the room and after the stage, after every 500 points laid
+ * (of the rows' treads, of a parapet's path and the outline of the floor it
+ * stands on, of the outlines of standing areas, walls and decorations), after
+ * each of a level's floors, after every 20 tables made and every 20 of their
+ * tops or pedestals joined, after every 500 chairs, after each level's chairs
+ * are bucketed, and before the seats are laid out, and returns the scene when
+ * it is done.
  */
 export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Generator<void, VenueScene> {
   const { colours, renderer } = options;
@@ -335,6 +340,14 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
   // Each level's treads, risers and nosings, its aisle step lights, its parapets, tables, standing areas and shapes.
   const stepsOf = new Map<string, Matrix4[]>();
   let laid = 0;
+  /** Counts points laid, and steps once `POINT_STEP` have been laid since the last step. */
+  function* lay(points: number): Generator<void, void> {
+    laid += points;
+    if (laid >= POINT_STEP) {
+      laid = 0;
+      yield;
+    }
+  }
   for (const [id, group] of levels) {
     const tops = new Surfaces();
     const faces = new Surfaces();
@@ -363,11 +376,7 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
         if (rise) faces.quad(edge(k, tread.front, tread.bottom), edge(k, -tread.back, tread.bottom), edge(k, -tread.back, tread.top), edge(k, tread.front, tread.top), [point.x - ox, 0, point.z - oz]);
         lamps.push(compose(point.x, tread.top + 0.05, point.z, turnOf(tread.facing[0], tread.facing[1]), 1, 1));
       }
-      laid += points.length;
-      if (laid >= TREAD_STEP) {
-        laid = 0;
-        yield;
-      }
+      yield* lay(points.length);
     }
     add(group, 'treads', tops.geometry(), materials.carpet);
     yield;
@@ -396,6 +405,7 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
       add(group, 'parapet', wall.geometry(), materials.parapet, true);
       add(group, 'rail', rail.geometry(), materials.rail);
       add(group, parapet.under.kind, prism(parapet.under.outline, parapet.under.bottom, parapet.under.top), materials.parapet, true);
+      yield* lay((parapet.path.length + parapet.under.outline.length) / 2);
     }
 
     const tops2: BufferGeometry[] = [];
@@ -410,10 +420,13 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
           : new RoundedBoxGeometry(right - left, 0.04, far - near, 2, 0.02).translate((left + right) / 2, table.top - 0.02, (near + far) / 2),
       );
       feet.push(new CylinderGeometry(0.05, 0.08, table.top - table.floor - 0.04, 12).translate(cx, (table.floor + table.top - 0.04) / 2, cz));
+      if (tops2.length % TABLE_STEP === 0) yield;
     }
     if (tops2.length > 0) {
-      add(group, 'tables', merged(tops2), materials.deck, true);
-      add(group, 'pedestals', merged(feet), materials.frame, true);
+      const top = yield* joined(tops2, TABLE_STEP);
+      const pedestal = yield* joined(feet, TABLE_STEP);
+      add(group, 'tables', top, materials.deck, true);
+      add(group, 'pedestals', pedestal, materials.frame, true);
     }
 
     for (const area of geometry.areas) {
@@ -429,10 +442,19 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
       const line = new BufferGeometry();
       line.setAttribute('position', new BufferAttribute(new Float32Array(ring), 3));
       group.add(new LineLoop(own(line), own(new LineBasicMaterial({ color: twin }))));
+      yield* lay(area.outline.length / 2);
     }
 
-    for (const wall of geometry.walls) if (wall.levelId === id) add(group, wall.kind, prism(wall.outline, wall.base, wall.top), wall.kind === 'wall' ? materials.wall : [materials.deck, materials.dark]);
-    for (const decor of geometry.decor) if (decor.levelId === id) add(group, 'decor', prism(decor.outline, decor.base, decor.top), materials.decor);
+    for (const wall of geometry.walls) {
+      if (wall.levelId !== id) continue;
+      add(group, wall.kind, prism(wall.outline, wall.base, wall.top), wall.kind === 'wall' ? materials.wall : [materials.deck, materials.dark]);
+      yield* lay(wall.outline.length / 2);
+    }
+    for (const decor of geometry.decor) {
+      if (decor.levelId !== id) continue;
+      add(group, 'decor', prism(decor.outline, decor.base, decor.top), materials.decor);
+      yield* lay(decor.outline.length / 2);
+    }
     yield;
   }
 

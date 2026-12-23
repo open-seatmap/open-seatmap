@@ -1,8 +1,9 @@
 // The chair: its parts in three levels of detail, and how it fits a chart.
 
-import { Matrix4, Vector3 } from 'three';
-import { describe, expect, it } from 'vitest';
-import { CHAIR_TOP, chairFit, chairLod, chairParts, triangles, type Lod } from './chair';
+import { BoxGeometry, CylinderGeometry, Matrix4, PlaneGeometry, Vector3, type BufferGeometry } from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { describe, expect, it, vi } from 'vitest';
+import { CHAIR_TOP, chairFit, chairLod, chairParts, joined, merged, triangles, type Lod } from './chair';
 import { behind, built, named, sample, seatOf, show } from './scene-rig.test';
 
 /** The triangles of a chair at a level of detail, every part of it summed, the right armrest of a row's end included. */
@@ -70,5 +71,38 @@ describe('the chair', () => {
       }
     }
     r.scene.dispose();
+  });
+});
+
+describe('parts joined into one geometry', () => {
+  it('joined a few parts a step makes the geometry merged makes, and frees each part once it is in', () => {
+    // Indexed parts of two kinds and two that are not indexed, each the same twice over: one set merged, one joined.
+    const made = (): BufferGeometry[] => [
+      new CylinderGeometry(0.6, 0.6, 0.04, 28).translate(1, 0.72, 2),
+      new RoundedBoxGeometry(1.2, 0.04, 0.8, 2, 0.02).translate(-1, 0.72, 0),
+      new BoxGeometry(0.3, 0.2, 0.1).toNonIndexed(),
+      new CylinderGeometry(0.05, 0.08, 0.7, 12).translate(1, 0.35, 2),
+      new PlaneGeometry(2, 1).toNonIndexed(),
+    ];
+    const whole = merged(made());
+    const parts = made();
+    const freed = parts.map((part) => vi.spyOn(part, 'dispose'));
+    const steps = joined(parts, 2);
+    const between: number[] = [];
+    for (;;) {
+      const step = steps.next();
+      if (step.done === true) {
+        expect(step.value.index).toBeNull();
+        expect(Object.keys(step.value.attributes)).toEqual(['position', 'normal', 'uv']);
+        for (const name of Object.keys(whole.attributes)) expect(Array.from(step.value.getAttribute(name).array), name).toEqual(Array.from(whole.getAttribute(name).array));
+        step.value.dispose();
+        break;
+      }
+      between.push(freed.filter((spy) => spy.mock.calls.length > 0).length);
+    }
+    // Two parts joined between two steps, the last one after the last step; each part freed once.
+    expect(between).toEqual([2, 4]);
+    for (const spy of freed) expect(spy).toHaveBeenCalledTimes(1);
+    whole.dispose();
   });
 });

@@ -20,7 +20,7 @@
 // 0.25) / 0.55)` of itself, and seats closer than 0.35 m, which a chart drawn
 // too tight has, take LOD1 where they would take LOD0.
 
-import { BoxGeometry, BufferGeometry, Euler, Matrix4, PlaneGeometry, Quaternion, Vector3 } from 'three';
+import { BoxGeometry, BufferAttribute, BufferGeometry, Euler, Matrix4, PlaneGeometry, Quaternion, Vector3 } from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
@@ -68,6 +68,34 @@ export function merged(parts: BufferGeometry[]): BufferGeometry {
   });
   const whole = mergeGeometries(flat);
   for (const part of flat) part.dispose();
+  return whole;
+}
+
+/**
+ * At least one part joined into one geometry as `merged` joins them, `step` parts between two steps: the corners of
+ * each part in the order of its index, one part after another. Each part is freed once it is in.
+ */
+export function* joined(parts: readonly BufferGeometry[], step: number): Generator<void, BufferGeometry> {
+  const whole = new BufferGeometry();
+  const corners = parts.reduce((sum, part) => sum + (part.index ?? part.getAttribute('position')).count, 0);
+  const first = parts[0] as BufferGeometry;
+  for (const name of Object.keys(first.attributes)) {
+    const { itemSize } = first.getAttribute(name);
+    whole.setAttribute(name, new BufferAttribute(new Float32Array(corners * itemSize), itemSize));
+  }
+  let at = 0;
+  for (let k = 0; k < parts.length; k += 1) {
+    const part = parts[k] as BufferGeometry;
+    const plain = part.index === null ? part : part.toNonIndexed();
+    for (const name of Object.keys(whole.attributes)) {
+      const into = whole.getAttribute(name);
+      (into.array as Float32Array).set(plain.getAttribute(name).array, at * into.itemSize);
+    }
+    at += plain.getAttribute('position').count;
+    part.dispose();
+    if (plain !== part) plain.dispose();
+    if ((k + 1) % step === 0) yield;
+  }
   return whole;
 }
 
