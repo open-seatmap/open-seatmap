@@ -1,0 +1,297 @@
+// @vitest-environment jsdom
+// The words over the venue: which label wins where two overlap, how many are
+// shown, where the rows' letters are, and that none is shown in the view from
+// a seat, driven through `createLabels` and through the view the entry mounts.
+
+import { PerspectiveCamera, Vector3 } from 'three';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { PickerState } from '../picker/index';
+import { sample } from '../picker/rig.test';
+import { placeCamera } from './camera';
+import { LABELS_MOST, ROW_LETTERS_PX, captionAnchors, createLabels, labelSpots, stagePoint, type LabelSpot } from './labels';
+import { seatOf, stateOf } from './scene-rig.test';
+import { WORDS, drag, drawnAt, expectAt, geometryOf, labelAt, mounted, shownLabels, wheel, type Mounted } from './view-rig.test';
+
+vi.mock('three', async (importOriginal) => {
+  const three = await importOriginal<typeof import('three')>();
+  return { ...three, WebGLRenderer: (await import('./gl-rig.test')).fakeRenderers(three) };
+});
+
+const THEATRE = sample('theatre-50');
+const ended: (() => void)[] = [];
+
+afterEach(() => {
+  for (const end of ended.splice(0)) end();
+  document.body.replaceChildren();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+/** Gives every element of the document a size, as a browser's layout would. */
+function sized(width: number, height: number): void {
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(width);
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(height);
+}
+
+const visible = (layer: HTMLElement): string[] =>
+  [...layer.children].filter((label) => (label as HTMLElement).style.getPropertyValue('visibility') === 'visible').map((label) => label.textContent ?? '');
+
+/** How many of the rows' ends are drawn 18 px or more from the row behind them, by the view's camera now. */
+function rowEndsApart(m: Mounted, width: number, height: number): number {
+  const g = geometryOf(m.state());
+  let count = 0;
+  for (const tread of g.treads) {
+    const last = tread.path.length - 2;
+    for (const [end, seat] of [
+      [0, 2],
+      [last, last - 2],
+    ] as const) {
+      const [sx, sz] = [tread.path[seat] ?? 0, tread.path[seat + 1] ?? 0];
+      // 0.4 m beyond the end seat, toward the tread's end 0.6 m beyond it.
+      const point = new Vector3(sx + ((tread.path[end] ?? 0) - sx) * (0.4 / 0.6), tread.top, sz + ((tread.path[end + 1] ?? 0) - sz) * (0.4 / 0.6));
+      const next = point.clone().add(new Vector3(tread.facing[0], 0, tread.facing[1]).multiplyScalar(tread.front + tread.back));
+      const [a, b] = [drawnAt(m.camera(), point, width, height), drawnAt(m.camera(), next, width, height)];
+      if (Math.hypot(a[0] - b[0], a[1] - b[1]) >= ROW_LETTERS_PX && a[0] >= 0 && a[0] <= width && a[1] >= 0 && a[1] <= height) count += 1;
+    }
+  }
+  return count;
+}
+
+describe('the labels', () => {
+  it('the Yours pin wins over a caption it overlaps; at most 60 labels; row letters from an 18 px row spacing; no label at all in the seat view', async () => {
+    sized(80, 20);
+    const layer = document.createElement('div');
+    const labels = createLabels(layer);
+    // The caption comes first, and the pin over the buyer's seat overlaps it: the pin is shown, the caption not.
+    labels.draw([
+      { key: 'caption:S1', kind: 'caption', parts: ['Stalls', 'Band · $25.00'], x: 100, y: 100 },
+      { key: 'yours:S1-C-5', kind: 'yours', parts: ['Yours'], x: 120, y: 112 },
+      { key: 'row:S1:A:0', kind: 'row', parts: ['A'], x: 400, y: 400 },
+    ]);
+    expect(visible(layer)).toEqual(['Yours', 'A']);
+    // Apart, both are shown; the same label is kept, moved, and not made again.
+    labels.draw([
+      { key: 'caption:S1', kind: 'caption', parts: ['Stalls', 'Band · $25.00'], x: 100, y: 100 },
+      { key: 'yours:S1-C-5', kind: 'yours', parts: ['Yours'], x: 300, y: 100 },
+    ]);
+    expect(visible(layer).sort()).toEqual(['StallsBand · $25.00', 'Yours']);
+    expect(layer.children).toHaveLength(3);
+    // A hundred letters, none overlapping: sixty are shown.
+    const many: LabelSpot[] = Array.from({ length: 100 }, (_, k) => ({ key: `row:${k}`, kind: 'row', parts: [String(k)], x: (k % 10) * 100 + 50, y: Math.floor(k / 10) * 40 + 20 }));
+    const grid = document.createElement('div');
+    createLabels(grid).draw(many);
+    expect(LABELS_MOST).toBe(60);
+    expect(visible(grid)).toHaveLength(60);
+    vi.restoreAllMocks();
+
+    // In the view: the pin over the held seat, the rows' letters where the rows are drawn 18 px apart or more, and
+    // none of either in the view from a seat.
+    const m = await mounted(THEATRE, { preset: 'desktop', held: ['S1-C-5'], state: stateOf(THEATRE) });
+    ended.push(() => m.view.dispose());
+    expect(shownLabels(m.view, 'yours').map((label) => label.textContent)).toEqual(['Yours']);
+    expect(shownLabels(m.view, 'stage').map((label) => label.textContent)).toEqual(['Stage']);
+    expect(shownLabels(m.view, 'caption').map((label) => label.textContent).sort()).toEqual(['Place S1Band · $25.00', 'Place S2Band · $25.00']);
+    const near = rowEndsApart(m, 1280, 800);
+    expect(near).toBeGreaterThan(0);
+    expect(shownLabels(m.view, 'row')).toHaveLength(near);
+    // In a small panel, dollied out, fewer rows are drawn 18 px apart, and only theirs keep their letters.
+    const panel = await mounted(THEATRE, { preset: 'panel', state: stateOf(THEATRE), keepTimers: true });
+    ended.push(() => panel.view.dispose());
+    for (let k = 0; k < 10; k += 1) wheel(panel.canvas, 300, 200, 150);
+    await panel.advance(400);
+    const far = rowEndsApart(panel, 400, 300);
+    expect(far).toBeLessThan(near);
+    expect(shownLabels(panel.view, 'row')).toHaveLength(far);
+    // From the back of the circle, looking down at the stalls, the stalls' caption stands in the picture, and is not
+    // shown; nor is any other.
+    m.view.show('seat', 'S2-E-5');
+    await m.advance(1600);
+    drag(m.canvas, 0, -800);
+    await m.advance(50);
+    const g = geometryOf(m.state());
+    const stage = g.stage;
+    if (stage === null) throw new Error('no stage');
+    const front = captionAnchors(g).find((anchor) => anchor.id === 'S1');
+    if (front === undefined) throw new Error('no caption of the stalls');
+    const inPicture = [stagePoint(stage), front.point].filter((point) => {
+      const [x, y] = drawnAt(m.camera(), point, 1280, 800);
+      return x > 0 && x < 1280 && y > 0 && y < 800;
+    });
+    expect(inPicture.length).toBeGreaterThan(0);
+    expect(shownLabels(m.view)).toEqual([]);
+  });
+
+  it("each label stands where the spec puts it: a row's letter 0.4 m beyond each end seat, a caption 0.8 m before its place's front row and 0.1 m over its floor, the stage's at the top of its proscenium or else 2.5 m over its middle; a pin 1.05 m over its seat, the most recently held one's where pins overlap; a pin and a tooltip over their point, or under it near the top edge", async () => {
+    const m = await mounted(THEATRE, { preset: 'desktop', state: stateOf(THEATRE) });
+    ended.push(() => m.view.dispose());
+    const g = geometryOf(m.state());
+    // Where a label stands, to the thousandth of a pixel its transform is written to.
+    const near = (label: HTMLElement, point: Vector3): boolean => {
+      const [x, y] = labelAt(label);
+      const [px, py] = drawnAt(m.camera(), point, 1280, 800);
+      return Math.hypot(x - px, y - py) < 0.01;
+    };
+    // Each row's letter: 0.4 m beyond either end seat of the row, outward along it, at its tread; on the theatre, and on
+    // a chart with a row at 45°, where the letter's point moves along both axes.
+    const rowsAsSaid = (view: Mounted, width: number, height: number): string[] => {
+      const geometry = geometryOf(view.state());
+      const ends: { text: string; point: Vector3 }[] = [];
+      for (const tread of geometry.treads) {
+        const seats = geometry.seats.filter((seat) => seat.placeId === tread.placeId && seat.rowId === tread.rowId);
+        const along = new Vector3(tread.facing[1], 0, -tread.facing[0]);
+        seats.sort((a, b) => a.x * along.x + a.z * along.z - (b.x * along.x + b.z * along.z));
+        for (const [end, next, side] of [
+          [seats[0], seats[1], -1],
+          [seats[seats.length - 1], seats[seats.length - 2], 1],
+        ] as const) {
+          if (end === undefined) throw new Error('a row of no seat');
+          // Outward, away from the seat beside it; a row of one seat has a letter on either side of it along the row.
+          const out = next === undefined ? along.clone().multiplyScalar(side) : new Vector3(end.x - next.x, 0, end.z - next.z).normalize();
+          ends.push({ text: `Row ${tread.rowId}`, point: new Vector3(end.x + out.x * 0.4, tread.top, end.z + out.z * 0.4) });
+        }
+      }
+      const shown = shownLabels(view.view, 'row');
+      for (const label of shown) {
+        const [x, y] = labelAt(label);
+        expect([label.textContent, ends.some((end) => end.text === label.textContent && Math.hypot(...drawnAt(view.camera(), end.point, width, height).map((value, k) => value - (k === 0 ? x : y))) < 0.01)]).toEqual([label.textContent, true]);
+      }
+      return shown.map((label) => label.textContent ?? '');
+    };
+    expect(rowsAsSaid(m, 1280, 800).length).toBeGreaterThan(0);
+    // The theatre's rows turned by 45°, seen from above: each letter's point moves along both axes.
+    const turnBy = (x: number, z: number): [number, number] => [(x - z) * Math.SQRT1_2, (x + z) * Math.SQRT1_2];
+    const turned = {
+      ...g,
+      stage: null,
+      treads: g.treads.map((tread) => ({ ...tread, path: tread.path.flatMap((value, k) => (k % 2 === 0 ? turnBy(value, tread.path[k + 1] ?? 0) : [])), facing: turnBy(...tread.facing) })),
+    };
+    const above = new PerspectiveCamera();
+    placeCamera(above, { eye: new Vector3(0, 30, 0.01), at: new Vector3(0, 0, 0), fov: 30 }, 1280, 800, { top: 0, right: 0, bottom: 0, left: 0 }, 100);
+    const spots = labelSpots({ g: turned, anchors: [], seats: new Map(), words: WORDS, camera: above, w: 1280, h: 800, shown: () => true, held: new Set(), hover: null, stageLabel: undefined, highlight: null, categoryOf: () => undefined });
+    const letters = spots.filter((spot) => spot.kind === 'row');
+    expect(letters).toHaveLength(2 * turned.treads.length);
+    for (const tread of turned.treads) {
+      const last = tread.path.length - 2;
+      for (const [end, seat] of [
+        [0, 2],
+        [last, last - 2],
+      ] as const) {
+        // The end seat, and 0.6 m beyond it the tread's end: the letter 0.4 m beyond the seat, toward the end.
+        const [sx, sz, ex, ez] = [tread.path[seat] ?? 0, tread.path[seat + 1] ?? 0, tread.path[end] ?? 0, tread.path[end + 1] ?? 0];
+        const out = new Vector3(ex - sx, 0, ez - sz);
+        expect(out.length()).toBeCloseTo(0.6, 9);
+        const point = new Vector3(sx, tread.top, sz).addScaledVector(out.normalize(), 0.4);
+        const at = drawnAt(above, point, 1280, 800);
+        expect(letters.some((spot) => spot.parts[0] === `Row ${tread.rowId}` && Math.hypot(spot.x - at[0], spot.y - at[1]) < 1e-6)).toBe(true);
+      }
+    }
+    // Each place's caption: 0.8 m before its front row, along the way the row faces, and 0.1 m over its floor.
+    const captions = shownLabels(m.view, 'caption');
+    expect(captions).toHaveLength(2);
+    for (const label of captions) {
+      const id = (label.textContent ?? '').replace('Place ', '').replace('Band · $25.00', '');
+      const ahead = (tread: (typeof g.treads)[number]): number => (tread.path[0] ?? 0) * tread.facing[0] + (tread.path[1] ?? 0) * tread.facing[1];
+      const front = g.treads.filter((tread) => tread.placeId === id).sort((a, b) => ahead(b) - ahead(a))[0];
+      if (front === undefined) throw new Error(`no rows of ${id}`);
+      const k = (front.path.length >> 2) * 2;
+      expect([id, near(label, new Vector3((front.path[k] ?? 0) + front.facing[0] * 0.8, front.top + 0.1, (front.path[k + 1] ?? 0) + front.facing[1] * 0.8))]).toEqual([id, true]);
+    }
+    // The stage's: at the top of its proscenium, else 2.5 m over its middle.
+    const stage = g.stage;
+    const arch = stage?.proscenium;
+    if (stage === null || arch === null || arch === undefined) throw new Error('no proscenium');
+    expectAt(stagePoint(stage), new Vector3((arch.line[0] + arch.line[2]) / 2, arch.top, (arch.line[1] + arch.line[3]) / 2));
+    expectAt(stagePoint({ ...stage, proscenium: null }), new Vector3(stage.focus[0], stage.top + 2.5, stage.focus[1]));
+    const [stageLabel] = shownLabels(m.view, 'stage');
+    if (stageLabel === undefined) throw new Error('no stage label');
+    expect(near(stageLabel, stagePoint(stage))).toBe(true);
+
+    // Labels of a size: two seats held side by side, their pins overlapping; the one held last is shown, 1.05 m over it.
+    sized(80, 20);
+    m.update(m.state(), ['S1-C-5', 'S1-C-6']);
+    await m.advance(50);
+    const pins = shownLabels(m.view, 'yours');
+    expect(pins).toHaveLength(1);
+    const [x, y] = labelAt(pins[0] as HTMLElement);
+    const last = seatOf(g, 'S1-C-6');
+    const [px, py] = drawnAt(m.camera(), new Vector3(last.x, last.floor + 1.05, last.z), 1280, 800);
+    expect(Math.hypot(x + 40 - px, y + 20 - py)).toBeLessThan(0.01);
+    // A pin and a tooltip stand over their point, and under it where they would cross the top edge.
+    const layer = document.createElement('div');
+    createLabels(layer).draw([
+      { key: 'tooltip', kind: 'tooltip', parts: ['Seat'], x: 300, y: 100 },
+      { key: 'yours:a', kind: 'yours', parts: ['Yours'], x: 600, y: 10 },
+      { key: 'yours:b', kind: 'yours', parts: ['Yours'], x: 900, y: 100 },
+    ]);
+    // (The layer holds them in the order of their kinds: the pins, then the tooltip.)
+    expect([...layer.children].map((label) => (label as HTMLElement).style.getPropertyValue('transform'))).toEqual(['translate(560px, 10px)', 'translate(860px, 80px)', 'translate(260px, 80px)']);
+    createLabels(layer).draw([{ key: 'tooltip', kind: 'tooltip', parts: ['Seat'], x: 300, y: 19 }]);
+    expect((layer.lastElementChild as HTMLElement).style.getPropertyValue('transform')).toBe('translate(260px, 19px)');
+  });
+
+  it("under a band's highlight, every other band's captions are at 40%, by the category the map sells a place in, else the chart's; the pin, the stage and the rows' letters stay whole", async () => {
+    // mixed-floor: the rows of S1 in band A, the standing area GA1 in band C.
+    const MIXED = sample('mixed-floor');
+    const m = await mounted(MIXED, { preset: 'desktop', held: ['S1-1-1'], state: stateOf(MIXED) });
+    ended.push(() => m.view.dispose());
+    const rows = (): string[] => shownLabels(m.view, 'row').map((label) => label.style.getPropertyValue('opacity'));
+    const faintness = async (highlight: string | null, overlay?: Record<string, string>): Promise<Record<string, string>> => {
+      const map = overlay === undefined ? null : ({ state: 'on_sale', chartHash: '', chartPath: '/chart.json', categories: {}, rules: { holdSeconds: 600, maxSeatsPerOrder: 10 }, overlay: { sections: overlay } } as const);
+      m.update({ ...m.state(), map, highlight } as PickerState, ['S1-1-1']);
+      await m.advance(50);
+      return Object.fromEntries(shownLabels(m.view).filter((label) => !label.classList.contains('sp-venue-row')).map((label) => [label.textContent ?? '', label.style.getPropertyValue('opacity')]));
+    };
+    const S1 = 'Place S1Band · $25.00';
+    const GA1 = 'Place GA1Band · $25.00Free: 3';
+    expect(await faintness(null)).toEqual({ Yours: '', Stage: '', [S1]: '', [GA1]: '' });
+    expect(rows().length).toBeGreaterThan(0);
+    expect(await faintness('A')).toEqual({ Yours: '', Stage: '', [S1]: '', [GA1]: '0.4' });
+    expect(await faintness('C')).toEqual({ Yours: '', Stage: '', [S1]: '0.4', [GA1]: '' });
+    expect(rows().every((opacity) => opacity === '')).toBe(true);
+    // The map sells S1 in band C: its caption names C, and is whole under C's highlight and faint under A's.
+    expect(await faintness('C', { S1: 'C' })).toEqual({ Yours: '', Stage: '', [S1]: '', [GA1]: '' });
+    expect(await faintness('A', { S1: 'C' })).toEqual({ Yours: '', Stage: '', [S1]: '0.4', [GA1]: '0.4' });
+    // An overlay that names no text for a place leaves it in the chart's category.
+    expect(await faintness('A', { S1: 7 } as unknown as Record<string, string>)).toEqual({ Yours: '', Stage: '', [S1]: '', [GA1]: '0.4' });
+    expect(await faintness(null)).toEqual({ Yours: '', Stage: '', [S1]: '', [GA1]: '' });
+  });
+
+  it("an update that changes a caption's words or its place's band, and no chair, draws a frame, so that the captions follow it", async () => {
+    // mixed-floor, nothing held (no ring calls for frames): GA1, a standing area in band C, says what is free in it.
+    const MIXED = sample('mixed-floor');
+    let free = 'Free: 3';
+    vi.spyOn(WORDS, 'caption').mockImplementation((placeId) => ({ title: `Place ${placeId}`, detail: 'Band', free }));
+    const m = await mounted(MIXED, { preset: 'desktop', state: stateOf(MIXED), run: 3000 });
+    ended.push(() => m.view.dispose());
+    const area = (): [string, string][] => shownLabels(m.view, 'caption').filter((label) => (label.textContent ?? '').includes('GA1')).map((label) => [label.textContent ?? '', label.style.getPropertyValue('opacity')]);
+    expect(area()).toEqual([['Place GA1BandFree: 3', '']]);
+    // Two places of GA1 are free now: the host's words say so, and the state is another; no chair changes.
+    free = 'Free: 2';
+    m.update({ ...m.state(), free: { GA1: { C: 2 } } } as unknown as PickerState);
+    await m.advance(50);
+    expect(area()).toEqual([['Place GA1BandFree: 2', '']]);
+    // Under A's highlight GA1 is faint; the map's overlay then sells it in A, and it is whole.
+    m.update({ ...m.state(), highlight: 'A' } as PickerState);
+    await m.advance(50);
+    expect(area()).toEqual([['Place GA1BandFree: 2', '0.4']]);
+    const map = { state: 'on_sale', chartHash: '', chartPath: '/chart.json', categories: {}, rules: { holdSeconds: 600, maxSeatsPerOrder: 10 }, overlay: { sections: { GA1: 'A' } } };
+    m.update({ ...m.state(), map } as unknown as PickerState);
+    await m.advance(50);
+    expect(area()).toEqual([['Place GA1BandFree: 2', '']]);
+  });
+
+  it('a highlight that changes no chair still draws a frame, so that the captions follow it', async () => {
+    // Every seat of theatre-50 taken: a highlight leaves every chair as it was. S1 is in band A, S2 in band B.
+    const seatsOf = (placeId: string): string[] => THEATRE.levels.flatMap((level) => (level.sections ?? []).filter((section) => section.id === placeId).flatMap((section) => section.rows.flatMap((row) => row.seats.map((seat) => seat.id))));
+    const m = await mounted(THEATRE, { preset: 'desktop', state: stateOf(THEATRE, { taken: { S1: seatsOf('S1'), S2: seatsOf('S2') } }), run: 3000 });
+    ended.push(() => m.view.dispose());
+    const drawn = m.gl.drawn.length;
+    await m.advance(500);
+    expect(m.gl.drawn.length).toBe(drawn);
+    m.update({ ...m.state(), highlight: 'A' } as PickerState);
+    await m.advance(50);
+    expect(m.gl.drawn.length).toBe(drawn + 1);
+    const faint = Object.fromEntries(shownLabels(m.view, 'caption').map((label) => [label.textContent ?? '', label.style.getPropertyValue('opacity')]));
+    expect(faint).toEqual({ 'Place S1Band · $25.00': '', 'Place S2Band · $25.00': '0.4' });
+  });
+});

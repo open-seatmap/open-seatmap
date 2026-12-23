@@ -39,6 +39,7 @@ const VALID = [
   'edges',
   'number-forms',
   'duplicate-keys',
+  'balcony-heights',
 ];
 /** The fixtures that are not ASCII text: they are about the bytes of a file. */
 const OF_BYTES = ['bytes-byte-order-mark', 'bytes-not-utf8', 'bytes-utf8-encoded-surrogate', 'bytes-utf8-encoded-surrogate-pair', 'bytes-utf8-overlong', 'bytes-utf-16'];
@@ -90,7 +91,7 @@ function resolve(doc: unknown, pointer: string): unknown {
 
 describe('the index of the samples', () => {
   it('the counts block says how many there are of each', () => {
-    expect(index.counts).toEqual({ valid: 10, fixtures: 130, ceilings: 23, seatCategories: 2 });
+    expect(index.counts).toEqual({ valid: 11, fixtures: 130, ceilings: 23, seatCategories: 2 });
     expect(index.valid).toHaveLength(index.counts.valid);
     expect(index.fixtures).toHaveLength(index.counts.fixtures);
     expect(index.ceilings).toHaveLength(index.counts.ceilings);
@@ -330,6 +331,27 @@ describe('the valid samples', () => {
     const plain = (chart: Chart): unknown => JSON.parse(JSON.stringify({ ...chart, name: '' }));
     expect(plain(sample('number-forms'))).toEqual(plain(sample('club-12')));
     expect(sample('number-forms').name).not.toBe(sample('club-12').name);
+  });
+
+  it('balcony-heights is balcony-2-levels with the height keys registered in 1.1.0, in centimetres', () => {
+    const chart = sample('balcony-heights');
+    expect(chart.units).toBe('cm');
+    const [stalls, balcony] = chart.levels;
+    expect(balcony?.ext).toEqual({ elevation: 450 });
+    expect(balcony?.sections?.map((section) => section.ext)).toEqual([{ rake: 30 }, { rake: 30 }]);
+    expect(stalls?.shapes?.[0]).toMatchObject({ kind: 'stage', ext: { height: 100, depth: 300 } });
+    // Without its name, and without the ext of its levels, its sections and its shapes.
+    const plain = (chart: Chart): Chart => {
+      const copy = structuredClone({ ...chart, name: '' });
+      for (const level of copy.levels) {
+        delete level.ext;
+        for (const section of level.sections ?? []) delete section.ext;
+        for (const shape of level.shapes ?? []) delete shape.ext;
+      }
+      return copy;
+    };
+    expect(plain(chart)).toEqual(plain(sample('balcony-2-levels')));
+    expect(chart.name).not.toBe(sample('balcony-2-levels').name);
   });
 
   it('duplicate-keys holds keys twice, and is valid by the last value of each', () => {

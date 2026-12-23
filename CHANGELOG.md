@@ -19,6 +19,10 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 - A focused seat and a highlighted category in the state, the option `touchPreview`, and taps on a touch screen that zoom to a 44 px seat pitch before they choose, and only zoom where the map does not zoom that far.
 - The option `legendCategories`: `false` leaves the categories out of the map's key, for a host that draws its own.
 - The options `cart` and `onViewChange`, the view `venue3d` in `initialView`, and `cartOffers`, which tells a host that draws its own cart when to offer to start again or give up, and when its seats cannot be removed.
+- `open-seatmap/venue3d`, a 3D view of the venue (three is an optional peer dependency of this entry only).
+- `seatStates` and the types `SeatDrawState` and `VenueColours`: the state of each seat as the map and the 3D view draw it, a seat of a place whose taken seats are not known being `'unknown'` and never drawn as free, and the colours the 3D view draws with. `docs/picker.md` lists them under "For open-seatmap/venue3d: may change in any minor".
+- `mountVenueView`: the whole venue and the view from a seat, with zoom by field of view, look-around limits, flights, and picking.
+- `createGestures`, `DOTS_FROM_PX`, and the types `Caption`, `Venue3dModule`, `VenueView`, `VenueViewOptions`, `VenueWords`, `VenueInsets`, `CameraPreset`, `VenueFailureCode`, `GestureHandlers` and `GestureOptions`, which `docs/picker.md` lists under "For open-seatmap/venue3d: may change in any minor".
 
 ### Changed
 
@@ -49,7 +53,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 
 ### Spec
 
-- `1.0.0`, unchanged: the format of `spec/v1`, as the tag `spec-v1.0.0` marks it.
+- `1.1.0`: registers the `ext` keys `elevation`, `rake`, `height` and `depth`.
 
 ## 0.2.0
 

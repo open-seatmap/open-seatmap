@@ -14,7 +14,7 @@ A file of `spec/v1/` is never edited to make a test pass. A change to one is a n
 
 ## The package
 
-Its version is `version` in `package.json`, and each release is tagged `vX.Y.Z`. It is held to what its entries export (`open-seatmap/format`, `/picker`, `/react`, `/mock`, `/build`, `/editor`, `/editor/react`), to the adapter interface, to the keys of the picker's texts and to the fields of its theme.
+Its version is `version` in `package.json`, and each release is tagged `vX.Y.Z`. It is held to what its entries export (`open-seatmap/format`, `/picker`, `/react`, `/venue3d`, `/mock`, `/build`, `/editor`, `/editor/react`), to the adapter interface, to the keys of the picker's texts and to the fields of its theme.
 
 - **A major**: an export removed or changed; a new method the adapter must have, or a changed shape of a document, a request or an answer; a key of the texts or a field of the theme removed or renamed; or a major of the specification.
 - **A minor**: a new export; a new method the adapter may have; a new code a service may answer, with the picker's action for it; a new key of the texts, which is shown in English until a host gives it, and which the changelog lists under "New string keys" so that a host's test of its locale finds it; a minor of the specification.

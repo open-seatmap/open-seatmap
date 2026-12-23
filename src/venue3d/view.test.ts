@@ -1,0 +1,885 @@
+// @vitest-environment jsdom
+// The venue's 3D view as the entry mounts it: its keys, its house lights, the
+// sections it opens and closes through the store on split and whole charts,
+// its disposal, its build in slices, its renderer and its failures.
+
+import { MathUtils, PerspectiveCamera, Vector3, type HemisphereLight, type Material, type Object3D, type Texture } from 'three';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { PickerState } from '../picker/index';
+import { rig, sample } from '../picker/rig.test';
+import { generateArena } from '../samples/arena';
+import { orbitPose } from './camera';
+import { lastRenderer } from './gl-rig.test';
+import { mountVenueView } from './index';
+import { COLOURS, stateOf } from './scene-rig.test';
+import { resolveHeights } from './heights';
+import { INSETS, T0, WORDS, drag, expectAt, fittedOf, geometryOf, instancesOf, key, mounted, pointer, type Mounted } from './view-rig.test';
+import { sampleSteps } from './view';
+
+vi.mock('three', async (importOriginal) => {
+  const three = await importOriginal<typeof import('three')>();
+  return { ...three, WebGLRenderer: (await import('./gl-rig.test')).fakeRenderers(three) };
+});
+
+const THEATRE = sample('theatre-50');
+const BALCONY = sample('balcony-2-levels');
+const ARENA = generateArena();
+const ended: (() => void)[] = [];
+
+afterEach(() => {
+  for (const end of ended.splice(0)) end();
+  document.body.replaceChildren();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+/** A state of a split chart of which no section is read, or only those named. */
+function split(chart: Parameters<typeof stateOf>[0], read: readonly string[] = [], level?: string): PickerState {
+  const whole = stateOf(chart);
+  const sections: PickerState['sections'] = {};
+  const taken: PickerState['taken'] = {};
+  for (const id of read) {
+    sections[id] = whole.sections[id];
+    taken[id] = new Set();
+  }
+  return { ...whole, sections, taken, level: level ?? whole.level };
+}
+
+const sorted = (ids: readonly string[]): string[] => [...ids].sort();
+
+/**
+ * The clock the view reads, as a device's: the fake timers bring a frame every 16 ms, and each takes `speed` times
+ * that by this clock (at 3, frames of 48 ms: a device too slow for either tier). A new speed goes on from the time of
+ * now. Installed on the fake timers, after the first view of a test has set them.
+ */
+function deviceClock(): { speed(next: number): void; restore(): void } {
+  const fake = performance.now.bind(performance);
+  let [base, from, times] = [fake(), fake(), 1];
+  const spy = vi.spyOn(performance, 'now').mockImplementation(() => base + times * (fake() - from));
+  return {
+    speed(next) {
+      base += times * (fake() - from);
+      from = fake();
+      times = next;
+    },
+    restore: () => spy.mockRestore(),
+  };
+}
+
+/** A drag on a view's canvas with a move every frame, 16 ms apart, until `until` says so or `most` moves; answers how many moves it made. */
+async function dragEachFrame(m: Mounted, until: () => boolean, most = 400, pointerType = 'mouse'): Promise<number> {
+  let x = 200;
+  pointer(m.canvas, 'pointerdown', 9, x, 150, { pointerType });
+  let moves = 0;
+  for (; !until() && moves < most; moves += 1) {
+    x += moves === 0 ? 10 : Math.floor(moves / 50) % 2 === 0 ? 2 : -2;
+    pointer(m.canvas, 'pointermove', 9, x, 150, { pointerType });
+    await m.advance(16);
+  }
+  pointer(m.canvas, 'pointerup', 9, x, 150, { pointerType });
+  return moves;
+}
+
+/** The places a view has open now: opened more often than closed. */
+const openNow = (m: Mounted): string[] => [...new Set(m.opened)].filter((id) => m.opened.filter((one) => one === id).length > m.closed.filter((one) => one === id).length);
+
+/**
+ * For each section of a state, how far into a camera's picture its rows come, as the largest of a point's distances
+ * across and up from the middle, a half of the picture being 1, counting only the points (each point of a row's
+ * tread, at the tread and 1.02 m over it, at a chair's top) where its seats are drawn `least` px apart or more. Its
+ * seats' distance apart is its rows' length over their gaps, from the chart's index.
+ */
+function reach(state: PickerState, camera: PerspectiveCamera, height: number, least: number): Map<string, number> {
+  const g = geometryOf(state);
+  const metres = resolveHeights(state).metresPerUnit;
+  const apart = new Map<string, number>();
+  for (const level of state.index?.levels ?? []) {
+    for (const section of level.sections ?? []) {
+      const length = section.rows.reduce((sum, row) => sum + Math.hypot(row.span[4] - row.span[0], row.span[5] - row.span[1]), 0);
+      const gaps = section.rows.reduce((sum, row) => sum + Math.max(0, row.seatCount - 1), 0);
+      apart.set(section.id, (length / gaps) * metres);
+    }
+  }
+  const lens = height / 2 / Math.tan(MathUtils.degToRad(camera.fov) / 2);
+  const found = new Map<string, number>();
+  for (const tread of g.treads) {
+    for (let k = 0; k + 1 < tread.path.length; k += 2) {
+      for (const up of [0, 1.02]) {
+        const at = new Vector3(tread.path[k], tread.top + up, tread.path[k + 1]).applyMatrix4(camera.matrixWorldInverse);
+        if (((apart.get(tread.placeId) ?? 0) * lens) / -at.z < least) continue;
+        at.applyMatrix4(camera.projectionMatrix);
+        found.set(tread.placeId, Math.min(found.get(tread.placeId) ?? Infinity, Math.max(Math.abs(at.x), Math.abs(at.y))));
+      }
+    }
+  }
+  return found;
+}
+
+describe('the view', () => {
+  it('keyboard: arrows turn 5° (pitch 4°), + and − zoom one step, Home flies to the whole venue, Escape leaves the seat view and prevents the default', async () => {
+    const state = stateOf(THEATRE);
+    const fitted = fittedOf(state, 'panel');
+    const m = await mounted(THEATRE, { preset: 'panel', state });
+    ended.push(() => m.view.dispose());
+    expect(m.view.element.tabIndex).toBe(0);
+    const [turn, tilt] = [MathUtils.degToRad(5), MathUtils.degToRad(4)];
+    expect(key(m.view, 'ArrowLeft')).toBe(true);
+    expect(key(m.view, 'ArrowUp')).toBe(true);
+    await m.advance(50);
+    expect(m.view.inspect().yaw).toBeCloseTo(fitted.az - turn, 9);
+    expect(m.view.inspect().pitch).toBeCloseTo(fitted.polar - tilt, 9);
+    expect(key(m.view, 'ArrowRight')).toBe(true);
+    expect(key(m.view, 'ArrowDown')).toBe(true);
+    await m.advance(50);
+    expect([m.view.inspect().yaw, m.view.inspect().pitch].map((value) => Number(value.toFixed(9)))).toEqual([fitted.az, fitted.polar]);
+    expect(key(m.view, '+')).toBe(true);
+    await m.advance(300);
+    expect(m.eye().distanceTo(fitted.at)).toBeCloseTo(fitted.dist / 1.35, 6);
+    expect(key(m.view, '-')).toBe(true);
+    await m.advance(300);
+    expect(m.eye().distanceTo(fitted.at)).toBeCloseTo(fitted.dist, 6);
+    // A key the view has no use for is left to the page.
+    expect(key(m.view, 'a')).toBe(false);
+    // The buyer moved the camera; Home flies back to the fitted whole venue.
+    key(m.view, 'ArrowLeft');
+    await m.advance(50);
+    expect(m.heard.cameras[m.heard.cameras.length - 1]).toEqual({ mode: 'overview', moved: true });
+    expect(key(m.view, 'Home')).toBe(true);
+    await m.advance(1000);
+    expectAt(m.eye(), orbitPose(fitted).eye);
+    expect(m.heard.cameras[m.heard.cameras.length - 1]).toEqual({ mode: 'overview', moved: false });
+    // In the view from a seat: the arrows turn and tilt it, + and − narrow and widen it a step.
+    m.view.show('seat', 'S1-C-5');
+    await m.advance(1600);
+    const look = m.view.inspect();
+    key(m.view, 'ArrowLeft');
+    key(m.view, 'ArrowUp');
+    await m.advance(50);
+    expect(m.view.inspect().yaw).toBeCloseTo(look.yaw + turn, 9);
+    expect(m.view.inspect().pitch).toBeCloseTo(look.pitch + tilt, 9);
+    key(m.view, '+');
+    await m.advance(300);
+    expect(m.camera().fov).toBeCloseTo(look.fovDeg / 1.35, 9);
+    key(m.view, '-');
+    await m.advance(300);
+    expect(m.camera().fov).toBeCloseTo(look.fovDeg, 9);
+    // The Escape key leaves it, and is taken, so that the host's own handler of the key stays where it is.
+    expect(key(m.view, 'Escape')).toBe(true);
+    await m.advance(1200);
+    expect(m.view.inspect().mode).toBe('overview');
+    expect(key(m.view, 'Escape')).toBe(false);
+    // Home from the view from a seat flies to the whole venue too.
+    m.view.show('seat', 'S1-C-5');
+    await m.advance(1600);
+    expect(key(m.view, 'Home')).toBe(true);
+    await m.advance(1200);
+    expect(m.view.inspect().mode).toBe('overview');
+    expectAt(m.eye(), orbitPose(fitted).eye);
+  });
+
+  it("a key pressed with Ctrl, Cmd or Alt is the page's: it is not taken and moves nothing, over the whole venue and from a seat; Shift's + still zooms", async () => {
+    const m = await mounted(THEATRE, { preset: 'panel' });
+    ended.push(() => m.view.dispose());
+    const press = (init: KeyboardEventInit): boolean => {
+      const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+      m.view.element.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const chords: KeyboardEventInit[] = [
+      { key: '=', ctrlKey: true },
+      { key: '-', ctrlKey: true },
+      { key: '+', ctrlKey: true, shiftKey: true },
+      { key: '=', metaKey: true },
+      { key: '-', metaKey: true },
+      { key: 'ArrowLeft', altKey: true },
+      { key: 'ArrowRight', metaKey: true },
+      { key: 'ArrowUp', ctrlKey: true },
+      { key: 'Home', metaKey: true },
+      { key: 'Escape', altKey: true },
+    ];
+    for (const place of ['overview', 'seat'] as const) {
+      if (place === 'seat') {
+        m.view.show('seat', 'S1-C-5');
+        await m.advance(1600);
+      }
+      const [eye, fov, looked] = [m.eye().clone(), m.camera().fov, m.view.inspect()];
+      for (const chord of chords) expect([chord, press(chord)]).toEqual([chord, false]);
+      await m.advance(1300);
+      expectAt(m.eye(), eye);
+      expect([m.camera().fov, m.view.inspect().mode, m.view.inspect().yaw, m.view.inspect().pitch]).toEqual([fov, place, looked.yaw, looked.pitch]);
+    }
+    expect(press({ key: '+', shiftKey: true })).toBe(true);
+    await m.advance(300);
+    expect(m.camera().fov).toBeLessThan(m.view.inspect().fovDeg * 1.35 - 1);
+  });
+
+  it('onReady comes once, after the first frame, however many follow; a hidden tab draws nothing, and the view draws again once the tab is shown', async () => {
+    const m = await mounted(THEATRE, { preset: 'panel' });
+    ended.push(() => m.view.dispose());
+    expect(m.heard.ready).toEqual([1]);
+    m.view.show('seat', 'S1-C-5');
+    await m.advance(1600);
+    drag(m.canvas, 40, 0);
+    await m.advance(200);
+    expect(m.gl.drawn.length).toBeGreaterThan(20);
+    expect(m.heard.ready).toEqual([1]);
+    const hidden = vi.spyOn(Document.prototype, 'hidden', 'get').mockReturnValue(true);
+    const drawn = m.gl.drawn.length;
+    drag(m.canvas, 40, 0);
+    m.view.show('overview');
+    await m.advance(2000);
+    expect(m.gl.drawn.length).toBe(drawn);
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    await m.advance(50);
+    expect(m.gl.drawn.length).toBeGreaterThan(drawn);
+  });
+
+  it('the house lights fall to 35% in the seat view and come back on the way out', async () => {
+    const m = await mounted(THEATRE, { preset: 'panel' });
+    ended.push(() => m.view.dispose());
+    const ambient = (): number => (m.scene().getObjectByProperty('type', 'HemisphereLight') as HemisphereLight).intensity;
+    const full = ambient();
+    expect(full).toBeGreaterThan(0);
+    m.view.show('seat', 'S1-C-5');
+    await m.advance(700);
+    expect(ambient()).toBeLessThan(full);
+    expect(ambient()).toBeGreaterThan(full * 0.35);
+    await m.advance(900);
+    expect(ambient()).toBeCloseTo(full * 0.35, 9);
+    m.view.show('overview');
+    await m.advance(550);
+    expect(ambient()).toBeGreaterThan(full * 0.35);
+    expect(ambient()).toBeLessThan(full);
+    await m.advance(700);
+    expect(ambient()).toBeCloseTo(full, 9);
+    // Where motion is reduced, they fall at once.
+    const cut = await mounted(THEATRE, { preset: 'panel', reduced: true, keepTimers: true });
+    ended.push(() => cut.view.dispose());
+    cut.view.show('seat', 'S1-C-5');
+    await cut.advance(17);
+    expect((cut.scene().getObjectByProperty('type', 'HemisphereLight') as HemisphereLight).intensity).toBeCloseTo(full * 0.35, 9);
+  });
+
+  it("a split chart's section opens once its projected pitch reaches DOTS_FROM_PX in the frustum and closes when hidden", async () => {
+    // The theatre, split, nothing read: both sections are in the picture over the whole venue, and open.
+    const m = await mounted(THEATRE, { preset: 'desktop', state: split(THEATRE) });
+    ended.push(() => m.view.dispose());
+    expect(sorted(m.opened)).toEqual(['S1', 'S2']);
+    expect(m.closed).toEqual([]);
+    // The store reads the Stalls: the venue is built again with its seats, and its chairs drawn.
+    m.update(split(THEATRE, ['S1']));
+    await m.advance(500);
+    expect(instancesOf(m.scene(), 'chairs:') + instancesOf(m.scene(), 'tiles:')).toBe(30);
+    // From the front row, the Circle is behind the eye: closed.
+    m.view.show('seat', 'S1-A-5');
+    await m.advance(1600);
+    expect(m.closed).toContain('S2');
+    // Back over the whole venue it opens again; an inactive view closes all it has open.
+    m.view.show('overview');
+    await m.advance(1300);
+    expect(m.opened.filter((id) => id === 'S2')).toHaveLength(2);
+    const open = ['S1', 'S2'].filter((id) => m.opened.filter((one) => one === id).length > m.closed.filter((one) => one === id).length);
+    expect(open).toContain('S2');
+    const closedBefore = m.closed.length;
+    m.view.setActive(false);
+    expect(sorted(m.closed.slice(closedBefore))).toEqual(open);
+
+    // Two levels, split: the balcony's sections open only while its level is shown, and close when it is hidden, at
+    // once, with the chart as it was (the store keeps its index when the level changes) and the camera still.
+    const stalls = split(BALCONY, [], 'stalls');
+    const b = await mounted(BALCONY, { preset: 'desktop', state: stalls });
+    ended.push(() => b.view.dispose());
+    expect(sorted(b.opened)).toEqual(['SL', 'SR']);
+    b.update({ ...stalls, level: 'balcony' });
+    expect(sorted(b.opened)).toEqual(['BL', 'BR', 'SL', 'SR']);
+    b.update({ ...stalls, level: 'stalls' });
+    expect(sorted(b.closed)).toEqual(['BL', 'BR']);
+    await b.advance(400);
+    expect(sorted(openNow(b))).toEqual(['SL', 'SR']);
+
+    // The arena from afar: a section opens only where its seats are drawn 4 px apart or more, in the picture; one
+    // that was open stays open while some row of it is near the picture, within half its size again, and drawn
+    // 3.6 px apart or more.
+    const arena = await mounted(ARENA, { preset: 'panel', state: split(ARENA), run: 3000 });
+    ended.push(() => arena.view.dispose());
+    expect(arena.opened).toEqual([]);
+    for (let k = 0; k < 4; k += 1) arena.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -400, clientX: 200, clientY: 230, bubbles: true, cancelable: true }));
+    await arena.advance(400);
+    const inPicture = (least: number, within: number): string[] => [...reach(arena.state(), arena.camera(), 300, least)].filter(([, off]) => off <= within).map(([id]) => id);
+    expect(inPicture(4, 1).length).toBeGreaterThan(0);
+    expect(sorted(openNow(arena))).toEqual(sorted(inPicture(4, 1)));
+    // Moved a little aside and back: those still in the picture 4 px apart are open, and of those that were, those near
+    // it 3.6 px apart are kept; among them some just past its edge and some just under 4 px apart.
+    let before = openNow(arena);
+    drag(arena.canvas, 120, 0, { shiftKey: true });
+    arena.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: Math.log(1.05) / 0.0015, clientX: 200, clientY: 150, bubbles: true, cancelable: true }));
+    await arena.advance(400);
+    const kept = before.filter((id) => inPicture(3.6, 1.5).includes(id) && !inPicture(4, 1).includes(id));
+    expect(kept.filter((id) => !inPicture(3.6, 1).includes(id)).length).toBeGreaterThan(0);
+    expect(kept.filter((id) => inPicture(3.6, 1).includes(id)).length).toBeGreaterThan(0);
+    expect(sorted(openNow(arena))).toEqual(sorted([...new Set([...inPicture(4, 1), ...kept])]));
+    // Farther out: those near the picture but drawn closer than 3.6 px are closed.
+    before = openNow(arena);
+    arena.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: Math.log(1.25) / 0.0015, clientX: 200, clientY: 150, bubbles: true, cancelable: true }));
+    await arena.advance(400);
+    expect(before.filter((id) => inPicture(0, 1.5).includes(id) && !inPicture(3.6, 1.5).includes(id)).length).toBeGreaterThan(0);
+    const still = before.filter((id) => inPicture(3.6, 1.5).includes(id) && !inPicture(4, 1).includes(id));
+    expect(sorted(openNow(arena))).toEqual(sorted([...new Set([...inPicture(4, 1), ...still])]));
+  });
+
+  it('on a whole chart with the 3D view shown alone, the sections it sees get taken entries and are drawn as chairs, not plates', async () => {
+    const r = await rig({ chart: THEATRE });
+    expect(Object.keys(r.state().taken)).toEqual([]);
+    const m = await mounted(THEATRE, {
+      store: r.store,
+      state: r.state(),
+      keepTimers: true,
+      first: (view) => {
+        ended.push(r.store.subscribe(() => view.update(r.state(), new Set())));
+      },
+    });
+    ended.push(() => m.view.dispose());
+    ended.push(() => r.store.stop());
+    expect(sorted(Object.keys(r.state().taken))).toEqual(['S1', 'S2']);
+    // Every seat of both is a chair, or the wheelchair space's tile; none is a plate.
+    expect(instancesOf(m.scene(), 'chairs:')).toBe(49);
+    expect(instancesOf(m.scene(), 'tiles:')).toBe(1);
+    expect(instancesOf(m.scene(), 'plates:')).toBe(0);
+
+    // The view from a seat of the Stalls: the camera looks level at the stage, over every floor of the house, and the
+    // Stalls, the buyer's own place, keep their taken entry, looking ahead, down at the rows before the seat, up (where
+    // none of their chairs is in the picture) and to either side; their seats are chairs (the seat itself, under the
+    // camera, is not drawn). A seat of a place with no entry is a plate, and only such a seat.
+    const seatsOf = (placeId: string): number => (THEATRE.levels[0]?.sections ?? []).filter((section) => section.id === placeId).reduce((sum, section) => sum + section.rows.reduce((one, row) => one + row.seats.length, 0), 0);
+    const drawnAsRead = (): void => {
+      const read = Object.keys(r.state().taken);
+      expect(read).toContain('S1');
+      const unread = ['S1', 'S2'].filter((id) => !read.includes(id)).reduce((sum, id) => sum + seatsOf(id), 0);
+      expect(instancesOf(m.scene(), 'plates:')).toBe(unread);
+      expect(instancesOf(m.scene(), 'chairs:') + instancesOf(m.scene(), 'tiles:')).toBe(50 - unread - 1);
+    };
+    m.view.show('seat', 'S1-C-5');
+    await m.advance(2000);
+    expect(m.view.inspect().mode).toBe('seat');
+    drawnAsRead();
+    for (const [dx, dy] of [
+      [0, -800],
+      [0, 4000],
+      [4000, 0],
+      [-8000, 0],
+    ] as const) {
+      drag(m.canvas, dx, dy);
+      await m.advance(1000);
+      drawnAsRead();
+      // Looking straight up, no point of the Stalls, at its floor or its chairs' tops, is in the picture or near it,
+      // where its seats are drawn 3.6 px apart or more: they are open for being near the eye.
+      if (dy > 0) expect(reach(r.state(), m.camera(), 800, 3.6).get('S1') ?? Infinity).toBeGreaterThan(1.5);
+    }
+    m.view.show('overview');
+    await m.advance(2000);
+    expect(sorted(Object.keys(r.state().taken))).toEqual(['S1', 'S2']);
+    expect(instancesOf(m.scene(), 'plates:')).toBe(0);
+  });
+
+  it('on a whole chart of two levels with the 3D view shown alone, the level the store shows is opened and drawn as chairs as soon as it is shown, and closed when it is hidden', async () => {
+    const r = await rig({ chart: BALCONY });
+    const m = await mounted(BALCONY, {
+      store: r.store,
+      state: r.state(),
+      keepTimers: true,
+      first: (view) => {
+        ended.push(r.store.subscribe(() => view.update(r.state(), new Set())));
+      },
+    });
+    ended.push(() => m.view.dispose());
+    ended.push(() => r.store.stop());
+    expect(r.state().level).toBe('stalls');
+    expect(sorted(Object.keys(r.state().taken))).toEqual(['SL', 'SR']);
+    r.store.setLevel('balcony');
+    await m.advance(1000);
+    expect(sorted(Object.keys(r.state().taken))).toEqual(['BL', 'BR', 'SL', 'SR']);
+    expect(instancesOf(m.scene(), 'plates:')).toBe(0);
+    expect(instancesOf(m.scene(), 'chairs:') + instancesOf(m.scene(), 'tiles:')).toBe(48);
+    r.store.setLevel('stalls');
+    await m.advance(1000);
+    expect(sorted(Object.keys(r.state().taken))).toEqual(['SL', 'SR']);
+  });
+
+  it('an inactive view, and a view disposed, close every place they have open, in the middle of a flight too', async () => {
+    const m = await mounted(THEATRE, { preset: 'desktop', state: split(THEATRE) });
+    ended.push(() => m.view.dispose());
+    expect(sorted(openNow(m))).toEqual(['S1', 'S2']);
+    // A zoom step flies for 260 ms: made inactive 100 ms into it, the view closes both at once, and keeps them closed.
+    m.view.zoom(1);
+    await m.advance(100);
+    m.view.setActive(false);
+    expect(openNow(m)).toEqual([]);
+    await m.advance(3000);
+    expect(openNow(m)).toEqual([]);
+    // Active again, the step lands and the places in the picture open again.
+    m.view.setActive(true);
+    await m.advance(500);
+    expect(sorted(openNow(m))).toEqual(['S1', 'S2']);
+    // Disposed 100 ms into another step.
+    m.view.zoom(-1);
+    await m.advance(100);
+    m.view.dispose();
+    expect(openNow(m)).toEqual([]);
+    await m.advance(3000);
+    expect(openNow(m)).toEqual([]);
+  });
+
+  it('a seat asked for before its section is read is flown to once it is built, unless the whole venue was asked for since; a seat asked for again in flight does not start the flight again', async () => {
+    const m = await mounted(THEATRE, { preset: 'panel', state: split(THEATRE) });
+    ended.push(() => m.view.dispose());
+    m.view.show('seat', 'S1-C-5');
+    m.view.show('overview');
+    m.update(split(THEATRE, ['S1']));
+    await m.advance(2000);
+    expect(m.view.inspect().mode).toBe('overview');
+    m.view.show('seat', 'S1-C-4');
+    m.update(split(THEATRE, ['S1', 'S2']));
+    await m.advance(2000);
+    expect(m.view.inspect().mode).toBe('seat');
+    // Asked again halfway: the flight goes on, and is not landed and begun again.
+    m.view.show('overview');
+    await m.advance(500);
+    m.view.show('overview');
+    await m.advance(17);
+    expect(m.view.inspect().mode).toBe('seat');
+    await m.advance(1000);
+    expect(m.view.inspect().mode).toBe('overview');
+  });
+
+  it('dispose frees the scene, then calls renderer.dispose() and forceContextLoss() once', async () => {
+    const m = await mounted(THEATRE, { tier: 'full' });
+    const log: string[] = [];
+    const owned = new Set<{ addEventListener(type: 'dispose', listener: () => void): void }>();
+    m.scene().traverse((object: Object3D) => {
+      const made = object as Object3D & { geometry?: { addEventListener(type: 'dispose', listener: () => void): void }; material?: Material | Material[] };
+      if (made.geometry !== undefined) owned.add(made.geometry);
+      for (const material of made.material === undefined ? [] : Array.isArray(made.material) ? made.material : [made.material]) {
+        owned.add(material as unknown as { addEventListener(type: 'dispose', listener: () => void): void });
+        for (const value of Object.values(material)) if ((value as Texture | null)?.isTexture === true) owned.add(value as Texture);
+      }
+    });
+    expect(owned.size).toBeGreaterThan(20);
+    for (const made of owned) made.addEventListener('dispose', () => log.push('scene'));
+    const calls = m.gl.calls;
+    calls.push = (...items: string[]): number => {
+      log.push(...items);
+      return Array.prototype.push.apply(calls, items);
+    };
+    m.view.dispose();
+    expect(log.filter((entry) => entry === 'scene').length).toBeGreaterThanOrEqual(owned.size);
+    expect(log.slice(log.length - 2)).toEqual(['dispose', 'forceContextLoss']);
+    expect(log.indexOf('dispose')).toBe(log.length - 2);
+    expect(m.host.contains(m.view.element)).toBe(false);
+    // Once: a second dispose does nothing, and the context loss it asked for is no failure.
+    m.view.dispose();
+    m.canvas.dispatchEvent(new Event('webglcontextlost'));
+    expect([...m.gl.calls]).toEqual(['dispose', 'forceContextLoss']);
+    expect(m.heard.failures).toEqual([]);
+  });
+
+  it('the build runs in slices: mountVenueView returns at once, the scene is built across timer turns of at most 8 ms of work, and onReady comes after the first frame', async () => {
+    vi.useFakeTimers({ now: T0 });
+    const state = stateOf(ARENA);
+    let turn = 0;
+    let work = 0;
+    const readings: [number, number][] = [];
+    // The work clock: every reading of it is a millisecond of work since the last.
+    vi.spyOn(performance, 'now').mockImplementation(() => {
+      work += 1;
+      readings.push([turn, work]);
+      return work;
+    });
+    const ready: number[] = [];
+    const host = document.createElement('div');
+    document.body.append(host);
+    let reads = 0;
+    const store = {
+      getState: () => {
+        reads += 1;
+        return state;
+      },
+      openSection: () => undefined,
+      closeSection: () => undefined,
+    } as unknown as Parameters<typeof mountVenueView>[1];
+    const view = mountVenueView(host, store, {
+      tier: 'lite',
+      colours: COLOURS,
+      words: WORDS,
+      reducedMotion: () => true,
+      onSeatTap: () => undefined,
+      onSeatHover: () => undefined,
+      onAreaTap: () => undefined,
+      onCamera: () => undefined,
+      onFailure: () => undefined,
+      onReady: () => ready.push(gl.drawn.length),
+    });
+    ended.push(() => view.dispose());
+    const gl = lastRenderer();
+    view.setPlacement({ preset: 'desktop', picking: true, insets: { top: 128, right: 24, bottom: 64, left: 24 } });
+    view.update(state, new Set());
+    // At once: nothing built, nothing drawn, no work done; and the store is never read.
+    expect([gl.drawn.length, ready.length, readings.length, reads]).toEqual([0, 0, 0, 0]);
+    while (ready.length === 0 && turn < 20_000) {
+      turn += 1;
+      await vi.advanceTimersToNextTimerAsync();
+    }
+    expect([ready, reads]).toEqual([[1], 0]);
+    const turns = new Map<number, number[]>();
+    for (const [at, value] of readings) turns.set(at, [...(turns.get(at) ?? []), value]);
+    const building = [...turns.entries()].filter(([at]) => at < turn);
+    expect(building.length).toBeGreaterThan(20);
+    for (const [, values] of building) expect(Math.max(...values) - Math.min(...values)).toBeLessThanOrEqual(8);
+    // The build's end, which hands the venue to the view, has a turn of its own: it reads the clock once and takes no step.
+    expect(building[building.length - 1]?.[1]).toHaveLength(1);
+  });
+
+  it("in its thread's work, no step of the build is more than a twentieth of all its steps together: the floors, the chairs, the boxes clicks are cast against, where each place is seen from and the fit of the arena are each made in short steps", async () => {
+    // The clock the build is sliced by is the real one, and each step of the build is weighed by the work of this
+    // thread, which neither another process nor a pause of the machine's adds to. A step is judged against the work of
+    // the same build's steps together, never against a number of milliseconds, so that the speed of the machine the
+    // test runs on cancels out: a slower one makes every step slower alike. A first view builds the arena before, so
+    // that what is weighed is the work and not the first compilation of its code; and the best of three builds is
+    // judged, so that a collection of garbage in one of them is not taken for a long step: a long step is long in each.
+    // Where a turn ends is held by the test before, on a clock of work the test hands over.
+    vi.useFakeTimers({ now: T0, toNotFake: ['performance', 'hrtime'] });
+    const clock = performance.now.bind(performance);
+    const work = (): number => {
+      const used = process.threadCpuUsage();
+      return (used.user + used.system) / 1000;
+    };
+    // The work done at each reading of the clock the build takes, by the turn it is taken in: two readings in a row in
+    // one turn are a step apart.
+    let turn = 0;
+    const readings: [number, number][] = [];
+    vi.spyOn(performance, 'now').mockImplementation(() => {
+      readings.push([turn, work()]);
+      return clock();
+    });
+    const state = stateOf(ARENA);
+    const store = { openSection: () => undefined, closeSection: () => undefined } as unknown as Parameters<typeof mountVenueView>[1];
+    const share = (steps: readonly number[]): number => Math.max(...steps) / steps.reduce((sum, step) => sum + step, 0);
+    const within = (steps: readonly number[]): boolean => share(steps) <= 1 / 20;
+    const weighed: number[][] = [];
+    for (let run = 0; run < 4 && !weighed.some(within); run += 1) {
+      const host = document.createElement('div');
+      document.body.append(host);
+      let ready = false;
+      const view = mountVenueView(host, store, {
+        tier: 'lite',
+        colours: COLOURS,
+        words: WORDS,
+        reducedMotion: () => true,
+        onSeatTap: () => undefined,
+        onSeatHover: () => undefined,
+        onAreaTap: () => undefined,
+        onCamera: () => undefined,
+        onFailure: () => undefined,
+        onReady: () => {
+          ready = true;
+        },
+      });
+      ended.push(() => view.dispose());
+      const gl = lastRenderer();
+      Object.defineProperty(view.element, 'clientWidth', { configurable: true, get: () => 1280 });
+      Object.defineProperty(view.element, 'clientHeight', { configurable: true, get: () => 800 });
+      view.setPlacement({ preset: 'desktop', picking: true, insets: { top: 128, right: 24, bottom: 64, left: 24 } });
+      view.update(state, new Set());
+      readings.length = 0;
+      // The turns before the first frame are the build's, the last of them the build's end, which hands the venue to
+      // the view.
+      let turns = 0;
+      for (let k = 0; !ready && k < 20_000; k += 1) {
+        const drawn = gl.drawn.length;
+        turn = k;
+        await vi.advanceTimersToNextTimerAsync();
+        if (gl.drawn.length === drawn) turns += 1;
+      }
+      expect(ready).toBe(true);
+      view.dispose();
+      const steps = readings.slice(1).flatMap(([at, done], k) => (readings[k]?.[0] === at && at < turns ? [done - (readings[k]?.[1] ?? done)] : []));
+      expect(turns).toBeGreaterThan(5);
+      expect(steps.length).toBeGreaterThan(100);
+      if (run > 0) weighed.push(steps);
+    }
+    const best = weighed.find(within) ?? weighed[weighed.length - 1] ?? [Infinity];
+    expect(share(best)).toBeLessThanOrEqual(1 / 20);
+  });
+
+  it('where each place is seen from is laid in steps of 5,000 points of the rows and 5,000 seats', () => {
+    const state = stateOf(ARENA);
+    const g = geometryOf(state);
+    let [expected, laid] = [0, 0];
+    for (const tread of g.treads) {
+      laid += tread.path.length / 2;
+      if (laid >= 5000) [expected, laid] = [expected + 1, 0];
+    }
+    expected += Math.floor(g.seats.length / 5000);
+    const steps = sampleSteps(state, g, resolveHeights(state).metresPerUnit);
+    let yields = 0;
+    let made = steps.next();
+    while (made.done !== true) {
+      yields += 1;
+      made = steps.next();
+    }
+    expect(yields).toBe(expected);
+    expect(made.value.seats.size).toBe(g.seats.length);
+    const points = [...made.value.samples.values()].reduce((sum, one) => sum + one.xyz.length / 3, 0);
+    expect(points).toBe(g.treads.reduce((sum, tread) => sum + tread.path.length / 2, 0) + g.seats.filter((seat) => seat.rowId === null).length);
+  });
+
+  it('a size and a placement that change while the venue is built are fitted at the end of the build, and one that did not change is not fitted again', async () => {
+    vi.useFakeTimers({ now: T0 });
+    // The work clock: every reading of it is a millisecond of work since the last, so that the build takes turns.
+    let work = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => (work += 1));
+    const state = stateOf(THEATRE);
+    const store = { openSection: () => undefined, closeSection: () => undefined } as unknown as Parameters<typeof mountVenueView>[1];
+    // Each camera a pose is set for at the view's size, as the fit's trials and the view's frames set them (the stage
+    // light's shadow sets one of its own size), with a hook into the first.
+    const placed: PerspectiveCamera[] = [];
+    let onFirst: (() => void) | null = null;
+    const offset = PerspectiveCamera.prototype.setViewOffset;
+    vi.spyOn(PerspectiveCamera.prototype, 'setViewOffset').mockImplementation(function (this: PerspectiveCamera, ...args: Parameters<typeof offset>) {
+      if (args[0] === 1280 && args[1] === 800) {
+        placed.push(this);
+        const hook = onFirst;
+        onFirst = null;
+        hook?.();
+      }
+      return offset.apply(this, args);
+    });
+    const build = async (change: 'never' | 'after two turns' | 'while fitting'): Promise<{ eye: Vector3; own: number }> => {
+      const host = document.createElement('div');
+      document.body.append(host);
+      const view = mountVenueView(host, store, {
+        tier: 'lite',
+        colours: COLOURS,
+        words: WORDS,
+        reducedMotion: () => true,
+        onSeatTap: () => undefined,
+        onSeatHover: () => undefined,
+        onAreaTap: () => undefined,
+        onCamera: () => undefined,
+        onFailure: () => undefined,
+        onReady: () => undefined,
+      });
+      ended.push(() => view.dispose());
+      const gl = lastRenderer();
+      let size = [1280, 800];
+      Object.defineProperty(view.element, 'clientWidth', { configurable: true, get: () => size[0] });
+      Object.defineProperty(view.element, 'clientHeight', { configurable: true, get: () => size[1] });
+      const panel = (): void => {
+        size = [400, 300];
+        view.setPlacement({ preset: 'panel', picking: true, insets: INSETS.panel });
+      };
+      view.setPlacement({ preset: 'desktop', picking: true, insets: INSETS.desktop });
+      placed.length = 0;
+      // While fitting: as the build's fit sets its first trial pose, the first pose at the view's size before the venue
+      // is built (the view's own camera is placed only once there is a venue).
+      if (change === 'while fitting') onFirst = panel;
+      view.update(state, new Set());
+      await vi.advanceTimersToNextTimerAsync();
+      await vi.advanceTimersToNextTimerAsync();
+      expect(gl.drawn).toEqual([]);
+      if (change === 'after two turns') panel();
+      for (let k = 0; gl.drawn.length === 0 && k < 1000; k += 1) await vi.advanceTimersToNextTimerAsync();
+      const first = gl.drawn[0];
+      if (first === undefined) throw new Error('no frame');
+      return { eye: first.eye, own: placed.filter((camera) => camera === first.camera).length };
+    };
+    const still = await build('never');
+    expectAt(still.eye, orbitPose(fittedOf(state, 'desktop')).eye);
+    // The view's own camera is placed for the build's end and its first frame, and not for a fit again.
+    expect(still.own).toBeLessThanOrEqual(3);
+    for (const change of ['after two turns', 'while fitting'] as const) expectAt((await build(change)).eye, orbitPose(fittedOf(state, 'panel')).eye);
+  });
+
+  it("the frame watch judges a drag by the device's frames, as it does a flight's: on a device that draws a frame in 48 ms, 60 frames of a drag move the full tier to lite, and 60 more on lite are TOO_SLOW, where motion is reduced too", async () => {
+    for (const reduced of [false, true]) {
+      // A view in a page that has flown its opening dolly already, so that the first motion is the buyer's drag.
+      const warm = await mounted(THEATRE, { preset: 'panel', reduced });
+      warm.view.dispose();
+      const clock = deviceClock();
+      const m = await mounted(THEATRE, { preset: 'panel', reduced, tier: 'full', keepTimers: true });
+      ended.push(() => m.view.dispose());
+      expect(m.view.inspect().tier).toBe('full');
+      clock.speed(3);
+      // A move each frame. The first frame of the drag follows a still one; each of the next 60 is a frame time.
+      expect(await dragEachFrame(m, () => m.view.inspect().tier === 'lite')).toBe(61);
+      expect(m.heard.failures).toEqual([]);
+      await m.advance(500);
+      expect(await dragEachFrame(m, () => m.heard.failures.length > 0)).toBe(61);
+      expect(m.heard.failures).toEqual(['TOO_SLOW']);
+      m.view.dispose();
+      clock.restore();
+    }
+  });
+
+  it("on a device that draws a frame every 16 ms, a drag whose moves come 25 to 50 ms apart, by a mouse or a finger, with a pause in it, keeps the full tier: while it lasts the frames come back to back, and the watch times the device's frames, not the pace of the hand", async () => {
+    for (const [gap, pointerType] of [[25, 'mouse'], [30, 'mouse'], [34, 'touch'], [45, 'touch'], [50, 'mouse']] as const) {
+      const warm = await mounted(THEATRE, { preset: 'panel' });
+      warm.view.dispose();
+      const clock = deviceClock();
+      const m = await mounted(THEATRE, { preset: 'panel', tier: 'full', keepTimers: true });
+      ended.push(() => m.view.dispose());
+      // Two drags of 62 moves each, `gap` ms apart with a pause of 120 ms in the middle, half a second apart.
+      for (let d = 0; d < 2; d += 1) {
+        let x = 200;
+        pointer(m.canvas, 'pointerdown', 9, x, 150, { pointerType });
+        for (let k = 0; k < 62; k += 1) {
+          x += k === 0 ? 10 : k % 40 < 20 ? 1 : -1;
+          pointer(m.canvas, 'pointermove', 9, x, 150, { pointerType });
+          await m.advance(k === 30 ? 120 : gap);
+        }
+        pointer(m.canvas, 'pointerup', 9, x, 150, { pointerType });
+        await m.advance(500);
+      }
+      expect([gap, pointerType, m.view.inspect().tier, m.heard.failures]).toEqual([gap, pointerType, 'full', []]);
+      // The watch judged those frames and kept the full tier: frames of 48 ms change nothing now.
+      clock.speed(3);
+      expect(await dragEachFrame(m, () => m.view.inspect().tier !== 'full' || m.heard.failures.length > 0, 130, pointerType)).toBe(130);
+      expect([m.view.inspect().tier, m.heard.failures]).toEqual(['full', []]);
+      m.view.dispose();
+      clock.restore();
+    }
+  });
+
+  it("the frame watch judges a pinch by the device's frames, as a drag: two fingers that spread about a still midpoint move the full tier to lite on a device that draws a frame in 48 ms, and keep it where it draws one every 16 ms and their moves come 45 ms apart", async () => {
+    for (const [slow, gap] of [[true, 16], [false, 45]] as const) {
+      const warm = await mounted(THEATRE, { preset: 'panel' });
+      warm.view.dispose();
+      const clock = deviceClock();
+      const m = await mounted(THEATRE, { preset: 'panel', tier: 'full', keepTimers: true });
+      ended.push(() => m.view.dispose());
+      if (slow) clock.speed(3);
+      // Each finger moves 1 px out in turn: after each pair of moves the midpoint is where it was, (200, 150).
+      pointer(m.canvas, 'pointerdown', 1, 150, 150);
+      pointer(m.canvas, 'pointerdown', 2, 250, 150);
+      let pairs = 0;
+      for (; m.view.inspect().tier === 'full' && pairs < 130; pairs += 1) {
+        pointer(m.canvas, 'pointermove', 1, 149 - pairs, 150);
+        pointer(m.canvas, 'pointermove', 2, 251 + pairs, 150);
+        await m.advance(gap);
+      }
+      pointer(m.canvas, 'pointerup', 1, 149 - pairs, 150);
+      pointer(m.canvas, 'pointerup', 2, 251 + pairs, 150);
+      expect([slow, pairs, m.view.inspect().tier, m.heard.failures]).toEqual(slow ? [true, 61, 'lite', []] : [false, 130, 'full', []]);
+      if (!slow) {
+        // Judged and kept: frames of 48 ms change nothing now.
+        await m.advance(500);
+        clock.speed(3);
+        expect(await dragEachFrame(m, () => m.view.inspect().tier !== 'full', 130)).toBe(130);
+      }
+      m.view.dispose();
+      clock.restore();
+    }
+  });
+
+  it("the frame watch times a flight's frames: on a device that draws a frame in 48 ms, the flights' first 60 frames move the full tier to lite", async () => {
+    const warm = await mounted(THEATRE, { preset: 'panel' });
+    warm.view.dispose();
+    // The clock the view reads runs three times as fast as the frames come: each frame takes 48 ms by it.
+    const fake = performance.now.bind(performance);
+    vi.spyOn(performance, 'now').mockImplementation(() => 3 * fake());
+    const m = await mounted(THEATRE, { preset: 'panel', tier: 'full', keepTimers: true });
+    ended.push(() => m.view.dispose());
+    expect(m.view.inspect().tier).toBe('full');
+    for (let k = 0; k < 8 && m.view.inspect().tier === 'full'; k += 1) {
+      m.view.show(k % 2 === 0 ? 'seat' : 'overview', 'S1-C-5');
+      await m.advance(1000);
+    }
+    expect(m.view.inspect().tier).toBe('lite');
+  });
+
+  it('the frame watch takes no turn of a key, no notch of a wheel and no pause between drags for a frame time, and asks for no frame once a drag ends; a fast drag keeps the full tier, and once it is kept nothing more is judged and a drag held still asks for no frame', async () => {
+    const warm = await mounted(THEATRE, { preset: 'panel' });
+    warm.view.dispose();
+    const clock = deviceClock();
+    const m = await mounted(THEATRE, { preset: 'panel', tier: 'full', keepTimers: true });
+    ended.push(() => m.view.dispose());
+    // On a device that draws a frame in 48 ms: no frame of a key's turn or of a wheel's notch is timed, and none asks
+    // for the next.
+    clock.speed(3);
+    for (let k = 0; k < 130; k += 1) {
+      key(m.view, k % 2 === 0 ? 'ArrowLeft' : 'ArrowRight');
+      await m.advance(50);
+    }
+    for (let k = 0; k < 130; k += 1) {
+      m.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: k % 2 === 0 ? -100 : 100, clientX: 200, clientY: 150, bubbles: true, cancelable: true }));
+      await m.advance(50);
+    }
+    expect([m.view.inspect().tier, m.heard.failures]).toEqual(['full', []]);
+    clock.speed(1);
+    // A short drag, still judged: once its pointer is lifted, the frame its last frame asked for and the one the
+    // camera settles in are drawn, and no more.
+    await m.advance(500);
+    pointer(m.canvas, 'pointerdown', 9, 200, 150, { pointerType: 'mouse' });
+    for (let k = 0; k < 10; k += 1) {
+      pointer(m.canvas, 'pointermove', 9, 210 + k, 150, { pointerType: 'mouse' });
+      await m.advance(16);
+    }
+    pointer(m.canvas, 'pointerup', 9, 219, 150, { pointerType: 'mouse' });
+    const lifted = m.gl.drawn.length;
+    await m.advance(1000);
+    expect(m.gl.drawn.length - lifted).toBe(2);
+    // 60 short drags, half a second apart: two moves each, drawn a frame apart.
+    for (let k = 0; k < 60; k += 1) {
+      pointer(m.canvas, 'pointerdown', 9, 200, 150, { pointerType: 'mouse' });
+      pointer(m.canvas, 'pointermove', 9, 210, 150, { pointerType: 'mouse' });
+      await m.advance(16);
+      pointer(m.canvas, 'pointermove', 9, 212, 150, { pointerType: 'mouse' });
+      await m.advance(16);
+      pointer(m.canvas, 'pointerup', 9, 212, 150, { pointerType: 'mouse' });
+      await m.advance(500);
+    }
+    expect([m.view.inspect().tier, m.heard.failures]).toEqual(['full', []]);
+    // Judged and kept: a drag on a device that draws a frame in 48 ms changes nothing.
+    clock.speed(3);
+    expect(await dragEachFrame(m, () => m.view.inspect().tier !== 'full' || m.heard.failures.length > 0, 130)).toBe(130);
+    expect([m.view.inspect().tier, m.heard.failures]).toEqual(['full', []]);
+    // And a drag held still draws only the frame of its move and the one the camera settles in.
+    await m.advance(500);
+    pointer(m.canvas, 'pointerdown', 9, 200, 150, { pointerType: 'mouse' });
+    pointer(m.canvas, 'pointermove', 9, 212, 150, { pointerType: 'mouse' });
+    const moved = m.gl.drawn.length;
+    await m.advance(1000);
+    expect(m.gl.drawn.length - moved).toBe(2);
+    pointer(m.canvas, 'pointerup', 9, 212, 150, { pointerType: 'mouse' });
+    m.view.dispose();
+    clock.restore();
+  });
+
+  it('the renderer: antialias on full, the pixel ratio held to 2 on full and 1.5 on lite; a lost context fails once and is not brought back; a build that throws fails, and nothing is thrown at the host', async () => {
+    vi.stubGlobal('devicePixelRatio', 3);
+    const full = await mounted(THEATRE, { tier: 'full' });
+    ended.push(() => full.view.dispose());
+    expect([full.gl.params.antialias, full.gl.pixelRatio, full.view.inspect().tier]).toEqual([true, 2, 'full']);
+    const lite = await mounted(THEATRE, { tier: 'lite' });
+    ended.push(() => lite.view.dispose());
+    expect([lite.gl.params.antialias, lite.gl.pixelRatio]).toEqual([false, 1.5]);
+    // A lost context: a failure, said once; a context given back draws nothing more.
+    const frames = lite.gl.drawn.length;
+    lite.canvas.dispatchEvent(new Event('webglcontextlost'));
+    lite.canvas.dispatchEvent(new Event('webglcontextlost'));
+    lite.canvas.dispatchEvent(new Event('webglcontextrestored'));
+    lite.view.show('seat', 'S1-C-5');
+    await lite.advance(1600);
+    expect(lite.heard.failures).toEqual(['WEBGL_CONTEXT_LOST']);
+    expect(lite.gl.drawn.length).toBe(frames);
+    // A chart the geometry cannot be built from.
+    const broken = stateOf(THEATRE);
+    const index = broken.index;
+    if (index === null) throw new Error('no index');
+    const failing = await mounted(THEATRE, { state: { ...broken, index: { ...index, levels: [{ id: 'main', name: 'Main', sections: 5 as unknown as [] }] } } });
+    ended.push(() => failing.view.dispose());
+    expect(failing.heard.failures).toEqual(['BUILD_FAILED']);
+    expect(failing.gl.drawn).toEqual([]);
+  });
+});

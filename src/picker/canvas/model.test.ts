@@ -189,11 +189,11 @@ describe('levels', () => {
 });
 
 describe('the samples', () => {
-  const SEVEN = ['hall-50', 'club-12', 'club-12-fa', 'theatre-50', 'club-12-emoji', 'balcony-2-levels', 'mixed-floor'];
+  const EIGHT = ['hall-50', 'club-12', 'club-12-fa', 'theatre-50', 'club-12-emoji', 'balcony-2-levels', 'mixed-floor', 'balcony-heights'];
   const OTHERS = ['edges', 'number-forms', 'duplicate-keys'];
 
-  it('the seven and the three others are every valid sample of the format', () => {
-    expect([...SEVEN, ...OTHERS].sort()).toEqual(validSampleNames().sort());
+  it('the eight and the three others are every valid sample of the format', () => {
+    expect([...EIGHT, ...OTHERS].sort()).toEqual(validSampleNames().sort());
   });
 
   const drawsEveryLevel = (names: string[]): { rows: number; tables: number; areas: number; levels: number } => {
@@ -219,13 +219,13 @@ describe('the samples', () => {
     return seen;
   };
 
-  it('each of the seven valid samples builds a model and every one of its levels draws at fit zoom', () => {
-    const seen = drawsEveryLevel(SEVEN);
+  it('each of the eight valid samples builds a model and every one of its levels draws at fit zoom', () => {
+    const seen = drawsEveryLevel(EIGHT);
     // Rows, tables, standing, the mixed floor and two levels, each drawn at least once.
     expect(seen.rows).toBeGreaterThan(0);
     expect(seen.tables).toBeGreaterThan(0);
     expect(seen.areas).toBeGreaterThan(0);
-    expect(seen.levels).toBe(8);
+    expect(seen.levels).toBe(10);
     const mixed = levelOf(built(sample('mixed-floor')).model, 'floor');
     expect(drawn(mixed, fitPhone(mixed)).counts.seats).toBe(16 + 18);
   });

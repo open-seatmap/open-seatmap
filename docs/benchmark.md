@@ -211,8 +211,11 @@ Separate from the benchmark, and checked by `npm test` (`scripts/sizes.test.mjs`
 |---|---|
 | `dist/picker.js`, the picker's entry, as the file is | 88 KiB (90,112 bytes) |
 | A list-only host: the bundle of a host that imports `createPickerStore` and `mountListView` from `dist/picker.js`, and nothing else | 44 KiB (45,056 bytes) |
+| `dist/venue3d/index.js`, the 3D view's entry, as the file is: three, its peer dependency, and the picker, which it imports from `dist/picker.js`, are not in it | 40 KiB (40,960 bytes) |
 
-0.3.0 draws the map anew (plates, captions, seat numbers, a named stage, a mark for every state), shows three views on one store, lets a host draw its own cart and frames a 3D view, and the list draws the map's marks, with the map's own code, on the seats that have one and in a key; 0.2.0's 64 KiB left 3,099 bytes. The two were first given 80 KiB and 40 KiB, before the list's marks and key were drawn: with them, the picker's entry came to 80,207 bytes gzipped and the list-only host to 41,109, which is 149 bytes over 40 KiB. 88 KiB and 44 KiB hold both, with room for the 3D view's host in the picker.
+0.3.0 draws the map anew (plates, captions, seat numbers, a named stage, a mark for every state), shows three views on one store, lets a host draw its own cart and frames a 3D view, and the list draws the map's marks, with the map's own code, on the seats that have one and in a key; 0.2.0's 64 KiB left 3,099 bytes. The picker's entry and the list-only host were first given 80 KiB and 40 KiB, before the list's marks and key were drawn: with them, the picker's entry came to 80,207 bytes gzipped and the list-only host to 41,109, which is 149 bytes over 40 KiB. 88 KiB and 44 KiB hold both, with room for the 3D view's host in the picker.
+
+The 3D view's entry is measured as `dist/picker.js` is: the file as it is, unminified. It was first given 25 KiB, an estimate made before its cameras, flights, picking and labels were written. With them, at the time of writing, the file is 33,656 bytes gzipped by that measure, and 25,815 bytes gzipped once minified (esbuild's `--minify`), which is what a buyer downloads through a host's build that minifies. 40 KiB holds it with room to spare.
 
 How they are measured:
 - **Gzipped** means Node's `zlib.gzipSync` at its default level, as a server sends a script.
