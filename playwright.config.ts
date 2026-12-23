@@ -29,7 +29,9 @@ export default defineConfig({
     // pixels on every machine, so that a test can read them; the other pages' tests are not run again under it.
     // Where `CI` is set, one test at a time: on CI's runner of four virtual processors, two of them at once share
     // those processors through the renderer, and make each other's tasks longer and frames fewer. Where it is unset,
-    // as many at once as the run has workers (`scripts/playwright-config.test.mjs`).
+    // as many at once as the run has workers (`scripts/playwright-config.test.mjs`). It stays the last project, so that
+    // its tests start after the other projects' tests are handed out: Playwright hands tests out in the order of the
+    // projects, and a project of one worker listed first runs each of its tests beside another project's.
     {
       name: 'chromium-webgl',
       testMatch: /venue3d\.spec\.ts/,

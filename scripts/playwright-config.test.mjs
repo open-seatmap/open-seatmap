@@ -10,7 +10,8 @@
 // reads it, the project runs one test at a time; where it is unset, as on a
 // maintainer's machine, it keeps Playwright's default and runs as many at once
 // as the run has workers. docs/benchmark.md, "The 3D view in a browser", says
-// so.
+// so. The project is the last one, as it was when those figures were measured,
+// so that its tests start after the other projects' tests are handed out.
 
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -45,6 +46,11 @@ describe('the browser tests', () => {
       const webgl = project(config, 'chromium-webgl');
       expect(webgl?.testMatch, `CI=${JSON.stringify(value)}`).toEqual(/venue3d\.spec\.ts/);
       expect(webgl?.workers, `CI=${JSON.stringify(value)}`).toBe(1);
+      // And the last project, so that its tests start after the other projects' tests are handed out: Playwright hands
+      // tests out in the order of the projects, and a project of one worker listed first runs each of its tests beside
+      // another project's.
+      const names = (config.projects ?? []).map((each) => each.name);
+      expect(names[names.length - 1], `CI=${JSON.stringify(value)}`).toBe('chromium-webgl');
       // Only the 3D view's project: the other pages' tests keep the run's workers.
       expect(project(config, 'chromium')?.workers).toBeUndefined();
       expect(project(config, 'webkit')?.workers).toBeUndefined();
