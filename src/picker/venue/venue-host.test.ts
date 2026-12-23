@@ -593,6 +593,21 @@ describe('the 3D view inside the picker', () => {
     expect(panel.childNodes).toHaveLength(0);
     expect(document.activeElement).toBe(outside);
     expect(fake.disposes).toBe(1);
+    p.picker.destroy();
+    // Two failures in one turn say failed once, with the first code; a failure the picker's end overtakes says nothing.
+    for (const end of [false, true]) {
+      const twice = fakeModule();
+      const heard: string[] = [];
+      const changes: PickerView[] = [];
+      const q = await page({ venue3d: { load: twice.load }, initialView: 'venue3d', onVenueStatus: statusOf(heard), onViewChange: (view) => changes.push(view) });
+      await q.advance();
+      twice.view.fail('BUILD_FAILED');
+      twice.view.fail('WEBGL_CONTEXT_LOST');
+      if (end) q.picker.destroy();
+      await q.advance();
+      expect([heard, changes, twice.disposes], String(end)).toEqual(end ? [['loading'], [], 1] : [['loading', 'failed BUILD_FAILED'], ['map'], 1]);
+      q.picker.destroy();
+    }
   });
 
   it('twenty mounts and destroys leave no live view: each destroy disposes its view once', async () => {

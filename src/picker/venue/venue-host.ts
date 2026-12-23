@@ -324,9 +324,12 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
     status('ready');
   }
 
-  /** The view can no longer be shown: it is disposed, said, and taken away; the hold is as it was. Not inside a call of the view's own. */
+  /**
+   * The view can no longer be shown: it is disposed, said, and taken away; the hold is as it was. Not inside a call of
+   * the view's own, but once it is done. Once: the first failure takes the view away, and the picker its view, which
+   * ends this; one after the picker has ended says nothing.
+   */
   function fail(code: VenueFailureCode): void {
-    if (failed || gone) return;
     failed = true;
     void Promise.resolve().then(() => {
       if (gone) return;
