@@ -540,12 +540,12 @@ describe('the view', () => {
     expect(building[building.length - 1]?.[1]).toHaveLength(1);
   });
 
-  it("in its thread's work, no turn of the build takes more than four slices and no step of it more than two: the floors, the chairs, the boxes clicks are cast against, where each place is seen from and the fit of the arena are each made in short steps", async () => {
+  it("in its thread's work, no step of the build takes more than a slice and no turn of it more than two, its own and the step that ends it: the floors, the chairs, the boxes clicks are cast against, where each place is seen from and the fit of the arena are each made in short steps", async () => {
     // The clock the build is sliced by is the real one, and each step and turn of the build is weighed by the work of
     // this thread, which neither another process nor a pause of the machine's adds to. A first view builds the arena
     // before, so that what is weighed is the work and not the first compilation of its code; and the best of three
     // builds is judged, so that a collection of garbage in one of them is not taken for a long step: a long step is
-    // long in each.
+    // long in each. A turn takes steps until its slice is over, so it is its slice and the last step at most.
     vi.useFakeTimers({ now: T0, toNotFake: ['performance', 'hrtime'] });
     const clock = performance.now.bind(performance);
     const work = (): number => {
@@ -562,7 +562,7 @@ describe('the view', () => {
     });
     const state = stateOf(ARENA);
     const store = { openSection: () => undefined, closeSection: () => undefined } as unknown as Parameters<typeof mountVenueView>[1];
-    const within = (one: { turns: number[]; steps: number[] }): boolean => Math.max(...one.turns) <= 4 * 8 && Math.max(...one.steps) <= 2 * 8;
+    const within = (one: { turns: number[]; steps: number[] }): boolean => Math.max(...one.turns) <= 2 * 8 && Math.max(...one.steps) <= 8;
     const weighed: { turns: number[]; steps: number[] }[] = [];
     for (let run = 0; run < 4 && !weighed.some(within); run += 1) {
       const host = document.createElement('div');
@@ -606,8 +606,8 @@ describe('the view', () => {
       if (run > 0) weighed.push({ turns, steps });
     }
     const best = weighed.find(within) ?? weighed[weighed.length - 1];
-    expect(Math.max(...(best?.turns ?? [Infinity]))).toBeLessThanOrEqual(4 * 8);
-    expect(Math.max(...(best?.steps ?? [Infinity]))).toBeLessThanOrEqual(2 * 8);
+    expect(Math.max(...(best?.turns ?? [Infinity]))).toBeLessThanOrEqual(2 * 8);
+    expect(Math.max(...(best?.steps ?? [Infinity]))).toBeLessThanOrEqual(8);
   });
 
   it('where each place is seen from is laid in steps of 5,000 points of the rows and 5,000 seats', () => {
