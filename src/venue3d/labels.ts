@@ -10,7 +10,8 @@
 //   stage     the host's word for the stage, at the top of its proscenium,
 //             else 2.5 m over its middle
 //   caption   a place's caption, 0.8 m before its front row and 0.1 m over
-//             its floor; a standing area's at its middle, with what is free
+//             its floor; a standing area's at its middle, with what is free;
+//             at 40% while a band the place is not sold in is highlighted
 //   row       a row's letter 0.4 m beyond each end, where its rows are
 //             drawn 18 px apart or more
 //
@@ -26,19 +27,22 @@ import { screenOf } from './picking';
 /** The most labels shown at once; the least distance between rows on the screen at which their letters are, in CSS pixels. */
 export const LABELS_MOST = 60;
 export const ROW_LETTERS_PX = 18;
+/** A caption's opacity while another band than its place's is highlighted. */
+export const CAPTION_FAINT = 0.4;
 /** The kinds of label, the first winning over the rest where two overlap. */
 const RANKS = ['yours', 'tooltip', 'stage', 'caption', 'row'] as const;
 export type LabelKind = (typeof RANKS)[number];
 /** A label's box on the picture: left, top, right, bottom. */
 type Box = [number, number, number, number];
 
-/** A label to show: its key, its kind, its parts' words, and the point of the picture it names. */
+/** A label to show: its key, its kind, its parts' words, the point of the picture it names, and its opacity (1 where none is given). */
 export interface LabelSpot {
   key: string;
   kind: LabelKind;
   parts: readonly string[];
   x: number;
   y: number;
+  alpha?: number;
 }
 
 /** Where a place's caption stands, and the level it is on. */
@@ -81,14 +85,17 @@ export interface LabelScene {
   held: ReadonlySet<string>;
   hover: string | null;
   stageLabel: string | undefined;
+  /** The band highlighted (`PickerState.highlight`), and the band a place is sold in. */
+  highlight: string | null;
+  categoryOf: (placeId: string) => string | undefined;
 }
 
 /** The labels to show over the whole venue, every one whose point is on the picture. */
 export function labelSpots(s: LabelScene): LabelSpot[] {
   const spots: LabelSpot[] = [];
-  const put = (key: string, kind: LabelKind, parts: readonly string[], point: Vector3): void => {
+  const put = (key: string, kind: LabelKind, parts: readonly string[], point: Vector3, alpha = 1): void => {
     const at = screenOf(point, s.camera, s.w, s.h);
-    if (at !== null && at.x >= 0 && at.x <= s.w && at.y >= 0 && at.y <= s.h) spots.push({ key, kind, parts: parts.filter((part) => part !== ''), x: at.x, y: at.y });
+    if (at !== null && at.x >= 0 && at.x <= s.w && at.y >= 0 && at.y <= s.h) spots.push({ key, kind, parts: parts.filter((part) => part !== ''), x: at.x, y: at.y, alpha });
   };
   const over = (seat: GeoSeat | undefined, up: number): Vector3 | null => (seat !== undefined && s.shown(seat.levelId) ? new Vector3(seat.x, seat.floor + up, seat.z) : null);
   for (const id of [...s.held].reverse()) {
@@ -101,7 +108,9 @@ export function labelSpots(s: LabelScene): LabelSpot[] {
   if (stage !== null && s.shown(stage.levelId)) put('stage', 'stage', [s.words.stage(s.stageLabel)], stagePoint(stage));
   for (const anchor of s.anchors) {
     const caption = s.shown(anchor.levelId) ? s.words.caption(anchor.id) : null;
-    if (caption !== null) put(`caption:${anchor.id}`, 'caption', anchor.area ? [caption.title, caption.detail, caption.free] : [caption.title, caption.detail], anchor.point);
+    if (caption === null) continue;
+    const alpha = s.highlight === null || s.categoryOf(anchor.id) === s.highlight ? 1 : CAPTION_FAINT;
+    put(`caption:${anchor.id}`, 'caption', anchor.area ? [caption.title, caption.detail, caption.free] : [caption.title, caption.detail], anchor.point, alpha);
   }
   for (const tread of s.g.treads) {
     if (!s.shown(tread.levelId)) continue;
@@ -168,6 +177,8 @@ export function createLabels(layer: HTMLElement): { draw(spots: readonly LabelSp
           shown.add(element);
         }
         element.style.setProperty('transform', `translate(${box[0]}px, ${box[1]}px)`);
+        if ((spot.alpha ?? 1) < 1) element.style.setProperty('opacity', String(spot.alpha));
+        else element.style.removeProperty('opacity');
       }
       for (const { element } of made.values()) element.style.setProperty('visibility', shown.has(element) ? 'visible' : 'hidden');
     },

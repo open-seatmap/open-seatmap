@@ -5,6 +5,7 @@
 
 import { Vector3 } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { PickerState } from '../picker/index';
 import { sample } from '../picker/rig.test';
 import { LABELS_MOST, ROW_LETTERS_PX, captionAnchors, createLabels, stagePoint, type LabelSpot } from './labels';
 import { stateOf } from './scene-rig.test';
@@ -117,5 +118,47 @@ describe('the labels', () => {
     });
     expect(inPicture.length).toBeGreaterThan(0);
     expect(shownLabels(m.view)).toEqual([]);
+  });
+
+  it("under a band's highlight, every other band's captions are at 40%, by the category the map sells a place in, else the chart's; the pin, the stage and the rows' letters stay whole", async () => {
+    // mixed-floor: the rows of S1 in band A, the standing area GA1 in band C.
+    const MIXED = sample('mixed-floor');
+    const m = await mounted(MIXED, { preset: 'desktop', held: ['S1-1-1'], state: stateOf(MIXED) });
+    ended.push(() => m.view.dispose());
+    const rows = (): string[] => shownLabels(m.view, 'row').map((label) => label.style.getPropertyValue('opacity'));
+    const faintness = async (highlight: string | null, overlay?: Record<string, string>): Promise<Record<string, string>> => {
+      const map = overlay === undefined ? null : ({ state: 'on_sale', chartHash: '', chartPath: '/chart.json', categories: {}, rules: { holdSeconds: 600, maxSeatsPerOrder: 10 }, overlay: { sections: overlay } } as const);
+      m.update({ ...m.state(), map, highlight } as PickerState, ['S1-1-1']);
+      await m.advance(50);
+      return Object.fromEntries(shownLabels(m.view).filter((label) => !label.classList.contains('sp-venue-row')).map((label) => [label.textContent ?? '', label.style.getPropertyValue('opacity')]));
+    };
+    const S1 = 'Place S1Band · $25.00';
+    const GA1 = 'Place GA1Band · $25.00Free: 3';
+    expect(await faintness(null)).toEqual({ Yours: '', Stage: '', [S1]: '', [GA1]: '' });
+    expect(rows().length).toBeGreaterThan(0);
+    expect(await faintness('A')).toEqual({ Yours: '', Stage: '', [S1]: '', [GA1]: '0.4' });
+    expect(await faintness('C')).toEqual({ Yours: '', Stage: '', [S1]: '0.4', [GA1]: '' });
+    expect(rows().every((opacity) => opacity === '')).toBe(true);
+    // The map sells S1 in band C: its caption names C, and is whole under C's highlight and faint under A's.
+    expect(await faintness('C', { S1: 'C' })).toEqual({ Yours: '', Stage: '', [S1]: '', [GA1]: '' });
+    expect(await faintness('A', { S1: 'C' })).toEqual({ Yours: '', Stage: '', [S1]: '0.4', [GA1]: '0.4' });
+    // An overlay that names no text for a place leaves it in the chart's category.
+    expect(await faintness('A', { S1: 7 } as unknown as Record<string, string>)).toEqual({ Yours: '', Stage: '', [S1]: '', [GA1]: '0.4' });
+    expect(await faintness(null)).toEqual({ Yours: '', Stage: '', [S1]: '', [GA1]: '' });
+  });
+
+  it('a highlight that changes no chair still draws a frame, so that the captions follow it', async () => {
+    // Every seat of theatre-50 taken: a highlight leaves every chair as it was. S1 is in band A, S2 in band B.
+    const seatsOf = (placeId: string): string[] => THEATRE.levels.flatMap((level) => (level.sections ?? []).filter((section) => section.id === placeId).flatMap((section) => section.rows.flatMap((row) => row.seats.map((seat) => seat.id))));
+    const m = await mounted(THEATRE, { preset: 'desktop', state: stateOf(THEATRE, { taken: { S1: seatsOf('S1'), S2: seatsOf('S2') } }), run: 3000 });
+    ended.push(() => m.view.dispose());
+    const drawn = m.gl.drawn.length;
+    await m.advance(500);
+    expect(m.gl.drawn.length).toBe(drawn);
+    m.update({ ...m.state(), highlight: 'A' } as PickerState);
+    await m.advance(50);
+    expect(m.gl.drawn.length).toBe(drawn + 1);
+    const faint = Object.fromEntries(shownLabels(m.view, 'caption').map((label) => [label.textContent ?? '', label.style.getPropertyValue('opacity')]));
+    expect(faint).toEqual({ 'Place S1Band · $25.00': '', 'Place S2Band · $25.00': '0.4' });
   });
 });

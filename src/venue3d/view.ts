@@ -30,6 +30,9 @@
 // - Over the whole venue the levels above the one the state shows are
 //   hidden; the view from a seat shows them all, with the house lights at
 //   35%, fading over the flight in and back over the flight out.
+// - While a band is highlighted, the captions of the places sold in another
+//   band are at 40%: a place is sold in the band the map's overlay names for
+//   it, else in the chart's.
 // - A lost context is `onFailure('WEBGL_CONTEXT_LOST')`, once; one given back
 //   brings nothing back. The frame watch moves a slow device to the lite tier
 //   and a slower one to `onFailure('TOO_SLOW')`.
@@ -107,6 +110,7 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
   let boxes: InstancedMesh | null = null;
   let seats = new Map<string, GeoSeat>();
   let anchors: Anchor[] = [];
+  let categories = new Map<string, string>();
   let points: Vector3[] = [];
   const room = new Box3();
   const floors = new Box3();
@@ -157,6 +161,12 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
     const ids = state.levels.map((level) => level.id);
     const at = ids.indexOf(state.level ?? '');
     return new Set(dest()?.mode === 'seat' || at < 0 ? ids : ids.slice(0, at + 1));
+  };
+  /** The band a section or standing area is sold in: the text the map's overlay has for it, else the chart's. */
+  const categoryOf = (id: string): string | undefined => {
+    const sold: unknown = state.map?.overlay?.sections;
+    const named: unknown = typeof sold === 'object' && sold !== null && Object.prototype.hasOwnProperty.call(sold, id) ? (sold as Record<string, unknown>)[id] : undefined;
+    return typeof named === 'string' ? named : categories.get(id);
   };
 
   function place(pose: Pose): void {
@@ -217,7 +227,8 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
     const stage = g?.stage;
     const stageLabel = stage === null || stage === undefined ? undefined : state.index?.levels.find((level) => level.id === stage.levelId)?.shapes?.[stage.shapeIndex]?.label;
     const levels = shownLevels();
-    labels.draw(g !== null && cam.mode === 'overview' && (trip === null || trip.to.mode === 'overview') ? labelSpots({ g, anchors, seats, words: options.words, camera, w, h, shown: (id) => levels.has(id), held, hover, stageLabel }) : []);
+    const highlight = (state as Shown).highlight ?? null;
+    labels.draw(g !== null && cam.mode === 'overview' && (trip === null || trip.to.mode === 'overview') ? labelSpots({ g, anchors, seats, words: options.words, camera, w, h, shown: (id) => levels.has(id), held, hover, stageLabel, highlight, categoryOf }) : []);
     if (!ready) {
       ready = true;
       options.onReady();
@@ -431,6 +442,7 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
     seats = new Map(geometry.seats.map((seat) => [seat.id, seat]));
     boxes = seatBoxes(geometry.seats);
     anchors = captionAnchors(geometry);
+    categories = new Map((from.index?.levels ?? []).flatMap((level) => [...(level.sections ?? []), ...(level.areas ?? [])].map((place) => [place.id, place.defaultCategory] as const)));
     room.set(new Vector3(...geometry.bounds.min), new Vector3(...geometry.bounds.max));
     // Where the seats are, read or not: each row's tread and each seat at a table, with how far apart its seats are.
     const mpu = resolveHeights(from).metresPerUnit;
@@ -600,11 +612,13 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
   return {
     element: root,
     update(next, nextHeld) {
+      // A highlight moved is a frame owed for the captions, where it changes no chair.
+      const lit = ((next as Shown).highlight ?? null) !== ((state as Shown).highlight ?? null);
       state = next;
       held = nextHeld;
       states = seatStates(next, nextHeld);
       if (fresh()) build();
-      if (paint()) request();
+      if (paint() || lit) request();
     },
     setPlacement(next) {
       placement = next;
