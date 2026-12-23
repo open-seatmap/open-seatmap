@@ -539,15 +539,18 @@ describe('the view', () => {
     vi.spyOn(performance, 'now').mockImplementation(() => (work += 1));
     const state = stateOf(THEATRE);
     const store = { openSection: () => undefined, closeSection: () => undefined } as unknown as Parameters<typeof mountVenueView>[1];
-    // Each camera a pose is set for, as the fit's trials and the view's frames set them, with a hook into the first.
+    // Each camera a pose is set for at the view's size, as the fit's trials and the view's frames set them (the stage
+    // light's shadow sets one of its own size), with a hook into the first.
     const placed: PerspectiveCamera[] = [];
     let onFirst: (() => void) | null = null;
     const offset = PerspectiveCamera.prototype.setViewOffset;
     vi.spyOn(PerspectiveCamera.prototype, 'setViewOffset').mockImplementation(function (this: PerspectiveCamera, ...args: Parameters<typeof offset>) {
-      placed.push(this);
-      const hook = onFirst;
-      onFirst = null;
-      hook?.();
+      if (args[0] === 1280 && args[1] === 800) {
+        placed.push(this);
+        const hook = onFirst;
+        onFirst = null;
+        hook?.();
+      }
       return offset.apply(this, args);
     });
     const build = async (change: 'never' | 'after two turns' | 'while fitting'): Promise<{ eye: Vector3; own: number }> => {
@@ -576,7 +579,8 @@ describe('the view', () => {
       };
       view.setPlacement({ preset: 'desktop', picking: true, insets: INSETS.desktop });
       placed.length = 0;
-      // While fitting: as the build's fit sets its first trial pose, the only pose set before the venue is built.
+      // While fitting: as the build's fit sets its first trial pose, the first pose at the view's size before the venue
+      // is built (the view's own camera is placed only once there is a venue).
       if (change === 'while fitting') onFirst = panel;
       view.update(state, new Set());
       await vi.advanceTimersToNextTimerAsync();
