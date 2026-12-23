@@ -24,14 +24,16 @@
 //                 a number of its places is shown under the map
 //
 // The frame: the canvas, with one bar inside its top edge (the level switch
-// at its start; Best available seats at its end with a fine pointer, which
-// opens the best-available form in a popover, or the fit button with a
-// coarse one, once the map is zoomed), a slot under the bar for a host's own
-// element, and a foot inside its bottom edge: the line of words, the key,
-// and with a fine pointer the zoom buttons. A fit and a zoom to a place keep
-// the map between the band the bar and the slot take at the top and the one
-// the foot takes at the bottom, as they measure, and the map's element
-// carries the two (`data-band-top`, `data-band-bottom`).
+// at its start; Best available seats at its end with every pointer, which
+// opens the best-available form in a popover, and after it the fit button
+// with a coarse pointer, once the map is zoomed), a slot under the bar for a
+// host's own element, and a foot inside its bottom edge: the line of words,
+// the key, and with a fine pointer the zoom buttons. The popover is never
+// open without its button: it closes when the button leaves the page and
+// when the map is hidden. A fit and a zoom to a place keep the map between
+// the band the bar and the slot take at the top and the one the foot takes
+// at the bottom, as they measure, and the map's element carries the two
+// (`data-band-top`, `data-band-bottom`).
 //
 // Words, not only pixels: the canvas is hidden from a screen reader, and
 // what the map tells by its marks is told in words too. A tapped seat's
@@ -102,8 +104,9 @@ import { FIT_PADDING, MAP_LEAST, bandsWithin, fit, fitBelowLine, usable, viewRec
 export const MAX_PITCH_PX = 64;
 /**
  * The most a place whose seats stand close raises the most zoom, as a multiple of `MAX_PITCH_PX`: a place drawn with
- * seats nearly on top of each other does not take the whole level that far in. Its seats are chosen in the list, and
- * with a mouse only where this zoom draws them at least `TAP_ZOOM_PITCH_PX` apart.
+ * seats nearly on top of each other does not take the whole level that far in. Where even this zoom draws a place's
+ * seats less than `TAP_ZOOM_PITCH_PX` apart, a click or a tap there only zooms, and the list chooses them; a finger or
+ * a pen chooses none drawn less than `TOUCH_SEAT_PX` apart.
  */
 const MAX_RAISE = 3;
 /** The seat pitch a click of a mouse below it zooms in to, in CSS pixels (`touch.ts`). */
@@ -195,7 +198,7 @@ const FORCED_COLOURS = '(forced-colors: active)';
 const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
 /** A window narrower than 768 CSS pixels, a phone's: the map is drawn at a phone's size there, its stage's label smaller. */
 const PHONE_WINDOW = '(max-width: 767.98px)';
-/** A mouse or a trackpad: the zoom buttons are in the foot and Best available seats in the bar. Else a finger's. */
+/** A mouse or a trackpad: the zoom buttons are in the foot. Else a finger's, and the bar's own fit button once zoomed. */
 const FINE_POINTER = '(pointer: fine)';
 
 const own = (object: object, key: string): boolean => Object.prototype.hasOwnProperty.call(object, key);
@@ -296,8 +299,8 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
   if (levelSlot === undefined) overlayStart.append(levels);
   else levelSlot.append(levels);
   const popId = ctx.id();
-  // Best available seats, with a fine pointer: the best-available form in a popover. With a coarse pointer the bar's
-  // end holds the fit button instead, once the map is zoomed.
+  // Best available seats, with every pointer: the best-available form in a popover. With a coarse pointer the fit button
+  // comes after it, once the map is zoomed.
   const bestOpen = button(ctx, 'sp-best-open', ctx.text('best.heading'), () => setPopOpen(pop.hidden !== false));
   bestOpen.setAttribute('aria-expanded', 'false');
   bestOpen.setAttribute('aria-controls', popId);
@@ -752,18 +755,17 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
   }
 
   /**
-   * The buttons of the pointer there is. With a fine one, the zoom buttons in the foot and Best available seats in the
-   * bar. With a coarse one, where a tap zooms and a pinch works, neither: the bar's own fit button, once the shown level
-   * is not at its fit. A control that had the focus and goes hands it to the view, which puts it where it puts the
-   * focus of any control that goes.
+   * The buttons of the pointer there is. With a fine one, the zoom buttons in the foot. With a coarse one, where a tap
+   * zooms and a pinch works, none there: the bar's own fit button, after Best available seats, once the shown level is
+   * not at its fit. Best available seats is in the bar with either. A control that had the focus and goes hands it to
+   * the view, which puts it where it puts the focus of any control that goes.
    */
   function showControls(): void {
     const fine = finePointer();
     const level = currentLevel();
     const zoomed = level !== undefined && views.get(level.id)?.touched === true;
-    const hadFocus = [zoom, bestOpen, barFit].some((control) => control.contains(doc.activeElement));
+    const hadFocus = [zoom, barFit].some((control) => control.contains(doc.activeElement));
     show(zoom, fine);
-    show(bestOpen, fine);
     show(barFit, !fine && zoomed);
     if (hadFocus && doc.activeElement !== null && doc.activeElement.closest('[hidden]') !== null) ctx.redraw();
   }
@@ -785,6 +787,19 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
       sent = undefined;
       if (inside && focusBack) bestOpen.focus();
     }
+  }
+
+  /**
+   * The popover is never open without its button: where Best available seats leaves the page (a host that hides it for
+   * a button of its own, or the map's box hidden), the popover closes, and the focus that was in it goes where the view
+   * puts the focus of a control that goes. Asked when the observer says the button's box changed; a box with no size is
+   * the box of an element that is not laid out.
+   */
+  function keepOpener(box: { width: number; height: number }): void {
+    if (pop.hidden !== false || box.width > 0 || box.height > 0) return;
+    const inside = pop.contains(doc.activeElement);
+    setPopOpen(false, false);
+    if (inside) ctx.redraw();
   }
 
   /**
@@ -1375,6 +1390,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
       for (const entry of entries) {
         if (entry.target === canvas) resized(entry.contentRect.width, entry.contentRect.height, entry.devicePixelContentBoxSize?.[0]);
         else if (entry.target === line) keepLineReachable();
+        else if (entry.target === bestOpen) keepOpener(entry.contentRect);
         else part = true;
       }
       // The bar, the slot, the key or the zoom buttons: measured once for all of them. Not the foot, which also grows
@@ -1386,7 +1402,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     } catch {
       observer.observe(canvas);
     }
-    for (const part of [line, overlay, slot, legend, zoom]) observer.observe(part);
+    for (const part of [line, overlay, slot, legend, zoom, bestOpen]) observer.observe(part);
   } else if (view !== null) {
     const measure = (): void => {
       resized(canvas.clientWidth, canvas.clientHeight, undefined);

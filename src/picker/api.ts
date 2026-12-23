@@ -101,7 +101,7 @@ export interface PickerOptions {
    * 44 CSS pixels apart or more, focuses the seat (`PickerState.focused`)
    * rather than choosing it: the host shows the seat, and chooses it with a
    * control of its own. Below 44 pixels such a tap only zooms in, whatever
-   * this says. A mouse chooses the seat it clicks either way. Read once.
+   * this says. It changes nothing of a click of a mouse. Read once.
    * Default `false`. The store does not read it.
    */
   touchPreview?: boolean;

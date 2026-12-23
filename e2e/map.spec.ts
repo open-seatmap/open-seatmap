@@ -1047,3 +1047,28 @@ for (const direction of ['ltr', 'rtl'] as const) {
     expect(boxes.over.top).toBeGreaterThanOrEqual(boxes.button.bottom);
   });
 }
+
+test("the popover of Best available seats closes when a style of the host's hides its button, the focus going to the heading of the cart", async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await page.goto('/demo/?chart=theatre-50');
+  await ready(page);
+  await settledReads(page);
+  const opener = page.locator('#picker .sp-best-open');
+  const pop = page.locator('#picker .sp-best-pop');
+  await opener.click();
+  await expect(pop.locator('.sp-best')).toBeVisible();
+  await expect(pop.locator('select')).toBeFocused();
+  // A host's layout with a button of its own for the form hides the bar's: the popover goes with it.
+  const style = await page.addStyleTag({ content: '#picker .sp-best-open { display: none; }' });
+  await expect(pop).toBeHidden();
+  await expect(opener).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('#picker .sp-map-view .sp-cart .sp-heading')).toBeFocused();
+  // The button back: the popover stays closed until it is pressed.
+  await style.evaluate((element) => {
+    element.parentNode?.removeChild(element);
+  });
+  await expect(opener).toBeVisible();
+  await expect(pop).toBeHidden();
+  await opener.click();
+  await expect(pop.locator('.sp-best')).toBeVisible();
+});

@@ -428,8 +428,9 @@
 
 /*
  * The bar, inset 16px inside the canvas's top edge (12px in a phone's window): the level switch at its start, Best
- * available seats or the fit button at its end. Between its buttons a touch reaches the canvas. The slot under it holds
- * a host's own element, 8px below it; with nothing in it, it takes no room.
+ * available seats at its end, and after it the fit button once a coarse pointer has zoomed the map. Between its buttons
+ * a touch reaches the canvas. The slot under it holds a host's own element, 8px below it; with nothing in it, it takes
+ * no room.
  */
 .sp-list .sp-overlay {
   display: flex;

@@ -430,26 +430,91 @@ describe('the frame', () => {
     const r = await mapRig();
     const root = r.container;
     const bar = root.querySelector('.sp-overlay')!;
+    const best = text('best.heading');
+    // At the fit: no zoom group in the foot, and the bar holds Best available seats alone.
     expect(names(root.querySelector('.sp-map-foot')!)).toEqual([]);
-    expect(names(bar)).toEqual([]);
-    // Zoomed by a pinch: the one button, at the bar's end.
+    expect(names(bar)).toEqual([best]);
+    // Zoomed by a pinch: the one button, at the bar's end, after Best available seats.
     await r.pinch(206, 400, 1.6);
-    expect(names(bar)).toEqual(['Show the whole map']);
-    expect(names(root.querySelector('.sp-overlay-end')!)).toEqual(['Show the whole map']);
+    expect(names(bar)).toEqual([best, 'Show the whole map']);
+    expect(names(root.querySelector('.sp-overlay-end')!)).toEqual([best, 'Show the whole map']);
     expect(names(root.querySelector('.sp-map-foot')!)).toEqual([]);
-    // It shows the whole map, and goes, as at the fit.
+    // It shows the whole map, and goes, as at the fit; Best available seats stays.
     const fitted = r.draws()[0]?.viewport;
     root.querySelector<HTMLButtonElement>('.sp-overlay-end .sp-fit')?.click();
     await r.frames(2);
     expect(r.last().viewport).toEqual(fitted);
-    expect(names(bar)).toEqual([]);
-    // A mouse comes: the zoom group and Best available seats are shown, and the bar's own fit goes, zoomed or not.
+    expect(names(bar)).toEqual([best]);
+    // A mouse comes: the zoom group is shown in the foot, and the bar's own fit goes, zoomed or not.
     await r.pinch(206, 400, 1.6);
     setMedia(FINE, true);
-    expect(names(bar)).toEqual([text('best.heading')]);
+    expect(names(bar)).toEqual([best]);
     expect(names(root.querySelector('.sp-map-foot')!)).toEqual(['Zoom in', 'Zoom out', 'Show the whole map']);
     setMedia(FINE, false);
-    expect(names(bar)).toEqual(['Show the whole map']);
+    expect(names(bar)).toEqual([best, 'Show the whole map']);
+  });
+
+  it('on a coarse pointer the map alone shows Best available seats in its bar, and it opens the form in its popover', async () => {
+    const r = await mapRig();
+    const root = r.container;
+    const open = root.querySelector<HTMLButtonElement>('.sp-overlay-end .sp-best-open');
+    const pop = root.querySelector<HTMLElement>('.sp-map > .sp-best-pop');
+    if (open === null || pop === null) throw new Error('no popover');
+    // The map drawn alone has no list: its bar is the way to the form, with a finger as with a mouse.
+    expect(open.closest('[hidden]')).toBeNull();
+    expect(open.textContent).toBe(text('best.heading'));
+    expect(root.querySelectorAll('form.sp-best')).toHaveLength(1);
+    expect(pop.hidden).toBe(true);
+    open.click();
+    expect(pop.hidden).toBe(false);
+    expect(open.getAttribute('aria-expanded')).toBe('true');
+    expect(pop.querySelector('form.sp-best')?.closest('[hidden]')).toBeNull();
+    expect(document.activeElement).toBe(pop.querySelector('select'));
+    // The form asks the store from there and holds seats; the popover closes, the focus back on the button.
+    pop.querySelector('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await r.advance(500);
+    await r.settle();
+    await r.frames(1);
+    expect(ids(r.state().hold)).toHaveLength(1);
+    expect(pop.hidden).toBe(true);
+    expect(document.activeElement).toBe(open);
+    // Zoomed by a pinch, Show the whole map comes after it, and it opens the popover still.
+    await r.pinch(206, 400, 1.6);
+    expect(names(root.querySelector('.sp-overlay-end')!)).toEqual([text('best.heading'), text('map.fit')]);
+    open.click();
+    expect(pop.hidden).toBe(false);
+    expect(open.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('the popover closes when Best available seats leaves the page, so that it is never open without its button', async () => {
+    const r = await mapRig();
+    const open = r.container.querySelector<HTMLButtonElement>('.sp-overlay-end .sp-best-open');
+    const pop = r.container.querySelector<HTMLElement>('.sp-map > .sp-best-pop');
+    if (open === null || pop === null) throw new Error('no popover');
+    open.click();
+    expect(pop.hidden).toBe(false);
+    expect(pop.contains(document.activeElement)).toBe(true);
+    // A new box of the button that keeps it on the page (a larger text, another width) leaves the popover open.
+    r.observer().sizeOf(open, 180, 20);
+    expect(pop.hidden).toBe(false);
+    // A host hides the button, a layout of its own with a button of its own: the popover closes with it, and the focus
+    // that was in it goes to the heading of the cart, not to the page.
+    r.observer().sizeOf(open, 0, 0);
+    expect(pop.hidden).toBe(true);
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(r.container.querySelector('.sp-cart h2'));
+    // Back on the page, the button finds the popover closed, and opens it.
+    r.observer().sizeOf(open, 180, 20);
+    expect(pop.hidden).toBe(true);
+    open.click();
+    expect(pop.hidden).toBe(false);
+    // Hidden with the focus outside the popover, on a control of the host's, it closes too, and the focus stays there.
+    const hosts = document.createElement('button');
+    document.body.append(hosts);
+    hosts.focus();
+    r.observer().sizeOf(open, 0, 0);
+    expect(pop.hidden).toBe(true);
+    expect(document.activeElement).toBe(hosts);
   });
 
   it('the fit keeps the level inside the top band the bar and the slot measure and the bottom band the foot measures', async () => {
@@ -848,30 +913,32 @@ describe('the frame', () => {
     const overlay = root.querySelector<HTMLElement>('.sp-overlay');
     const barFit = root.querySelector<HTMLButtonElement>('.sp-overlay-end .sp-fit');
     if (overlay === null || barFit === null) throw new Error('no bar');
-    // The bar as a phone lays it out: inset 12 px, and 44 px taller while a button is in it.
+    // The bar as a phone lays it out at a large size of text: inset 12 px, a row of 44 px for Best available seats, and
+    // a second row while the fit button is in it.
     let more = 0;
-    overlay.getBoundingClientRect = () => ({ x: 0, y: 12, top: 12, left: 0, right: W, bottom: 12 + (barFit.hidden ? 0 : 44) + more, width: W, height: (barFit.hidden ? 0 : 44) + more, toJSON: () => ({}) }) as DOMRect;
+    const barHeight = (): number => 44 + (barFit.hidden ? 0 : 44) + more;
+    overlay.getBoundingClientRect = () => ({ x: 0, y: 12, top: 12, left: 0, right: W, bottom: 12 + barHeight(), width: W, height: barHeight(), toJSON: () => ({}) }) as DOMRect;
     const barLaidOut = async (): Promise<void> => {
       r.observer().changed(overlay);
       await r.frames(1);
     };
     await barLaidOut();
-    expect(bandsOf(r)).toEqual([24, 0]);
+    expect(bandsOf(r)).toEqual([68, 0]);
     const level = r.last().level;
     const fitted = r.last().viewport;
-    expect(fitted).toEqual(fitBelowLine(level, W, H, 24, 0));
+    expect(fitted).toEqual(fitBelowLine(level, W, H, 68, 0));
     // Zoomed by a pinch: the fit button comes, and the bar grows by it.
     await r.pinch(206, 400, 1.6);
     expect(barFit.hidden).toBe(false);
     await barLaidOut();
-    expect(bandsOf(r)).toEqual([68, 0]);
+    expect(bandsOf(r)).toEqual([112, 0]);
     // Pressed: the fit flies from the band of the bar with the button in it. The button goes at the flight's first frame,
     // and the flight goes on to the fit of the bands there are then.
     barFit.click();
     await r.frames(1);
     expect(barFit.hidden).toBe(true);
     await barLaidOut();
-    expect(bandsOf(r)).toEqual([24, 0]);
+    expect(bandsOf(r)).toEqual([68, 0]);
     await r.frames(30);
     expect(r.last().viewport).toEqual(fitted);
     // A zoom of a button on its way, the bar changing under it: it lands where it was going.
@@ -881,7 +948,7 @@ describe('the frame', () => {
     await r.frames(1);
     more = 30;
     await barLaidOut();
-    expect(bandsOf(r)).toEqual([54, 0]);
+    expect(bandsOf(r)).toEqual([98, 0]);
     await r.frames(30);
     expect(r.last().viewport.scale).toBeCloseTo(2 * before, 9);
   });
@@ -1982,6 +2049,26 @@ describe('the picker on a page', () => {
     expect(order()).toEqual(['sp-best', 'sp-places', 'sp-cart', 'sp-foot']);
     const foot = container.querySelector('.sp-foot');
     expect([...(foot?.children ?? [])].map((child) => child.className.split(' ')[0])).toEqual(['sp-notice', 'sp-question', 'sp-other', 'sp-status', 'sp-summary']);
+  });
+
+  it("switching the view closes the map's popover of Best available seats, and the map comes back with it closed and its button shown", async () => {
+    // A finger's pointer: the bar holds the button all the same.
+    const { container } = await picker();
+    const open = container.querySelector<HTMLButtonElement>('.sp-overlay-end .sp-best-open');
+    const pop = container.querySelector<HTMLElement>('.sp-map > .sp-best-pop');
+    if (open === null || pop === null) throw new Error('no popover');
+    expect(open.closest('[hidden]')).toBeNull();
+    open.click();
+    expect(pop.hidden).toBe(false);
+    viewButton(container, 'view.list').click();
+    expect(pop.hidden).toBe(true);
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    viewButton(container, 'view.map').click();
+    expect(container.querySelector('.sp-map > .sp-best-pop')).toBe(pop);
+    expect(pop.hidden).toBe(true);
+    expect(open.closest('[hidden]')).toBeNull();
+    open.click();
+    expect(pop.hidden).toBe(false);
   });
 
   it("each view's root carries its foot's height, which the picker's controls keep clear of as a scroll margin", async () => {
