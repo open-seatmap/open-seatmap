@@ -667,7 +667,7 @@ test('axe finds no violation in the 3D frame and the panel', async ({ page }) =>
   expect(await violations(page, ['#picker .sp-venue-mode'])).toEqual([]);
 });
 
-test("the 3D view's labels keep their words readable: 4.5:1 against a label's own pill, or against the venue's dark where it has none", async ({ page }) => {
+test("the 3D view's labels keep their words readable: 4.5:1 against a label's own pill, or against the venue's dark where it has none; the pin points down at its seat", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await open(page, 'chart=theatre-50&tier=lite&view=venue3d');
   await settled(page);
@@ -697,4 +697,21 @@ test("the 3D view's labels keep their words readable: 4.5:1 against a label's ow
   // A place's caption, the stage's name and the pin each stand on a pill of their own; a row's letter on none.
   expect(lines.filter((line) => !line.kind.endsWith('-row') && !line.pill).map((line) => line.text)).toEqual([]);
   expect(lines.filter((line) => line.kind.endsWith('-row') && line.pill).map((line) => line.text)).toEqual([]);
+  // The pin points down at the seat: an arrow 6 px tall and 12 px wide, in the pin's own colour, from the middle of its foot.
+  const arrow = await page.evaluate(() => {
+    const pin = [...document.querySelectorAll<HTMLElement>('#picker .sp-venue-label-yours')].find((label) => label.style.getPropertyValue('visibility') === 'visible');
+    if (pin === undefined) return null;
+    const after = getComputedStyle(pin, '::after');
+    const px = (value: string): number => Number.parseFloat(value);
+    return {
+      drawn: after.content !== 'none' && after.position === 'absolute',
+      tall: px(after.borderTopWidth),
+      wide: px(after.borderLeftWidth) + px(after.borderRightWidth),
+      flat: [after.borderBottomWidth, after.borderLeftColor, after.borderRightColor],
+      colour: after.borderTopColor === getComputedStyle(pin).backgroundColor,
+      under: Math.abs(px(after.top) - pin.getBoundingClientRect().height) <= 0.5,
+      middle: Math.abs(px(after.left) + px(after.marginLeft) + px(after.borderLeftWidth) - pin.getBoundingClientRect().width / 2) <= 0.5,
+    };
+  });
+  expect(arrow).toEqual({ drawn: true, tall: 6, wide: 12, flat: ['0px', 'rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)'], colour: true, under: true, middle: true });
 });
