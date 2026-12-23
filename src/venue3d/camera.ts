@@ -145,8 +145,8 @@ export function fitPoints(g: VenueGeometry, captions: readonly { point: Vector3 
   return points;
 }
 
-/** The fitted orbit of a preset: the distance at which every point sits inside what the insets leave, found by halving, times 1.01. */
-export function fitOrbit(points: Vector3[], line: number, preset: CameraPreset, w: number, h: number, insets: VenueInsets, camera: PerspectiveCamera): Orbit {
+/** The fitted orbit of a preset, a step at a time: the generator yields after every 8 halvings. */
+export function* fitSteps(points: Vector3[], line: number, preset: CameraPreset, w: number, h: number, insets: VenueInsets, camera: PerspectiveCamera): Generator<void, Orbit> {
   const [az, polar, fov] = PRESETS[preset];
   const at = new Box3().setFromPoints(points).getCenter(new Vector3());
   const seen = new Vector3();
@@ -164,8 +164,18 @@ export function fitOrbit(points: Vector3[], line: number, preset: CameraPreset, 
     const mid = (near + far) / 2;
     if (fits(mid)) far = mid;
     else near = mid;
+    if ((k + 1) % 8 === 0) yield;
   }
   return { at, line, az, polar, dist: far * 1.01, fov };
+}
+
+/** The fitted orbit of a preset: the distance at which every point sits inside what the insets leave, found by halving, times 1.01. */
+export function fitOrbit(points: Vector3[], line: number, preset: CameraPreset, w: number, h: number, insets: VenueInsets, camera: PerspectiveCamera): Orbit {
+  const steps = fitSteps(points, line, preset, w, h, insets, camera);
+  for (;;) {
+    const step = steps.next();
+    if (step.done === true) return step.value;
+  }
 }
 
 /** The view from a seat, looking at the stage, at the aspect of the picture. */

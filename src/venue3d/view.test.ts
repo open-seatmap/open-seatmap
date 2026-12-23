@@ -446,6 +446,69 @@ describe('the view', () => {
     for (const [, values] of building) expect(Math.max(...values) - Math.min(...values)).toBeLessThanOrEqual(8);
   });
 
+  it('in real time, no turn of the build takes more than three slices: the floors, the chairs, the boxes clicks are cast against, where each place is seen from and the fit of the arena are each made in short steps', async () => {
+    // The work clock is the real one, so that the build is sliced by the time its steps take, and each turn of it is
+    // timed. A first view builds the arena before, so that what is timed is the work and not the first compilation of
+    // its code.
+    vi.useFakeTimers({ now: T0, toNotFake: ['performance', 'hrtime'] });
+    const clock = performance.now.bind(performance);
+    const real = (): number => clock();
+    // Every reading the build takes, by the turn it is taken in: two readings in a row in one turn are a step apart.
+    let turn = 0;
+    const readings: [number, number][] = [];
+    vi.spyOn(performance, 'now').mockImplementation(() => {
+      const value = clock();
+      readings.push([turn, value]);
+      return value;
+    });
+    const state = stateOf(ARENA);
+    const store = { openSection: () => undefined, closeSection: () => undefined } as unknown as Parameters<typeof mountVenueView>[1];
+    const turns: { ms: number; frame: boolean }[] = [];
+    for (let run = 0; run < 2; run += 1) {
+      const host = document.createElement('div');
+      document.body.append(host);
+      let ready = false;
+      const view = mountVenueView(host, store, {
+        tier: 'lite',
+        colours: COLOURS,
+        words: WORDS,
+        reducedMotion: () => true,
+        onSeatTap: () => undefined,
+        onSeatHover: () => undefined,
+        onAreaTap: () => undefined,
+        onCamera: () => undefined,
+        onFailure: () => undefined,
+        onReady: () => {
+          ready = true;
+        },
+      });
+      ended.push(() => view.dispose());
+      const gl = lastRenderer();
+      Object.defineProperty(view.element, 'clientWidth', { configurable: true, get: () => 1280 });
+      Object.defineProperty(view.element, 'clientHeight', { configurable: true, get: () => 800 });
+      view.setPlacement({ preset: 'desktop', picking: true, insets: { top: 128, right: 24, bottom: 64, left: 24 } });
+      view.update(state, new Set());
+      turns.length = 0;
+      readings.length = 0;
+      for (let k = 0; !ready && k < 20_000; k += 1) {
+        const [t, drawn] = [real(), gl.drawn.length];
+        turn = k;
+        await vi.advanceTimersToNextTimerAsync();
+        turns.push({ ms: real() - t, frame: gl.drawn.length > drawn });
+      }
+      expect(ready).toBe(true);
+      view.dispose();
+    }
+    // The turns before the first frame: the build's, the last of them the build's end, which hands the venue to the view.
+    const building = turns.filter((one) => !one.frame).map((one) => one.ms);
+    expect(building.length).toBeGreaterThan(5);
+    expect(Math.max(...building)).toBeLessThanOrEqual(3 * 8);
+    // And no step of it is longer than a slice.
+    const steps = readings.slice(1).flatMap(([at, value], k) => (readings[k]?.[0] === at && at < building.length ? [value - (readings[k]?.[1] ?? value)] : []));
+    expect(steps.length).toBeGreaterThan(100);
+    expect(Math.max(...steps)).toBeLessThanOrEqual(8);
+  });
+
   it('the renderer: antialias on full, the pixel ratio held to 2 on full and 1.5 on lite; a lost context fails once and is not brought back; a build that throws fails, and nothing is thrown at the host', async () => {
     vi.stubGlobal('devicePixelRatio', 3);
     const full = await mounted(THEATRE, { tier: 'full' });

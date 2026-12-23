@@ -144,11 +144,18 @@ class Surfaces {
   geometry(): BufferGeometry | null {
     if (this.points.length === 0) return null;
     const made = new BufferGeometry();
-    made.setAttribute('position', new BufferAttribute(new Float32Array(this.points), 3));
-    made.setAttribute('normal', new BufferAttribute(new Float32Array(this.normals), 3));
-    made.setAttribute('uv', new BufferAttribute(new Float32Array(this.uvs), 2));
+    made.setAttribute('position', new BufferAttribute(floats(this.points), 3));
+    made.setAttribute('normal', new BufferAttribute(floats(this.normals), 3));
+    made.setAttribute('uv', new BufferAttribute(floats(this.uvs), 2));
     return made;
   }
+}
+
+/** The numbers of a list in a typed array, copied one by one: the typed array's own copy of a long list takes many times as long. */
+function floats(values: readonly number[]): Float32Array {
+  const copy = new Float32Array(values.length);
+  for (let k = 0; k < values.length; k += 1) copy[k] = values[k] as number;
+  return copy;
 }
 
 /** The points of a path, X and Z pairs, with the unit normal at each on the side `toward` points to. */

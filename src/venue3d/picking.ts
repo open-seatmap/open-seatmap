@@ -7,7 +7,7 @@
 // beside it, in CSS pixels; for a seat with none near, from where a seat at
 // its own spacing beside it in its row would be.
 
-import { BoxGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, Raycaster, Vector2, Vector3, type PerspectiveCamera } from 'three';
+import { Box3, BoxGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, Raycaster, Sphere, Vector2, Vector3, type PerspectiveCamera } from 'three';
 import type { GeoSeat } from './geometry';
 
 /** How far from a seat's point a mouse's click still means it, and the least a finger's does, in CSS pixels. */
@@ -16,14 +16,39 @@ export const COARSE_PX = 22;
 /** How high over its floor a seat's point is, in metres: where a tap aims and where the view says a seat is drawn. */
 export const SEAT_POINT = 0.62;
 
-/** The invisible boxes the clicks are cast against, one for each seat, turned to its facing. */
-export function seatBoxes(seats: readonly GeoSeat[]): InstancedMesh {
+/** How many boxes are placed between two steps. */
+const BOX_STEP = 2000;
+
+/**
+ * The invisible boxes the clicks are cast against, one for each seat, turned to its facing, a step at a time: the
+ * generator yields after every 2,000 boxes placed. What they all lie in, the sphere a ray is tried against first, is
+ * measured from the seats' points as they are placed.
+ */
+export function* seatBoxSteps(seats: readonly GeoSeat[]): Generator<void, InstancedMesh> {
   const boxes = new InstancedMesh(new BoxGeometry(0.5, 0.9, 0.5).translate(0, 0.45, 0), new MeshBasicMaterial(), seats.length);
   const matrix = new Matrix4();
-  seats.forEach((seat, i) => boxes.setMatrixAt(i, matrix.makeRotationY(Math.atan2(seat.facing[0], seat.facing[1])).setPosition(seat.x, seat.floor, seat.z)));
+  const around = new Box3();
+  const at = new Vector3();
+  for (let i = 0; i < seats.length; i += 1) {
+    const seat = seats[i] as GeoSeat;
+    boxes.setMatrixAt(i, matrix.makeRotationY(Math.atan2(seat.facing[0], seat.facing[1])).setPosition(seat.x, seat.floor, seat.z));
+    around.expandByPoint(at.set(seat.x, seat.floor, seat.z));
+    if ((i + 1) % BOX_STEP === 0) yield;
+  }
   boxes.visible = false;
-  boxes.computeBoundingSphere();
+  // A box reaches 0.36 m from its seat's point across the floor, whichever way it is turned, and 0.9 m up.
+  if (!around.isEmpty()) around.expandByVector(at.set(0.36, 0, 0.36)).max.y += 0.9;
+  boxes.boundingSphere = around.getBoundingSphere(new Sphere());
   return boxes;
+}
+
+/** The boxes of `seatBoxSteps`, made at once. */
+export function seatBoxes(seats: readonly GeoSeat[]): InstancedMesh {
+  const steps = seatBoxSteps(seats);
+  for (;;) {
+    const step = steps.next();
+    if (step.done === true) return step.value;
+  }
 }
 
 /** Where a point is drawn, in CSS pixels from the picture's top left corner; `null` behind the camera or past its far plane. */

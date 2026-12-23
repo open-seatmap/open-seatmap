@@ -43,12 +43,12 @@
 import { Box3, MathUtils, PerspectiveCamera, Plane, Raycaster, Vector2, Vector3, WebGLRenderer, type InstancedMesh, type Material } from 'three';
 import { DOTS_FROM_PX, createGestures, seatStates, type CameraPreset, type PickerState, type PickerStore, type SeatDrawState, type VenueInsets, type VenueView, type VenueViewOptions } from '../picker/index';
 import { CHAIR_TOP } from './chair';
-import { NEAREST_M, centreLine, dollyRange, fitOrbit, fitPoints, heldLook, heldOrbit, lookPose, orbitPose, placeCamera, seatFov, seatLook, type Look, type Orbit, type Pose } from './camera';
+import { NEAREST_M, centreLine, dollyRange, fitOrbit, fitPoints, fitSteps, heldLook, heldOrbit, lookPose, orbitPose, placeCamera, seatFov, seatLook, type Look, type Orbit, type Pose } from './camera';
 import { FLIGHT_MS, RAISE, easeInOut, easeOut, flight } from './flight';
 import { geometrySteps, type GeoSeat, type VenueGeometry } from './geometry';
 import { resolveHeights } from './heights';
 import { captionAnchors, createLabels, labelSpots, type Anchor } from './labels';
-import { pickSeat, pitchOf, screenOf, seatBoxes, seatPoint } from './picking';
+import { pickSeat, pitchOf, screenOf, seatBoxSteps, seatPoint } from './picking';
 import { sceneSteps, type VenueScene } from './scene';
 import { createFrameWatch } from './tier';
 
@@ -58,6 +58,9 @@ let introduced = false;
 /** The most work of one slice of the build, in milliseconds; how long the camera is still before it settles. */
 const SLICE_MS = 8;
 const SETTLE_MS = 150;
+/** How many seats are taken by their ids, and how many points of the places laid, between two steps of the view's own part of the build. */
+const SEAT_STEP = 5000;
+const POINT_STEP = 5000;
 /** The house lights' share in the view from a seat; a zoom step; a key's turn and tilt; the orbit's turn and tilt for each pixel dragged. */
 const HOUSE_DOWN = 0.35;
 const STEP = 1.35;
@@ -75,6 +78,62 @@ const ARROWS: Readonly<Record<string, readonly [number, number]>> = { ArrowLeft:
 
 type Cam = { mode: 'overview'; orbit: Orbit } | { mode: 'seat'; look: Look; id: string };
 type Shown = PickerState & { highlight?: string | null; focused?: string | null };
+type Placement = { preset: CameraPreset; picking: boolean; insets: VenueInsets };
+/** Where a place's seats are, read or not: points of its rows' treads and its seats at tables, and how far apart its seats are. */
+type Sample = { levelId: string; xyz: number[]; spacing: number };
+
+/** What a build makes: the scene, and the view's own parts of the venue, with the fit at the size and placement it was made for. */
+interface Built {
+  geometry: VenueGeometry;
+  made: VenueScene;
+  seats: Map<string, GeoSeat>;
+  boxes: InstancedMesh;
+  anchors: Anchor[];
+  categories: Map<string, string>;
+  samples: Map<string, Sample>;
+  floors: Box3;
+  points: Vector3[];
+  fit: { w: number; h: number; placement: Placement; orbit: Orbit };
+}
+
+/**
+ * Where the seats of each place are, a step at a time (the generator yields after every 5,000 points): each point of
+ * each row's tread and each seat at a table, with how far apart its seats are, a section's rows' length over their
+ * gaps; and the box of them all.
+ */
+function* sampleSteps(from: PickerState, geometry: VenueGeometry, metres: number): Generator<void, { samples: Map<string, Sample>; floors: Box3 }> {
+  const spacing = new Map<string, number>();
+  for (const level of from.index?.levels ?? []) {
+    for (const section of level.sections ?? []) {
+      let [length, gaps] = [0, 0];
+      for (const row of section.rows) {
+        length += Math.hypot(row.span[4] - row.span[0], row.span[5] - row.span[1]);
+        gaps += Math.max(0, row.seatCount - 1);
+      }
+      spacing.set(section.id, gaps > 0 && length > 0 ? (length / gaps) * metres : 0.5);
+    }
+  }
+  const samples = new Map<string, Sample>();
+  const floors = new Box3();
+  const at = new Vector3();
+  const add = (id: string, levelId: string, x: number, y: number, z: number, apart: number): void => {
+    const sample = samples.get(id) ?? { levelId, xyz: [], spacing: apart };
+    sample.xyz.push(x, y, z);
+    samples.set(id, sample);
+    floors.expandByPoint(at.set(x, y, z));
+  };
+  let laid = 0;
+  for (const tread of geometry.treads) {
+    for (let k = 0; k + 1 < tread.path.length; k += 2) add(tread.placeId, tread.levelId, tread.path[k] ?? 0, tread.top, tread.path[k + 1] ?? 0, spacing.get(tread.placeId) ?? 0.5);
+    laid += tread.path.length >> 1;
+    if (laid >= POINT_STEP) {
+      laid = 0;
+      yield;
+    }
+  }
+  for (const seat of geometry.seats) if (seat.rowId === null) add(seat.placeId, seat.levelId, seat.x, seat.floor, seat.z, seat.spacing);
+  return { samples, floors };
+}
 
 export function createVenueView(element: HTMLElement, store: PickerStore, options: VenueViewOptions): VenueView {
   const doc = element.ownerDocument;
@@ -121,11 +180,11 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
   let points: Vector3[] = [];
   const room = new Box3();
   const floors = new Box3();
-  let samples = new Map<string, { levelId: string; xyz: number[]; spacing: number }>();
+  let samples = new Map<string, Sample>();
   let builtIndex: unknown = null;
   let built = new Set<string>();
   let building = false;
-  let placement: { preset: CameraPreset; picking: boolean; insets: VenueInsets } = { preset: 'desktop', picking: false, insets: { top: 0, right: 0, bottom: 0, left: 0 } };
+  let placement: Placement = { preset: 'desktop', picking: false, insets: { top: 0, right: 0, bottom: 0, left: 0 } };
   let w = 300;
   let h = 150;
   let fitted: Orbit | null = null;
@@ -426,12 +485,30 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
     if (building || state.index === null) return;
     building = true;
     const from = state;
-    const steps = (function* () {
-      const geometry = yield* geometrySteps(from, resolveHeights(from));
+    const steps = (function* (): Generator<void, Built> {
+      const heights = resolveHeights(from);
+      const geometry = yield* geometrySteps(from, heights);
       const at = tier;
       const made = yield* sceneSteps(geometry, { tier: at, colours: options.colours, reducedMotion: options.reducedMotion, doc, renderer });
       if (at !== tier) made.setTier(tier);
-      return { geometry, made };
+      yield;
+      // The view's own parts of the venue, in short steps too: the seats by their ids, the boxes clicks are cast
+      // against, where each place is seen from, what the fit holds, and the fit at the size and placement of now.
+      const byId = new Map<string, GeoSeat>();
+      for (const seat of geometry.seats) {
+        byId.set(seat.id, seat);
+        if (byId.size % SEAT_STEP === 0) yield;
+      }
+      const madeBoxes = yield* seatBoxSteps(geometry.seats);
+      const madeAnchors = captionAnchors(geometry);
+      const madeCategories = new Map((from.index?.levels ?? []).flatMap((level) => [...(level.sections ?? []), ...(level.areas ?? [])].map((place) => [place.id, place.defaultCategory] as const)));
+      yield;
+      const seen = yield* sampleSteps(from, geometry, heights.metresPerUnit);
+      const madePoints = fitPoints(geometry, madeAnchors);
+      yield;
+      const asked = { w, h, placement };
+      const orbit = yield* fitSteps(madePoints, centreLine(geometry, madePoints), asked.placement.preset, asked.w, asked.h, asked.placement.insets, new PerspectiveCamera());
+      return { geometry, made, seats: byId, boxes: madeBoxes, anchors: madeAnchors, categories: madeCategories, ...seen, points: madePoints, fit: { ...asked, orbit } };
     })();
     const slice = (): void => {
       if (gone) return;
@@ -439,7 +516,7 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
       try {
         for (;;) {
           const step = steps.next();
-          if (step.done === true) return done(from, step.value.geometry, step.value.made);
+          if (step.done === true) return done(from, step.value);
           if (now() >= end) break;
         }
       } catch {
@@ -454,56 +531,31 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
   /** Whether the state has what the built venue does not: another chart, or a section read since. */
   const fresh = (): boolean => state.index !== null && (state.index !== builtIndex || Object.keys(state.sections).some((id) => state.sections[id] !== undefined && !built.has(id)));
 
-  function done(from: PickerState, geometry: VenueGeometry, made: VenueScene): void {
+  function done(from: PickerState, b: Built): void {
     building = false;
     scene?.dispose();
     boxes?.geometry.dispose();
     (boxes?.material as Material | undefined)?.dispose();
-    g = geometry;
-    scene = made;
+    g = b.geometry;
+    scene = b.made;
     builtIndex = from.index;
     built = new Set(Object.keys(from.sections).filter((id) => from.sections[id] !== undefined));
-    made.setHouseLights(house);
-    seats = new Map(geometry.seats.map((seat) => [seat.id, seat]));
-    boxes = seatBoxes(geometry.seats);
-    anchors = captionAnchors(geometry);
-    categories = new Map((from.index?.levels ?? []).flatMap((level) => [...(level.sections ?? []), ...(level.areas ?? [])].map((place) => [place.id, place.defaultCategory] as const)));
-    room.set(new Vector3(...geometry.bounds.min), new Vector3(...geometry.bounds.max));
-    // Where the seats are, read or not: each row's tread and each seat at a table, with how far apart its seats are.
-    const mpu = resolveHeights(from).metresPerUnit;
-    const spacing = new Map<string, number>();
-    for (const level of from.index?.levels ?? []) {
-      for (const section of level.sections ?? []) {
-        let [length, gaps] = [0, 0];
-        for (const row of section.rows) {
-          length += Math.hypot(row.span[4] - row.span[0], row.span[5] - row.span[1]);
-          gaps += Math.max(0, row.seatCount - 1);
-        }
-        spacing.set(section.id, gaps > 0 && length > 0 ? (length / gaps) * mpu : 0.5);
-      }
-    }
-    samples = new Map();
-    const add = (id: string, levelId: string, x: number, y: number, z: number, apart: number): void => {
-      const sample = samples.get(id) ?? { levelId, xyz: [], spacing: apart };
-      sample.xyz.push(x, y, z);
-      samples.set(id, sample);
-    };
-    for (const tread of geometry.treads) for (let k = 0; k + 1 < tread.path.length; k += 2) add(tread.placeId, tread.levelId, tread.path[k] ?? 0, tread.top, tread.path[k + 1] ?? 0, spacing.get(tread.placeId) ?? 0.5);
-    for (const seat of geometry.seats) if (seat.rowId === null) add(seat.placeId, seat.levelId, seat.x, seat.floor, seat.z, seat.spacing);
-    floors.makeEmpty();
-    for (const sample of samples.values()) for (let k = 0; k + 2 < sample.xyz.length; k += 3) floors.expandByPoint(new Vector3().fromArray(sample.xyz, k));
-    points = fitPoints(geometry, anchors);
+    b.made.setHouseLights(house);
+    ({ seats, boxes, anchors, categories, samples, points } = b);
+    floors.copy(b.floors);
+    room.set(new Vector3(...b.geometry.bounds.min), new Vector3(...b.geometry.bounds.max));
     viewKey = '';
-    fitted = fit();
+    // The fit the build made, unless the view's size or placement changed since.
+    fitted = b.fit.w === w && b.fit.h === h && b.fit.placement === placement ? b.fit.orbit : fit();
     if (cam === null && fitted !== null) {
       cam = { mode: 'overview', orbit: fitted };
       const first = !introduced;
       introduced = true;
       const seat = wanted?.mode === 'seat' && wanted.id !== undefined ? seats.get(wanted.id) : undefined;
       if (seat !== undefined) {
-        cam = { mode: 'seat', look: seatLook(seat, geometry, w / h), id: seat.id };
+        cam = { mode: 'seat', look: seatLook(seat, b.geometry, w / h), id: seat.id };
         house = HOUSE_DOWN;
-        made.setHouseLights(house);
+        b.made.setHouseLights(house);
         wanted = null;
       } else if (first && held.size === 0) {
         // Where motion is reduced it is a cut, as every flight is: the first frame is the fit.
