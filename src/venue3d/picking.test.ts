@@ -1,0 +1,128 @@
+// @vitest-environment jsdom
+// Which seat a tap or a click means, driven through the view the entry
+// mounts and through `pickSeat` itself; and which levels the whole venue and
+// the view from a seat show.
+
+import { InstancedMesh, Vector3 } from 'three';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { sample } from '../picker/rig.test';
+import { orbitPose } from './camera';
+import { pickSeat, pitchOf, seatBoxes, seatPoint } from './picking';
+import { seatOf, stateOf } from './scene-rig.test';
+import { drawnAt, fittedOf, geometryOf, mounted, tap } from './view-rig.test';
+
+vi.mock('three', async (importOriginal) => {
+  const three = await importOriginal<typeof import('three')>();
+  return { ...three, WebGLRenderer: (await import('./gl-rig.test')).fakeRenderers(three) };
+});
+
+const THEATRE = sample('theatre-50');
+const BALCONY = sample('balcony-2-levels');
+const ended: (() => void)[] = [];
+
+afterEach(() => {
+  for (const end of ended.splice(0)) end();
+  document.body.replaceChildren();
+  vi.useRealTimers();
+});
+
+describe('picking', () => {
+  it('a coarse tap reports the nearest seat and its on-screen pitch; a fine click raycasts the proxy, else the nearest projected seat within 20 px; in the seat view and with picking off nothing is reported', async () => {
+    const state = stateOf(THEATRE);
+    const g = geometryOf(state);
+    const m = await mounted(THEATRE, { preset: 'desktop', state });
+    ended.push(() => m.view.dispose());
+    const drawn = (id: string): [number, number] => drawnAt(m.camera(), seatPoint(seatOf(g, id)), 1280, 800);
+    const at = m.view.project('S1-C-5');
+    if (at === null) throw new Error('S1-C-5 is off the screen');
+    expect([at.x, at.y]).toEqual(drawn('S1-C-5'));
+    // A finger a few pixels off the seat: that seat, with how far it is drawn from the nearest seat beside it, which
+    // is less than a finger's 44 px over the whole venue.
+    tap(m.canvas, at.x + 3, at.y + 2, 'touch');
+    expect(m.heard.taps).toHaveLength(1);
+    const [id, type, pitch] = m.heard.taps[0] ?? ['', '', 0];
+    expect([id, type]).toEqual(['S1-C-5', 'touch']);
+    const apart = Math.min(...g.seats.filter((other) => other.id !== 'S1-C-5').map((other) => Math.hypot(drawn(other.id)[0] - at.x, drawn(other.id)[1] - at.y)));
+    expect(pitch).toBeCloseTo(apart, 9);
+    expect(pitch).toBeLessThan(44);
+    // Zoomed about the seat to a pitch of 48 px, a click near the front of the top of its box is still that seat,
+    // though it is farther than 20 px from the seat's point: the click was cast against the box.
+    m.view.zoomToPitch('S1-C-5', 48);
+    await m.advance(500);
+    const seat = seatOf(g, 'S1-C-5');
+    const point = drawnAt(m.camera(), seatPoint(seat), 1280, 800);
+    const top = drawnAt(m.camera(), new Vector3(seat.x + seat.facing[0] * 0.22, seat.floor + 0.88, seat.z + seat.facing[1] * 0.22), 1280, 800);
+    expect(Math.hypot(top[0] - point[0], top[1] - point[1])).toBeGreaterThan(20);
+    expect(Math.hypot(point[0] - (at.x as number), point[1] - (at.y as number))).toBeLessThan(1e-6);
+    tap(m.canvas, top[0], top[1], 'mouse');
+    expect(m.heard.taps[1]?.slice(0, 2)).toEqual(['S1-C-5', 'mouse']);
+    expect(Math.abs((m.heard.taps[1]?.[2] ?? 0) - 48)).toBeLessThan(48 * 0.05);
+    // Far from every seat: nothing.
+    tap(m.canvas, 5, 795, 'mouse');
+    expect(m.heard.taps).toHaveLength(2);
+    // In the view from a seat a tap picks nothing; nor over the whole venue with picking off.
+    m.view.show('seat', 'S1-C-5');
+    await m.advance(1600);
+    tap(m.canvas, 640, 400, 'mouse');
+    tap(m.canvas, 640, 400, 'touch');
+    m.view.show('overview');
+    await m.advance(1300);
+    m.view.setPlacement({ preset: 'desktop', picking: false, insets: { top: 128, right: 24, bottom: 64, left: 24 } });
+    await m.advance(50);
+    const again = m.view.project('S1-C-5');
+    if (again === null) throw new Error('S1-C-5 is off the screen');
+    tap(m.canvas, again.x, again.y, 'mouse');
+    tap(m.canvas, again.x, again.y, 'touch');
+    expect(m.heard.taps).toHaveLength(2);
+  });
+
+  it('with no box hit, a mouse means the nearest seat within 20 px and a finger the nearest within max(22 px, half the pitch)', async () => {
+    const state = stateOf(THEATRE);
+    const g = geometryOf(state);
+    const m = await mounted(THEATRE, { preset: 'desktop', state });
+    ended.push(() => m.view.dispose());
+    const camera = m.camera();
+    const none = new InstancedMesh(seatBoxes([]).geometry, undefined, 0);
+    const seat = seatOf(g, 'S1-A-10');
+    const [x, y] = drawnAt(camera, seatPoint(seat), 1280, 800);
+    const pick = (dx: number, coarse: boolean) => pickSeat(x + dx, y, coarse, camera, 1280, 800, [seat], none, () => true);
+    // With no other seat near, its pitch is how far a seat at its spacing beside it would be drawn.
+    const pitch = pitchOf(seat, camera, 1280, 800, [seat]);
+    expect(pitch).toBeGreaterThan(pitchOf(seat, camera, 1280, 800, g.seats));
+    expect(pick(19, false)?.seat.id).toBe('S1-A-10');
+    expect(pick(21, false)).toBeNull();
+    const reach = Math.max(22, pitch / 2);
+    expect(pick(reach - 0.5, true)?.seat.id).toBe('S1-A-10');
+    expect(pick(reach + 0.5, true)).toBeNull();
+    // A seat a level does not show is never meant.
+    expect(pickSeat(x, y, false, camera, 1280, 800, [seat], seatBoxes([seat]), () => false)).toBeNull();
+  });
+
+  it('the overview hides the levels above the shown level; the seat view shows every level', async () => {
+    const state = stateOf(BALCONY);
+    expect(state.levels.map((level) => level.id)).toEqual(['stalls', 'balcony']);
+    const m = await mounted(BALCONY, { preset: 'desktop', state: { ...state, level: 'stalls' } });
+    ended.push(() => m.view.dispose());
+    const visible = (id: string): boolean => m.scene().getObjectByName(`level:${id}`)?.visible === true;
+    expect([visible('stalls'), visible('balcony')]).toEqual([true, false]);
+    // A tap where a balcony seat is drawn never means it while the balcony is hidden.
+    const g = geometryOf(state);
+    const fitted = orbitPose(fittedOf(state, 'desktop'));
+    expect(fitted.eye.length()).toBeGreaterThan(0);
+    for (const id of ['BL-A-3', 'BR-B-2']) {
+      const [x, y] = drawnAt(m.camera(), seatPoint(seatOf(g, id)), 1280, 800);
+      tap(m.canvas, x, y, 'mouse');
+    }
+    expect(m.heard.taps.every(([seatId]) => !seatId.startsWith('B'))).toBe(true);
+    m.update({ ...state, level: 'balcony' });
+    await m.advance(50);
+    expect([visible('stalls'), visible('balcony')]).toEqual([true, true]);
+    m.update({ ...state, level: 'stalls' });
+    m.view.show('seat', 'SL-A-3');
+    await m.advance(1600);
+    expect([visible('stalls'), visible('balcony')]).toEqual([true, true]);
+    m.view.show('overview');
+    await m.advance(1300);
+    expect([visible('stalls'), visible('balcony')]).toEqual([true, false]);
+  });
+});

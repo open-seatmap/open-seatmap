@@ -1,0 +1,678 @@
+// The venue's 3D view: a canvas and its layer of labels in an element of its
+// own, which the host puts where it shows the view.
+//
+// - The venue is built from the state the store had when the view was
+//   mounted, or the first the host handed over with an index: its geometry,
+//   then its scene, in slices of at most 8 ms with a turn of the event loop
+//   between them, so that the page never waits long. It is built again,
+//   the same way, when the state has a section the built venue does not, as
+//   a split chart's does once a section is read; the old scene is drawn until
+//   the new one is done. Nothing is thrown at the host: a build that fails is
+//   `onFailure('BUILD_FAILED')`.
+// - A frame is drawn only when something drawn changed, the camera moved, a
+//   flight runs or a held seat's ring pulses; none while the view is
+//   inactive, off the screen or in a hidden tab. `onReady()` follows the first
+//   frame drawn.
+// - It opens, through the store it is handed, each section and table that is
+//   in the picture where its seats are drawn `DOTS_FROM_PX` apart or more,
+//   whether the chart is whole or split; it keeps one open while it is near
+//   the picture, and closes it when it is not, when its level is hidden, and
+//   when the view is inactive. That is all it does with the store: the state
+//   comes through `update`, from the host's own subscription.
+// - A drag orbits the whole venue, or turns the view from a seat; two
+//   fingers, the right button or the shift key move the point it orbits; a
+//   pinch or a wheel dollies (about the floor under the pointer) or narrows
+//   the field of view; a tap picks a seat while picking is on and the whole
+//   venue is shown. Every pointer is ignored while the camera flies.
+// - Keys, while the element has the focus: the arrows turn by 5° (4° up and
+//   down), + and - zoom a step, Home flies to the whole venue, and the
+//   Escape key lands a flight, or leaves the view from a seat, and is then
+//   taken, so that a host's own handler of the key does nothing more.
+// - Over the whole venue the levels above the one the state shows are
+//   hidden; the view from a seat shows them all, with the house lights at
+//   35%, fading over the flight in and back over the flight out.
+// - A lost context is `onFailure('WEBGL_CONTEXT_LOST')`, once; one given back
+//   brings nothing back. The frame watch moves a slow device to the lite tier
+//   and a slower one to `onFailure('TOO_SLOW')`.
+
+import { Box3, MathUtils, PerspectiveCamera, Plane, Raycaster, Vector2, Vector3, WebGLRenderer, type InstancedMesh, type Material } from 'three';
+import { DOTS_FROM_PX, createGestures, seatStates, type CameraPreset, type PickerState, type PickerStore, type VenueInsets, type VenueView, type VenueViewOptions } from '../picker/index';
+import { NEAREST_M, centreLine, dollyRange, fitOrbit, fitPoints, heldLook, heldOrbit, lookPose, orbitPose, placeCamera, seatFov, seatLook, type Look, type Orbit, type Pose } from './camera';
+import { FLIGHT_MS, RAISE, easeInOut, easeOut, flight } from './flight';
+import { geometrySteps, type GeoSeat, type VenueGeometry } from './geometry';
+import { resolveHeights } from './heights';
+import { captionAnchors, createLabels, labelSpots, type Anchor } from './labels';
+import { pickSeat, pitchOf, screenOf, seatBoxes, seatPoint } from './picking';
+import { sceneSteps, type VenueScene } from './scene';
+import { createFrameWatch } from './tier';
+
+/** Whether the opening dolly has been flown in this page: once, at the first build of the first view, unless a seat is held then or motion is reduced. */
+let introduced = false;
+
+/** The most work of one slice of the build, in milliseconds; how long the camera is still before it settles. */
+const SLICE_MS = 8;
+const SETTLE_MS = 150;
+/** The house lights' share in the view from a seat; a zoom step; a key's turn and tilt; the orbit's turn and tilt for each pixel dragged. */
+const HOUSE_DOWN = 0.35;
+const STEP = 1.35;
+const KEY_TURN = MathUtils.degToRad(5);
+const KEY_TILT = MathUtils.degToRad(4);
+const ORBIT_TURN = 0.0055;
+const ORBIT_TILT = 0.0045;
+/** How far past the picture's edge a place stays open, as a share of the picture's half. */
+const KEEP = 1.5;
+/** What each arrow key turns by: a turn left and a tilt up. */
+const ARROWS: Readonly<Record<string, readonly [number, number]>> = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
+
+type Cam = { mode: 'overview'; orbit: Orbit } | { mode: 'seat'; look: Look; id: string };
+type Shown = PickerState & { highlight?: string | null; focused?: string | null };
+
+export function createVenueView(element: HTMLElement, store: PickerStore, options: VenueViewOptions): VenueView {
+  const doc = element.ownerDocument;
+  const win = doc.defaultView ?? window;
+  const root = doc.createElement('div');
+  const canvas = doc.createElement('canvas');
+  const layer = doc.createElement('div');
+  root.className = 'sp-venue-view';
+  layer.className = 'sp-venue-labels';
+  root.tabIndex = 0;
+  canvas.setAttribute('aria-hidden', 'true');
+  layer.setAttribute('aria-hidden', 'true');
+  for (const [node, name, value] of [
+    [root, 'position', 'relative'],
+    [canvas, 'display', 'block'],
+    [layer, 'position', 'absolute'],
+    [layer, 'inset', '0'],
+    [layer, 'overflow', 'hidden'],
+    [layer, 'pointer-events', 'none'],
+  ] as const)
+    node.style.setProperty(name, value);
+  root.append(canvas, layer);
+  element.append(root);
+
+  let tier = options.tier;
+  const renderer = new WebGLRenderer({ canvas, antialias: tier === 'full' });
+  const pixels = (): void => renderer.setPixelRatio(Math.min(win.devicePixelRatio || 1, tier === 'full' ? 2 : 1.5));
+  pixels();
+  const camera = new PerspectiveCamera();
+  const labels = createLabels(layer);
+  const listen = new AbortController();
+  const now = (): number => performance.now();
+
+  let state = store.getState();
+  let held: ReadonlySet<string> = new Set();
+  let states = seatStates(state, held);
+  let g: VenueGeometry | null = null;
+  let scene: VenueScene | null = null;
+  let boxes: InstancedMesh | null = null;
+  let seats = new Map<string, GeoSeat>();
+  let anchors: Anchor[] = [];
+  let points: Vector3[] = [];
+  const room = new Box3();
+  const floors = new Box3();
+  let samples = new Map<string, { levelId: string; xyz: number[]; spacing: number }>();
+  let builtIndex: unknown = null;
+  let built = new Set<string>();
+  let building = false;
+  let placement: { preset: CameraPreset; picking: boolean; insets: VenueInsets } = { preset: 'desktop', picking: false, insets: { top: 0, right: 0, bottom: 0, left: 0 } };
+  let w = 300;
+  let h = 150;
+  let fitted: Orbit | null = null;
+  let cam: Cam | null = null;
+  let left: Orbit | null = null;
+  let moved = false;
+  let trip: { path: (share: number) => Pose; t0: number; ms: number; to: Cam; lights: readonly [number, number] | null } | null = null;
+  let wanted: { mode: 'overview' | 'seat'; id: string | undefined } | null = null;
+  let house = 1;
+  let hover: string | null = null;
+  let hoverAt: [number, number] = [0, 0];
+  let active = true;
+  let seen = true;
+  let gone = false;
+  let failed = false;
+  let ready = false;
+  let frame = 0;
+  let hoverFrame = 0;
+  let frames = 0;
+  let lastAt = 0;
+  let lastMoving = false;
+  let viewKey = '';
+  let told = '';
+  let buildTimer: ReturnType<typeof setTimeout> | undefined;
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
+  const opened = new Set<string>();
+  const watch = createFrameWatch((to) => {
+    if (to === 'off') return fail('TOO_SLOW');
+    tier = to;
+    scene?.setTier(to);
+    pixels();
+    request();
+  }, tier);
+
+  const dest = (): Cam | null => trip?.to ?? cam;
+  const poseOf = (c: Cam): Pose => (c.mode === 'overview' ? orbitPose(c.orbit) : lookPose(c.look));
+  const drawable = (): boolean => !gone && !failed && active && seen && !doc.hidden && scene !== null && cam !== null;
+  const focal = (fov: number): number => h / 2 / Math.tan(MathUtils.degToRad(fov) / 2);
+  const shownLevels = (): Set<string> => {
+    const ids = state.levels.map((level) => level.id);
+    const at = ids.indexOf(state.level ?? '');
+    return new Set(dest()?.mode === 'seat' || at < 0 ? ids : ids.slice(0, at + 1));
+  };
+
+  function place(pose: Pose): void {
+    const size = room.getSize(new Vector3()).length();
+    placeCamera(camera, pose, w, h, placement.insets, Math.max(3 * size, pose.eye.distanceTo(room.getCenter(new Vector3())) + size));
+  }
+
+  function fail(code: 'WEBGL_CONTEXT_LOST' | 'TOO_SLOW' | 'BUILD_FAILED'): void {
+    if (failed || gone) return;
+    failed = true;
+    options.onFailure(code);
+  }
+
+  function tell(): void {
+    const mode = dest()?.mode ?? 'overview';
+    if (told === `${mode}${moved}`) return;
+    told = `${mode}${moved}`;
+    options.onCamera({ mode, moved });
+  }
+
+  /** Hands the scene what it draws; answers whether a frame is owed. */
+  function paint(): boolean {
+    const to = dest();
+    if (scene === null || to === null) return false;
+    const levels = shownLevels();
+    const key = `${to.mode} ${to.mode === 'seat' ? to.id : ''} ${[...levels].join(' ')}`;
+    const changed = key !== viewKey;
+    if (changed) scene.setView(to.mode, to.mode === 'seat' ? to.id : null, levels);
+    viewKey = key;
+    const shown = state as Shown;
+    return scene.update(states, held, shown.highlight ?? null, shown.focused ?? null, hover) || changed;
+  }
+
+  function request(): void {
+    if (frame === 0 && drawable()) frame = win.requestAnimationFrame(draw);
+  }
+
+  function draw(): void {
+    frame = 0;
+    if (!drawable() || scene === null || cam === null) return;
+    const t = now();
+    const flying = trip;
+    if (flying !== null) {
+      // A flight's time runs from its first frame.
+      if (flying.t0 < 0) flying.t0 = t;
+      const share = flying.ms > 0 ? (t - flying.t0) / flying.ms : 1;
+      place(flying.path(share));
+      if (flying.lights !== null) scene.setHouseLights(flying.lights[0] + (flying.lights[1] - flying.lights[0]) * easeInOut(Math.min(1, share)));
+      if (share >= 1) land();
+      else request();
+    } else place(poseOf(cam));
+    if (paint()) request();
+    renderer.render(scene.scene, camera);
+    frames += 1;
+    if (flying !== null && lastMoving) watch.frame(t - lastAt, true);
+    lastMoving = flying !== null;
+    lastAt = t;
+    const stage = g?.stage;
+    const stageLabel = stage === null || stage === undefined ? undefined : state.index?.levels.find((level) => level.id === stage.levelId)?.shapes?.[stage.shapeIndex]?.label;
+    const levels = shownLevels();
+    labels.draw(g !== null && cam.mode === 'overview' && (trip === null || trip.to.mode === 'overview') ? labelSpots({ g, anchors, seats, words: options.words, camera, w, h, shown: (id) => levels.has(id), held, hover, stageLabel }) : []);
+    if (!ready) {
+      ready = true;
+      options.onReady();
+    }
+  }
+
+  /** Flies the camera to `to`; with `lights`, the house lights go to that share over the flight. A cut where motion is reduced. */
+  function fly(to: Cam, ms: number, ease: (t: number) => number, raise?: number, lights?: number): void {
+    if (cam === null) return;
+    trip = { path: flight(poseOf(cam), poseOf(to), ease, raise), t0: -1, ms: options.reducedMotion() ? 0 : ms, to, lights: lights === undefined ? null : [house, lights] };
+    if (lights !== undefined) house = lights;
+    tell();
+    request();
+  }
+
+  /** Ends a flight where it goes, at once. */
+  function land(): void {
+    const flying = trip;
+    if (flying === null) return;
+    trip = null;
+    cam = flying.to;
+    if (flying.lights !== null) scene?.setHouseLights(flying.lights[1]);
+    tell();
+    settle();
+  }
+
+  /** The camera, still: each chair in the bucket of its distance, and the sections in the picture opened. */
+  function settle(): void {
+    clearTimeout(settleTimer);
+    if (scene === null || cam === null || trip !== null) return;
+    place(poseOf(cam));
+    scene.rebucket(camera);
+    sync();
+    request();
+  }
+
+  /** A move of the buyer's: drawn at once, and settled once the camera is still. */
+  function move(to: Cam, ms = 0): void {
+    if (to.mode === 'overview') moved = true;
+    if (ms > 0) return fly(to, ms, easeOut);
+    cam = to;
+    tell();
+    request();
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(settle, SETTLE_MS);
+  }
+
+  /** Opens the places in the picture, keeps those near it, and closes the rest; all of them while the view is inactive. */
+  function sync(): void {
+    if (trip !== null) return;
+    const want = new Set<string>();
+    const keep = new Set<string>();
+    if (active && !gone && cam !== null) {
+      const levels = shownLevels();
+      const lens = focal(camera.fov);
+      const at = new Vector3();
+      for (const [id, sample] of samples) {
+        if (!levels.has(sample.levelId)) continue;
+        for (let k = 0; k + 2 < sample.xyz.length; k += 3) {
+          at.fromArray(sample.xyz, k).applyMatrix4(camera.matrixWorldInverse);
+          const pitch = (sample.spacing * lens) / -at.z;
+          if (!(pitch >= DOTS_FROM_PX * 0.9)) continue;
+          at.applyMatrix4(camera.projectionMatrix);
+          const off = Math.max(Math.abs(at.x), Math.abs(at.y));
+          if (off <= 1 && pitch >= DOTS_FROM_PX) want.add(id);
+          else if (off <= KEEP) keep.add(id);
+        }
+      }
+    }
+    for (const id of want) {
+      if (opened.has(id)) continue;
+      opened.add(id);
+      store.openSection(id);
+    }
+    for (const id of [...opened]) {
+      if (want.has(id) || keep.has(id)) continue;
+      opened.delete(id);
+      store.closeSection(id);
+    }
+  }
+
+  /** The floor under a point of the picture, at a height; `null` where the ray never meets it. */
+  function floorAt(x: number, y: number, height: number): Vector3 | null {
+    const ray = new Raycaster();
+    ray.setFromCamera(new Vector2((x / w) * 2 - 1, 1 - (y / h) * 2), camera);
+    return ray.ray.intersectPlane(new Plane(new Vector3(0, 1, 0), -height), new Vector3());
+  }
+
+  /** The orbit's point, held inside the seats' box, a metre wider each way, from a metre under the lowest floor to 3 m over the highest. */
+  const heldPoint = (at: Vector3): Vector3 => (floors.isEmpty() ? at : at.clamp(floors.min.clone().subScalar(1), floors.max.clone().add(new Vector3(1, 3, 1))));
+
+  /** How near and how far the orbit dollies, from the seats nearest its point. */
+  function dolly(o: Orbit): [number, number] {
+    let spacing = 0.5;
+    let best = Infinity;
+    for (const sample of samples.values()) {
+      for (let k = 0; k + 2 < sample.xyz.length; k += 3) {
+        const away = Math.hypot((sample.xyz[k] ?? 0) - o.at.x, (sample.xyz[k + 2] ?? 0) - o.at.z);
+        if (away < best) [best, spacing] = [away, sample.spacing];
+      }
+    }
+    return dollyRange(o.fov, h, spacing, fitted?.dist ?? o.dist);
+  }
+
+  /** Zooms by `factor`: the view from a seat narrows; the orbit dollies about the floor under (x, y), or about its point. */
+  function zoomBy(factor: number, ms: number, x?: number, y?: number): void {
+    if (cam === null) return;
+    if (cam.mode === 'seat') return move({ ...cam, look: heldLook({ ...cam.look, fov: cam.look.fov / factor }) }, ms);
+    const o = cam.orbit;
+    const dist = heldOrbit({ ...o, dist: o.dist / factor }, dolly(o)).dist;
+    place(orbitPose(o));
+    const about = (x === undefined || y === undefined ? null : floorAt(x, y, o.at.y)) ?? o.at;
+    move({ mode: 'overview', orbit: { ...o, dist, at: heldPoint(o.at.clone().sub(about).multiplyScalar(dist / o.dist).add(about)) } }, ms);
+  }
+
+  /** Turns the view from a seat, or orbits the whole venue, by angles in radians. */
+  function turn(yaw: number, tilt: number): void {
+    if (cam === null) return;
+    if (cam.mode === 'seat') move({ ...cam, look: heldLook({ ...cam.look, yaw: cam.look.yaw + yaw, pitch: cam.look.pitch + tilt }) });
+    else move({ mode: 'overview', orbit: heldOrbit({ ...cam.orbit, az: cam.orbit.az - yaw, polar: cam.orbit.polar - tilt }, dolly(cam.orbit)) });
+  }
+
+  /** The fitted orbit of the venue at the placement and the size now. */
+  function fit(): Orbit | null {
+    return g === null ? null : fitOrbit(points, centreLine(g, points), placement.preset, w, h, placement.insets, camera);
+  }
+
+  function show(mode: 'overview' | 'seat', id?: string): void {
+    // The latest ask wins: a seat asked for before it was built is not flown to once the host has asked for another
+    // view. Where the camera is, or is going, already, nothing more is done.
+    wanted = null;
+    const to = dest();
+    if (to !== null && to.mode === mode && (to.mode === 'overview' || to.id === id)) return;
+    const seat = id === undefined ? undefined : seats.get(id);
+    if (g === null || cam === null || (mode === 'seat' && seat === undefined)) {
+      wanted = { mode, id };
+      return;
+    }
+    land();
+    if (seat !== undefined && mode === 'seat') {
+      const from = cam.mode;
+      if (cam.mode === 'overview') left = cam.orbit;
+      fly({ mode: 'seat', look: seatLook(seat, g, w / h), id: seat.id }, from === 'seat' ? FLIGHT_MS.seatToSeat : FLIGHT_MS.toSeat, easeInOut, from === 'seat' ? RAISE.seat : RAISE.venue, HOUSE_DOWN);
+    } else if (cam.mode === 'seat' && fitted !== null) fly({ mode: 'overview', orbit: moved && left !== null ? left : fitted }, FLIGHT_MS.toVenue, easeInOut, RAISE.venue, 1);
+  }
+
+  function refit(): void {
+    land();
+    if (cam === null || fitted === null) return;
+    const from = cam.mode;
+    moved = false;
+    fly({ mode: 'overview', orbit: fitted }, from === 'seat' ? FLIGHT_MS.toVenue : FLIGHT_MS.seatToSeat, easeInOut, from === 'seat' ? RAISE.venue : undefined, 1);
+  }
+
+  function resize(): void {
+    w = root.clientWidth || 300;
+    h = root.clientHeight || 150;
+    renderer.setSize(w, h);
+    fitted = fit();
+    if (cam?.mode === 'overview' && !moved && trip === null && fitted !== null) cam = { mode: 'overview', orbit: fitted };
+    if (cam?.mode === 'seat') {
+      const fov0 = seatFov(w / h);
+      cam = { ...cam, look: heldLook({ ...cam.look, fov: (cam.look.fov * fov0) / cam.look.fov0, fov0 }) };
+    }
+    settle();
+  }
+
+  /** A turn of the build, of at most `SLICE_MS` of work, then the next on a later turn of the event loop. */
+  function build(): void {
+    if (building || state.index === null) return;
+    building = true;
+    const from = state;
+    const steps = (function* () {
+      const geometry = yield* geometrySteps(from, resolveHeights(from));
+      const at = tier;
+      const made = yield* sceneSteps(geometry, { tier: at, colours: options.colours, reducedMotion: options.reducedMotion, doc, renderer });
+      if (at !== tier) made.setTier(tier);
+      return { geometry, made };
+    })();
+    const slice = (): void => {
+      if (gone) return;
+      const end = now() + SLICE_MS;
+      try {
+        for (;;) {
+          const step = steps.next();
+          if (step.done === true) return done(from, step.value.geometry, step.value.made);
+          if (now() >= end) break;
+        }
+      } catch {
+        building = false;
+        return fail('BUILD_FAILED');
+      }
+      buildTimer = setTimeout(slice, 0);
+    };
+    buildTimer = setTimeout(slice, 0);
+  }
+
+  /** Whether the state has what the built venue does not: another chart, or a section read since. */
+  const fresh = (): boolean => state.index !== null && (state.index !== builtIndex || Object.keys(state.sections).some((id) => state.sections[id] !== undefined && !built.has(id)));
+
+  function done(from: PickerState, geometry: VenueGeometry, made: VenueScene): void {
+    building = false;
+    scene?.dispose();
+    boxes?.geometry.dispose();
+    (boxes?.material as Material | undefined)?.dispose();
+    g = geometry;
+    scene = made;
+    builtIndex = from.index;
+    built = new Set(Object.keys(from.sections).filter((id) => from.sections[id] !== undefined));
+    made.setHouseLights(house);
+    seats = new Map(geometry.seats.map((seat) => [seat.id, seat]));
+    boxes = seatBoxes(geometry.seats);
+    anchors = captionAnchors(geometry);
+    room.set(new Vector3(...geometry.bounds.min), new Vector3(...geometry.bounds.max));
+    // Where the seats are, read or not: each row's tread and each seat at a table, with how far apart its seats are.
+    const mpu = resolveHeights(from).metresPerUnit;
+    const spacing = new Map<string, number>();
+    for (const level of from.index?.levels ?? []) {
+      for (const section of level.sections ?? []) {
+        let [length, gaps] = [0, 0];
+        for (const row of section.rows) {
+          length += Math.hypot(row.span[4] - row.span[0], row.span[5] - row.span[1]);
+          gaps += Math.max(0, row.seatCount - 1);
+        }
+        spacing.set(section.id, gaps > 0 && length > 0 ? (length / gaps) * mpu : 0.5);
+      }
+    }
+    samples = new Map();
+    const add = (id: string, levelId: string, x: number, y: number, z: number, apart: number): void => {
+      const sample = samples.get(id) ?? { levelId, xyz: [], spacing: apart };
+      sample.xyz.push(x, y, z);
+      samples.set(id, sample);
+    };
+    for (const tread of geometry.treads) for (let k = 0; k + 1 < tread.path.length; k += 2) add(tread.placeId, tread.levelId, tread.path[k] ?? 0, tread.top, tread.path[k + 1] ?? 0, spacing.get(tread.placeId) ?? 0.5);
+    for (const seat of geometry.seats) if (seat.rowId === null) add(seat.placeId, seat.levelId, seat.x, seat.floor, seat.z, seat.spacing);
+    floors.makeEmpty();
+    for (const sample of samples.values()) for (let k = 0; k + 2 < sample.xyz.length; k += 3) floors.expandByPoint(new Vector3().fromArray(sample.xyz, k));
+    points = fitPoints(geometry, anchors);
+    viewKey = '';
+    fitted = fit();
+    if (cam === null && fitted !== null) {
+      cam = { mode: 'overview', orbit: fitted };
+      const first = !introduced;
+      introduced = true;
+      const seat = wanted?.mode === 'seat' && wanted.id !== undefined ? seats.get(wanted.id) : undefined;
+      if (seat !== undefined) {
+        cam = { mode: 'seat', look: seatLook(seat, geometry, w / h), id: seat.id };
+        house = HOUSE_DOWN;
+        made.setHouseLights(house);
+        wanted = null;
+      } else if (first && held.size === 0 && !options.reducedMotion()) {
+        cam = { mode: 'overview', orbit: { ...fitted, dist: fitted.dist * 1.15, az: fitted.az + 0.15 } };
+        fly({ mode: 'overview', orbit: fitted }, FLIGHT_MS.intro, easeOut);
+      }
+    } else if (cam?.mode === 'overview' && !moved && trip === null && fitted !== null) cam = { mode: 'overview', orbit: fitted };
+    tell();
+    if (wanted !== null) show(wanted.mode, wanted.id);
+    settle();
+    request();
+    if (fresh()) build();
+  }
+
+  /** The standing area under a point of the picture, of the levels shown. */
+  function areaAt(x: number, y: number, levels: ReadonlySet<string>): string | null {
+    for (const area of g?.areas ?? []) {
+      const at = levels.has(area.levelId) ? floorAt(x, y, area.top) : null;
+      if (at === null) continue;
+      let inside = false;
+      const o = area.outline;
+      for (let i = 0, j = o.length - 2; i < o.length; j = i, i += 2) {
+        const [xi, zi, xj, zj] = [o[i] ?? 0, o[i + 1] ?? 0, o[j] ?? 0, o[j + 1] ?? 0];
+        if (zi > at.z !== zj > at.z && at.x < ((xj - xi) * (at.z - zi)) / (zj - zi) + xi) inside = !inside;
+      }
+      if (inside) return area.id;
+    }
+    return null;
+  }
+
+  /** The seat a mouse is over, or a tap means, while picking is on over the whole venue. */
+  function picked(x: number, y: number, coarse: boolean, pitched = true): ReturnType<typeof pickSeat> {
+    if (trip !== null || g === null || boxes === null || cam?.mode !== 'overview' || !placement.picking) return null;
+    place(poseOf(cam));
+    const levels = shownLevels();
+    return pickSeat(x, y, coarse, camera, w, h, g.seats, boxes, (seat) => levels.has(seat.levelId), pitched);
+  }
+
+  const stopGestures = createGestures(canvas, {
+    onPan(dx, dy, info) {
+      if (trip !== null || cam === null) return;
+      if (cam.mode === 'seat') {
+        const rate = MathUtils.degToRad(cam.look.fov) / h;
+        return turn(dx * rate, dy * rate);
+      }
+      const o = cam.orbit;
+      if (info.pointers > 1 || info.button === 2 || info.shiftKey) {
+        const [s, c, k] = [Math.sin(o.line + o.az), Math.cos(o.line + o.az), o.dist / focal(o.fov)];
+        return move({ mode: 'overview', orbit: { ...o, at: heldPoint(new Vector3(-c * dx - s * dy, 0, s * dx - c * dy).multiplyScalar(k).add(o.at)) } });
+      }
+      move({ mode: 'overview', orbit: heldOrbit({ ...o, az: o.az - dx * ORBIT_TURN, polar: o.polar - dy * ORBIT_TILT }, dolly(o)) });
+    },
+    onZoom(factor, x, y) {
+      if (trip === null) zoomBy(factor, 0, x, y);
+    },
+    onTap(x, y, pointerType) {
+      const found = picked(x, y, pointerType === 'touch' || pointerType === 'pen');
+      if (found !== null) return options.onSeatTap(found.seat.id, pointerType, found.pitch);
+      const area = cam?.mode === 'overview' && placement.picking && trip === null ? areaAt(x, y, shownLevels()) : null;
+      if (area !== null) options.onAreaTap(area);
+    },
+  });
+
+  const on = { signal: listen.signal };
+  canvas.addEventListener(
+    'pointermove',
+    (event) => {
+      if (event.pointerType !== 'mouse' || event.buttons !== 0) return;
+      const box = canvas.getBoundingClientRect();
+      hoverAt = [event.clientX - box.left, event.clientY - box.top];
+      if (hoverFrame === 0) hoverFrame = win.requestAnimationFrame(() => hovered(picked(...hoverAt, false, false)?.seat.id ?? null));
+    },
+    on,
+  );
+  canvas.addEventListener(
+    'pointerleave',
+    () => {
+      win.cancelAnimationFrame(hoverFrame);
+      hovered(null);
+    },
+    on,
+  );
+  function hovered(id: string | null): void {
+    hoverFrame = 0;
+    if (id === hover) return;
+    hover = id;
+    canvas.style.setProperty('cursor', id === null ? '' : 'pointer');
+    options.onSeatHover(id);
+    paint();
+    request();
+  }
+  canvas.addEventListener('webglcontextlost', () => fail('WEBGL_CONTEXT_LOST'), on);
+  root.addEventListener(
+    'keydown',
+    (event) => {
+      if (cam === null) return;
+      const key = event.key;
+      const arrow = ARROWS[key];
+      const act =
+        arrow !== undefined
+          ? () => turn(arrow[0] * KEY_TURN, arrow[1] * KEY_TILT)
+          : key === '+' || key === '='
+            ? () => zoomBy(STEP, FLIGHT_MS.step)
+            : key === '-'
+              ? () => zoomBy(1 / STEP, FLIGHT_MS.step)
+              : key === 'Home'
+                ? refit
+                : key !== 'Escape'
+                  ? undefined
+                  : trip !== null
+                    ? land
+                    : cam.mode === 'seat'
+                      ? () => show('overview')
+                      : undefined;
+      if (act === undefined) return;
+      // Taken, so that a host's own handler of the Escape key (a step back) does nothing more; a flight lands first.
+      event.preventDefault();
+      land();
+      act();
+    },
+    on,
+  );
+  doc.addEventListener('visibilitychange', request, on);
+  const observer = typeof IntersectionObserver === 'function' ? new IntersectionObserver((entries) => {
+    seen = entries.some((entry) => entry.isIntersecting);
+    request();
+  }) : null;
+  observer?.observe(root);
+
+  if (state.index !== null) build();
+
+  return {
+    element: root,
+    update(next, nextHeld) {
+      state = next;
+      held = nextHeld;
+      states = seatStates(next, nextHeld);
+      if (fresh()) build();
+      if (paint()) request();
+    },
+    setPlacement(next) {
+      placement = next;
+      resize();
+    },
+    show,
+    zoom(direction) {
+      land();
+      zoomBy(direction > 0 ? STEP : 1 / STEP, FLIGHT_MS.step);
+    },
+    refit,
+    zoomToPitch(seatId, pitchPx) {
+      const seat = seats.get(seatId);
+      land();
+      if (seat === undefined || cam?.mode !== 'overview' || !(pitchPx > 0)) return;
+      const o = cam.orbit;
+      const about = seatPoint(seat);
+      // Nearer than the buyer may dolly where it must be (never nearer than 2.5 m): where rows overlap on the screen,
+      // the seats are drawn 48 px apart only nearer than where those under the point are 64 px apart.
+      const range: [number, number] = [NEAREST_M, dolly(o)[1]];
+      // The dolly about the seat, by the pitch it makes: three turns, since seats nearer and farther than it do not
+      // come nearer in step with it.
+      let to = o;
+      for (let k = 0; k < 3; k += 1) {
+        place(orbitPose(to));
+        const pitch = pitchOf(seat, camera, w, h, g?.seats ?? []);
+        if (!(pitch > 0)) return;
+        const dist = heldOrbit({ ...to, dist: (to.dist * pitch) / pitchPx }, range).dist;
+        to = { ...o, dist, at: heldPoint(o.at.clone().sub(about).multiplyScalar(dist / o.dist).add(about)) };
+      }
+      move({ mode: 'overview', orbit: to }, FLIGHT_MS.tapZoom);
+    },
+    project(seatId) {
+      const seat = seats.get(seatId);
+      if (seat === undefined || cam === null) return null;
+      if (trip === null) place(poseOf(cam));
+      const at = screenOf(seatPoint(seat), camera, w, h);
+      return at !== null && at.x >= 0 && at.x <= w && at.y >= 0 && at.y <= h ? { x: at.x, y: at.y } : null;
+    },
+    inspect() {
+      const look = cam?.mode === 'seat' ? cam.look : null;
+      const orbit = cam?.mode === 'overview' ? cam.orbit : null;
+      const info = renderer.info.render;
+      return { mode: cam?.mode ?? 'overview', fovDeg: look?.fov ?? orbit?.fov ?? camera.fov, yaw: look?.yaw ?? orbit?.az ?? 0, pitch: look?.pitch ?? orbit?.polar ?? 0, frames, drawCalls: info.calls, triangles: info.triangles, tier };
+    },
+    setActive(next) {
+      active = next;
+      sync();
+      request();
+    },
+    resize,
+    dispose() {
+      if (gone) return;
+      gone = true;
+      sync();
+      clearTimeout(buildTimer);
+      clearTimeout(settleTimer);
+      win.cancelAnimationFrame(frame);
+      win.cancelAnimationFrame(hoverFrame);
+      listen.abort();
+      stopGestures();
+      observer?.disconnect();
+      scene?.dispose();
+      boxes?.geometry.dispose();
+      (boxes?.material as Material | undefined)?.dispose();
+      renderer.dispose();
+      renderer.forceContextLoss();
+      root.remove();
+    },
+  };
+}

@@ -1,0 +1,188 @@
+// The two cameras of the venue's view.
+//
+// The whole venue is an orbit about a point of the house. Its centre line runs
+// from the stage's focus through the middle of the seats, and the camera
+// stands behind the seats, at an azimuth from that line and a polar angle from
+// the vertical that each preset gives, at the distance where every seat, the
+// stage's front and the captions sit inside the rectangle the host's insets
+// leave, found by halving, times 1.01. The rectangle's middle is the middle of
+// the picture (a view offset), so the host's controls never cover the house.
+// The buyer orbits within ±1.15 rad of the centre line and 0.32 to 1.22 rad
+// from the vertical, dollies from where the seats under the point are 64 px
+// apart (never nearer than 2.5 m) out to 1.5 times the fitted distance, and
+// moves the point within the seats' box, a metre wider each way, from a
+// metre under the lowest floor to 3 m over the highest.
+//
+// The view from a seat stands where the buyer's eyes would be, 1.15 m over
+// the seat's floor (1.25 m in a wheelchair space, 1.60 m standing), 0.10 m
+// behind it, and looks 1.2 m over the stage's deck: at its middle where the
+// stage is less than 3 m deep, else 1.5 m upstage of the middle of its front.
+// It never moves: it turns, within ±1.25 rad of that way and between 0.55 rad
+// down and 0.45 rad up, with no roll, and zooms by narrowing its field of
+// view, which starts at the one that is 60° across, held to 40-78°, and goes
+// from max(15°, a third of that) to 1.1 times it.
+
+import { Box3, MathUtils, Vector3, type PerspectiveCamera } from 'three';
+import type { CameraPreset, VenueInsets } from '../picker/index';
+import { CHAIR_TOP } from './chair';
+import type { GeoSeat, VenueGeometry } from './geometry';
+import { stagePoint } from './labels';
+
+const { clamp, degToRad } = MathUtils;
+
+/** Each preset's pose of the whole venue: azimuth from the centre line and polar angle from the vertical in radians, and the vertical field of view in degrees. */
+export const PRESETS: Readonly<Record<CameraPreset, readonly [number, number, number]>> = { desktop: [0.3, 0.8, 30], panel: [0.24, 0.72, 34], phone: [0.06, 0.45, 28] };
+/** How far the orbit turns from the centre line, the least and most polar angle, and how far the view from a seat turns and tilts, in radians. */
+export const AZIMUTH = 1.15;
+export const POLAR: readonly [number, number] = [0.32, 1.22];
+export const YAW = 1.25;
+export const PITCH: readonly [number, number] = [-0.55, 0.45];
+/** The pitch of the seats under the orbit's point at its nearest, in CSS pixels; the nearest it comes in metres; and the farthest, as a share of the fitted distance. */
+export const NEAREST_PX = 64;
+export const NEAREST_M = 2.5;
+export const FARTHEST = 1.5;
+
+/** Where the camera is, what it looks at, and its vertical field of view in degrees. */
+export interface Pose {
+  eye: Vector3;
+  at: Vector3;
+  fov: number;
+}
+
+/** The camera of the whole venue: its point, the centre line's angle, its azimuth from that line, its polar angle and its distance. */
+export interface Orbit {
+  at: Vector3;
+  line: number;
+  az: number;
+  polar: number;
+  dist: number;
+  fov: number;
+}
+
+/** The camera of the view from a seat: its eye, the way it first looks (`yaw0`), how far it has turned from there, its tilt, and its field of view now and at first. */
+export interface Look {
+  eye: Vector3;
+  yaw0: number;
+  yaw: number;
+  pitch: number;
+  fov: number;
+  fov0: number;
+}
+
+/** The field of view, in degrees, that is 60° across at an aspect, held to 40-78°. */
+export const seatFov = (aspect: number): number => clamp(MathUtils.radToDeg(2 * Math.atan(Math.tan(Math.PI / 6) / aspect)), 40, 78);
+
+/** The narrowest and the widest the view from a seat zooms to, from its first field of view. */
+export const fovRange = (fov0: number): [number, number] => [Math.max(15, fov0 / 3), fov0 * 1.1];
+
+/** The way an angle about Y points, along X and Z. */
+const way = (angle: number, length: number): Vector3 => new Vector3(Math.sin(angle) * length, 0, Math.cos(angle) * length);
+
+export function orbitPose(o: Orbit): Pose {
+  const eye = way(o.line + o.az, o.dist * Math.sin(o.polar)).add(o.at);
+  eye.y += o.dist * Math.cos(o.polar);
+  return { eye, at: o.at.clone(), fov: o.fov };
+}
+
+export function lookPose(l: Look): Pose {
+  const at = way(l.yaw0 + l.yaw, Math.cos(l.pitch)).add(l.eye);
+  at.y += Math.sin(l.pitch);
+  return { eye: l.eye.clone(), at, fov: l.fov };
+}
+
+/** Puts a camera at a pose, its picture `w` × `h` CSS pixels with the middle of what the insets leave as its middle. */
+export function placeCamera(camera: PerspectiveCamera, pose: Pose, w: number, h: number, insets: VenueInsets, far: number): void {
+  camera.fov = pose.fov;
+  camera.aspect = w / h;
+  camera.near = 0.05;
+  camera.far = far;
+  camera.setViewOffset(w, h, (insets.right - insets.left) / 2, (insets.bottom - insets.top) / 2, w, h);
+  camera.position.copy(pose.eye);
+  camera.lookAt(pose.at);
+  camera.updateMatrixWorld();
+}
+
+/** How near and how far the orbit dollies: where seats `spacing` metres apart are 64 px apart at its point, never nearer than 2.5 m, and 1.5 times the fitted distance. */
+export function dollyRange(fov: number, h: number, spacing: number, fitted: number): [number, number] {
+  const far = FARTHEST * fitted;
+  return [Math.min(far, Math.max(NEAREST_M, (spacing * h) / 2 / Math.tan(degToRad(fov) / 2) / NEAREST_PX)), far];
+}
+
+/** An orbit with its angles held to their limits and its distance to `range`. */
+export const heldOrbit = (o: Orbit, range: readonly [number, number]): Orbit => ({ ...o, az: clamp(o.az, -AZIMUTH, AZIMUTH), polar: clamp(o.polar, POLAR[0], POLAR[1]), dist: clamp(o.dist, range[0], range[1]) });
+
+/** A look with its turn and tilt held to their limits and its field of view to its range. */
+export function heldLook(l: Look): Look {
+  const [least, most] = fovRange(l.fov0);
+  return { ...l, yaw: clamp(l.yaw, -YAW, YAW), pitch: clamp(l.pitch, PITCH[0], PITCH[1]), fov: clamp(l.fov, least, most) };
+}
+
+/** The angle about Y of the centre line, from the stage's focus through the middle of the points; straight down the chart's y with no stage. */
+export function centreLine(g: VenueGeometry, points: Vector3[]): number {
+  const middle = new Box3().setFromPoints(points).getCenter(new Vector3());
+  return g.stageFocus === null ? 0 : Math.atan2(middle.x - g.stageFocus[0], middle.z - g.stageFocus[1]);
+}
+
+/**
+ * What the fit holds inside the picture: each row's first, middle and last
+ * point (its tread's ends reach 0.6 m past its end seats) and each seat at a
+ * table, at its floor and at a chair's top; the ends of the stage's front
+ * and the point its label stands at; and the points the captions stand at.
+ */
+export function fitPoints(g: VenueGeometry, captions: readonly { point: Vector3 }[]): Vector3[] {
+  const points: Vector3[] = [];
+  const seat = (x: number, y: number, z: number): void => {
+    points.push(new Vector3(x, y, z), new Vector3(x, y + CHAIR_TOP, z));
+  };
+  for (const tread of g.treads) {
+    const count = tread.path.length >> 1;
+    for (const k of new Set([0, count >> 1, count - 1])) seat(tread.path[2 * k] ?? 0, tread.top, tread.path[2 * k + 1] ?? 0);
+  }
+  for (const one of g.seats) if (one.rowId === null) seat(one.x, one.floor, one.z);
+  const stage = g.stage;
+  if (stage !== null) points.push(new Vector3(stage.front[0], stage.top, stage.front[1]), new Vector3(stage.front[2], stage.top, stage.front[3]), stagePoint(stage));
+  for (const caption of captions) points.push(caption.point);
+  return points;
+}
+
+/** The fitted orbit of a preset: the distance at which every point sits inside what the insets leave, found by halving, times 1.01. */
+export function fitOrbit(points: Vector3[], line: number, preset: CameraPreset, w: number, h: number, insets: VenueInsets, camera: PerspectiveCamera): Orbit {
+  const [az, polar, fov] = PRESETS[preset];
+  const at = new Box3().setFromPoints(points).getCenter(new Vector3());
+  const seen = new Vector3();
+  const fits = (dist: number): boolean => {
+    placeCamera(camera, orbitPose({ at, line, az, polar, dist, fov }), w, h, insets, 1e7);
+    return points.every((point) => {
+      seen.copy(point).project(camera);
+      const x = ((seen.x + 1) / 2) * w;
+      const y = ((1 - seen.y) / 2) * h;
+      return seen.z > -1 && seen.z < 1 && x >= insets.left && x <= w - insets.right && y >= insets.top && y <= h - insets.bottom;
+    });
+  };
+  let [near, far] = [0, 1e5];
+  for (let k = 0; k < 48; k += 1) {
+    const mid = (near + far) / 2;
+    if (fits(mid)) far = mid;
+    else near = mid;
+  }
+  return { at, line, az, polar, dist: far * 1.01, fov };
+}
+
+/** The view from a seat, looking at the stage, at the aspect of the picture. */
+export function seatLook(seat: GeoSeat, g: VenueGeometry, aspect: number): Look {
+  const [fx, fz] = seat.facing;
+  const eye = new Vector3(seat.x - fx * 0.1, seat.floor + (seat.standing ? 1.6 : seat.flags.includes('wheelchair') ? 1.25 : 1.15), seat.z - fz * 0.1);
+  const stage = g.stage;
+  let to = new Vector3(eye.x + fx * 10, eye.y, eye.z + fz * 10);
+  if (stage !== null) {
+    const [ax, az, bx, bz] = stage.front;
+    const [ux, uz] = stage.upstage;
+    const [mx, mz] = [(ax + bx) / 2, (az + bz) / 2];
+    let deep = 0;
+    for (let k = 0; k + 1 < stage.outline.length; k += 2) deep = Math.max(deep, ((stage.outline[k] ?? 0) - mx) * ux + ((stage.outline[k + 1] ?? 0) - mz) * uz);
+    to = deep < 3 ? new Vector3(stage.focus[0], stage.top + 1.2, stage.focus[1]) : new Vector3(mx + ux * 1.5, stage.top + 1.2, mz + uz * 1.5);
+  }
+  const d = to.sub(eye);
+  const fov = seatFov(aspect);
+  return { eye, yaw0: Math.atan2(d.x, d.z), yaw: 0, pitch: clamp(Math.atan2(d.y, Math.hypot(d.x, d.z)), PITCH[0], PITCH[1]), fov, fov0: fov };
+}

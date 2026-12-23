@@ -7,6 +7,7 @@
 import type { ChartIndex, SeatFlag, Section } from '../format/index';
 import type { Hold, MapDocument, SeatingAdapter } from './adapter';
 import type { MarkColours } from './canvas/marks';
+import type { Caption } from './canvas/renderer';
 import type { PickerStrings, StringKey } from './strings';
 import type { PickerTheme } from './theme';
 
@@ -194,6 +195,90 @@ export interface VenueColours {
   chairDefault: string;
   yours: string;
   marks: MarkColours;
+}
+
+export type { Caption };
+
+/** Where the 3D view is shown: the whole of a large frame, a panel beside the map, or a phone's frame. Each has its own pose of the whole venue. */
+export type CameraPreset = 'desktop' | 'panel' | 'phone';
+
+/** How far the host's own controls reach in over each edge of the 3D view, in CSS pixels: the whole venue is fitted inside what they leave. */
+export interface VenueInsets {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+/**
+ * Every word the 3D view shows, in the host's language: the view holds none
+ * of its own. `caption` is a place's caption (`null` for none), `stage` the
+ * stage's name from the chart's label of it (`undefined` where it has none),
+ * `yours` the word over each of the buyer's seats, `row` a row's letter by
+ * the row's id, and `tooltip` what is said of the seat under a mouse.
+ */
+export interface VenueWords {
+  caption(placeId: string): Caption | null;
+  stage(label: string | undefined): string;
+  yours: string;
+  row(rowId: string): string;
+  tooltip(seatId: string): string;
+}
+
+/** Why the 3D view is not shown: its module could not be loaded, its context was lost, the device is too slow for it, or its scene could not be built. */
+export type VenueFailureCode = 'LOAD_FAILED' | 'WEBGL_CONTEXT_LOST' | 'TOO_SLOW' | 'BUILD_FAILED';
+
+/** What `mountVenueView` is handed besides its element and its store. */
+export interface VenueViewOptions {
+  tier: 'full' | 'lite';
+  colours: VenueColours;
+  words: VenueWords;
+  reducedMotion(): boolean;
+  /** A tap or a click on a seat, while picking is on and the whole venue is shown: by what pointer, and how far apart the seats are drawn there, in CSS pixels. */
+  onSeatTap(seatId: string, pointerType: string, pitchPx: number): void;
+  /** The seat under a mouse, or none: at most once a frame. */
+  onSeatHover(seatId: string | null): void;
+  /** A tap on a standing area, at any pitch. */
+  onAreaTap(areaId: string): void;
+  /** The camera's mode, and whether the buyer has moved it from its fitted pose of the whole venue. */
+  onCamera(camera: { mode: 'overview' | 'seat'; moved: boolean }): void;
+  /** Once, when the view can no longer be shown. */
+  onFailure(code: Exclude<VenueFailureCode, 'LOAD_FAILED'>): void;
+  /** Once, after the first frame is drawn. */
+  onReady(): void;
+}
+
+/** The 3D view of a venue, as `mountVenueView` answers it. */
+export interface VenueView {
+  /** The canvas and its layer of labels, which the host puts where it shows the view. */
+  readonly element: HTMLElement;
+  /** Draws the seats as the store's state says, with the seats of the hold in `held`. */
+  update(state: PickerState, held: ReadonlySet<string>): void;
+  /** The pose of the whole venue, whether a tap picks a seat, and the host's insets. */
+  setPlacement(placement: { preset: CameraPreset; picking: boolean; insets: VenueInsets }): void;
+  /** Flies to the whole venue, or to the view from a seat. */
+  show(mode: 'overview' | 'seat', seatId?: string): void;
+  /** One step in (1) or out (-1). */
+  zoom(direction: 1 | -1): void;
+  /** Flies back to the fitted pose of the whole venue. */
+  refit(): void;
+  /** Zooms in about a seat until the seats there are drawn `pitchPx` apart. */
+  zoomToPitch(seatId: string, pitchPx: number): void;
+  /** Where a seat is drawn, in CSS pixels from the element's top left corner; `null` where it is off the screen. */
+  project(seatId: string): { x: number; y: number } | null;
+  /** What the view shows and draws now, for a host's tests and its measures. */
+  inspect(): { mode: 'overview' | 'seat'; fovDeg: number; yaw: number; pitch: number; frames: number; drawCalls: number; triangles: number; tier: 'full' | 'lite' };
+  /** `false`: draws nothing and keeps everything. */
+  setActive(active: boolean): void;
+  /** Measures the element again. */
+  resize(): void;
+  /** Frees everything it made, then the renderer and its context. */
+  dispose(): void;
+}
+
+/** What `open-seatmap/venue3d` exports, as a host's loader hands it over. */
+export interface Venue3dModule {
+  mountVenueView(element: HTMLElement, store: PickerStore, options: VenueViewOptions): VenueView;
 }
 
 export interface PickerState {

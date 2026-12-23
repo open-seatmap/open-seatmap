@@ -1,0 +1,107 @@
+// @vitest-environment jsdom
+// The words over the venue: which label wins where two overlap, how many are
+// shown, where the rows' letters are, and that none is shown in the view from
+// a seat, driven through `createLabels` and through the view the entry mounts.
+
+import { Vector3 } from 'three';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { sample } from '../picker/rig.test';
+import { LABELS_MOST, ROW_LETTERS_PX, createLabels, type LabelSpot } from './labels';
+import { stateOf } from './scene-rig.test';
+import { drawnAt, geometryOf, mounted, shownLabels, wheel, type Mounted } from './view-rig.test';
+
+vi.mock('three', async (importOriginal) => {
+  const three = await importOriginal<typeof import('three')>();
+  return { ...three, WebGLRenderer: (await import('./gl-rig.test')).fakeRenderers(three) };
+});
+
+const THEATRE = sample('theatre-50');
+const ended: (() => void)[] = [];
+
+afterEach(() => {
+  for (const end of ended.splice(0)) end();
+  document.body.replaceChildren();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+/** Gives every element of the document a size, as a browser's layout would. */
+function sized(width: number, height: number): void {
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(width);
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(height);
+}
+
+const visible = (layer: HTMLElement): string[] =>
+  [...layer.children].filter((label) => (label as HTMLElement).style.getPropertyValue('visibility') === 'visible').map((label) => label.textContent ?? '');
+
+/** How many of the rows' ends are drawn 18 px or more from the row behind them, by the view's camera now. */
+function rowEndsApart(m: Mounted, width: number, height: number): number {
+  const g = geometryOf(m.state());
+  let count = 0;
+  for (const tread of g.treads) {
+    const last = tread.path.length - 2;
+    for (const [end, seat] of [
+      [0, 2],
+      [last, last - 2],
+    ] as const) {
+      const [sx, sz] = [tread.path[seat] ?? 0, tread.path[seat + 1] ?? 0];
+      // 0.4 m beyond the end seat, toward the tread's end 0.6 m beyond it.
+      const point = new Vector3(sx + ((tread.path[end] ?? 0) - sx) * (0.4 / 0.6), tread.top, sz + ((tread.path[end + 1] ?? 0) - sz) * (0.4 / 0.6));
+      const next = point.clone().add(new Vector3(tread.facing[0], 0, tread.facing[1]).multiplyScalar(tread.front + tread.back));
+      const [a, b] = [drawnAt(m.camera(), point, width, height), drawnAt(m.camera(), next, width, height)];
+      if (Math.hypot(a[0] - b[0], a[1] - b[1]) >= ROW_LETTERS_PX && a[0] >= 0 && a[0] <= width && a[1] >= 0 && a[1] <= height) count += 1;
+    }
+  }
+  return count;
+}
+
+describe('the labels', () => {
+  it('the Yours pin wins over a caption it overlaps; at most 60 labels; row letters from an 18 px row spacing; no label at all in the seat view', async () => {
+    sized(80, 20);
+    const layer = document.createElement('div');
+    const labels = createLabels(layer);
+    // The caption comes first, and the pin over the buyer's seat overlaps it: the pin is shown, the caption not.
+    labels.draw([
+      { key: 'caption:S1', kind: 'caption', parts: ['Stalls', 'Band · $25.00'], x: 100, y: 100 },
+      { key: 'yours:S1-C-5', kind: 'yours', parts: ['Yours'], x: 120, y: 112 },
+      { key: 'row:S1:A:0', kind: 'row', parts: ['A'], x: 400, y: 400 },
+    ]);
+    expect(visible(layer)).toEqual(['Yours', 'A']);
+    // Apart, both are shown; the same label is kept, moved, and not made again.
+    labels.draw([
+      { key: 'caption:S1', kind: 'caption', parts: ['Stalls', 'Band · $25.00'], x: 100, y: 100 },
+      { key: 'yours:S1-C-5', kind: 'yours', parts: ['Yours'], x: 300, y: 100 },
+    ]);
+    expect(visible(layer).sort()).toEqual(['StallsBand · $25.00', 'Yours']);
+    expect(layer.children).toHaveLength(3);
+    // A hundred letters, none overlapping: sixty are shown.
+    const many: LabelSpot[] = Array.from({ length: 100 }, (_, k) => ({ key: `row:${k}`, kind: 'row', parts: [String(k)], x: (k % 10) * 100 + 50, y: Math.floor(k / 10) * 40 + 20 }));
+    const grid = document.createElement('div');
+    createLabels(grid).draw(many);
+    expect(LABELS_MOST).toBe(60);
+    expect(visible(grid)).toHaveLength(60);
+    vi.restoreAllMocks();
+
+    // In the view: the pin over the held seat, the rows' letters where the rows are drawn 18 px apart or more, and
+    // none of either in the view from a seat.
+    const m = await mounted(THEATRE, { preset: 'desktop', held: ['S1-C-5'], state: stateOf(THEATRE) });
+    ended.push(() => m.view.dispose());
+    expect(shownLabels(m.view, 'yours').map((label) => label.textContent)).toEqual(['Yours']);
+    expect(shownLabels(m.view, 'stage').map((label) => label.textContent)).toEqual(['Stage']);
+    expect(shownLabels(m.view, 'caption').map((label) => label.textContent).sort()).toEqual(['Place S1Band · $25.00', 'Place S2Band · $25.00']);
+    const near = rowEndsApart(m, 1280, 800);
+    expect(near).toBeGreaterThan(0);
+    expect(shownLabels(m.view, 'row')).toHaveLength(near);
+    // In a small panel, dollied out, fewer rows are drawn 18 px apart, and only theirs keep their letters.
+    const panel = await mounted(THEATRE, { preset: 'panel', state: stateOf(THEATRE), keepTimers: true });
+    ended.push(() => panel.view.dispose());
+    for (let k = 0; k < 10; k += 1) wheel(panel.canvas, 300, 200, 150);
+    await panel.advance(400);
+    const far = rowEndsApart(panel, 400, 300);
+    expect(far).toBeLessThan(near);
+    expect(shownLabels(panel.view, 'row')).toHaveLength(far);
+    m.view.show('seat', 'S1-C-5');
+    await m.advance(1600);
+    expect(shownLabels(m.view)).toEqual([]);
+  });
+});

@@ -1,0 +1,192 @@
+// @vitest-environment jsdom
+// The cameras of the venue's view, driven through the view the entry mounts:
+// the view from a seat, its field of view and its turns, and the orbit of the
+// whole venue, its limits, its dolly and its fit inside each preset's safe
+// rectangle.
+
+import { MathUtils, Vector3 } from 'three';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { CameraPreset } from '../picker/index';
+import { dollyRange, fitPoints, fovRange, orbitPose, seatFov, seatLook } from './camera';
+import { CHAIR_TOP } from './chair';
+import { captionAnchors } from './labels';
+import { sample } from '../picker/rig.test';
+import { seatOf, stateOf } from './scene-rig.test';
+import { INSETS, SIZES, drag, drawnAt, expectAt, fittedOf, geometryOf, labelAt, mounted, wheel } from './view-rig.test';
+
+vi.mock('three', async (importOriginal) => {
+  const three = await importOriginal<typeof import('three')>();
+  return { ...three, WebGLRenderer: (await import('./gl-rig.test')).fakeRenderers(three) };
+});
+
+const THEATRE = sample('theatre-50');
+const BALCONY = sample('balcony-2-levels');
+const ended: (() => void)[] = [];
+
+afterEach(() => {
+  for (const end of ended.splice(0)) end();
+  document.body.replaceChildren();
+  vi.useRealTimers();
+});
+
+describe('the cameras', () => {
+  it("the seat view's FOV starts at 2·atan(tan 30° / aspect) inside 40-78° — 46.8° at 400 × 300 — and zooms between max(15°, default / 3) and default × 1.1 while the eye stays put", async () => {
+    expect(seatFov(400 / 300)).toBeCloseTo(46.83, 2);
+    expect([seatFov(2), seatFov(0.25)]).toEqual([40, 78]);
+    expect(fovRange(46.83)[0]).toBeCloseTo(15.61, 2);
+    expect(fovRange(40)).toEqual([15, 44]);
+    const seat = seatOf(geometryOf(stateOf(THEATRE)), 'S1-C-5');
+    // The eye: 1.15 m over the seat's floor, 0.10 m behind it.
+    const eye = new Vector3(seat.x - seat.facing[0] * 0.1, seat.floor + 1.15, seat.z - seat.facing[1] * 0.1);
+    for (const [size, start, least] of [
+      [[400, 300], 46.83, 15.61],
+      [[800, 400], 40, 15],
+      [[300, 900], 78, 26],
+    ] as const) {
+      const m = await mounted(THEATRE, { preset: 'panel', size });
+      ended.push(() => m.view.dispose());
+      m.view.show('seat', 'S1-C-5');
+      await m.advance(1600);
+      expect(m.view.inspect().mode).toBe('seat');
+      expect(m.camera().fov).toBeCloseTo(start, 2);
+      expectAt(m.eye(), eye);
+      for (let k = 0; k < 12; k += 1) m.view.zoom(1);
+      await m.advance(400);
+      expect(m.camera().fov).toBeCloseTo(least, 2);
+      expectAt(m.eye(), eye);
+      for (let k = 0; k < 12; k += 1) m.view.zoom(-1);
+      await m.advance(400);
+      expect(m.camera().fov).toBeCloseTo(start * 1.1, 2);
+      expectAt(m.eye(), eye);
+      // A wheel narrows it too, and moves the eye no more.
+      wheel(m.canvas, -100, 200, 150);
+      await m.advance(50);
+      expect(m.camera().fov).toBeLessThan(start * 1.1 - 1);
+      expectAt(m.eye(), eye);
+    }
+  });
+
+  it('look-around holds yaw to ±1.25 rad and pitch to −0.55..+0.45 rad with no roll; a drag turns by vFOV / height per px', async () => {
+    const m = await mounted(THEATRE, { preset: 'panel' });
+    ended.push(() => m.view.dispose());
+    m.view.show('seat', 'S1-C-5');
+    await m.advance(1600);
+    const before = m.view.inspect();
+    expect(before.yaw).toBe(0);
+    const rate = MathUtils.degToRad(before.fovDeg) / 300;
+    drag(m.canvas, 40, 0);
+    await m.advance(50);
+    expect(m.view.inspect().yaw).toBeCloseTo(40 * rate, 9);
+    drag(m.canvas, 0, -30);
+    await m.advance(50);
+    expect(m.view.inspect().pitch).toBeCloseTo(before.pitch - 30 * rate, 9);
+    // Zoomed in, a drag turns less: by the field of view it has now.
+    m.view.zoom(1);
+    await m.advance(400);
+    const narrow = m.view.inspect();
+    drag(m.canvas, 40, 0);
+    await m.advance(50);
+    expect(m.view.inspect().yaw - narrow.yaw).toBeCloseTo((40 * MathUtils.degToRad(narrow.fovDeg)) / 300, 9);
+    const limits: [number, number, 'yaw' | 'pitch', number][] = [
+      [4000, 0, 'yaw', 1.25],
+      [-8000, 0, 'yaw', -1.25],
+      [0, 4000, 'pitch', 0.45],
+      [0, -8000, 'pitch', -0.55],
+    ];
+    for (const [dx, dy, field, limit] of limits) {
+      drag(m.canvas, dx, dy);
+      await m.advance(50);
+      expect(m.view.inspect()[field]).toBeCloseTo(limit, 9);
+      // No roll: the camera's right is level, and it looks as far up or down as the pitch says.
+      const camera = m.camera();
+      expect(new Vector3(1, 0, 0).applyQuaternion(camera.quaternion).y).toBeCloseTo(0, 9);
+      expect(Math.asin(new Vector3(0, 0, -1).applyQuaternion(camera.quaternion).y)).toBeCloseTo(m.view.inspect().pitch, 6);
+    }
+  });
+
+  it('the overview holds azimuth to ±1.15 rad and polar to 0.32-1.22 rad; the dolly stops where the target pitch is 64 px (never under 2.5 m) and at 1.5 × the fit', async () => {
+    const state = stateOf(THEATRE);
+    const m = await mounted(THEATRE, { preset: 'panel', state });
+    ended.push(() => m.view.dispose());
+    const fitted = fittedOf(state, 'panel');
+    expectAt(m.eye(), orbitPose(fitted).eye);
+    expect([m.view.inspect().yaw, m.view.inspect().pitch]).toEqual([0.24, 0.72]);
+    drag(m.canvas, 40, 0);
+    drag(m.canvas, 0, 20);
+    await m.advance(50);
+    expect(m.view.inspect().yaw).toBeCloseTo(0.24 - 40 * 0.0055, 9);
+    expect(m.view.inspect().pitch).toBeCloseTo(0.72 - 20 * 0.0045, 9);
+    const limits: [number, number, 'yaw' | 'pitch', number][] = [
+      [2000, 0, 'yaw', -1.15],
+      [-4000, 0, 'yaw', 1.15],
+      [0, 2000, 'pitch', 0.32],
+      [0, -4000, 'pitch', 1.22],
+    ];
+    for (const [dx, dy, field, limit] of limits) {
+      drag(m.canvas, dx, dy);
+      await m.advance(50);
+      expect(m.view.inspect()[field]).toBeCloseTo(limit, 9);
+    }
+    // Back to the fit, then the dolly about the orbit's point, where the wheel turns over it.
+    m.view.refit();
+    await m.advance(1200);
+    expectAt(m.eye(), orbitPose(fitted).eye);
+    const [x, y] = [INSETS.panel.left + (400 - INSETS.panel.left - INSETS.panel.right) / 2, INSETS.panel.top + (300 - INSETS.panel.top - INSETS.panel.bottom) / 2];
+    for (let k = 0; k < 30; k += 1) wheel(m.canvas, 500, x, y);
+    await m.advance(200);
+    expect(m.eye().distanceTo(fitted.at)).toBeCloseTo(1.5 * fitted.dist, 4);
+    for (let k = 0; k < 40; k += 1) wheel(m.canvas, -500, x, y);
+    await m.advance(200);
+    const g = geometryOf(state);
+    const nearest = [...g.seats].sort((a, b) => Math.hypot(a.x - fitted.at.x, a.z - fitted.at.z) - Math.hypot(b.x - fitted.at.x, b.z - fitted.at.z))[0];
+    if (nearest === undefined) throw new Error('no seat');
+    const focal = 150 / Math.tan(MathUtils.degToRad(34) / 2);
+    expect(m.eye().distanceTo(fitted.at)).toBeCloseTo(Math.max(2.5, (nearest.spacing * focal) / 64), 4);
+    expect(dollyRange(34, 300, nearest.spacing, fitted.dist)).toEqual([Math.max(2.5, (nearest.spacing * focal) / 64), 1.5 * fitted.dist]);
+    // Seats close together are never neared past 2.5 m.
+    expect(dollyRange(34, 300, 0.1, 40)).toEqual([2.5, 60]);
+  });
+
+  it("the fit keeps every seat, the stage's front and the captions inside each preset's safe rectangle", async () => {
+    for (const chart of [THEATRE, BALCONY]) {
+      for (const preset of ['desktop', 'panel', 'phone'] as CameraPreset[]) {
+        const state = stateOf(chart, {});
+        // The highest level, so that every level is drawn and captioned.
+        const shown = { ...state, level: state.levels[state.levels.length - 1]?.id ?? null };
+        const m = await mounted(chart, { preset, state: shown });
+        ended.push(() => m.view.dispose());
+        const [w, h] = SIZES[preset];
+        const inset = INSETS[preset];
+        const g = geometryOf(shown);
+        const points: Vector3[] = [];
+        for (const seat of g.seats) points.push(new Vector3(seat.x, seat.floor, seat.z), new Vector3(seat.x, seat.floor + CHAIR_TOP, seat.z));
+        const stage = g.stage;
+        if (stage !== null) points.push(new Vector3(stage.front[0], stage.top, stage.front[1]), new Vector3(stage.front[2], stage.top, stage.front[3]));
+        const drawn = points.map((point) => drawnAt(m.camera(), point, w, h));
+        const captions = [...m.view.element.querySelectorAll<HTMLElement>('.sp-venue-caption, .sp-venue-stage')].map(labelAt);
+        expect(captions).toHaveLength(captionAnchors(g).length + 1);
+        for (const [x, y] of [...drawn, ...captions]) {
+          expect(x).toBeGreaterThanOrEqual(inset.left - 1e-6);
+          expect(x).toBeLessThanOrEqual(w - inset.right + 1e-6);
+          expect(y).toBeGreaterThanOrEqual(inset.top - 1e-6);
+          expect(y).toBeLessThanOrEqual(h - inset.bottom + 1e-6);
+        }
+        // And it is fitted, not merely inside: what the fit holds reaches within 3% of an edge of the rectangle.
+        const [hw, hh] = [(w - inset.left - inset.right) / 2, (h - inset.top - inset.bottom) / 2];
+        const reach = fitPoints(g, captionAnchors(g)).map((point) => {
+          const [x, y] = drawnAt(m.camera(), point, w, h);
+          return Math.max(Math.abs(x - inset.left - hw) / hw, Math.abs(y - inset.top - hh) / hh);
+        });
+        expect(Math.max(...reach)).toBeGreaterThan(0.97);
+        expect(Math.max(...reach)).toBeLessThanOrEqual(1 + 1e-9);
+      }
+    }
+  });
+});
+
+// The view from each kind of seat stands at its own height.
+it('the eye stands 1.25 m over a wheelchair space', () => {
+  const g = geometryOf(stateOf(THEATRE));
+  const space = seatOf(g, 'S1-A-1');
+  expect(seatLook(space, g, 4 / 3).eye.y).toBeCloseTo(space.floor + 1.25, 9);
+});

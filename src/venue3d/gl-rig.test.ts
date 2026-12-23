@@ -1,0 +1,107 @@
+// A stand-in for three's WebGLRenderer, for the tests of the venue's view in
+// a document that has no WebGL. It is made from three's own module, which it
+// is handed, so that it imports nothing of three itself and a mock of three
+// can be built from it in a test file:
+//
+//   vi.mock('three', async (importOriginal) => {
+//     const three = await importOriginal<typeof import('three')>();
+//     return { ...three, WebGLRenderer: (await import('./gl-rig.test')).fakeRenderers(three) };
+//   });
+//
+// Each renderer made is kept in `renderers`, with what it was made with, each
+// frame it drew (the scene, the camera, where the camera stood, its field of
+// view and when), and the order in which it was disposed and its context
+// lost. The list is the page's own, so that a test that loads the modules
+// afresh still finds it. A test file by its name, so that no build carries
+// it; the one test at its end runs only when this file is the one being run.
+
+import type * as Three from 'three';
+import { expect, it } from 'vitest';
+
+export interface Drawn {
+  scene: Three.Scene;
+  camera: Three.PerspectiveCamera;
+  eye: Three.Vector3;
+  fov: number;
+  at: number;
+}
+
+export interface FakeGl {
+  params: { canvas?: HTMLCanvasElement; antialias?: boolean };
+  pixelRatio: number;
+  width: number;
+  height: number;
+  drawn: Drawn[];
+  /** `dispose` and `forceContextLoss`, in the order they were called. */
+  calls: string[];
+}
+
+const page = globalThis as { venueRenderers?: FakeGl[] };
+/** Every stand-in renderer made in this page, the newest last. */
+export const renderers: FakeGl[] = (page.venueRenderers ??= []);
+
+/** The last renderer made. */
+export function lastRenderer(): FakeGl {
+  const gl = renderers[renderers.length - 1];
+  if (gl === undefined) throw new Error('no renderer was made');
+  return gl;
+}
+
+/** A class to stand in for `WebGLRenderer`, built from three's module. */
+export function fakeRenderers(three: typeof Three): typeof Three.WebGLRenderer {
+  function FakeWebGLRenderer(params: { canvas?: HTMLCanvasElement; antialias?: boolean } = {}): object {
+    const record: FakeGl = { params, pixelRatio: 1, width: 300, height: 150, drawn: [], calls: [] };
+    renderers.push(record);
+    return {
+      domElement: params.canvas,
+      toneMapping: three.NoToneMapping,
+      toneMappingExposure: 0,
+      outputColorSpace: three.LinearSRGBColorSpace,
+      autoClear: true,
+      shadowMap: { enabled: false, type: three.BasicShadowMap },
+      xr: { enabled: false },
+      state: { buffers: { depth: { getReversed: () => false } } },
+      info: { render: { calls: 0, triangles: 0 }, memory: { geometries: 0, textures: 0 } },
+      setPixelRatio: (ratio: number) => {
+        record.pixelRatio = ratio;
+      },
+      getPixelRatio: () => record.pixelRatio,
+      setSize: (width: number, height: number) => {
+        record.width = width;
+        record.height = height;
+      },
+      getSize: (target: Three.Vector2) => target.set(record.width, record.height),
+      getRenderTarget: () => null,
+      getActiveCubeFace: () => 0,
+      getActiveMipmapLevel: () => 0,
+      getClearColor: (target: Three.Color) => target,
+      setRenderTarget: () => undefined,
+      clearDepth: () => undefined,
+      compile: () => undefined,
+      render: (scene: Three.Scene, camera: Three.PerspectiveCamera) => {
+        record.drawn.push({ scene, camera, eye: camera.position.clone(), fov: camera.fov, at: performance.now() });
+      },
+      dispose: () => {
+        record.calls.push('dispose');
+      },
+      forceContextLoss: () => {
+        record.calls.push('forceContextLoss');
+      },
+    };
+  }
+  return FakeWebGLRenderer as unknown as typeof Three.WebGLRenderer;
+}
+
+// Only when this file is the one being run: a file that imports the rig does not get this test with it.
+if (expect.getState().testPath?.endsWith('gl-rig.test.ts') === true) {
+  it('the stand-in renderer records its frames and its disposal', async () => {
+    const three = await import('three');
+    const Made = fakeRenderers(three);
+    const gl = new Made({ antialias: true });
+    gl.setSize(400, 300);
+    gl.render(new three.Scene(), new three.PerspectiveCamera(30));
+    gl.dispose();
+    gl.forceContextLoss();
+    expect([lastRenderer().width, lastRenderer().drawn.length, lastRenderer().calls]).toEqual([400, 1, ['dispose', 'forceContextLoss']]);
+  });
+}

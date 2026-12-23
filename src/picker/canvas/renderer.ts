@@ -91,6 +91,17 @@ import { usable, viewRect, type Viewport } from './viewport';
 export { LABEL_CONTRAST, contrastOf, inkOn, parseColour, type Ground } from './colour';
 
 /**
+ * A place's caption, in the host's words (`captionOf` of `words.ts` makes it):
+ * its name, its category's name and price, and what is free in it. A part
+ * that is an empty text is left out of it.
+ */
+export interface Caption {
+  title: string;
+  detail: string;
+  free: string;
+}
+
+/**
  * What a draw shows of the buyer and of the sale. Each field is the store's
  * (`PickerState`), as the field says.
  */

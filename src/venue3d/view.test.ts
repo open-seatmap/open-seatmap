@@ -1,0 +1,326 @@
+// @vitest-environment jsdom
+// The venue's 3D view as the entry mounts it: its keys, its house lights, the
+// sections it opens and closes through the store on split and whole charts,
+// its disposal, its build in slices, its renderer and its failures.
+
+import { MathUtils, type HemisphereLight, type Material, type Object3D, type Texture } from 'three';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { PickerState } from '../picker/index';
+import { rig, sample } from '../picker/rig.test';
+import { generateArena } from '../samples/arena';
+import { orbitPose } from './camera';
+import { lastRenderer } from './gl-rig.test';
+import { mountVenueView } from './index';
+import { COLOURS, stateOf } from './scene-rig.test';
+import { T0, WORDS, expectAt, fittedOf, instancesOf, key, mounted } from './view-rig.test';
+
+vi.mock('three', async (importOriginal) => {
+  const three = await importOriginal<typeof import('three')>();
+  return { ...three, WebGLRenderer: (await import('./gl-rig.test')).fakeRenderers(three) };
+});
+
+const THEATRE = sample('theatre-50');
+const BALCONY = sample('balcony-2-levels');
+const ARENA = generateArena();
+const ended: (() => void)[] = [];
+
+afterEach(() => {
+  for (const end of ended.splice(0)) end();
+  document.body.replaceChildren();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+/** A state of a split chart of which no section is read, or only those named. */
+function split(chart: Parameters<typeof stateOf>[0], read: readonly string[] = [], level?: string): PickerState {
+  const whole = stateOf(chart);
+  const sections: PickerState['sections'] = {};
+  const taken: PickerState['taken'] = {};
+  for (const id of read) {
+    sections[id] = whole.sections[id];
+    taken[id] = new Set();
+  }
+  return { ...whole, sections, taken, level: level ?? whole.level };
+}
+
+const sorted = (ids: readonly string[]): string[] => [...ids].sort();
+
+describe('the view', () => {
+  it('keyboard: arrows turn 5° (pitch 4°), + and − zoom one step, Home flies to the whole venue, Escape leaves the seat view and prevents the default', async () => {
+    const state = stateOf(THEATRE);
+    const fitted = fittedOf(state, 'panel');
+    const m = await mounted(THEATRE, { preset: 'panel', state });
+    ended.push(() => m.view.dispose());
+    expect(m.view.element.tabIndex).toBe(0);
+    const [turn, tilt] = [MathUtils.degToRad(5), MathUtils.degToRad(4)];
+    expect(key(m.view, 'ArrowLeft')).toBe(true);
+    expect(key(m.view, 'ArrowUp')).toBe(true);
+    await m.advance(50);
+    expect(m.view.inspect().yaw).toBeCloseTo(fitted.az - turn, 9);
+    expect(m.view.inspect().pitch).toBeCloseTo(fitted.polar - tilt, 9);
+    expect(key(m.view, 'ArrowRight')).toBe(true);
+    expect(key(m.view, 'ArrowDown')).toBe(true);
+    await m.advance(50);
+    expect([m.view.inspect().yaw, m.view.inspect().pitch].map((value) => Number(value.toFixed(9)))).toEqual([fitted.az, fitted.polar]);
+    expect(key(m.view, '+')).toBe(true);
+    await m.advance(300);
+    expect(m.eye().distanceTo(fitted.at)).toBeCloseTo(fitted.dist / 1.35, 6);
+    expect(key(m.view, '-')).toBe(true);
+    await m.advance(300);
+    expect(m.eye().distanceTo(fitted.at)).toBeCloseTo(fitted.dist, 6);
+    // A key the view has no use for is left to the page.
+    expect(key(m.view, 'a')).toBe(false);
+    // The buyer moved the camera; Home flies back to the fitted whole venue.
+    key(m.view, 'ArrowLeft');
+    await m.advance(50);
+    expect(m.heard.cameras[m.heard.cameras.length - 1]).toEqual({ mode: 'overview', moved: true });
+    expect(key(m.view, 'Home')).toBe(true);
+    await m.advance(1000);
+    expectAt(m.eye(), orbitPose(fitted).eye);
+    expect(m.heard.cameras[m.heard.cameras.length - 1]).toEqual({ mode: 'overview', moved: false });
+    // In the view from a seat: the arrows turn and tilt it, + and − narrow and widen it a step.
+    m.view.show('seat', 'S1-C-5');
+    await m.advance(1600);
+    const look = m.view.inspect();
+    key(m.view, 'ArrowLeft');
+    key(m.view, 'ArrowUp');
+    await m.advance(50);
+    expect(m.view.inspect().yaw).toBeCloseTo(look.yaw + turn, 9);
+    expect(m.view.inspect().pitch).toBeCloseTo(look.pitch + tilt, 9);
+    key(m.view, '+');
+    await m.advance(300);
+    expect(m.camera().fov).toBeCloseTo(look.fovDeg / 1.35, 9);
+    key(m.view, '-');
+    await m.advance(300);
+    expect(m.camera().fov).toBeCloseTo(look.fovDeg, 9);
+    // The Escape key leaves it, and is taken, so that the host's own handler of the key stays where it is.
+    expect(key(m.view, 'Escape')).toBe(true);
+    await m.advance(1200);
+    expect(m.view.inspect().mode).toBe('overview');
+    expect(key(m.view, 'Escape')).toBe(false);
+    // Home from the view from a seat flies to the whole venue too.
+    m.view.show('seat', 'S1-C-5');
+    await m.advance(1600);
+    expect(key(m.view, 'Home')).toBe(true);
+    await m.advance(1200);
+    expect(m.view.inspect().mode).toBe('overview');
+    expectAt(m.eye(), orbitPose(fitted).eye);
+  });
+
+  it('the house lights fall to 35% in the seat view and come back on the way out', async () => {
+    const m = await mounted(THEATRE, { preset: 'panel' });
+    ended.push(() => m.view.dispose());
+    const ambient = (): number => (m.scene().getObjectByProperty('type', 'HemisphereLight') as HemisphereLight).intensity;
+    const full = ambient();
+    expect(full).toBeGreaterThan(0);
+    m.view.show('seat', 'S1-C-5');
+    await m.advance(700);
+    expect(ambient()).toBeLessThan(full);
+    expect(ambient()).toBeGreaterThan(full * 0.35);
+    await m.advance(900);
+    expect(ambient()).toBeCloseTo(full * 0.35, 9);
+    m.view.show('overview');
+    await m.advance(550);
+    expect(ambient()).toBeGreaterThan(full * 0.35);
+    expect(ambient()).toBeLessThan(full);
+    await m.advance(700);
+    expect(ambient()).toBeCloseTo(full, 9);
+    // Where motion is reduced, they fall at once.
+    const cut = await mounted(THEATRE, { preset: 'panel', reduced: true, keepTimers: true });
+    ended.push(() => cut.view.dispose());
+    cut.view.show('seat', 'S1-C-5');
+    await cut.advance(17);
+    expect((cut.scene().getObjectByProperty('type', 'HemisphereLight') as HemisphereLight).intensity).toBeCloseTo(full * 0.35, 9);
+  });
+
+  it("a split chart's section opens once its projected pitch reaches DOTS_FROM_PX in the frustum and closes when hidden", async () => {
+    // The theatre, split, nothing read: both sections are in the picture over the whole venue, and open.
+    const m = await mounted(THEATRE, { preset: 'desktop', state: split(THEATRE) });
+    ended.push(() => m.view.dispose());
+    expect(sorted(m.opened)).toEqual(['S1', 'S2']);
+    expect(m.closed).toEqual([]);
+    // The store reads the Stalls: the venue is built again with its seats, and its chairs drawn.
+    m.update(split(THEATRE, ['S1']));
+    await m.advance(500);
+    expect(instancesOf(m.scene(), 'chairs:') + instancesOf(m.scene(), 'tiles:')).toBe(30);
+    // From the front row, the Circle is behind the eye: closed.
+    m.view.show('seat', 'S1-A-5');
+    await m.advance(1600);
+    expect(m.closed).toContain('S2');
+    // Back over the whole venue it opens again; an inactive view closes all it has open.
+    m.view.show('overview');
+    await m.advance(1300);
+    expect(m.opened.filter((id) => id === 'S2')).toHaveLength(2);
+    const open = ['S1', 'S2'].filter((id) => m.opened.filter((one) => one === id).length > m.closed.filter((one) => one === id).length);
+    expect(open).toContain('S2');
+    m.view.setActive(false);
+    expect(sorted(m.closed.slice(-open.length))).toEqual(open);
+
+    // Two levels, split: the balcony's sections open only while its level is shown, and close when it is hidden.
+    const b = await mounted(BALCONY, { preset: 'desktop', state: split(BALCONY, [], 'stalls') });
+    ended.push(() => b.view.dispose());
+    expect(sorted(b.opened)).toEqual(['SL', 'SR']);
+    b.update(split(BALCONY, [], 'balcony'));
+    await b.advance(400);
+    expect(sorted(b.opened)).toEqual(['BL', 'BR', 'SL', 'SR']);
+    b.update(split(BALCONY, [], 'stalls'));
+    await b.advance(400);
+    expect(sorted(b.closed)).toEqual(['BL', 'BR']);
+
+    // The arena from afar: a section opens only where its seats are drawn 4 px apart or more.
+    const arena = await mounted(ARENA, { preset: 'panel', state: split(ARENA), run: 3000 });
+    ended.push(() => arena.view.dispose());
+    const sections = (ARENA.levels[0]?.sections ?? []).length;
+    const before = arena.opened.length;
+    expect(before).toBeLessThan(sections);
+    // Nearer the seats at the picture's foot, more of them are drawn 4 px apart.
+    for (let k = 0; k < 4; k += 1) arena.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -300, clientX: 200, clientY: 230, bubbles: true, cancelable: true }));
+    await arena.advance(400);
+    expect(arena.opened.length).toBeGreaterThan(before);
+  });
+
+  it('on a whole chart with the 3D view shown alone, the sections it sees get taken entries and are drawn as chairs, not plates', async () => {
+    const r = await rig({ chart: THEATRE });
+    expect(Object.keys(r.state().taken)).toEqual([]);
+    const m = await mounted(THEATRE, {
+      store: r.store,
+      state: r.state(),
+      keepTimers: true,
+      first: (view) => {
+        ended.push(r.store.subscribe(() => view.update(r.state(), new Set())));
+      },
+    });
+    ended.push(() => m.view.dispose());
+    ended.push(() => r.store.stop());
+    expect(sorted(Object.keys(r.state().taken))).toEqual(['S1', 'S2']);
+    // Every seat of both is a chair, or the wheelchair space's tile; none is a plate.
+    expect(instancesOf(m.scene(), 'chairs:')).toBe(49);
+    expect(instancesOf(m.scene(), 'tiles:')).toBe(1);
+    expect(instancesOf(m.scene(), 'plates:')).toBe(0);
+  });
+
+  it('a seat asked for before its section is read is flown to once it is built, unless the whole venue was asked for since; a seat asked for again in flight does not start the flight again', async () => {
+    const m = await mounted(THEATRE, { preset: 'panel', state: split(THEATRE) });
+    ended.push(() => m.view.dispose());
+    m.view.show('seat', 'S1-C-5');
+    m.view.show('overview');
+    m.update(split(THEATRE, ['S1']));
+    await m.advance(2000);
+    expect(m.view.inspect().mode).toBe('overview');
+    m.view.show('seat', 'S1-C-4');
+    m.update(split(THEATRE, ['S1', 'S2']));
+    await m.advance(2000);
+    expect(m.view.inspect().mode).toBe('seat');
+    // Asked again halfway: the flight goes on, and is not landed and begun again.
+    m.view.show('overview');
+    await m.advance(500);
+    m.view.show('overview');
+    await m.advance(17);
+    expect(m.view.inspect().mode).toBe('seat');
+    await m.advance(1000);
+    expect(m.view.inspect().mode).toBe('overview');
+  });
+
+  it('dispose frees the scene, then calls renderer.dispose() and forceContextLoss() once', async () => {
+    const m = await mounted(THEATRE, { tier: 'full' });
+    const log: string[] = [];
+    const owned = new Set<{ addEventListener(type: 'dispose', listener: () => void): void }>();
+    m.scene().traverse((object: Object3D) => {
+      const made = object as Object3D & { geometry?: { addEventListener(type: 'dispose', listener: () => void): void }; material?: Material | Material[] };
+      if (made.geometry !== undefined) owned.add(made.geometry);
+      for (const material of made.material === undefined ? [] : Array.isArray(made.material) ? made.material : [made.material]) {
+        owned.add(material as unknown as { addEventListener(type: 'dispose', listener: () => void): void });
+        for (const value of Object.values(material)) if ((value as Texture | null)?.isTexture === true) owned.add(value as Texture);
+      }
+    });
+    expect(owned.size).toBeGreaterThan(20);
+    for (const made of owned) made.addEventListener('dispose', () => log.push('scene'));
+    const calls = m.gl.calls;
+    calls.push = (...items: string[]): number => {
+      log.push(...items);
+      return Array.prototype.push.apply(calls, items);
+    };
+    m.view.dispose();
+    expect(log.filter((entry) => entry === 'scene').length).toBeGreaterThanOrEqual(owned.size);
+    expect(log.slice(log.length - 2)).toEqual(['dispose', 'forceContextLoss']);
+    expect(log.indexOf('dispose')).toBe(log.length - 2);
+    expect(m.host.contains(m.view.element)).toBe(false);
+    // Once: a second dispose does nothing, and the context loss it asked for is no failure.
+    m.view.dispose();
+    m.canvas.dispatchEvent(new Event('webglcontextlost'));
+    expect([...m.gl.calls]).toEqual(['dispose', 'forceContextLoss']);
+    expect(m.heard.failures).toEqual([]);
+  });
+
+  it('the build runs in slices: mountVenueView returns at once, the scene is built across timer turns of at most 8 ms of work, and onReady comes after the first frame', async () => {
+    vi.useFakeTimers({ now: T0 });
+    const state = stateOf(ARENA);
+    let turn = 0;
+    let work = 0;
+    const readings: [number, number][] = [];
+    // The work clock: every reading of it is a millisecond of work since the last.
+    vi.spyOn(performance, 'now').mockImplementation(() => {
+      work += 1;
+      readings.push([turn, work]);
+      return work;
+    });
+    const ready: number[] = [];
+    const host = document.createElement('div');
+    document.body.append(host);
+    const store = { getState: () => state, openSection: () => undefined, closeSection: () => undefined } as unknown as Parameters<typeof mountVenueView>[1];
+    const view = mountVenueView(host, store, {
+      tier: 'lite',
+      colours: COLOURS,
+      words: WORDS,
+      reducedMotion: () => true,
+      onSeatTap: () => undefined,
+      onSeatHover: () => undefined,
+      onAreaTap: () => undefined,
+      onCamera: () => undefined,
+      onFailure: () => undefined,
+      onReady: () => ready.push(gl.drawn.length),
+    });
+    ended.push(() => view.dispose());
+    const gl = lastRenderer();
+    // At once: nothing built, nothing drawn, no work done.
+    expect([gl.drawn.length, ready.length, readings.length]).toEqual([0, 0, 0]);
+    while (ready.length === 0 && turn < 20_000) {
+      turn += 1;
+      await vi.advanceTimersToNextTimerAsync();
+    }
+    expect(ready).toEqual([1]);
+    const turns = new Map<number, number[]>();
+    for (const [at, value] of readings) turns.set(at, [...(turns.get(at) ?? []), value]);
+    const building = [...turns.entries()].filter(([at]) => at < turn);
+    expect(building.length).toBeGreaterThan(20);
+    for (const [, values] of building) expect(Math.max(...values) - Math.min(...values)).toBeLessThanOrEqual(8);
+  });
+
+  it('the renderer: antialias on full, the pixel ratio held to 2 on full and 1.5 on lite; a lost context fails once and is not brought back; a build that throws fails, and nothing is thrown at the host', async () => {
+    vi.stubGlobal('devicePixelRatio', 3);
+    const full = await mounted(THEATRE, { tier: 'full' });
+    ended.push(() => full.view.dispose());
+    expect([full.gl.params.antialias, full.gl.pixelRatio, full.view.inspect().tier]).toEqual([true, 2, 'full']);
+    const lite = await mounted(THEATRE, { tier: 'lite' });
+    ended.push(() => lite.view.dispose());
+    expect([lite.gl.params.antialias, lite.gl.pixelRatio]).toEqual([false, 1.5]);
+    // A lost context: a failure, said once; a context given back draws nothing more.
+    const frames = lite.gl.drawn.length;
+    lite.canvas.dispatchEvent(new Event('webglcontextlost'));
+    lite.canvas.dispatchEvent(new Event('webglcontextlost'));
+    lite.canvas.dispatchEvent(new Event('webglcontextrestored'));
+    lite.view.show('seat', 'S1-C-5');
+    await lite.advance(1600);
+    expect(lite.heard.failures).toEqual(['WEBGL_CONTEXT_LOST']);
+    expect(lite.gl.drawn.length).toBe(frames);
+    // A chart the geometry cannot be built from.
+    const broken = stateOf(THEATRE);
+    const index = broken.index;
+    if (index === null) throw new Error('no index');
+    const failing = await mounted(THEATRE, { state: { ...broken, index: { ...index, levels: [{ id: 'main', name: 'Main', sections: 5 as unknown as [] }] } } });
+    ended.push(() => failing.view.dispose());
+    expect(failing.heard.failures).toEqual(['BUILD_FAILED']);
+    expect(failing.gl.drawn).toEqual([]);
+  });
+});
