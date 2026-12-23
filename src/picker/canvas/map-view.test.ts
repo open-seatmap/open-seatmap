@@ -674,12 +674,17 @@ describe('the frame', () => {
     };
     const line = part('.sp-map-line');
     const foot = part('.sp-map-foot');
-    // The foot as a page lays it out: its padding, the line, and the key and the zoom buttons in as many rows as they take.
+    // The foot as a page lays it out: its padding, the line, and the key and the zoom buttons in as many rows as they take,
+    // up to its most height (none at first), past which it scrolls what it holds.
     let lineHeight = 22;
     let rows = 1;
+    let most = Infinity;
     const box = (height: () => number) => (): DOMRect => ({ x: 0, y: 0, top: 0, left: 0, right: 0, bottom: height(), width: 0, height: height(), toJSON: () => ({}) }) as DOMRect;
+    const holds = (): number => 20 + lineHeight + 24 * rows;
     line.getBoundingClientRect = box(() => lineHeight);
-    foot.getBoundingClientRect = box(() => 20 + lineHeight + 24 * rows);
+    foot.getBoundingClientRect = box(() => Math.min(most, holds()));
+    Object.defineProperty(foot, 'scrollHeight', { configurable: true, get: holds });
+    Object.defineProperty(foot, 'clientHeight', { configurable: true, get: () => Math.min(most, holds()) });
     const laidOut = async (...elements: HTMLElement[]): Promise<void> => {
       r.observer().changed(...elements, foot);
       await r.frames(1);
@@ -718,6 +723,121 @@ describe('the frame', () => {
     await laidOut(part('.sp-legend'));
     expect(bandsOf(r)).toEqual([16, 89]);
     expect(r.last().viewport).toEqual(moved);
+    // The foot at its most height at a fit, where a long line took it there. The line gives its rows up, and then the key
+    // takes a row: the foot counts as tall as it would be with the line as at the fit, which is its most height, so the
+    // map stays.
+    most = 120;
+    foot.style.setProperty('box-sizing', 'border-box');
+    foot.style.setProperty('max-height', '120px');
+    lineHeight = 100;
+    part('.sp-zoom .sp-zoom-fit').click();
+    await r.frames(30);
+    expect(bandsOf(r)).toEqual([16, 120]);
+    const capped = r.last().viewport;
+    expect(capped).toEqual(fitBelowLine(level, W, H, 16, 120));
+    lineHeight = 22;
+    await laidOut(line);
+    rows = 2;
+    await laidOut(part('.sp-legend'));
+    expect(bandsOf(r)).toEqual([16, 120]);
+    expect(r.last().viewport).toEqual(capped);
+    // So too where the most height is of the foot's content, its padding and border on top of it.
+    rows = 1;
+    lineHeight = 100;
+    foot.style.setProperty('box-sizing', 'content-box');
+    foot.style.setProperty('max-height', '96px');
+    foot.style.setProperty('padding', '4px 0 12px');
+    foot.style.setProperty('border-bottom', '8px solid');
+    part('.sp-zoom .sp-zoom-fit').click();
+    await r.frames(30);
+    expect(bandsOf(r)).toEqual([16, 120]);
+    lineHeight = 22;
+    await laidOut(line);
+    rows = 2;
+    await laidOut(part('.sp-legend'));
+    expect(bandsOf(r)).toEqual([16, 120]);
+    expect(r.last().viewport).toEqual(capped);
+    // A most height that is a share of the frame is no length in pixels: the foot at its most counts as tall as it is.
+    rows = 1;
+    lineHeight = 100;
+    foot.style.setProperty('box-sizing', 'border-box');
+    foot.style.setProperty('max-height', '15%');
+    foot.style.removeProperty('padding');
+    foot.style.removeProperty('border-bottom');
+    part('.sp-zoom .sp-zoom-fit').click();
+    await r.frames(30);
+    expect(bandsOf(r)).toEqual([16, 120]);
+    rows = 2;
+    await laidOut(part('.sp-legend'));
+    expect(bandsOf(r)).toEqual([16, 120]);
+    expect(r.last().viewport).toEqual(capped);
+  });
+
+  it("the key's entry for a seat on its way counts for nothing in the bands: a click at the fit moves neither them nor the map, and a fit while it shows leaves it out", async () => {
+    const W = 1200;
+    const H = 800;
+    const r = await mapRig({ fine: true, width: W, height: H, mock: { latencyMs: 500 } });
+    const root = r.container;
+    const part = (selector: string): HTMLElement => {
+      const found = root.querySelector<HTMLElement>(selector);
+      if (found === null) throw new Error(`no ${selector}`);
+      return found;
+    };
+    const foot = part('.sp-map-foot');
+    const legend = part('.sp-legend');
+    const onItsWay = (): HTMLElement | undefined => [...legend.querySelectorAll<HTMLElement>('li')].find((item) => item.textContent === pending);
+    // The foot as a narrow map lays it out: the key takes a row more for the entry of a seat on its way, where it is laid
+    // out. Every row of the key is counted as the browser lays it out at the time it is measured.
+    let rows = 1;
+    const shownRows = (): number => rows + (onItsWay() !== undefined && onItsWay()?.style.getPropertyValue('display') !== 'none' ? 1 : 0);
+    const box = (height: () => number) => (): DOMRect => ({ x: 0, y: 0, top: 0, left: 0, right: 0, bottom: height(), width: 0, height: height(), toJSON: () => ({}) }) as DOMRect;
+    part('.sp-map-line').getBoundingClientRect = box(() => 22);
+    foot.getBoundingClientRect = box(() => 20 + 22 + 24 * shownRows());
+    const keyLaidOut = async (): Promise<void> => {
+      r.observer().changed(legend);
+      await r.frames(1);
+    };
+    part('.sp-zoom .sp-zoom-fit').click();
+    await r.frames(2);
+    expect(bandsOf(r)).toEqual([16, 66]);
+    const fitted = r.last().viewport;
+    // A seat on its way: the key says so, in a row more, and neither the bands nor the map move.
+    r.store.toggleSeat('S1-B-3');
+    await r.frames(1);
+    expect(keyOf(r)).toContain(pending);
+    expect(shownRows()).toBe(2);
+    await keyLaidOut();
+    expect(bandsOf(r)).toEqual([16, 66]);
+    expect(r.last().viewport).toEqual(fitted);
+    // Measured without it, and laid out with it again.
+    expect(onItsWay()?.style.getPropertyValue('display')).toBe('');
+    // Held: the entry goes, and still nothing moves.
+    await r.advance(600);
+    await r.settle();
+    await r.frames(1);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    expect(onItsWay()).toBeUndefined();
+    await keyLaidOut();
+    expect(bandsOf(r)).toEqual([16, 66]);
+    expect(r.last().viewport).toEqual(fitted);
+    // While one is on its way, another change of the key counts, the entry still not.
+    r.store.toggleSeat('S1-B-4');
+    await r.frames(1);
+    expect(onItsWay()).toBeDefined();
+    rows = 2;
+    await keyLaidOut();
+    expect(bandsOf(r)).toEqual([16, 90]);
+    expect(r.last().viewport).toEqual(fitBelowLine(r.last().level, W, H, 16, 90));
+    // A fit while it shows leaves it out too.
+    rows = 1;
+    part('.sp-zoom .sp-zoom-fit').click();
+    await r.frames(2);
+    expect(bandsOf(r)).toEqual([16, 66]);
+    expect(r.last().viewport).toEqual(fitted);
+    expect(onItsWay()?.style.getPropertyValue('display')).toBe('');
+    await r.advance(600);
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-B-3', 'S1-B-4']);
   });
 
   it("on a coarse pointer the bar's Show the whole map lands at the fit of the bands there are once it has gone; a zoom on its way keeps its target", async () => {

@@ -712,52 +712,65 @@ function colourBox(page: Page, colour: readonly number[]): Promise<number[]> {
   }, colour);
 }
 
-test('at the fit of a narrow map, the words of a seat in two rows of the line, under a mouse and then clicked, move neither the bands nor the map', async ({ page }) => {
-  // 600 px wide: the theatre is fitted with its seats drawn as marks, and a seat of the stalls renamed so takes two rows
-  // of the line.
-  await page.setViewportSize({ width: 600, height: 900 });
-  const long = 'The stalls nearest the stage, under the overhang of the first balcony';
-  await page.goto(`/demo/?chart=theatre-50&rename=${encodeURIComponent(long)}`);
-  await ready(page);
-  await settledReads(page);
-  await canvasOf(page).scrollIntoViewIfNeeded();
-  const box = await canvasOf(page).boundingBox();
-  if (box === null) throw new Error('the canvas has no box');
-  await page.waitForTimeout(300);
-  const fitted = await bands(page);
-  const drawn = await colourBox(page, STALLS);
-  const row = await line(page).evaluate((element) => element.getBoundingClientRect().height);
-  // Every band the map reports from here on, as it reports it.
-  await page.locator('#picker .sp-map').evaluate((map) => {
-    const seen: string[] = [];
-    (window as unknown as { bandsSeen: string[] }).bandsSeen = seen;
-    new MutationObserver(() => seen.push(`${map.getAttribute('data-band-top')} ${map.getAttribute('data-band-bottom')}`)).observe(map, { attributes: true, attributeFilter: ['data-band-top', 'data-band-bottom'] });
+for (const width of [600, 412]) {
+  test(`at the fit of a narrow map, ${width} px wide, the words of a seat in two rows of the line, under a mouse and then clicked, move neither the bands nor the map`, async ({ page }) => {
+    // The theatre is fitted with its seats drawn as marks, and a seat of the stalls renamed so takes two rows of the line.
+    // At 412 px the key also takes a row for the seat on its way, which counts for nothing.
+    await page.setViewportSize({ width, height: 900 });
+    const long = 'The stalls nearest the stage, under the overhang of the first balcony';
+    await page.goto(`/demo/?chart=theatre-50&rename=${encodeURIComponent(long)}`);
+    await ready(page);
+    await settledReads(page);
+    await canvasOf(page).scrollIntoViewIfNeeded();
+    const box = await canvasOf(page).boundingBox();
+    if (box === null) throw new Error('the canvas has no box');
+    await page.waitForTimeout(300);
+    const fitted = await bands(page);
+    const drawn = await colourBox(page, STALLS);
+    const row = await line(page).evaluate((element) => element.getBoundingClientRect().height);
+    // Every band the map reports from here on, as it reports it.
+    await page.locator('#picker .sp-map').evaluate((map) => {
+      const seen: string[] = [];
+      (window as unknown as { bandsSeen: string[] }).bandsSeen = seen;
+      new MutationObserver(() => seen.push(`${map.getAttribute('data-band-top')} ${map.getAttribute('data-band-bottom')}`)).observe(map, { attributes: true, attributeFilter: ['data-band-top', 'data-band-bottom'] });
+    });
+    const seen = (): Promise<string[]> => page.evaluate(() => [...new Set((window as unknown as { bandsSeen: string[] }).bandsSeen)]);
+    // A seat of the stalls near the middle of the canvas, under the mouse: the line names it in two rows.
+    const middle = await find(page, STALLS, { x: box.width / 2, y: box.height / 2 });
+    await page.mouse.move(box.x + middle.x, box.y + middle.y);
+    await expect(line(page)).toContainText(long);
+    expect(await line(page).evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThan(row * 1.5);
+    await page.waitForTimeout(400);
+    expect(await seen()).toEqual([]);
+    expect(await colourBox(page, STALLS)).toEqual(drawn);
+    // The mouse leaves the canvas: the line has nothing to say, and nothing moves back.
+    await page.mouse.move(1, 1);
+    await expect(line(page)).toHaveText('');
+    await page.waitForTimeout(400);
+    expect(await seen()).toEqual([]);
+    expect(await colourBox(page, STALLS)).toEqual(drawn);
+    // Clicked: the seat is held, and the line names it in two rows. No band changes on the way, while the seat is on its
+    // way and the key may say so, nor after: the line counts as it did at the fit.
+    const keyRows = await page.locator('#picker .sp-legend').evaluate((key) => {
+      const heights: number[] = [];
+      (window as unknown as { keySeen: number[] }).keySeen = heights;
+      new ResizeObserver(() => heights.push(key.getBoundingClientRect().height)).observe(key);
+      return key.getBoundingClientRect().height;
+    });
+    await canvasOf(page).click({ position: middle });
+    await expect(cartItems(page)).toHaveCount(1);
+    await expect(line(page)).toContainText(long);
+    expect(await line(page).evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThan(row * 1.5);
+    await page.waitForTimeout(600);
+    expect(await seen()).toEqual([]);
+    expect(await bands(page)).toEqual(fitted);
+    expect(await colourBox(page, STALLS)).toEqual(drawn);
+    // Where the key took a row for the seat on its way, it gave it up again.
+    const keySeen = await page.evaluate(() => (window as unknown as { keySeen: number[] }).keySeen);
+    if (width === 412) expect(Math.max(...keySeen), 'the key takes a row for the seat on its way').toBeGreaterThan(keyRows);
+    expect(keySeen[keySeen.length - 1] ?? keyRows).toBe(keyRows);
   });
-  const seen = (): Promise<string[]> => page.evaluate(() => [...new Set((window as unknown as { bandsSeen: string[] }).bandsSeen)]);
-  // A seat of the stalls near the middle of the canvas, under the mouse: the line names it in two rows.
-  const middle = await find(page, STALLS, { x: box.width / 2, y: box.height / 2 });
-  await page.mouse.move(box.x + middle.x, box.y + middle.y);
-  await expect(line(page)).toContainText(long);
-  expect(await line(page).evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThan(row * 1.5);
-  await page.waitForTimeout(400);
-  expect(await seen()).toEqual([]);
-  expect(await colourBox(page, STALLS)).toEqual(drawn);
-  // The mouse leaves the canvas: the line has nothing to say, and nothing moves back.
-  await page.mouse.move(1, 1);
-  await expect(line(page)).toHaveText('');
-  await page.waitForTimeout(400);
-  expect(await seen()).toEqual([]);
-  expect(await colourBox(page, STALLS)).toEqual(drawn);
-  // Clicked: the seat is held, and the line names it in two rows. The map ends where it was: the key may take a row
-  // for the seat on its way and give it up, but the line counts as it did at the fit.
-  await canvasOf(page).click({ position: middle });
-  await expect(cartItems(page)).toHaveCount(1);
-  await expect(line(page)).toContainText(long);
-  expect(await line(page).evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThan(row * 1.5);
-  await page.waitForTimeout(600);
-  expect(await bands(page)).toEqual(fitted);
-  expect(await colourBox(page, STALLS)).toEqual(drawn);
-});
+}
 
 test('axe finds no violation in the overlay bar and the foot', async ({ page }) => {
   await page.goto('/demo/?chart=balcony-2-levels');
@@ -1000,3 +1013,37 @@ test('on a phone at twice the size of text, Best available seats opens its popov
   expect(boxes.bottom).toBeLessThanOrEqual(boxes.canvas);
   expect(boxes.scroll).toBeGreaterThan(boxes.client);
 });
+
+for (const direction of ['ltr', 'rtl'] as const) {
+  test(`on a page written ${direction === 'rtl' ? 'right to left' : 'left to right'}, the popover of Best available seats opens under it, its end where the button's is`, async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await page.addInitScript((dir) => {
+      const set = (): boolean => {
+        if (document.documentElement === null) return false;
+        document.documentElement.dir = dir;
+        return true;
+      };
+      if (!set()) new MutationObserver((_, observer) => set() && observer.disconnect()).observe(document, { childList: true });
+    }, direction);
+    await page.goto('/demo/?chart=theatre-50');
+    await ready(page);
+    await settledReads(page);
+    await page.getByRole('button', { name: text('best.heading'), exact: true }).click();
+    await expect(page.locator('#picker .sp-best-pop .sp-best')).toBeVisible();
+    const boxes = await page.evaluate(() => {
+      const of = (selector: string): DOMRect | undefined => document.querySelector(selector)?.getBoundingClientRect();
+      const button = of('#picker .sp-best-open');
+      const over = of('#picker .sp-best-pop');
+      const map = document.querySelector('#picker .sp-map');
+      return button === undefined || over === undefined || map === null ? undefined : { button: { left: button.left, right: button.right, bottom: button.bottom }, over: { left: over.left, right: over.right, top: over.top }, direction: getComputedStyle(map).direction };
+    });
+    if (boxes === undefined) throw new Error('no popover');
+    expect(boxes.direction).toBe(direction);
+    // The button at the end of the bar, which is the right in a page of left to right, the left in one of right to left;
+    // the popover under it, its end at the button's end.
+    const end = direction === 'rtl' ? 'left' : 'right';
+    expect(direction === 'rtl' ? boxes.button.right < 600 : boxes.button.left > 600, 'the button at the end of the bar').toBe(true);
+    expect(Math.abs(boxes.over[end] - boxes.button[end]), `the popover's ${end} edge and the button's`).toBeLessThanOrEqual(1);
+    expect(boxes.over.top).toBeGreaterThanOrEqual(boxes.button.bottom);
+  });
+}

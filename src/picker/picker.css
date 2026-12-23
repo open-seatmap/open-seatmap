@@ -544,14 +544,15 @@
 
 /*
  * The popover of the best-available form, under the bar's end, over the map: placed in the frame, so that it takes no
- * room of the frame's and grows nothing, whatever it holds. The map sets its top under the bar's foot and its most
+ * room of the frame's and grows nothing, whatever it holds. Its end is the bar's in either direction of writing, so it
+ * lies under Best available seats on a page written right to left too. The map sets its top under the bar's foot and its most
  * height down to the bar's inset above the canvas's foot, as the page lays them out; what does not fit scrolls inside
  * it. The values here are for a page where the map has not placed it.
  */
 .sp-list .sp-best-pop {
   position: absolute;
   top: 68px;
-  right: 16px;
+  inset-inline-end: 16px;
   z-index: 2;
   width: 22.5rem;
   max-width: calc(100% - 32px);
@@ -567,7 +568,7 @@
 /* In a phone's window, at the bar's inset there. */
 @media (max-width: 767.98px) {
   .sp-list .sp-best-pop {
-    right: 12px;
+    inset-inline-end: 12px;
     max-width: calc(100% - 24px);
   }
 }

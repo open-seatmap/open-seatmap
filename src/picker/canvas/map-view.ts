@@ -201,6 +201,8 @@ const FINE_POINTER = '(pointer: fine)';
 const own = (object: object, key: string): boolean => Object.prototype.hasOwnProperty.call(object, key);
 /** A number, or 0 where it is none: what a box of an element that is not laid out may answer. */
 const finite = (value: number): number => (Number.isFinite(value) ? value : 0);
+/** A computed length in CSS pixels, or no number where it is none (`none`, a share, a formula the browser kept). */
+const pixels = (value: string): number => (/^-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?px$/i.test(value) ? Number.parseFloat(value) : Number.NaN);
 const record = <T>(): Record<string, T> => Object.create(null) as Record<string, T>;
 
 /** What the line in the map's foot is about. */
@@ -413,6 +415,8 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
   const levelButtons = new Map<string, HTMLButtonElement>();
   let levelsFrom: unknown;
   let legendFrom: unknown[] = [];
+  /** The key's entry for a seat on its way, while it has one: the bands are measured without it. */
+  let keyPending: HTMLElement | undefined;
   /** The flags of the seats of each level the model has, made again when a section is added or the model made anew. */
   let flagsOf: { from: unknown; added: number; value: Map<string, number> } | undefined;
   let themeOf: { key: string; theme: PickerTheme } | undefined;
@@ -478,7 +482,10 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
    * more. Kept for the draw, and set on the map's element. For a fit (`atFit`)
    * the foot counts as it is, the line in it as tall as its words make it;
    * else (a part of the frame changed its size) the line counts as it did at
-   * the last fit, and the foot as tall as it would be with the line so.
+   * the last fit, and the foot as tall as it would be with the line so, which
+   * is never taller than its most height. The key's entry for a seat on its
+   * way counts for nothing: it comes and goes with a request, and the foot
+   * lies over the map by it meanwhile.
    */
   function bandsNow(atFit = true): { top: number; bottom: number } {
     const under = canvas.getBoundingClientRect();
@@ -486,6 +493,9 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     const top = Math.ceil(Math.max(0, finite(overlay.getBoundingClientRect().bottom - under.top)) + Math.max(0, finite(slot.getBoundingClientRect().height)) + gap);
     // First the room the bar leaves the foot, which the foot's height then follows.
     keepFootRoom(size.height, top);
+    // The foot without the entry of a seat on its way, laid out with it again once it is measured.
+    const pendingEntry = keyPending;
+    pendingEntry?.style.setProperty('display', 'none');
     const footHeight = Math.max(0, finite(foot.getBoundingClientRect().height));
     const lineHeight = Math.max(0, finite(line.getBoundingClientRect().height));
     let bottom = footHeight;
@@ -494,8 +504,9 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
       // What the foot scrolls past its cap, which a line of another height would change, where the foot is at its cap.
       const beyond = Math.max(0, finite(foot.scrollHeight - foot.clientHeight));
       const atShare = footHeight + beyond - (lineHeight - lineShare);
-      bottom = Math.max(0, beyond > 1 ? Math.min(footHeight, atShare) : atShare);
+      bottom = Math.max(0, Math.min(beyond > 1 ? footHeight : Infinity, footMost(), atShare));
     }
+    pendingEntry?.style.removeProperty('display');
     const viewFoot = element.parentElement?.querySelector(':scope > .sp-foot');
     if (viewFoot instanceof HTMLElement) {
       const over = viewFoot.getBoundingClientRect();
@@ -516,6 +527,19 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
   function keepFootRoom(height: number, top: number): void {
     if (height > 0) foot.style.setProperty('--sp-foot-room', `${Math.max(FOOT_LEAST_PX, Math.floor(height * (1 - MAP_LEAST) - top))}px`);
     else foot.style.removeProperty('--sp-foot-room');
+  }
+
+  /**
+   * The most height the foot's style gives it, in pixels of its whole box: its `max-height`, with its padding and its
+   * border where that height is of its content. None where the style gives no length in pixels.
+   */
+  function footMost(): number {
+    if (view === null || !foot.isConnected) return Infinity;
+    const style = view.getComputedStyle(foot);
+    const most = pixels(style.maxHeight);
+    if (!Number.isFinite(most)) return Infinity;
+    if (style.boxSizing === 'border-box') return most;
+    return most + finite(pixels(style.paddingTop)) + finite(pixels(style.paddingBottom)) + finite(pixels(style.borderTopWidth)) + finite(pixels(style.borderBottomWidth));
   }
 
   /**
@@ -1305,7 +1329,12 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     const from = [state.map, state.categories, theme, colours, has.taken, has.pending, has.flags];
     if (from.length === legendFrom.length && from.every((value, index) => value === legendFrom[index])) return;
     legendFrom = from;
-    const items = KEY_MARKS.filter((mark) => mark.when(has)).map((mark) => keyItem(mark.state, mark.flags, ctx.text(mark.key), theme, theme.seatFree));
+    keyPending = undefined;
+    const items = KEY_MARKS.filter((mark) => mark.when(has)).map((mark) => {
+      const item = keyItem(mark.state, mark.flags, ctx.text(mark.key), theme, theme.seatFree);
+      if (mark.state === 'pending') keyPending = item;
+      return item;
+    });
     if (legendCategories && plain) items.push(keyItem('free', [], ctx.text('seat.free'), theme, theme.seatFree));
     else if (legendCategories) {
       const themed = theme.categoryColors;
