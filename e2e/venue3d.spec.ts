@@ -22,6 +22,7 @@ import { centreLine, fitOrbit, fitPoints, orbitPose, placeCamera } from '../src/
 import { buildVenueGeometry, type GeoSeat, type VenueGeometry } from '../src/venue3d/geometry';
 import { resolveHeights } from '../src/venue3d/heights';
 import { captionAnchors } from '../src/venue3d/labels';
+import { longTaskLimit } from './long-tasks';
 
 const text = (key: StringKey): string => formatString(undefined, key, {});
 
@@ -646,6 +647,11 @@ async function comingUp(page: Page, query: string, motion: boolean, after: numbe
 }
 
 const ms = (value: number): number => Number(value.toFixed(1));
+/**
+ * The longest task the four tests below allow: 50 ms where `CI` is unset, on the reference machine, and a tripwire of
+ * 250 ms where it is set, on CI's runner, which draws WebGL in software on its processor (`e2e/long-tasks.ts`).
+ */
+const LONG_TASK = longTaskLimit(process.env);
 
 test("building the 30,000-seat arena makes no long task over 50 ms, the renderer's own creation set aside: the rest of its mount's task, the build, its end turn and its first frame included", async ({ page }) => {
   const run = await comingUp(page, 'chart=arena&tier=lite', false, 1000);
@@ -662,8 +668,8 @@ test("building the 30,000-seat arena makes no long task over 50 ms, the renderer
   };
   test.info().annotations.push({ type: 'arena build', description: JSON.stringify(summary) });
   console.log(`arena build: ${JSON.stringify(summary)}`);
-  expect(run.mount.rest.filter((rest) => rest > 50), JSON.stringify(summary)).toEqual([]);
-  expect(run.tasks.filter((task) => task.duration > 50), JSON.stringify(summary)).toEqual([]);
+  expect(run.mount.rest.filter((rest) => rest > LONG_TASK), JSON.stringify(summary)).toEqual([]);
+  expect(run.tasks.filter((task) => task.duration > LONG_TASK), JSON.stringify(summary)).toEqual([]);
 });
 
 for (const [tier, motion] of [['lite', false], ['full', false], ['full', true]] as const) {
@@ -683,8 +689,8 @@ for (const [tier, motion] of [['lite', false], ['full', false], ['full', true]] 
     expect((await inspect(page)).tier).toBe(tier);
     // The chairs are drawn by then: the sections the view sees were read.
     expect(await page.evaluate(() => Object.keys((window.demo as unknown as Demo).pickers[0]?.getState().taken ?? {}).length)).toBeGreaterThan(0);
-    expect(run.mount.rest.filter((rest) => rest > 50), JSON.stringify(summary)).toEqual([]);
-    expect(run.tasks.filter((task) => task.duration > 50), JSON.stringify(summary)).toEqual([]);
+    expect(run.mount.rest.filter((rest) => rest > LONG_TASK), JSON.stringify(summary)).toEqual([]);
+    expect(run.tasks.filter((task) => task.duration > LONG_TASK), JSON.stringify(summary)).toEqual([]);
   });
 }
 
