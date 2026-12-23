@@ -3,11 +3,12 @@
 // shown, where the rows' letters are, and that none is shown in the view from
 // a seat, driven through `createLabels` and through the view the entry mounts.
 
-import { Vector3 } from 'three';
+import { PerspectiveCamera, Vector3 } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PickerState } from '../picker/index';
 import { sample } from '../picker/rig.test';
-import { LABELS_MOST, ROW_LETTERS_PX, captionAnchors, createLabels, stagePoint, type LabelSpot } from './labels';
+import { placeCamera } from './camera';
+import { LABELS_MOST, ROW_LETTERS_PX, captionAnchors, createLabels, labelSpots, stagePoint, type LabelSpot } from './labels';
 import { seatOf, stateOf } from './scene-rig.test';
 import { WORDS, drag, drawnAt, expectAt, geometryOf, labelAt, mounted, shownLabels, wheel, type Mounted } from './view-rig.test';
 
@@ -130,24 +131,60 @@ describe('the labels', () => {
       const [px, py] = drawnAt(m.camera(), point, 1280, 800);
       return Math.hypot(x - px, y - py) < 0.01;
     };
-    // Each row's letter: 0.4 m beyond either end seat of the row, outward along it, at its tread.
-    const rows = shownLabels(m.view, 'row');
-    expect(rows.length).toBeGreaterThan(0);
-    const ends: { text: string; point: Vector3 }[] = [];
-    for (const tread of g.treads) {
-      const seats = g.seats.filter((seat) => seat.placeId === tread.placeId && seat.rowId === tread.rowId);
-      const along = new Vector3(tread.facing[1], 0, -tread.facing[0]);
-      seats.sort((a, b) => a.x * along.x + a.z * along.z - (b.x * along.x + b.z * along.z));
-      for (const [end, next] of [
-        [seats[0], seats[1]],
-        [seats[seats.length - 1], seats[seats.length - 2]],
-      ]) {
-        if (end === undefined || next === undefined) throw new Error('a row of one seat');
-        const out = new Vector3(end.x - next.x, 0, end.z - next.z).normalize();
-        ends.push({ text: `Row ${tread.rowId}`, point: new Vector3(end.x + out.x * 0.4, tread.top, end.z + out.z * 0.4) });
+    // Each row's letter: 0.4 m beyond either end seat of the row, outward along it, at its tread; on the theatre, and on
+    // a chart with a row at 45°, where the letter's point moves along both axes.
+    const rowsAsSaid = (view: Mounted, width: number, height: number): string[] => {
+      const geometry = geometryOf(view.state());
+      const ends: { text: string; point: Vector3 }[] = [];
+      for (const tread of geometry.treads) {
+        const seats = geometry.seats.filter((seat) => seat.placeId === tread.placeId && seat.rowId === tread.rowId);
+        const along = new Vector3(tread.facing[1], 0, -tread.facing[0]);
+        seats.sort((a, b) => a.x * along.x + a.z * along.z - (b.x * along.x + b.z * along.z));
+        for (const [end, next, side] of [
+          [seats[0], seats[1], -1],
+          [seats[seats.length - 1], seats[seats.length - 2], 1],
+        ] as const) {
+          if (end === undefined) throw new Error('a row of no seat');
+          // Outward, away from the seat beside it; a row of one seat has a letter on either side of it along the row.
+          const out = next === undefined ? along.clone().multiplyScalar(side) : new Vector3(end.x - next.x, 0, end.z - next.z).normalize();
+          ends.push({ text: `Row ${tread.rowId}`, point: new Vector3(end.x + out.x * 0.4, tread.top, end.z + out.z * 0.4) });
+        }
+      }
+      const shown = shownLabels(view.view, 'row');
+      for (const label of shown) {
+        const [x, y] = labelAt(label);
+        expect([label.textContent, ends.some((end) => end.text === label.textContent && Math.hypot(...drawnAt(view.camera(), end.point, width, height).map((value, k) => value - (k === 0 ? x : y))) < 0.01)]).toEqual([label.textContent, true]);
+      }
+      return shown.map((label) => label.textContent ?? '');
+    };
+    expect(rowsAsSaid(m, 1280, 800).length).toBeGreaterThan(0);
+    // The theatre's rows turned by 45°, seen from above: each letter's point moves along both axes.
+    const turnBy = (x: number, z: number): [number, number] => [(x - z) * Math.SQRT1_2, (x + z) * Math.SQRT1_2];
+    const turned = {
+      ...g,
+      stage: null,
+      treads: g.treads.map((tread) => ({ ...tread, path: tread.path.flatMap((value, k) => (k % 2 === 0 ? turnBy(value, tread.path[k + 1] ?? 0) : [])), facing: turnBy(...tread.facing) })),
+    };
+    const above = new PerspectiveCamera();
+    placeCamera(above, { eye: new Vector3(0, 30, 0.01), at: new Vector3(0, 0, 0), fov: 30 }, 1280, 800, { top: 0, right: 0, bottom: 0, left: 0 }, 100);
+    const spots = labelSpots({ g: turned, anchors: [], seats: new Map(), words: WORDS, camera: above, w: 1280, h: 800, shown: () => true, held: new Set(), hover: null, stageLabel: undefined, highlight: null, categoryOf: () => undefined });
+    const letters = spots.filter((spot) => spot.kind === 'row');
+    expect(letters).toHaveLength(2 * turned.treads.length);
+    for (const tread of turned.treads) {
+      const last = tread.path.length - 2;
+      for (const [end, seat] of [
+        [0, 2],
+        [last, last - 2],
+      ] as const) {
+        // The end seat, and 0.6 m beyond it the tread's end: the letter 0.4 m beyond the seat, toward the end.
+        const [sx, sz, ex, ez] = [tread.path[seat] ?? 0, tread.path[seat + 1] ?? 0, tread.path[end] ?? 0, tread.path[end + 1] ?? 0];
+        const out = new Vector3(ex - sx, 0, ez - sz);
+        expect(out.length()).toBeCloseTo(0.6, 9);
+        const point = new Vector3(sx, tread.top, sz).addScaledVector(out.normalize(), 0.4);
+        const at = drawnAt(above, point, 1280, 800);
+        expect(letters.some((spot) => spot.parts[0] === `Row ${tread.rowId}` && Math.hypot(spot.x - at[0], spot.y - at[1]) < 1e-6)).toBe(true);
       }
     }
-    for (const label of rows) expect(ends.some((end) => end.text === label.textContent && near(label, end.point))).toBe(true);
     // Each place's caption: 0.8 m before its front row, along the way the row faces, and 0.1 m over its floor.
     const captions = shownLabels(m.view, 'caption');
     expect(captions).toHaveLength(2);
