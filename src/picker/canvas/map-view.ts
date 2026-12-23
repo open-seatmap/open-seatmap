@@ -37,7 +37,8 @@
 // The store's focused seat is drawn with the focused mark, and the seat under
 // a mouse with the hover ring. The store's highlighted category is drawn as
 // the renderer dims the others, eased in and out over `HIGHLIGHT_MS` by the
-// strength the draw is handed, and at once with reduced motion.
+// strength the draw is handed (from one category to another, the first out
+// and the next in, half of it each), and at once with reduced motion.
 //
 // Sections on demand: a place that meets the canvas at the dots level or
 // finer is opened in the store, and one that leaves is closed. The map draws
@@ -87,8 +88,18 @@ export { TAP_ZOOM_PITCH_PX };
 export const ZOOM_STEP = 2;
 /** How long a zoom of a button or a tap takes, in milliseconds; with reduced motion it is a jump. */
 export const ZOOM_MS = 250;
-/** How long a change of the highlighted category takes to draw, in milliseconds; with reduced motion it is at once. */
+/**
+ * How long a change of the highlighted category takes to draw, in milliseconds; with reduced motion it is at once.
+ * From one category to another, the first goes out in half of it and the next comes in in the other half.
+ */
 export const HIGHLIGHT_MS = 160;
+/** How far past a pitch a zoom aims, as a share of it: the arithmetic of a zoom rounds, and never lands it short. */
+const AIM_PAST = 1 + 1e-12;
+/**
+ * The scale at which seats `pitch` apart, in chart units, are drawn `px` CSS pixels apart, or a hair more: a scale a
+ * rounding short of it would draw them below `px`, where the tap rule reads a tap as one to zoom again.
+ */
+const scaleFor = (px: number, pitch: number): number => (px / pitch) * AIM_PAST;
 /** How far round the canvas an open place is kept open, as a share of the canvas's size on each side. */
 export const KEEP_OPEN = 0.5;
 /** How much a tap zooms that comes while the map is still moving from a tap or a button, or just after a tap that zoomed. */
@@ -326,8 +337,8 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
   /** The highlighted category as it is drawn, and how strongly: eased toward the store's (`fade`). */
   let litCategory: string | null = null;
   let litStrength = 0;
-  /** A change of the highlight on its way: from and to which strength, and the frame it began at. */
-  let fade: { from: number; to: number; start: number | undefined } | undefined;
+  /** A change of the highlight on its way: from and to which strength, the frame it began at, and how long it takes. */
+  let fade: { from: number; to: number; start: number | undefined; ms: number } | undefined;
   /** The level that was shown when the store last changed. */
   let shownLevel: string | undefined;
   /** The buyer moved the map since the last frame: the line names what is in its middle. */
@@ -404,13 +415,16 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
   };
 
   /**
-   * How far a level zooms: out to half its fit, in to a seat pitch of `MAX_PITCH_PX`. The fit here is of the whole
-   * canvas, without the bands of the line and the foot: what lies over the canvas comes and goes, and the least zoom
-   * does not move with it.
+   * How far a level zooms: out to half its fit, in to a seat pitch of `MAX_PITCH_PX`, and further where a place's
+   * seats stand closer than the level's: as far as draws them `TOUCH_SEAT_PX` apart, where a finger chooses them. The
+   * fit here is of the whole canvas, without the bands of the line and the foot: what lies over the canvas comes and
+   * goes, and the least zoom does not move with it.
    */
   function limitsOf(level: ModelLevel): { min: number; max: number } {
     const min = fit(level, size.width, size.height).scale / 2;
-    return { min, max: Math.max(min, MAX_PITCH_PX / level.pitch) };
+    let closest = level.pitch;
+    for (const place of level.places) closest = Math.min(closest, place.pitch);
+    return { min, max: Math.max(min, MAX_PITCH_PX / level.pitch, scaleFor(TOUCH_SEAT_PX, closest)) };
   }
 
   /**
@@ -483,32 +497,44 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     if (frame === undefined && !gone && view !== null) frame = view.requestAnimationFrame(onFrame);
   }
 
-  /** The highlight's strength at a frame, as far between its two as the time since its change says. */
+  /**
+   * The highlight's strength at a frame, as far between its two as the time since its change says. Gone out, the
+   * store's category comes in from this frame over half of `HIGHLIGHT_MS`, where it is another; else none is drawn.
+   */
   function fadeStep(time: number): void {
     const going = fade;
     if (going === undefined) return;
     going.start ??= time;
-    const t = Math.min(1, Math.max(0, (time - going.start) / HIGHLIGHT_MS));
+    const t = Math.min(1, Math.max(0, (time - going.start) / going.ms));
     litStrength = going.from + (going.to - going.from) * t;
     if (t < 1) return;
     fade = undefined;
     litStrength = going.to;
-    if (litStrength <= 0) litCategory = null;
+    if (litStrength > 0) return;
+    const next = state?.highlight ?? null;
+    if (next !== null && next !== litCategory) {
+      litCategory = next;
+      fade = { from: 0, to: 1, start: time, ms: HIGHLIGHT_MS / 2 };
+    } else litCategory = null;
   }
 
   /**
-   * The store's highlight changed: the category drawn is the new one at once, and its strength goes to full, or to none
-   * where the highlight ended, over `HIGHLIGHT_MS`; at once with reduced motion, and at the first state the map is
-   * handed.
+   * The store's highlight changed. Its strength goes to full, or to none where the highlight ended, over
+   * `HIGHLIGHT_MS`. From one category drawn to another, the one drawn goes out over half of it, and the next comes in
+   * over the other half (`fadeStep`): one category is drawn at a time. At once with reduced motion, and at the first
+   * state the map is handed.
    */
   function followHighlight(next: string | null, atOnce: boolean): void {
-    if (next !== null) litCategory = next;
-    const to = next === null ? 0 : 1;
     if (atOnce || reducedMotion()) {
       fade = undefined;
-      litStrength = to;
-      if (to === 0) litCategory = null;
-    } else fade = { from: litStrength, to, start: undefined };
+      litCategory = next;
+      litStrength = next === null ? 0 : 1;
+    } else if (next !== null && litCategory !== null && next !== litCategory && litStrength > 0) {
+      fade = { from: litStrength, to: 0, start: undefined, ms: HIGHLIGHT_MS / 2 };
+    } else {
+      if (next !== null) litCategory = next;
+      fade = { from: litStrength, to: next === null ? 0 : 1, start: undefined, ms: HIGHLIGHT_MS };
+    }
     invalidate();
   }
 
@@ -936,13 +962,19 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
       tell({ kind: 'area', id: area.id });
       return;
     }
-    // Seats drawn as dots or marks, and the ground: by the rule of `touch.ts`, at the pitch of the place under the tap,
-    // or of the level on the ground. A finger never chooses a seat drawn closer than 44 px to the next.
-    const pitch = place?.pitch ?? level.pitch;
+    if (place === undefined) {
+      // Off every place and standing area: no seat is near, and the map stays where it is. A finger takes the focus
+      // away; a mouse does nothing.
+      if (isCoarse(pointerType)) store.focusSeat(null);
+      return;
+    }
+    // Seats drawn as dots or marks, and the ground of their place between them: by the rule of `touch.ts`, at the
+    // place's pitch. A finger never chooses a seat drawn closer than 44 px to the next.
+    const pitch = place.pitch;
     const action = touchAction({ pointerType, pitchPx: pitch * viewport.scale, onSeat: seatId !== null, touchPreview });
     if (action === 'zoom') {
       zoomedAt = now;
-      const scale = Math.max((isCoarse(pointerType) ? TOUCH_SEAT_PX : TAP_ZOOM_PITCH_PX) / pitch, viewport.scale);
+      const scale = Math.max(scaleFor(isCoarse(pointerType) ? TOUCH_SEAT_PX : TAP_ZOOM_PITCH_PX, pitch), viewport.scale);
       flyTo(level, zoomAbout(viewport, scale / viewport.scale, x, y, limitsOf(level)));
     } else if (action === 'clear') store.focusSeat(null);
     else if (seatId !== null && action === 'focus') {

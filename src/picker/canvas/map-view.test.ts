@@ -2175,7 +2175,26 @@ describe('the touch rule, the focus and the highlight', () => {
     await r.tap(...r.screen(seat.x, seat.y), 'touch');
     expect(r.state().focused).toBe('S1-B-3');
     await r.advance(400);
-    // A mouse click on the ground leaves it.
+    // The ground of the place between its seats, drawn 44 px apart: a mouse click leaves the focus, a finger takes it
+    // away, and neither zooms.
+    const { level, viewport, state } = r.last();
+    let inside: [number, number] | undefined;
+    for (let y = 60; y < viewport.height - 40 && inside === undefined; y += 4) {
+      for (let x = 20; x < viewport.width - 20; x += 4) {
+        if (sectionAt(level, viewport, x, y) !== 'S1') continue;
+        if (seatAt(level, viewport, x, y, { taken: state.taken, lods: state.lods ?? {}, focused: state.focused ?? null }, undefined, state.seatRadius) !== null) continue;
+        inside = [x, y];
+        break;
+      }
+    }
+    if (inside === undefined) throw new Error('no ground inside S1');
+    await r.tap(...inside, 'mouse');
+    expect(r.state().focused).toBe('S1-B-3');
+    await r.tap(...inside, 'touch');
+    expect(r.state().focused).toBeNull();
+    expect(r.last().viewport).toEqual(viewport);
+    r.store.focusSeat('S1-B-3');
+    // Off every place: a mouse click leaves it, a finger takes it away.
     const ground = groundOf(r);
     await r.tap(...ground, 'mouse');
     expect(r.state().focused).toBe('S1-B-3');
@@ -2269,5 +2288,85 @@ describe('the touch rule, the focus and the highlight', () => {
     await r.frames(1);
     expect(r.last().state.hover ?? null).toBeNull();
     expect(r.holdCalls()).toEqual([]);
+  });
+
+  it('a tap or a click off every place and standing area moves nothing where the whole of a large venue is drawn; a finger takes the focus away', async () => {
+    const seatId = ARENA.levels[0]?.sections?.find((section) => section.id === 'S101')?.rows[0]?.seats[0]?.id;
+    if (seatId === undefined) throw new Error('no seat in S101');
+    // A phone's fit for a finger, a desktop's for a mouse: seats less than 2 px apart, far below both pitches.
+    for (const [pointerType, width, height] of [
+      ['touch', 412, 915],
+      ['mouse', 1280, 800],
+    ] as const) {
+      const r = await mapRig({ chart: ARENA, width, height, picker: { touchPreview: true } });
+      r.store.openSection('S101');
+      await r.settle();
+      r.store.focusSeat(seatId);
+      expect(r.state().focused).toBe(seatId);
+      await r.frames(1);
+      const before = r.last().viewport;
+      expect(placeOf(r.last().level, 'S101').pitch * before.scale).toBeLessThan(2);
+      const ground = groundOf(r);
+      await r.tap(...ground, pointerType);
+      await r.advance(400);
+      await r.frames(2);
+      expect(r.last().viewport).toEqual(before);
+      expect(r.state().focused).toBe(pointerType === 'touch' ? null : seatId);
+      expect(r.holdCalls().filter((call) => ['createHold', 'changeHold'].includes(call.method))).toEqual([]);
+    }
+  });
+
+  it("a finger reaches 44 px on a place whose seats stand closer than its level's pitch, and chooses there", async () => {
+    // Seats 30 and 33.375 apart on a level whose pitch is 50: at the level's 64 px they are drawn 38.4 and 42.72 px apart.
+    // And 44 / 33.375 * 33.375 is a hair below 44 in floating point.
+    for (const spacing of [30, 33.375]) {
+      const chart = structuredClone(THEATRE);
+      for (const section of chart.levels[0]?.sections ?? []) {
+        if (section.id !== 'S2') continue;
+        for (const row of section.rows) row.seats.forEach((seat, index) => (seat.x = 150 + index * spacing));
+      }
+      const r = await mapRig({ chart });
+      expect(r.last().level.pitch).toBe(50);
+      expect(placeOf(r.last().level, 'S2').pitch).toBe(spacing);
+      const seat = seatOf(chart, 'S2-D-5');
+      const pitch = (): number => placeOf(r.last().level, 'S2').pitch * r.last().viewport.scale;
+      expect(pitch()).toBeLessThan(44);
+      await r.tap(...r.screen(seat.x, seat.y), 'touch');
+      expect(pitch()).toBeGreaterThanOrEqual(44);
+      expect(pitch()).toBeCloseTo(44, 9);
+      expect(r.state().hold).toBeNull();
+      await r.advance(400);
+      await r.frames(1);
+      await r.tap(...r.screen(seat.x, seat.y), 'touch');
+      expect(ids(r.state().hold)).toEqual(['S2-D-5']);
+    }
+  });
+
+  it('from one category to another, the highlight takes the first out over 80 ms and brings the next in over 80 ms, and at once under reduced motion', async () => {
+    const r = await mapRig({ reduced: false });
+    r.store.setHighlight('A');
+    await r.frames(12);
+    expect(r.last().state.highlight).toEqual({ category: 'A', strength: 1 });
+    r.store.setHighlight('B');
+    // 0, 48, 80, 128 and 160 ms after the first frame of the change.
+    await r.frames(1);
+    expect(r.last().state.highlight).toEqual({ category: 'A', strength: 1 });
+    await r.frames(3);
+    expect(r.last().state.highlight?.category).toBe('A');
+    expect(r.last().state.highlight?.strength).toBeCloseTo(0.4, 9);
+    await r.frames(2);
+    expect(r.last().state.highlight).toEqual({ category: 'B', strength: 0 });
+    await r.frames(3);
+    expect(r.last().state.highlight?.category).toBe('B');
+    expect(r.last().state.highlight?.strength).toBeCloseTo(0.6, 9);
+    await r.frames(2);
+    expect(r.last().state.highlight).toEqual({ category: 'B', strength: 1 });
+    // Under reduced motion: at once.
+    const jump = await mapRig();
+    jump.store.setHighlight('A');
+    await jump.frames(1);
+    jump.store.setHighlight('B');
+    await jump.frames(1);
+    expect(jump.last().state.highlight).toEqual({ category: 'B', strength: 1 });
   });
 });
