@@ -122,8 +122,12 @@ describe('picking', () => {
     tap(m.canvas, x, y, 'touch');
     tap(m.canvas, x, y, 'mouse');
     expect([m.heard.areas, m.heard.taps]).toEqual([[area.id, area.id], []]);
-    // Off it, nothing.
+    // Off it, nothing; nor on it with picking off.
     tap(m.canvas, 2, 798, 'mouse');
+    m.view.setPlacement({ preset: 'desktop', picking: false, insets: { top: 128, right: 24, bottom: 64, left: 24 } });
+    await m.advance(50);
+    tap(m.canvas, x, y, 'mouse');
+    tap(m.canvas, x, y, 'touch');
     expect(m.heard.areas).toHaveLength(2);
   });
 
