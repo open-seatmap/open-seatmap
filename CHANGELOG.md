@@ -24,7 +24,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 - `mountVenueView`: the whole venue and the view from a seat, with zoom by field of view, look-around limits, flights, and picking.
 - `createGestures`, `DOTS_FROM_PX`, and the types `Caption`, `Venue3dModule`, `VenueView`, `VenueViewOptions`, `VenueWords`, `VenueInsets`, `CameraPreset`, `VenueFailureCode`, `GestureHandlers` and `GestureOptions`, which `docs/picker.md` lists under "For open-seatmap/venue3d: may change in any minor".
 - The 3D view as the picker's third view, from the option `venue3d` (a loader of `open-seatmap/venue3d`), `setVenuePanel` for a host's own panel, `onVenueStatus`, and `probeVenueTier`.
-- `bestAvailableOpen` in the state: whether the best-available form of the view shown is open, the map's popover or the list's row, for a host's own button that opens it with `openBestAvailable`; and `setBestAvailableOpen` on the store, through which the views say so.
+- `bestAvailableOpen` in the state: whether the best-available form of the view shown is open, the map's popover, the list's row or the 3D view's form, for a host's own button that opens it with `openBestAvailable`; and `setBestAvailableOpen` on the store, through which the views say so.
 
 ### Changed
 
@@ -37,7 +37,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 - Where a seat pitch of 64 px at the level's pitch would draw a place's seats less than 44 px apart, the map zooms in further, as far as draws the closest of them 44 px apart, and at most to a seat pitch of 192 px at the level's pitch. Where even that draws a place's seats less than 20 px apart, a click or a tap there only zooms, and the list chooses them; a finger or a pen chooses none drawn less than 44 px apart.
 - The map's controls sit in one bar inside its top edge, the zoom buttons and the key in its foot; the key draws each mark as the map does and lists only the marks the shown level has, then the categories; best available seats opens from the bar.
 - The map's line of words is in its foot, above the key, and names the seat under a mouse too.
-- The view switch reads Map, then List.
+- The view switch reads Map, then 3D where the picker has the 3D view, then List.
 - A seat newly held on another level than the one shown, from the list or by best available seats, moves the shown level to it.
 - The view switch is no longer a row of its own before the views (`.sp-list.sp-views`): it is `.sp-views`, in the bar of the view shown, at the start of the map's bar (`.sp-overlay-start`, before the level switch) or in the list's own bar (`.sp-list-bar`). The box that held the map's level switch beside it (`.sp-views-levels`) is gone: the level switch is in the map's bar.
 - The list's sections open from a header that states the category, price and free count; seats show a mark for wheelchair spaces, companion seats and restricted views, and a price only where it differs from the section's.

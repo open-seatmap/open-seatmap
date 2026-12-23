@@ -78,6 +78,19 @@ describe('docs/picker.md', () => {
     expect(theme).not.toContain('its legend, the cart and the foot');
   });
 
+  it('names every member of the store, and says which fields of the state are for the views, with the calls that set them', () => {
+    const api = read('src/picker/api.ts');
+    const start = api.indexOf('export interface PickerStore {');
+    const members = [...api.slice(start, api.indexOf('\n}\n', start)).matchAll(/^ {2}(\w+)\??\(/gm)].map((match) => match[1]);
+    expect(members).toEqual(expect.arrayContaining(['getState', 'focusSeat', 'setHighlight', 'setBestAvailableOpen']));
+    for (const member of members) expect(picker, member).toContain(member);
+    const views = section(picker, '### The focused seat and the highlighted category');
+    expect(views).toContain('Three fields of the state are for the views');
+    for (const words of ['`focused`', '`highlight`', '`bestAvailableOpen`', '`setBestAvailableOpen(open)`']) expect(views).toContain(words);
+    // The switch's order in the changes of the version, with the 3D view.
+    expect(read('CHANGELOG.md')).toContain('\n- The view switch reads Map, then 3D where the picker has the 3D view, then List.\n');
+  });
+
   it("says that declineConfirmation() withdraws a question of the host's own, where acceptConfirmation() does nothing", () => {
     const accessible = section(picker, '## Accessible seats');
     expect(accessible).not.toContain('Both do nothing');

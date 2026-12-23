@@ -9,10 +9,11 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMockService, type MockService } from '../../mock/index';
-import type { CameraPreset, PickerStore, Venue3dModule, VenueFailureCode, VenueInsets, VenueView, VenueViewOptions } from '../api';
+import type { SeatingAdapter } from '../adapter';
+import type { CameraPreset, PickerState, PickerStore, Venue3dModule, VenueFailureCode, VenueInsets, VenueView, VenueViewOptions } from '../api';
 import { RecordingContext } from '../canvas/recording-context';
 import { createPicker, type AccessibleRequest, type Picker, type PickerOptions, type PickerView } from '../index';
-import { BALCONY, FRESH, T0, THEATRE, deferred, fresh, ids, ok } from '../rig.test';
+import { BALCONY, FRESH, T0, THEATRE, deferred, fresh, ids, ok, override } from '../rig.test';
 import { formatString, type StringKey } from '../strings';
 import type { Chart } from '../../format/index';
 
@@ -56,7 +57,10 @@ interface FakeView extends VenueView {
   readonly options: VenueViewOptions;
   readonly store: PickerStore;
   readonly placements: Placement[];
+  /** Where the camera went: each flight, or cut, to the whole venue or to the view from a seat. */
   readonly shows: string[][];
+  /** Every `show()` the host asked for, whether or not the camera went. */
+  readonly asks: string[][];
   readonly zooms: [string, number][];
   readonly calls: string[];
   updates: number;
@@ -81,7 +85,17 @@ interface Fake {
   load: () => Promise<Venue3dModule>;
 }
 
-function fakeModule(): Fake {
+/** The seats a view builds from a state: those of the sections the store has read. */
+const builtFrom = (state: PickerState): Set<string> => new Set(Object.values(state.sections).flatMap((section) => (section === undefined ? [] : section.rows.flatMap((row) => row.seats.map((seat) => seat.id)))));
+
+/**
+ * The stand-in module. Its view flies wherever it is asked, at once, and says so each time; with `defer`, it behaves
+ * as the real one does with a seat it has not built: it builds the seats of the sections read, on a later turn; a seat
+ * asked for before it is built is kept and flown to once a build has it, the latest ask winning; it tells its camera
+ * only when the camera's mode changes, the first build's included, which shows the whole venue where the seat asked
+ * for is not built yet.
+ */
+function fakeModule(defer = false): Fake {
   const module: Venue3dModule = {
     mountVenueView(host, store, options) {
       fake.mounts += 1;
@@ -91,24 +105,76 @@ function fakeModule(): Fake {
       element.append(document.createElement('canvas'));
       host.append(element);
       let mode: 'overview' | 'seat' = 'overview';
+      let at: string | undefined;
+      let moved = false;
+      let told = '';
+      let built: Set<string> | null = null;
+      let wanted: ['overview' | 'seat', string | undefined] | null = null;
+      let latest: PickerState | undefined;
+      let building = false;
+      let ended = false;
+      const tell = (): void => {
+        if (told === `${mode} ${String(moved)}`) return;
+        told = `${mode} ${String(moved)}`;
+        options.onCamera({ mode, moved });
+      };
+      const go = (to: 'overview' | 'seat', seatId: string | undefined): void => {
+        mode = to;
+        at = seatId;
+        view.shows.push(seatId === undefined ? [to] : [to, seatId]);
+      };
+      const ask = (to: 'overview' | 'seat', seatId: string | undefined): void => {
+        wanted = null;
+        if (built !== null && mode === to && (to === 'overview' || at === seatId)) return;
+        if (built === null || (to === 'seat' && (seatId === undefined || !built.has(seatId)))) {
+          wanted = [to, seatId];
+          return;
+        }
+        go(to, seatId);
+        tell();
+      };
+      const build = (): void => {
+        building = false;
+        if (ended || latest === undefined) return;
+        const first = built === null;
+        built = builtFrom(latest);
+        if (first) {
+          const seat = wanted !== null && wanted[0] === 'seat' && wanted[1] !== undefined && built.has(wanted[1]) ? wanted[1] : undefined;
+          if (seat !== undefined) {
+            wanted = null;
+            go('seat', seat);
+          }
+          tell();
+        }
+        if (wanted !== null) ask(...wanted);
+      };
       const view: FakeView = {
         element,
         options,
         store,
         placements: [],
         shows: [],
+        asks: [],
         zooms: [],
         calls: [],
         updates: 0,
         active: undefined,
         disposed: 0,
-        update: () => {
+        update: (state) => {
           view.updates += 1;
+          if (!defer) return;
+          latest = state;
+          const had = built;
+          if (building || (had !== null && [...builtFrom(state)].every((seatId) => had.has(seatId)))) return;
+          building = true;
+          setTimeout(build, 0);
         },
         setPlacement: (placement) => {
           view.placements.push(placement);
         },
         show: (to, seatId) => {
+          view.asks.push(seatId === undefined ? [to] : [to, seatId]);
+          if (defer) return ask(to, seatId);
           mode = to;
           view.shows.push(seatId === undefined ? [to] : [to, seatId]);
           options.onCamera({ mode: to, moved: false });
@@ -118,7 +184,10 @@ function fakeModule(): Fake {
         },
         refit: () => {
           view.calls.push('refit');
-          options.onCamera({ mode, moved: false });
+          if (!defer) return options.onCamera({ mode, moved: false });
+          moved = false;
+          go('overview', undefined);
+          tell();
         },
         zoomToPitch: (seatId, pitchPx) => {
           view.zooms.push([seatId, pitchPx]);
@@ -130,6 +199,7 @@ function fakeModule(): Fake {
         },
         resize: () => undefined,
         dispose: () => {
+          ended = true;
           view.disposed += 1;
           fake.disposes += 1;
           element.remove();
@@ -137,7 +207,11 @@ function fakeModule(): Fake {
         tap: (seatId, pointerType, pitchPx) => options.onSeatTap(seatId, pointerType, pitchPx),
         fail: (code) => options.onFailure(code),
         ready: () => options.onReady(),
-        move: () => options.onCamera({ mode, moved: true }),
+        move: () => {
+          if (!defer) return options.onCamera({ mode, moved: true });
+          moved = true;
+          tell();
+        },
       };
       fake.views.push(view);
       return view;
@@ -169,12 +243,12 @@ interface Page {
   advance: (ms?: number) => Promise<void>;
 }
 
-async function page(options: Partial<PickerOptions> = {}, chart: Chart = THEATRE, split = false): Promise<Page> {
+async function page(options: Partial<PickerOptions> = {}, chart: Chart = THEATRE, split = false, adapt: (inner: SeatingAdapter) => SeatingAdapter = (inner) => inner): Promise<Page> {
   vi.useFakeTimers({ now: T0 });
   const service = createMockService({ chart, now: () => Date.now(), lifetimesMs: FRESH, split });
   const container = document.createElement('div');
   document.body.append(container);
-  const picker = createPicker(container, { adapter: service.adapter('buyer-1'), ...options });
+  const picker = createPicker(container, { adapter: adapt(service.adapter('buyer-1')), ...options });
   made.push(picker);
   const advance = async (ms = 0): Promise<void> => {
     await vi.advanceTimersByTimeAsync(ms);
@@ -215,6 +289,52 @@ function panelOf(): HTMLElement {
   panel.className = 'host-panel';
   document.body.append(panel);
   return panel;
+}
+
+/**
+ * An adapter whose reads of a section of the balcony after the first wait for `open`: the first, the store's search
+ * for a seat of the hold, which keeps nothing of the section, is answered at once. Each section read is noted in `reads`.
+ */
+function gated(open: Promise<undefined>, reads: string[]): (inner: SeatingAdapter) => SeatingAdapter {
+  const seen = new Set<string>();
+  return (inner) =>
+    override(inner, {
+      readChartSection: (map, sectionId) => {
+        reads.push(sectionId);
+        const again = seen.has(sectionId);
+        seen.add(sectionId);
+        const read = inner.readChartSection;
+        if (read === undefined) throw new Error('a chart that came whole');
+        return sectionId.startsWith('B') && again ? open.then(() => read.call(inner, map, sectionId)) : read.call(inner, map, sectionId);
+      },
+    });
+}
+
+/** Opens a place of the list shown and presses one of its seats. */
+async function pressInList(p: Page, placeId: string, seatId: string): Promise<void> {
+  p.container.querySelector<HTMLButtonElement>(`button[data-place="${placeId}"]`)?.click();
+  await p.advance(100);
+  const seat = p.container.querySelector<HTMLButtonElement>(`button[data-seat="${seatId}"]`);
+  if (seat === null) throw new Error(`no seat ${seatId} in the list`);
+  seat.click();
+  await p.advance(100);
+}
+
+/** Asks the list shown for the best seat of a category. */
+async function bestInList(p: Page, category: string): Promise<void> {
+  const form = p.container.querySelector<HTMLFormElement>('form.sp-best');
+  const select = form?.querySelector('select');
+  if (form === null || form === undefined || select === null || select === undefined) throw new Error('no form');
+  select.value = category;
+  form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  await p.advance(100);
+}
+
+/** The words of a seat of the hold as the cart says them: its section, row and seat. */
+function heldWordsOf(picker: Picker, seatId: string): string {
+  const seat = picker.getHold()?.seats.find((one) => one.seatId === seatId);
+  if (seat === undefined || seat.row === undefined) throw new Error(`no seat ${seatId} with a row in the hold`);
+  return join(text('section.name', { name: seat.section }), text('row.name', { name: seat.row }), text('seat.name', { name: seat.seat }));
 }
 
 describe('the 3D view inside the picker', () => {
@@ -537,6 +657,119 @@ describe('the 3D view inside the picker', () => {
     expect(panel.querySelector('.sp-venue-caption')?.textContent).toBe(text('venue3d.wholeVenue') + text('venue3d.dragHint'));
   });
 
+  it('the view from a seat of a section not read yet: the picker reads that section for the view, the caption names the seat only once the view shows it, and the section is closed once the seat is no longer viewed', async () => {
+    drawable();
+    const fake = fakeModule(true);
+    // The balcony's sections are read once the test lets them.
+    const gate = deferred<undefined>();
+    const reads: string[] = [];
+    const p = await page({ venue3d: { load: fake.load } }, BALCONY, true, gated(gate.promise, reads));
+    const panel = panelOf();
+    p.picker.setVenuePanel(panel);
+    await p.advance(100);
+    const caption = (): string => panel.querySelector('.sp-venue-caption')?.textContent ?? '';
+    // A seat of the stalls from the list: its section is read, and the view flies to it.
+    p.picker.showView('list');
+    await pressInList(p, 'SL', 'SL-A-3');
+    expect(ids(p.picker.getHold())).toEqual(['SL-A-3']);
+    expect(last(fake.view.shows)).toEqual(['seat', 'SL-A-3']);
+    const stalls = text('venue3d.fromSeat') + heldWordsOf(p.picker, 'SL-A-3');
+    expect(caption()).toBe(stalls);
+    // Then the list's form, for one seat of band B, which only the balcony sells, in a section not read.
+    await bestInList(p, 'B');
+    const seat = ids(p.picker.getHold()).find((id) => id !== 'SL-A-3') ?? '';
+    const place = p.picker.getState().holdSections[seat] ?? '';
+    expect(['BL', 'BR']).toContain(place);
+    // The picker asks the store for the seat's section, which the view builds the seat from (the store's search for the
+    // seat read it once, and kept nothing); until it is read the view keeps the seat asked for and its camera where it
+    // was, and the caption names the seat it shows.
+    expect(reads.filter((id) => id === place)).toHaveLength(2);
+    expect(p.picker.getState().sections[place]).toBeUndefined();
+    expect(last(fake.view.asks)).toEqual(['seat', seat]);
+    expect(last(fake.view.shows)).toEqual(['seat', 'SL-A-3']);
+    expect(caption()).toBe(stalls);
+    // Read: the view builds the seat and flies to it, and the caption names it.
+    gate.resolve(undefined);
+    await p.advance(100);
+    expect(p.picker.getState().sections[place]).toBeDefined();
+    expect(last(fake.view.shows)).toEqual(['seat', seat]);
+    expect(caption()).toBe(text('venue3d.fromSeat') + heldWordsOf(p.picker, seat));
+    // The seat leaves the hold: the view goes back to the seat of the stalls, and the section read for it is closed.
+    p.picker.removeSeat(seat);
+    await p.advance(100);
+    expect(ids(p.picker.getHold())).toEqual(['SL-A-3']);
+    expect(last(fake.view.shows)).toEqual(['seat', 'SL-A-3']);
+    expect(p.picker.getState().sections[place]).toBeUndefined();
+    // Over the whole venue at first, the caption says the whole venue until the view is at the seat asked for.
+    p.picker.destroy();
+    const again = fakeModule(true);
+    const wait = deferred<undefined>();
+    const q = await page({ venue3d: { load: again.load } }, BALCONY, true, gated(wait.promise, []));
+    const box = panelOf();
+    q.picker.setVenuePanel(box);
+    await q.advance(100);
+    q.picker.showView('list');
+    await bestInList(q, 'B');
+    const best = ids(q.picker.getHold())[0] ?? '';
+    expect(again.view.asks).toEqual([['seat', best]]);
+    expect(again.view.shows).toEqual([]);
+    expect(box.querySelector('.sp-venue-caption')?.textContent).toBe(text('venue3d.wholeVenue') + text('venue3d.dragHint'));
+    expect(toggleOf(box).textContent).toBe(text('venue3d.fromSeat'));
+    wait.resolve(undefined);
+    await q.advance(100);
+    expect(again.view.shows).toEqual([['seat', best]]);
+    expect(box.querySelector('.sp-venue-caption')?.textContent).toBe(text('venue3d.fromSeat') + heldWordsOf(q.picker, best));
+    expect(toggleOf(box).textContent).toBe(text('venue3d.wholeVenue'));
+  });
+
+  it('a seat held before the view is first built, in a section that build does not have, stays the seat asked for: the view flies to it once it has it, and leaves it for the whole venue when it leaves the hold', async () => {
+    drawable();
+    const fake = fakeModule(true);
+    const gate = deferred<undefined>();
+    const p = await page({ venue3d: { load: fake.load } }, BALCONY, true, gated(gate.promise, []));
+    // A buyer back at the seats with a hold made earlier: one seat of band B, in a section of the balcony not read.
+    p.picker.showView('list');
+    await bestInList(p, 'B');
+    const seat = ids(p.picker.getHold())[0] ?? '';
+    const place = p.picker.getState().holdSections[seat] ?? '';
+    expect(['BL', 'BR']).toContain(place);
+    // The panel is given: the view is mounted, asked for the seat, and its first build, without the seat, shows the whole venue.
+    const panel = panelOf();
+    p.picker.setVenuePanel(panel);
+    await p.advance(100);
+    expect(fake.view.asks).toEqual([['seat', seat]]);
+    expect(fake.view.shows).toEqual([]);
+    expect(p.picker.getState().sections[place]).toBeUndefined();
+    const caption = (): string => panel.querySelector('.sp-venue-caption')?.textContent ?? '';
+    expect(caption()).toBe(text('venue3d.wholeVenue') + text('venue3d.dragHint'));
+    // Its section read, the view flies to the seat: the caption and the toggle follow it.
+    gate.resolve(undefined);
+    await p.advance(100);
+    expect(fake.view.shows).toEqual([['seat', seat]]);
+    expect(caption()).toBe(text('venue3d.fromSeat') + heldWordsOf(p.picker, seat));
+    expect(toggleOf(panel).textContent).toBe(text('venue3d.wholeVenue'));
+    // The seat leaves the hold: the view flies to the whole venue, and the toggle goes.
+    p.picker.removeSeat(seat);
+    await p.advance(100);
+    expect(p.picker.getHold()).toBeNull();
+    expect(last(fake.view.asks)).toEqual(['overview']);
+    expect(last(fake.view.shows)).toEqual(['overview']);
+    expect(shownNow(toggleOf(panel))).toBe(false);
+    expect(caption()).toBe(text('venue3d.wholeVenue') + text('venue3d.dragHint'));
+    // The buyer leaves the view from a seat by the view's own control (Home, the refit): the seat is no longer asked for,
+    // so its leaving the hold asks the view for nothing more.
+    await pressInList(p, 'SL', 'SL-A-3');
+    expect(last(fake.view.shows)).toEqual(['seat', 'SL-A-3']);
+    fake.view.refit();
+    expect(caption()).toBe(text('venue3d.wholeVenue') + text('venue3d.dragHint'));
+    expect(toggleOf(panel).textContent).toBe(text('venue3d.fromSeat'));
+    const asked = fake.view.asks.length;
+    p.picker.removeSeat('SL-A-3');
+    await p.advance(100);
+    expect(p.picker.getHold()).toBeNull();
+    expect(fake.view.asks).toHaveLength(asked);
+  });
+
   it('a module that fails to load, or a view that reports WEBGL_CONTEXT_LOST, removes the 3D segment, moves a buyer in 3D to Map with focus on its button, keeps the hold, and says failed once', async () => {
     drawable();
     for (const path of ['load', 'context'] as const) {
@@ -654,6 +887,12 @@ describe('the 3D view inside the picker', () => {
     expect(focusable.slice(0, 4)).toEqual([map, three, list, fake.view.element]);
     // The note names List, and the List segment is the first stop after the note that is not the view shown or one before it.
     expect(focusable.find((element) => element !== map && element !== three)).toBe(list);
+    // The 3D segment, which keeps the focus as the buyer presses it, has the note as its description: the note is heard
+    // there, past the note's own place, and List is the next stop.
+    const described = three?.getAttribute('aria-describedby') ?? '';
+    expect(described).not.toBe('');
+    expect(document.getElementById(described)).toBe(note);
+    expect([map, list].map((one) => one?.hasAttribute('aria-describedby'))).toEqual([false, false]);
     expect(fake.view.element.getAttribute('role')).toBe('img');
     expect(fake.view.element.getAttribute('aria-label')).toBe('A 3D picture of the venue. The seat map and the list show the same seats.');
     expect(fake.view.element.tabIndex).toBe(0);
@@ -732,5 +971,103 @@ describe('the 3D view inside the picker', () => {
     expect(view.active).toBe(false);
     p.picker.showView('list');
     expect(view.active).toBe(false);
+  });
+
+  it('a module that comes after the 3D view stopped being shown, with no panel, is mounted where the view next lies, with the colours the page resolves there', async () => {
+    drawable();
+    const theme = { seatYours: 'red', venueColors: { A: 'blue' } };
+    for (const next of ['frame', 'panel'] as const) {
+      const fake = fakeModule();
+      const loading = deferred<Venue3dModule>();
+      let loads = 0;
+      const load = (): Promise<Venue3dModule> => {
+        loads += 1;
+        return loading.promise;
+      };
+      const p = await page({ venue3d: { load }, theme });
+      // The buyer opens 3D, and goes back to the map before the module comes.
+      p.picker.showView('venue3d');
+      p.picker.showView('map');
+      loading.resolve(fake.module);
+      await p.advance();
+      expect(fake.mounts, next).toBe(0);
+      const panel = panelOf();
+      if (next === 'frame') p.picker.showView('venue3d');
+      else p.picker.setVenuePanel(panel);
+      await p.advance();
+      expect([loads, fake.mounts], next).toEqual([1, 1]);
+      expect((next === 'frame' ? p.container : panel).contains(fake.view.element), next).toBe(true);
+      expect(last(fake.view.placements)?.picking, next).toBe(next === 'frame');
+      const colours = fake.view.options.colours;
+      expect([colours.yours, colours.marks.seatYours, colours.chairs], next).toEqual(['rgb(255, 0, 0)', 'rgb(255, 0, 0)', { A: 'rgb(0, 0, 255)' }]);
+      p.picker.destroy();
+    }
+  });
+
+  it("while the 3D view is shown, bestAvailableOpen says its form under the frame is open where it is shown, and openBestAvailable puts the focus in it", async () => {
+    drawable();
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load } });
+    const now = (): boolean | undefined => p.picker.getState().bestAvailableOpen;
+    expect(now()).toBe(false);
+    p.picker.showView('venue3d');
+    await p.advance();
+    const form = p.container.querySelector<HTMLFormElement>('.sp-venue-mode form.sp-best');
+    if (form === null) throw new Error('no form in the 3D view');
+    expect(shownNow(form)).toBe(true);
+    expect(now()).toBe(true);
+    p.picker.openBestAvailable('B');
+    expect(form.contains(document.activeElement)).toBe(true);
+    expect(now()).toBe(true);
+    // The map shown, its popover closed: closed.
+    p.picker.showView('map');
+    expect(now()).toBe(false);
+    p.picker.showView('venue3d');
+    expect(now()).toBe(true);
+  });
+
+  it("the box the view moves in carries the theme's custom properties, so that its controls in a host's panel are drawn in the host's theme", async () => {
+    drawable();
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load }, theme: { focusRing: 'red', font: 'Georgia, serif' } });
+    const panel = panelOf();
+    p.picker.setVenuePanel(panel);
+    await p.advance();
+    const box = panel.querySelector<HTMLElement>('.sp-venue-box');
+    if (box === null) throw new Error('no box in the panel');
+    expect([box.style.getPropertyValue('--sp-focus-ring'), box.style.getPropertyValue('--sp-font')]).toEqual(['red', 'Georgia, serif']);
+  });
+
+  it('the 3D key lists the marks of the levels it shows, then each category with its name, its price and a chair in the colour the view draws its chairs, unless legendCategories is false', async () => {
+    drawable();
+    const categoryText = { A: { name: 'Band A', price: 'CA$25.00' }, B: { name: 'Band B', price: 'CA$15.00' } };
+    const keyOf = (root: ParentNode): string[] => [...root.querySelectorAll('.sp-venue-foot .sp-legend li')].map((item) => item.textContent ?? '');
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d', categoryText, theme: { venueColors: { A: 'blue' } } });
+    await p.advance();
+    const bands = [join('Band A', 'CA$25.00'), join('Band B', 'CA$15.00')];
+    expect(keyOf(p.container)).toEqual([text('seat.yours'), text('seat.wheelchair'), text('seat.companion'), ...bands]);
+    const items = [...p.container.querySelectorAll('.sp-venue-foot .sp-legend li')].slice(-2);
+    expect(items.map((item) => item.querySelector('svg.sp-venue-chair path')?.getAttribute('fill'))).toEqual(['rgb(0, 0, 255)', '#D4D4D8']);
+    expect(items.map((item) => [...item.children].map((child) => child.tagName.toLowerCase()))).toEqual([
+      ['svg', 'span'],
+      ['svg', 'span'],
+    ]);
+    p.picker.destroy();
+    // Without the categories, the marks alone.
+    const none = fakeModule();
+    const q = await page({ venue3d: { load: none.load }, initialView: 'venue3d', categoryText, legendCategories: false });
+    await q.advance();
+    expect(keyOf(q.container)).toEqual([text('seat.yours'), text('seat.wheelchair'), text('seat.companion')]);
+    q.picker.destroy();
+    // The marks of the levels the view shows: over the whole venue, the shown level and those under it; from a seat, all.
+    const two = fakeModule();
+    const r = await page({ venue3d: { load: two.load }, initialView: 'venue3d' }, BALCONY);
+    await r.advance();
+    expect(keyOf(r.container)).toEqual([text('seat.yours'), text('seat.wheelchair'), text('seat.companion'), 'Stalls', 'Balcony']);
+    r.picker.toggleSeat('SL-B-2');
+    await r.advance();
+    expect(last(two.view.shows)).toEqual(['seat', 'SL-B-2']);
+    expect(keyOf(r.container)).toEqual([text('seat.yours'), text('seat.wheelchair'), text('seat.companion'), text('seat.restrictedView'), 'Stalls', 'Balcony']);
   });
 });

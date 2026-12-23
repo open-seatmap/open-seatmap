@@ -23,13 +23,17 @@
 //
 // It follows the hold: a seat newly held is flown to; where the seat it shows
 // leaves the hold, the most recent seat that remains, else the whole venue. A
-// module that cannot be loaded, or a view that fails, is disposed, and the
-// picker takes the 3D view away (`gone`), the hold as it was.
+// seat of a section the store has not read is one the view cannot build: the
+// section is opened for it, and closed once the seat is no longer asked for.
+// The caption names a seat only once the view says it shows one. A module that
+// cannot be loaded, or a view that fails, is disposed, and the picker takes
+// the 3D view away (`gone`), the hold as it was.
 
 import type { PickerOptions, PickerState, PickerStore, Venue3dModule, VenueColours, VenueFailureCode, VenueStatus, VenueView, VenueWords } from '../api';
 import type { MarkColours } from '../canvas/marks';
 import { flagBits } from '../canvas/seat-index';
 import { touchAction } from '../canvas/touch';
+import { applyTheme } from '../list/apply-theme';
 import { button, label, make, setText, show, type ListContext } from '../list/dom';
 import { createAreaForm, type AreaForm } from '../list/forms';
 import { KEY_MARKS, keyItem } from '../list/key';
@@ -53,10 +57,18 @@ const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
 export interface ViewHooks {
   /** The view can no longer be shown: the picker takes its button away, and shows the map where it was shown. */
   gone: () => void;
+  /**
+   * The store again, with a count of open sections of its own in the picker's one count: a section opened through it
+   * stays open while the view closes the same section through the store it was handed, and the other way round.
+   */
+  sections: PickerStore;
 }
 
-/** A picker's 3D view, with what only it has: the host's panel. */
-export type VenueMounted = MountedView & { setPanel: (element: HTMLElement | null) => void };
+/**
+ * A picker's 3D view, with what only it has: the host's panel, and the id of the note its button in the switch is
+ * described by (`aria-describedby`), so that a buyer who presses it hears the note there.
+ */
+export type VenueMounted = MountedView & { setPanel: (element: HTMLElement | null) => void; describedBy: string };
 
 const own = (object: object, key: string): boolean => Object.prototype.hasOwnProperty.call(object, key);
 
@@ -69,6 +81,7 @@ export const venueMaker = {
     const tier = probeVenueTier(host.ownerDocument, given);
     if (tier === 'off') return undefined;
     let setPanel: VenueMounted['setPanel'] = () => undefined;
+    let describedBy = '';
     const mounted = mountView(
       host,
       store,
@@ -76,20 +89,23 @@ export const venueMaker = {
       (ctx, tap) => {
         const made = createVenue(ctx, tap, given.load.bind(given), tier, hooks);
         setPanel = made.setPanel;
+        describedBy = made.note;
         return made.places;
       },
       'venue',
     );
-    return { ...mounted, setPanel: (element) => setPanel(element) };
+    return { ...mounted, setPanel: (element) => setPanel(element), describedBy };
   },
 };
 
-function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () => Promise<Venue3dModule>, tier: 'full' | 'lite', hooks: ViewHooks): { places: Places; setPanel: (element: HTMLElement | null) => void } {
+function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () => Promise<Venue3dModule>, tier: 'full' | 'lite', hooks: ViewHooks): { places: Places; setPanel: (element: HTMLElement | null) => void; note: string } {
   const { doc, store, options } = ctx;
   const win = doc.defaultView;
   const matches = (media: string): boolean => typeof win?.matchMedia === 'function' && win.matchMedia(media).matches;
-  // Read once: a finger's tap on a seat focuses it, for the host to show, rather than choosing it.
+  // Read once: a finger's tap on a seat focuses it, for the host to show, rather than choosing it; and whether the key
+  // lists the categories, as the map's does.
   const touchPreview = options.touchPreview === true;
+  const legendCategories = options.legendCategories !== false;
   const status = (next: VenueStatus, code?: VenueFailureCode): void => {
     if (code === undefined) options.onVenueStatus?.(next);
     else options.onVenueStatus?.(next, code);
@@ -98,6 +114,7 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
   // The frame.
   const element = make(doc, 'div', 'sp-venue');
   const note = label(doc, 'p', 'sp-visually-hidden sp-venue-note', ctx.text('venue3d.keyboardNote'));
+  note.id = ctx.id();
   const bar = make(doc, 'div', 'sp-overlay');
   const barHome = make(doc, 'div', 'sp-overlay-start');
   bar.append(barHome);
@@ -108,8 +125,10 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
   foot.append(legend);
   const areaBox = make(doc, 'div', 'sp-venue-area');
   element.append(note, bar, slot, stage, foot, areaBox);
-  // The box: the view's element and its controls, which move together between the stage and the host's panel.
+  // The box: the view's element and its controls, which move together between the stage and the host's panel. It
+  // carries the theme's custom properties itself, as the picker's container does: in a host's panel it is outside it.
   const box = make(doc, 'div', 'sp-list sp-venue-box');
+  applyTheme(box, options.theme ?? {});
   const caption = make(doc, 'div', 'sp-venue-caption');
   const captionTitle = label(doc, 'p', 'sp-venue-caption-title', '');
   const captionLine = label(doc, 'p', 'sp-venue-caption-line', '');
@@ -128,6 +147,8 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
   stage.append(box);
 
   let view: VenueView | undefined;
+  /** The module, come while the view lay nowhere: mounted where the view next lies, where the page resolves its colours. */
+  let waiting: Venue3dModule | undefined;
   let state: PickerState | undefined;
   let held: ReadonlySet<string> = new Set();
   let loading = false;
@@ -138,21 +159,27 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
   /** The 3D view is shown, and the host's panel. */
   let shown = false;
   let panel: HTMLElement | null = null;
-  /** The camera, as the view last told it; the seat it shows, or `null` for the whole venue. */
+  /** The camera, as the view last told it. */
   let mode: 'overview' | 'seat' = 'overview';
   let moved = false;
+  /** The seat the view was asked to show, or `null` for the whole venue: kept apart from the camera, which goes to the seat only once the view has built it. */
   let viewed: string | null = null;
+  /** The seat the view shows while its camera is at a seat: the one asked for once the view can build it, its section read, else the one before. */
+  let atSeat: string | null = null;
+  /** The section opened for the seat asked for, which the view cannot build until the store has read it. */
+  let seatSection: string | undefined;
   /** The seats of the hold, the most recent last. */
   let order: string[] = [];
   /** The sections the cart asked to have read (`open`), closed at the end. */
   const asked = new Set<string>();
   let areaForm: { id: string; form: AreaForm } | undefined;
-  /** The seats and rows of the loaded chart, and the bits of their flags, made again when the chart or a section comes. */
+  /** The seats and rows of the loaded chart, the level of each place, and the bits of the flags of each level's seats, made again when the chart or a section comes. */
   let learnedFrom: unknown[] = [];
   const seats = new Map<string, SeatInfo>();
   const rows = new Map<string, string>();
-  let flags = 0;
-  let keyFrom = '';
+  const placeLevels = new Map<string, string>();
+  const levelFlags = new Map<string, number>();
+  let keyFrom: unknown[] = [];
 
   const latest = (): string | undefined => order[order.length - 1];
   const seatWords = (seatId: string): string | undefined => seatName(seatId, { state, held, seats, text: ctx.text, join: ctx.join });
@@ -163,12 +190,18 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
     learnedFrom = from;
     seats.clear();
     rows.clear();
-    flags = 0;
+    placeLevels.clear();
+    levelFlags.clear();
+    const flag = (levelId: string | undefined, bits: number): void => {
+      if (levelId !== undefined) levelFlags.set(levelId, (levelFlags.get(levelId) ?? 0) | bits);
+    };
     for (const level of now.index?.levels ?? []) {
+      for (const section of level.sections ?? []) placeLevels.set(section.id, level.id);
       for (const table of level.tables ?? []) {
+        placeLevels.set(table.id, level.id);
         for (const seat of table.seats) {
           seats.set(seat.id, { placeId: table.id, name: table.name, row: undefined, seat, place: table });
-          flags |= flagBits(seat.flags);
+          flag(level.id, flagBits(seat.flags));
         }
       }
     }
@@ -179,7 +212,7 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
         rows.set(row.id, row.label);
         for (const seat of row.seats) {
           seats.set(seat.id, { placeId: id, name, row, seat, place: section });
-          flags |= flagBits(seat.flags);
+          flag(placeLevels.get(id), flagBits(seat.flags));
         }
       }
     }
@@ -249,10 +282,36 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
     box.style.setProperty('--sp-venue-top', `${insets.top}px`);
     box.style.setProperty('--sp-venue-bottom', `${insets.bottom}px`);
     if (at !== null) need();
-    if (view === undefined) return;
+    openSeatSection();
+    if (view === undefined) {
+      // The module came while the view lay nowhere: it is mounted now, where it lies.
+      if (at !== null && waiting !== undefined) mount(waiting);
+      return;
+    }
     if (at === 'frame') view.setPlacement({ preset: matches(PHONE_WINDOW) ? 'phone' : 'desktop', picking: true, insets });
     else if (at === 'panel') view.setPlacement({ preset: 'panel', picking: false, insets: { ...PANEL_INSETS } });
     activate();
+  }
+
+  /**
+   * Opens the section of the seat the view is asked to show, where the view cannot build that seat yet, its section not
+   * read: through the store's own count of it (`hooks.sections`), so that the view's closing the same section does not
+   * close it, nor this the view's. Kept open while that seat is asked for and the view lies in the frame or a panel;
+   * closed once it is not, and at the end.
+   */
+  function openSeatSection(): void {
+    const placeId = viewed !== null && !gone && !failed && where() !== null ? state?.holdSections[viewed] : undefined;
+    const wanted = placeId !== undefined && viewed !== null && (placeId === seatSection || !seats.has(viewed)) ? placeId : undefined;
+    if (wanted === seatSection) return;
+    if (seatSection !== undefined) hooks.sections.closeSection(seatSection);
+    seatSection = wanted;
+    if (wanted !== undefined) hooks.sections.openSection(wanted);
+  }
+
+  /** The seat the view shows once its camera is at a seat: the one asked for, as soon as the view can build it. */
+  function track(): void {
+    if (viewed === null) atSeat = null;
+    else if (seats.has(viewed)) atSeat = viewed;
   }
 
   function activate(): void {
@@ -272,13 +331,17 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
     }
     loaded.then(
       (module) => {
-        if (!gone && !failed) mount(module);
+        if (gone || failed) return;
+        // Mounted only where the view lies: in the frame or a panel, where the page resolves the colours it is handed.
+        waiting = module;
+        if (where() !== null) mount(module);
       },
       () => fail('LOAD_FAILED'),
     );
   }
 
   function mount(module: Venue3dModule): void {
+    waiting = undefined;
     try {
       view = module.mountVenueView(box, store, {
         tier,
@@ -289,10 +352,17 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
         onSeatHover: () => undefined,
         onAreaTap,
         onCamera: (camera) => {
+          // The buyer left the view from a seat (the Escape key, Home, the refit): the whole venue is shown, and no seat
+          // is asked for. The whole venue told before the camera was at a seat (a first build without the seat asked
+          // for, which the view flies to once it has built it) leaves the seat asked for.
+          if (camera.mode === 'overview' && mode === 'seat') {
+            viewed = null;
+            atSeat = null;
+          }
           mode = camera.mode;
           moved = camera.moved;
-          // The buyer left the view from the seat (the Escape key, Home): the whole venue is what is shown.
-          if (mode === 'overview') viewed = null;
+          openSeatSection();
+          if (state !== undefined) drawKey(state);
           drawChrome();
         },
         onFailure: (code) => fail(code),
@@ -335,7 +405,9 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
       if (gone) return;
       view?.dispose();
       view = undefined;
+      waiting = undefined;
       box.remove();
+      openSeatSection();
       status('failed', code);
       hooks.gone();
     });
@@ -361,12 +433,16 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
     if (state !== undefined) areaForm.form.update(state);
   }
 
-  /** Flies to the view from a seat, or to the whole venue (`null`). */
+  /**
+   * Asks the view for the view from a seat, or for the whole venue (`null`). The camera, and so the caption, follow
+   * once the view says so (`onCamera`): a seat it has not built is flown to once it has, its section read.
+   */
   function look(seatId: string | null): void {
     viewed = seatId;
-    mode = seatId === null ? 'overview' : 'seat';
+    track();
     if (seatId === null) view?.show('overview');
     else view?.show('seat', seatId);
+    openSeatSection();
     drawChrome();
   }
 
@@ -390,7 +466,7 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
   }
 
   function drawChrome(): void {
-    const seat = mode === 'seat' ? viewed : null;
+    const seat = mode === 'seat' ? atSeat : null;
     setText(captionTitle, ctx.text(seat === null ? 'venue3d.wholeVenue' : 'venue3d.fromSeat'));
     setText(captionLine, seat === null ? ctx.text('venue3d.dragHint') : heldWords(seat));
     show(toggle, latest() !== undefined);
@@ -398,20 +474,39 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
     show(refit, moved);
   }
 
-  /** The key, in the frame's foot: the map's marks as the view's plaques show them, and the buyer's seat with a held chair. */
+  /**
+   * The key, in the frame's foot, as the map's: the marks of the levels the view shows (the shown level and those
+   * under it over the whole venue, every level from a seat), as the view's plaques show them, the buyer's beside a
+   * held chair; then, unless the host draws them itself (`legendCategories`), each category with its name and its
+   * price beside a chair in the colour the view draws its chairs.
+   */
   function drawKey(now: PickerState): void {
-    const has = { taken: Object.values(now.taken).some((taken) => taken.size > 0), pending: now.pending.add.length > 0, flags };
-    const key = `${String(has.taken)} ${String(has.pending)} ${has.flags} ${String(probe.isConnected)}`;
-    if (key === keyFrom) return;
-    keyFrom = key;
-    const marks = marksNow();
-    legend.replaceChildren(
-      ...KEY_MARKS.filter((mark) => mark.when(has)).map((mark) => {
-        const item = keyItem(doc, mark.state, mark.flags, ctx.text(mark.key), marks);
-        if (mark.state === 'yours') item.prepend(chairSvg(marks.seatYours));
-        return item;
-      }),
-    );
+    const levels = now.levels.map((level) => level.id);
+    const at = levels.indexOf(now.level ?? '');
+    const shownLevels = new Set(mode === 'seat' || at < 0 ? levels : levels.slice(0, at + 1));
+    const shownPlace = (placeId: string): boolean => shownLevels.has(placeLevels.get(placeId) ?? '');
+    const has = {
+      taken: Object.entries(now.taken).some(([placeId, taken]) => taken.size > 0 && shownPlace(placeId)),
+      pending: now.pending.add.length > 0,
+      flags: [...shownLevels].reduce((bits, levelId) => bits | (levelFlags.get(levelId) ?? 0), 0),
+    };
+    const from = [has.taken, has.pending, has.flags, probe.isConnected, now.map, now.categories];
+    if (from.length === keyFrom.length && from.every((value, index) => value === keyFrom[index])) return;
+    keyFrom = from;
+    const colours = coloursNow();
+    const items = KEY_MARKS.filter((mark) => mark.when(has)).map((mark) => {
+      const item = keyItem(doc, mark.state, mark.flags, ctx.text(mark.key), colours.marks);
+      if (mark.state === 'yours') item.prepend(chairSvg(colours.yours));
+      return item;
+    });
+    for (const id of legendCategories ? Object.keys(now.map?.categories ?? {}) : []) {
+      const known = now.categories[id];
+      if (known?.name === undefined) continue;
+      const item = make(doc, 'li', 'sp-legend-item');
+      item.append(chairSvg(own(colours.chairs, id) ? (colours.chairs[id] ?? colours.chairDefault) : colours.chairDefault), label(doc, 'span', 'sp-legend-text', ctx.join(known.price === undefined ? [known.name] : [known.name, known.price])));
+      items.push(item);
+    }
+    legend.replaceChildren(...items);
   }
 
   /** A held chair, 16 px square, in the buyer's colour: its seat, its back and its legs. */
@@ -448,9 +543,11 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
       observer?.disconnect();
       view?.dispose();
       view = undefined;
+      waiting = undefined;
       box.remove();
       for (const id of asked) store.closeSection(id);
       asked.clear();
+      openSeatSection();
     },
     { once: true },
   );
@@ -468,6 +565,10 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
       learn(now);
       if (view !== undefined && !failed) view.update(now, heldNow);
       follow(heldNow);
+      // The seat asked for, once its section is read, is the one the view flies to; and its section, once the store has
+      // found it, is opened for it.
+      track();
+      openSeatSection();
       areaForm?.form.update(now);
       drawKey(now);
       drawChrome();
@@ -483,13 +584,14 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
     },
     reopen: () => {
       for (const id of asked) store.openSection(id);
+      if (seatSection !== undefined) hooks.sections.openSection(seatSection);
     },
     barHome,
     slot,
     setShown: (now) => {
       shown = now;
       place();
-      if (now) keyFrom = '';
+      if (now) keyFrom = [];
       if (now && state !== undefined) drawKey(state);
     },
   };
@@ -500,5 +602,6 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
       panel = next;
       place();
     },
+    note: note.id,
   };
 }

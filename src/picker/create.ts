@@ -151,8 +151,11 @@ export interface ViewMaker {
   mount: (host: HTMLElement, store: PickerStore, options: PickerOptions, hooks: ViewHooks) => ViewMounted | undefined;
 }
 
-/** A view a maker mounted: with `setPanel` where it lies in a panel of the host's while it is not shown (the 3D view). */
-type ViewMounted = MountedView & { setPanel?: (element: HTMLElement | null) => void };
+/**
+ * A view a maker mounted: with `setPanel` where it lies in a panel of the host's while it is not shown (the 3D view),
+ * and `describedBy`, the id of an element of its own that describes its button in the switch.
+ */
+type ViewMounted = MountedView & { setPanel?: (element: HTMLElement | null) => void; describedBy?: string };
 
 /**
  * The views registered beside the map and the list, in the order they were registered: the 3D view of the venue, from
@@ -262,14 +265,14 @@ function mountViews(container: HTMLElement, store: PickerStore, options: PickerO
   };
   // Mounted in the order of before, the list first, so that each is drawn at a change of the store as it was.
   const listBox = box();
-  const list = mountView(listBox, shared('list'), options, createPlaces, 'list', true);
+  const list: ViewMounted = mountView(listBox, shared('list'), options, createPlaces, 'list', true);
   const mapBox = box();
-  const map = mountMap(mapBox, shared('map'), options);
+  const map: ViewMounted = mountMap(mapBox, shared('map'), options);
   const others: { id: PickerView; name: string; host: HTMLElement; mounted: ViewMounted }[] = [];
   for (const [id, maker] of makers) {
     if (id === 'map' || id === 'list') continue;
     const host = box();
-    const mounted = maker.mount(host, shared(id), options, { gone: () => gone(id) });
+    const mounted = maker.mount(host, shared(id), options, { gone: () => gone(id), sections: shared(`${id}:seat`) });
     if (mounted !== undefined) others.push({ id, name: maker.name(options), host, mounted });
   }
   // The switch, in the order of the views: Map, then the views registered, then List.
@@ -283,6 +286,7 @@ function mountViews(container: HTMLElement, store: PickerStore, options: PickerO
     const button = doc.createElement('button');
     button.type = 'button';
     button.className = 'sp-view-button';
+    if (view.mounted.describedBy !== undefined) button.setAttribute('aria-describedby', view.mounted.describedBy);
     const words = doc.createElement('span');
     words.className = 'sp-button-text';
     words.dir = 'auto';

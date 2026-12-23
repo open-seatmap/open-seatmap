@@ -503,13 +503,15 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
 
   /**
    * Tells the store whether the best-available form is open, where the view is shown (`bestAvailableOpen`): the map's
-   * popover, or the list's row, expanded, and shown. Asked at each draw and as the places open or close their form, it
-   * tells only a change of its own answer, so that two views on one store never undo each other without end; as the view
-   * is shown, it tells its answer whatever it told before.
+   * popover, the list's row, expanded, or the 3D view's form under its frame, and shown. Asked at each draw and as the
+   * places open or close their form, it tells only a change of its own answer, so that two views on one store never undo
+   * each other without end; as the view is shown, it tells its answer whatever it told before.
    */
   function tellBest(again = false): void {
     if (gone || !shownNow) return;
-    const open = places.bestOpen?.() ?? (bestRow !== undefined && !bestRow.hidden && bestOpen);
+    // The map's popover; the list's row, expanded; or the form of a view that keeps it in its own order, under its frame
+    // (the 3D view's), while it is shown.
+    const open = places.bestOpen?.() ?? (bestRow !== undefined ? !bestRow.hidden && bestOpen : !best.element.hidden);
     if (open === told && !again) return;
     told = open;
     store.setBestAvailableOpen?.(open);
