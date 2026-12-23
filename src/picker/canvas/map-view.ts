@@ -780,6 +780,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
       popOpener = null;
       if (inside && focusBack) giveFocusBack(opener, false);
     }
+    ctx.bestChanged();
   }
 
   /**
@@ -1516,6 +1517,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
       if (pop.hidden) setPopOpen(true);
       else pop.querySelector<HTMLElement>('select, input, button')?.focus();
     },
+    bestOpen: () => pop.hidden === false,
     barHome: overlayStart,
     slot,
     seatButton: () => undefined,

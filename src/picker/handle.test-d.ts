@@ -67,6 +67,9 @@ describe('the handle of a picker', () => {
     expectTypeOf<typeof probeVenueTier>().toEqualTypeOf<(doc: Document, options?: { tier?: 'full' | 'lite' }) => VenueTier>();
     expectTypeOf<Picker['setVenuePanel']>().toEqualTypeOf<(element: HTMLElement | null) => void>();
     expectTypeOf<SeatPickerHandle['setVenuePanel']>().toEqualTypeOf<(element: HTMLElement | null) => void>();
+    // Whether Best available is open, for a host's own button; the store's setter is the views', and optional.
+    expectTypeOf<PickerState['bestAvailableOpen']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<PickerStore['setBestAvailableOpen']>().toEqualTypeOf<((open: boolean) => void) | undefined>();
     // @ts-expect-error a picker without setVenuePanel is not a Picker
     const partial: Picker = { ...({} as Omit<Picker, 'setVenuePanel'>) };
     void partial;

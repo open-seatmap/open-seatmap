@@ -171,6 +171,10 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
   let outstanding = false;
   /** An act of the buyer is under way: its seat is said when it is done. */
   let acting = false;
+  /** Whether the view is shown: a picker hides the views it does not show, and only the view shown says whether its form is open. */
+  let shownNow = true;
+  /** What the view last told the store of its form. */
+  let told: boolean | undefined;
   // Read once: the host draws the cart, and the view leaves out its DOM.
   const hostCart = options.cart === 'host';
 
@@ -193,6 +197,7 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
     clock: (seconds) => text('countdown.time', clockValues(seconds)),
     looseFocus: () => doc.activeElement === null || doc.activeElement === doc.body || doc.activeElement === home(),
     focusHome: () => home().focus(),
+    bestChanged: () => tellBest(),
   };
 
   const restoreTheme = keepTheme(container);
@@ -461,6 +466,7 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
     const active = doc.activeElement;
     const hidden = active !== null && root.contains(active) && active.closest('[hidden]') !== null;
     if ((focused && (active === null || active === doc.body)) || hidden) home().focus();
+    tellBest();
   }
 
   /**
@@ -493,6 +499,20 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
     foot.scrollTop = Math.max(0, foot.scrollTop + offset - RING_ROOM);
     // A document that lays nothing out may have no such scroll.
     if (typeof foot.scrollIntoView === 'function') foot.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  /**
+   * Tells the store whether the best-available form is open, where the view is shown (`bestAvailableOpen`): the map's
+   * popover, or the list's row, expanded, and shown. Asked at each draw and as the places open or close their form, it
+   * tells only a change of its own answer, so that two views on one store never undo each other without end; as the view
+   * is shown, it tells its answer whatever it told before.
+   */
+  function tellBest(again = false): void {
+    if (gone || !shownNow) return;
+    const open = places.bestOpen?.() ?? (bestRow !== undefined && !bestRow.hidden && bestOpen);
+    if (open === told && !again) return;
+    told = open;
+    store.setBestAvailableOpen?.(open);
   }
 
   function render(): void {
@@ -537,7 +557,11 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
         if (best.element.closest('[hidden]') === null) best.first.focus();
       }
     },
-    setShown: (shown) => places.setShown?.(shown),
+    setShown: (shown) => {
+      shownNow = shown;
+      places.setShown?.(shown);
+      tellBest(true);
+    },
     unmount: () => {
       if (gone) return;
       gone = true;

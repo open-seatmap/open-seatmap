@@ -366,6 +366,15 @@ export interface PickerState {
    * left out only of a state a host made itself, where it reads as `null`.
    */
   highlight?: string | null;
+  /**
+   * Whether the best-available form of the view shown is open: the map's
+   * popover, or the list's row of Best available seats, expanded. For a
+   * host's own button that opens it (`openBestAvailable`), whose
+   * `aria-expanded` says so. The store sets it always, `false` at first; it
+   * is left out only of a state a host made itself, where it reads as
+   * `false`.
+   */
+  bestAvailableOpen?: boolean;
   /** The sections loaded so far, by id: all of them for a chart that came whole, the open ones for a split chart. */
   sections: Record<string, Section | undefined>;
   /** For each section, table and standing area: the free places of each of the seller's categories. */
@@ -552,6 +561,12 @@ export interface PickerStore {
    * Nothing is sent.
    */
   setHighlight(categoryId: string | null): void;
+  /**
+   * What the view shown says of its best-available form, open or not
+   * (`PickerState.bestAvailableOpen`): the views call it, and a host does
+   * not. A store of a host's own may leave it out. Nothing is sent.
+   */
+  setBestAvailableOpen?(open: boolean): void;
   /** Whether the picker is on screen. Nothing is read while it is not; the countdown of a hold goes on. */
   setVisible(visible: boolean): void;
 }

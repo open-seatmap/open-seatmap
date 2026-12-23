@@ -1042,6 +1042,82 @@ describe('three views on one store', () => {
     expect(document.activeElement).toBe(select);
   });
 
+  it("bestAvailableOpen is true while Best available is open: opened from the bar, from the handle, and from the list's row", async () => {
+    drawable();
+    const p = await page();
+    const open = p.container.querySelector<HTMLButtonElement>('.sp-map-view .sp-best-open');
+    if (open === null) throw new Error('no Best available seats in the bar');
+    let heard = 0;
+    p.picker.subscribe(() => (heard += 1));
+    const now = (): boolean | undefined => p.picker.getState().bestAvailableOpen;
+    expect(now()).toBe(false);
+    open.click();
+    expect(now()).toBe(true);
+    expect(heard).toBeGreaterThan(0);
+    open.click();
+    expect(now()).toBe(false);
+    p.picker.openBestAvailable('B');
+    expect(now()).toBe(true);
+    // The list's row is open at first, and says so; its button closes it and opens it again.
+    p.picker.showView('list');
+    const row = p.container.querySelector<HTMLButtonElement>('.sp-best-row');
+    if (row === null) throw new Error("no list's row");
+    expect(row.getAttribute('aria-expanded')).toBe('true');
+    expect(now()).toBe(true);
+    row.click();
+    expect(now()).toBe(false);
+    row.click();
+    expect(now()).toBe(true);
+    row.click();
+    p.picker.openBestAvailable();
+    expect(now()).toBe(true);
+  });
+
+  it('bestAvailableOpen turns false as Best available closes: by the Escape key, by a hold its request made, by a view switch, and by its button leaving the page', async () => {
+    drawable();
+    const p = await page();
+    const open = p.container.querySelector<HTMLButtonElement>('.sp-map-view .sp-best-open');
+    const pop = p.container.querySelector<HTMLElement>('.sp-map > .sp-best-pop');
+    if (open === null || pop === null) throw new Error('no popover');
+    const now = (): boolean | undefined => p.picker.getState().bestAvailableOpen;
+    // The Escape key in the popover.
+    open.click();
+    expect(now()).toBe(true);
+    pop.querySelector('select')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(pop.hidden).toBe(true);
+    expect(now()).toBe(false);
+    // A hold its request made: the popover has done its work.
+    open.click();
+    expect(now()).toBe(true);
+    pop.querySelector<HTMLFormElement>('form.sp-best')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await p.advance();
+    expect(p.picker.getHold()?.seats.length).toBeGreaterThan(0);
+    expect(pop.hidden).toBe(true);
+    expect(now()).toBe(false);
+    // A view switch: from the map with the popover open to the list with its row closed, and from the list's open row to the map.
+    p.picker.showView('list');
+    expect(now()).toBe(true);
+    p.container.querySelector<HTMLButtonElement>('.sp-best-row')?.click();
+    expect(now()).toBe(false);
+    p.picker.showView('map');
+    open.click();
+    expect(now()).toBe(true);
+    p.picker.showView('list');
+    expect(now()).toBe(false);
+    p.container.querySelector<HTMLButtonElement>('.sp-best-row')?.click();
+    expect(now()).toBe(true);
+    p.picker.showView('map');
+    expect(now()).toBe(false);
+    // Its button leaves the page, by a style of the host's: a blur with no element after it, the button with no box.
+    open.click();
+    expect(now()).toBe(true);
+    open.focus();
+    expect(open.getClientRects()).toHaveLength(0);
+    open.blur();
+    expect(pop.hidden).toBe(true);
+    expect(now()).toBe(false);
+  });
+
   it("setOverlay puts the host's element under the map's bar, inside the top band, follows the map and the 3D view, is absent from the list, and null gives it back untouched", async () => {
     drawable();
     const fake = fakeView();

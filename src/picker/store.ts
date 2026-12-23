@@ -220,6 +220,7 @@ export function createPickerStore(options: PickerOptions): PickerStore {
       if (categoryId !== null && (typeof categoryId !== 'string' || !own(core.state.categories, categoryId))) return;
       core.publish({ highlight: categoryId });
     },
+    setBestAvailableOpen: (open) => core.publish({ bestAvailableOpen: open === true }),
     setVisible,
   };
 }

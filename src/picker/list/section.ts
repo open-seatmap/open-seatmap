@@ -136,6 +136,8 @@ export interface Places {
   bestHome?: HTMLElement;
   /** Shows the form where the places keep it (`bestHome`), and puts the focus in it. */
   openBest?: () => void;
+  /** Whether the form is open where the places keep it (`bestHome`). */
+  bestOpen?: () => boolean;
   /** The start of the places' own bar, where a picker puts the switch of its views; else the view makes a bar of its own. */
   barHome?: HTMLElement;
   /** Under the bar, the slot for an element of the host's (`setOverlay`), where the places have one. */

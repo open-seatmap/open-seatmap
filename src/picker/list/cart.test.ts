@@ -58,6 +58,7 @@ function context(): ListContext {
     clock: (seconds) => text('countdown.time', clockValues(seconds)),
     looseFocus: () => false,
     focusHome: () => undefined,
+    bestChanged: () => undefined,
   };
 }
 

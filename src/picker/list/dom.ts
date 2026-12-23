@@ -48,6 +48,8 @@ export interface ListContext {
    * control that a host's style takes off the page, which sets no `hidden` the list could find when it next draws.
    */
   focusHome: () => void;
+  /** The places opened or closed the best-available form they keep (the map's popover): the view says so to the store. */
+  bestChanged: () => void;
 }
 
 /** An element with a class and attributes. */

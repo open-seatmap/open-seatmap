@@ -24,6 +24,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 - `mountVenueView`: the whole venue and the view from a seat, with zoom by field of view, look-around limits, flights, and picking.
 - `createGestures`, `DOTS_FROM_PX`, and the types `Caption`, `Venue3dModule`, `VenueView`, `VenueViewOptions`, `VenueWords`, `VenueInsets`, `CameraPreset`, `VenueFailureCode`, `GestureHandlers` and `GestureOptions`, which `docs/picker.md` lists under "For open-seatmap/venue3d: may change in any minor".
 - The 3D view as the picker's third view, from the option `venue3d` (a loader of `open-seatmap/venue3d`), `setVenuePanel` for a host's own panel, `onVenueStatus`, and `probeVenueTier`.
+- `bestAvailableOpen` in the state: whether the best-available form of the view shown is open, the map's popover or the list's row, for a host's own button that opens it with `openBestAvailable`; and `setBestAvailableOpen` on the store, through which the views say so.
 
 ### Changed
 
