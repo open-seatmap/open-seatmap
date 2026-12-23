@@ -423,7 +423,7 @@ The resends of `SEATING_BUSY` and `NETWORK` are the picker's. An adapter sends e
 1. **Never throw.** Every method but `refreshSession` answers an `AdapterResult`; none throws and none rejects.
 2. **For a refusal, answer `{ ok: false, code }`** with the service's code, the body's `detail`, unchanged, and with the fields that came beside it, under their own names.
 3. **For an answer that did not come, answer `NETWORK`.** For an answer with no code that can be read, answer `NETWORK`, `NOT_FOUND` or `UNREADABLE`, as "Answers and refusals" says which.
-4. **Rename nothing.** A document is handed on as it was read, and a request is sent as it was given.
+4. **Rename nothing.** A document is handed on as it was read, and a request is sent as it was given. The picker freezes the map and each seat of a chart or a section, with its flags, as it reads them: an adapter hands on a document it does not change afterwards, such as one just read from JSON.
 5. **Send `options.idempotencyKey` unchanged as the header `Idempotency-Key`** on every write.
 6. **Hold the session and the token itself.** The picker sees neither.
 7. **Supply the tenant of the three documents' addresses as a constant of its own, and take the event key from its session.**

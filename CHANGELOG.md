@@ -47,6 +47,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 - The list's top holds a row of Best available seats (`.sp-best-row`, a button that shows and hides the form under it) and a key of the marks the list shows (`.sp-legend`, hidden from a screen reader), before the places.
 - A seat's flag words in the list (`.sp-seat-flag`) are hidden from the eye, which sees the seat's mark instead; a screen reader still hears them in the seat's name.
 - The 3D view's module is given only the calls it needs: a picker hands `mountVenueView` only its store's `openSection` and `closeSection`, in a frozen object, and `Venue3dModule.mountVenueView` and `open-seatmap/venue3d`'s `mountVenueView` take `Pick<PickerStore, 'openSection' | 'closeSection'>`.
+- The state a store answers is frozen, and so are the map and each seat of the chart, with its flags, which the store freezes where it reads them, the adapter's objects as they were answered: a view, a 3D view's module or a host can no longer write the rule or the flags the questions before an accessible seat are asked by.
 
 ### Fixed
 

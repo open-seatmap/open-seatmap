@@ -5,13 +5,17 @@
 // adapter that records every hold call it is made, and a host's question that
 // is answered `false`, `true` or never. A click on the view's canvas is a
 // buyer's: the point of the picture is the one the view's own pick takes for
-// the seat, by the camera of its last frame. And the module is handed only
-// the two calls of the store it makes, so that one that tries more can
-// neither answer the buyer's question nor hold a seat.
+// the seat, by the camera of its last frame. The module is handed none of
+// the store's acts, only `openSection` and `closeSection` in a frozen object,
+// and the state it is handed is frozen, with each seat, its flags and the
+// map, which the questions are decided by. A seat is held or given up only
+// through a tap the module tells, which meets every check of the store and
+// both questions. A module runs in the page and is code the host trusts:
+// these tests hold what the picker hands it, not what a page lets it reach.
 
 import { Vector3 } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Chart } from '../../format/index';
+import type { Chart, Seat } from '../../format/index';
 import { createMockService, type MockService } from '../../mock/index';
 import { lastRenderer } from '../../venue3d/gl-rig.test';
 import { pickSeat, seatBoxes } from '../../venue3d/picking';
@@ -19,8 +23,8 @@ import { drawnAt, geometryOf, tap } from '../../venue3d/view-rig.test';
 import type { SeatingAdapter } from '../adapter';
 import type { Venue3dModule, VenueView, VenueViewOptions } from '../api';
 import { RecordingContext } from '../canvas/recording-context';
-import { createPicker, type AccessibleRequest, type Picker, type PickerOptions } from '../index';
-import { BALCONY, FRESH, T0, THEATRE, deferred, flagged } from '../rig.test';
+import { createPicker, type AccessibleRequest, type Picker, type PickerOptions, type PickerState } from '../index';
+import { BALCONY, FRESH, MIXED, T0, THEATRE, deferred, flagged, tampering } from '../rig.test';
 
 vi.mock('three', async (importOriginal) => {
   const three = await importOriginal<typeof import('three')>();
@@ -112,12 +116,14 @@ function recording(inner: SeatingAdapter, log: string[]): SeatingAdapter {
 interface PageOptions {
   chart?: Chart;
   split?: boolean;
-  /** Called with what the module was handed of the store after each update the picker hands its view. */
-  onUpdate?: (store: object) => void;
+  /** Called after each update the picker hands its view, with what the module was handed of the store, the state of that update and the module's options. */
+  onUpdate?: (store: object, state: PickerState, given: VenueViewOptions) => void;
+  /** A change of the service's adapter, before the hold calls are recorded. */
+  wrap?: (inner: SeatingAdapter) => SeatingAdapter;
 }
 
 /** A picker on the 3D view, the real module mounted through a wrapper that notes what it is handed and what it tells. */
-async function page(options: Partial<PickerOptions> = {}, { chart = THEATRE, split = false, onUpdate }: PageOptions = {}): Promise<Page> {
+async function page(options: Partial<PickerOptions> = {}, { chart = THEATRE, split = false, onUpdate, wrap = (inner) => inner }: PageOptions = {}): Promise<Page> {
   drawable();
   vi.useFakeTimers({ now: T0 });
   const log: string[] = [];
@@ -157,14 +163,14 @@ async function page(options: Partial<PickerOptions> = {}, { chart = THEATRE, spl
               ...inner,
               update: (state, held) => {
                 inner.update(state, held);
-                onUpdate(store);
+                onUpdate(store, state, given);
               },
             };
       return got.view;
     },
   };
   const picker = createPicker(container, {
-    adapter: recording(service.adapter('buyer-1'), log),
+    adapter: recording(wrap(service.adapter('buyer-1')), log),
     venue3d: { load: () => Promise.resolve(module) },
     initialView: 'venue3d',
     confirmAccessibleRequest: gate,
@@ -240,6 +246,13 @@ const yesIn = (root: ParentNode, view: 'venue' | 'map' | 'list'): HTMLButtonElem
 const shown = (element: Element): boolean => element.closest('[hidden]') === null && element.isConnected;
 /** The hold calls that name one of the seats. */
 const holdsOf = (p: Page, ...seatIds: string[]): string[] => p.holds().filter((line) => seatIds.some((id) => line.includes(`"${id}"`)));
+
+/** The seat of the state with this id: in a section read, or at a table of the index. */
+function seatIn(state: PickerState, seatId: string): Seat | undefined {
+  for (const section of Object.values(state.sections)) for (const row of section?.rows ?? []) for (const seat of row.seats) if (seat.id === seatId) return seat;
+  for (const level of state.index?.levels ?? []) for (const table of level.tables ?? []) for (const seat of table.seats) if (seat.id === seatId) return seat;
+  return undefined;
+}
 
 /** Opens a place of the list shown and presses one of its seats. */
 async function pressInList(p: Page, placeId: string, seatId: string): Promise<void> {
@@ -441,5 +454,125 @@ describe('the questions before an accessible seat, through the real 3D view in a
     yesIn(p.container, 'venue').click();
     await p.advance(100);
     expect(holdsOf(p, 'S1-A-1')).toHaveLength(1);
+  });
+});
+
+// A write is tried with `Reflect.set`, which answers whether it was taken: an assignment in strict code throws where
+// the object is frozen, and a module's throw is not what these tests hold.
+describe('what the real module is handed of the state is frozen, with each seat, its flags and the map the questions are decided by', () => {
+  it("a module that writes the rule of accessible seats into the state it is handed, then tells a tap of its own on a wheelchair space: the write is refused, and the tap meets the buyer's question, then the host's, with nothing held before its true", async () => {
+    const taken: boolean[] = [];
+    const frozen: boolean[] = [];
+    let told = false;
+    const p = await page(
+      {},
+      {
+        onUpdate: (_store, state, given) => {
+          frozen.push(Object.isFrozen(state));
+          taken.push(Reflect.set(state, 'accessibleSeats', 'released'));
+          if (!told && state.status === 'ready' && state.sections.S1 !== undefined) {
+            told = true;
+            queueMicrotask(() => given.onSeatTap('S1-A-1', 'mouse', 60));
+          }
+        },
+      },
+    );
+    await p.advance(2000);
+    expect(told).toBe(true);
+    expect(frozen.length).toBeGreaterThan(0);
+    expect(frozen.every(Boolean)).toBe(true);
+    expect(taken.some(Boolean)).toBe(false);
+    expect(p.picker.getState().accessibleSeats).toBe('reserved');
+    expect(p.picker.getState().confirmation).toEqual({ kind: 'wheelchair', seatId: 'S1-A-1' });
+    expect(p.gate).not.toHaveBeenCalled();
+    expect(p.holds()).toEqual([]);
+    yesIn(p.container, 'venue').click();
+    expect(p.gate).toHaveBeenCalledTimes(1);
+    expect(p.gate.mock.calls[0]?.[0]).toEqual({ kind: 'seat', seatId: 'S1-A-1', flags: ['wheelchair'], rule: 'reserved' });
+    await p.advance(5000);
+    expect(p.holds()).toEqual([]);
+    p.answers[0]?.resolve(true);
+    await p.advance(200);
+    expect(holdsOf(p, 'S1-A-1')).toHaveLength(1);
+  });
+
+  it("a module that writes the rule into the map of the state it is handed: the map is frozen, the rule stays reserved through the polls, and a tap of its own meets the buyer's question with nothing held", async () => {
+    const taken: boolean[] = [];
+    const p = await page(
+      {},
+      {
+        // The map as an adapter of a page answers it, read from JSON: the mock's own is frozen already.
+        wrap: tampering('readMap', (map) => map),
+        onUpdate: (_store, state) => {
+          const map = state.map;
+          if (map === null) return;
+          taken.push(Reflect.set(map.rules, 'accessibleSeats', 'released'));
+          taken.push(Reflect.set(map, 'rules', { ...map.rules, accessibleSeats: 'released' }));
+        },
+      },
+    );
+    // The polls, and the map read again: each works the state out again from the map.
+    await p.advance(13_000);
+    expect(taken.length).toBeGreaterThan(0);
+    expect(taken.some(Boolean)).toBe(false);
+    expect(p.picker.getState().map?.rules.accessibleSeats).toBeUndefined();
+    expect(p.picker.getState().accessibleSeats).toBe('reserved');
+    p.got.options?.onSeatTap('S1-A-1', 'mouse', 60);
+    expect(p.picker.getState().confirmation).toEqual({ kind: 'wheelchair', seatId: 'S1-A-1' });
+    expect(p.gate).not.toHaveBeenCalled();
+    await p.advance(1000);
+    expect(p.holds()).toEqual([]);
+  });
+
+  it("a module that empties the flags of a wheelchair space in the state it is handed: the seat and its flags are frozen, and the buyer's click in the 3D view meets both questions", async () => {
+    const taken: boolean[] = [];
+    const p = await page(
+      {},
+      {
+        onUpdate: (_store, state) => {
+          const seat = seatIn(state, 'S1-A-1');
+          if (seat === undefined) return;
+          if (seat.flags !== undefined) taken.push(Reflect.set(seat.flags, 'length', 0));
+          taken.push(Reflect.set(seat, 'flags', []));
+        },
+      },
+    );
+    await p.advance(500);
+    expect(taken.length).toBeGreaterThan(0);
+    expect(taken.some(Boolean)).toBe(false);
+    expect(seatIn(p.picker.getState(), 'S1-A-1')?.flags).toEqual(['wheelchair']);
+    await p.pick('S1-A-1');
+    expect(p.picker.getState().confirmation).toEqual({ kind: 'wheelchair', seatId: 'S1-A-1' });
+    expect(p.gate).not.toHaveBeenCalled();
+    expect(p.holds()).toEqual([]);
+    yesIn(p.container, 'venue').click();
+    expect(p.gate).toHaveBeenCalledTimes(1);
+    expect(p.gate.mock.calls[0]?.[0]).toEqual({ kind: 'seat', seatId: 'S1-A-1', flags: ['wheelchair'], rule: 'reserved' });
+    await p.advance(1000);
+    expect(p.holds()).toEqual([]);
+  });
+
+  it("a module that empties the flags of a wheelchair space at a table: the table's seat and its flags are frozen, and a tap of its own meets the buyer's question with nothing held", async () => {
+    const taken: boolean[] = [];
+    const p = await page(
+      {},
+      {
+        chart: flagged(MIXED, { 'T2-3': ['wheelchair'] }),
+        onUpdate: (_store, state) => {
+          const seat = seatIn(state, 'T2-3');
+          if (seat === undefined) return;
+          if (seat.flags !== undefined) taken.push(Reflect.set(seat.flags, 'length', 0));
+          taken.push(Reflect.set(seat, 'flags', []));
+        },
+      },
+    );
+    await p.advance(500);
+    expect(taken.length).toBeGreaterThan(0);
+    expect(taken.some(Boolean)).toBe(false);
+    p.got.options?.onSeatTap('T2-3', 'mouse', 60);
+    expect(p.picker.getState().confirmation).toEqual({ kind: 'wheelchair', seatId: 'T2-3' });
+    expect(p.gate).not.toHaveBeenCalled();
+    await p.advance(1000);
+    expect(p.holds()).toEqual([]);
   });
 });

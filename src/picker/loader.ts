@@ -5,14 +5,14 @@
 // too, which is one call into `owed-read.ts`. This module makes no hold call
 // and decides nothing about a hold.
 
-import { splitChart, type ChartIndex, type Section, type SectionDocument } from '../format/index';
+import { splitChart, type ChartIndex, type Seat, type Section, type SectionDocument } from '../format/index';
 import type { AdapterResult, MapDocument } from './adapter';
 import { RESEND_DELAYS_MS, type PickerMessage, type PickerState } from './api';
 import { actionFor } from './codes';
 import type { Core } from './core';
 import { UNREADABLE, readAvailabilityDocument, readChartIndex, readMapDocument, readRefusal, readSectionDocument, readSectionTakenDocument, record, saysIndex, type Refusal } from './documents';
 import { MAP_EVERY, POLL_SECONDS, pollSecondsOf, sameFree, sectionChanged, type SectionSeen } from './polling';
-import { NO_ANSWER, NO_SEATS, SECTION_TROUBLE, codeMessage, jsonOf, own, sameJson, valueOf, verdictOf, type Track, type Watch } from './shared';
+import { NO_ANSWER, NO_SEATS, SECTION_TROUBLE, codeMessage, frozenAll, jsonOf, own, sameJson, valueOf, verdictOf, type Track, type Watch } from './shared';
 
 /**
  * The least wait, in milliseconds, before the map, the chart and availability are asked for again after one of them
@@ -20,6 +20,15 @@ import { NO_ANSWER, NO_SEATS, SECTION_TROUBLE, codeMessage, jsonOf, own, sameJso
  * longer.
  */
 const NOT_FOUND_AGAIN_MS = 5000;
+
+/**
+ * A seat as the store keeps it: frozen, with its flags, where it is read. The state hands the same seat to every view
+ * and to the host, and the questions before an accessible seat are asked by its flags: none of them can write those.
+ */
+function kept(seat: Seat): Seat {
+  if (seat.flags !== undefined) Object.freeze(seat.flags);
+  return Object.freeze(seat);
+}
 
 /** Makes the functions of this module on the core they share, and hands back those that another module calls: `store.ts` adds them to the core. Nothing runs here. */
 export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 'readAvailabilityNow' | 'readMapNow' | 'checkSections' | 'schedule' | 'openSection' | 'closeSection'> {
@@ -45,7 +54,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
     asked !== generation && !(valueOf(result) === undefined && verdictOf(readRefusal(result).code) === 'stop');
 
   function addRefs(section: Section, levelId: string): void {
-    for (const row of section.rows) for (const seat of row.seats) refs.set(seat.id, { sectionId: section.id, levelId, place: section, row, seat });
+    for (const row of section.rows) for (const seat of row.seats) refs.set(seat.id, { sectionId: section.id, levelId, place: section, row, seat: kept(seat) });
   }
 
   /** What a chart answer is to the store: the index, with every section for a chart that came whole. */
@@ -81,7 +90,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
       for (const section of level.sections ?? []) places.set(section.id, { kind: 'section', levelId: level.id, name: section.name });
       for (const table of level.tables ?? []) {
         places.set(table.id, { kind: 'table', levelId: level.id, name: table.name });
-        for (const seat of table.seats) refs.set(seat.id, { sectionId: table.id, levelId: level.id, place: table, row: undefined, seat });
+        for (const seat of table.seats) refs.set(seat.id, { sectionId: table.id, levelId: level.id, place: table, row: undefined, seat: kept(seat) });
       }
       for (const area of level.areas ?? []) places.set(area.id, { kind: 'area', levelId: level.id, name: area.name });
     }
@@ -343,9 +352,10 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
       core.notOnSaleAt = undefined;
       if (core.notice?.key === 'code.NOT_ON_SALE') core.notice = null;
     }
-    // Compared as texts, and the new one written once: a map may carry a large overlay.
+    // Compared as texts, and the new one written once: a map may carry a large overlay. A new one is frozen, as the
+    // first is: the state hands it to every view and to the host, and the rule of accessible seats is read from it.
     const text = jsonOf(answer);
-    const map = core.state.map !== null && text !== undefined && text === core.mapText ? core.state.map : answer;
+    const map = core.state.map !== null && text !== undefined && text === core.mapText ? core.state.map : frozenAll(answer);
     core.mapText = text;
     core.publish({ map });
     if (core.state.status === 'ready' && map.chartHash !== core.loadedHash) reloadChart(map);
@@ -510,9 +520,10 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
         // A load after NOT_FOUND that found all three: the map is no longer unavailable, and is polled again.
         core.halted = false;
         core.mapText = jsonOf(map);
-        // Ready in one step: nobody is shown a map that is ready and has no chart or no counts.
+        // Ready in one step: nobody is shown a map that is ready and has no chart or no counts. The map is frozen
+        // first: the state hands it to every view and to the host, and the rule of accessible seats is read from it.
         applyAvailability(sections);
-        applyModel(model, map.chartHash, { map, status: 'ready' });
+        applyModel(model, map.chartHash, { map: frozenAll(map), status: 'ready' });
         schedule();
         core.pump();
         return;

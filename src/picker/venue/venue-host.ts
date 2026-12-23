@@ -70,8 +70,10 @@ export type SectionCalls = Pick<PickerStore, 'openSection' | 'closeSection'>;
 
 /**
  * The store's `openSection` and `closeSection`, in a frozen object that holds nothing else: what a 3D view's module is
- * handed, so that it can neither hold nor give up a seat, nor answer a question for the buyer, nor add a call of its
- * own to the object. Each call is handed on with the section's id alone, and gives nothing back.
+ * handed of the store, none of its acts, and no call of the module's own can be added to the object. A seat is held or
+ * given up only through a tap the module tells, which meets every check of the store and both questions before an
+ * accessible seat; a module runs in the page, and is code the host trusts. Each call is handed on with the section's
+ * id alone, and gives nothing back.
  */
 export function sectionCalls(store: SectionCalls): SectionCalls {
   return Object.freeze({

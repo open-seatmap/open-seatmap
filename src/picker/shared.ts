@@ -209,6 +209,27 @@ export function jsonOf(value: unknown): string | undefined {
   }
 }
 
+/**
+ * The value frozen, and every object and list in it, without a call for each level: a document may be nested deeper
+ * than the stack goes. An object that throws as it is read or frozen is left as it is: JSON makes none.
+ */
+export function frozenAll<T>(value: T): T {
+  const seen = new Set<object>();
+  const left: unknown[] = [value];
+  while (left.length > 0) {
+    const item = left.pop();
+    if (typeof item !== 'object' || item === null || seen.has(item)) continue;
+    seen.add(item);
+    try {
+      for (const key of Object.keys(item)) left.push((item as Record<string, unknown>)[key]);
+      Object.freeze(item);
+    } catch {
+      // Not a value JSON could have made, such as a proxy of the adapter's: what can be frozen of it is.
+    }
+  }
+  return value;
+}
+
 /** The value of an answer that says it is one, or `undefined` for a refusal and for what is neither. */
 export function valueOf(result: unknown): { value: unknown } | undefined {
   try {

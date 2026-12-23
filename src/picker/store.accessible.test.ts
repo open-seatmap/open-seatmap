@@ -71,6 +71,21 @@ describe('the rule of the event in the state', () => {
     expect(said.state().accessibleSeats).toBe('reserved');
   });
 
+  it('is in a state that is frozen from the first, before the store starts, and in every state after: a write to it is refused', async () => {
+    const r = await rig({ start: false });
+    expect(Object.isFrozen(r.state())).toBe(true);
+    expect(Reflect.set(r.state(), 'accessibleSeats', 'released')).toBe(false);
+    r.store.start();
+    await r.settle();
+    expect(r.state().status).toBe('ready');
+    expect(Object.isFrozen(r.state())).toBe(true);
+    expect(Reflect.set(r.state(), 'accessibleSeats', 'released')).toBe(false);
+    expect(r.state().accessibleSeats).toBe('reserved');
+    r.store.toggleSeat('S1-A-1');
+    expect(Object.isFrozen(r.state())).toBe(true);
+    expect(r.state().confirmation).toEqual(asks('S1-A-1'));
+  });
+
   it('is released for a map that says exactly that', async () => {
     const r = await rig({ mock: { rules: RELEASED } });
     expect(r.state().accessibleSeats).toBe('released');

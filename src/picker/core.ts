@@ -258,7 +258,8 @@ export function createCore(options: PickerOptions): CoreState & CoreTools {
   const track = (): Track => ({ sent: 0, applied: 0, flying: 0, fails: 0 });
 
   const core: CoreState = {
-    state: {
+    // Frozen, as every state after it is (`publish`).
+    state: Object.freeze<PickerState>({
       status: 'loading',
       selectable: false,
       map: null,
@@ -285,7 +286,7 @@ export function createCore(options: PickerOptions): CoreState & CoreTools {
       accessibleSeats: 'reserved',
       confirmation: null,
       awaitingHost: null,
-    },
+    }),
     listeners: new Set<() => void>(),
     started: false,
     run: 0,
