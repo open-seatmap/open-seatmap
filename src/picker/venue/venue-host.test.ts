@@ -799,6 +799,88 @@ describe('the 3D view inside the picker', () => {
     expect(fake.view.asks).toHaveLength(asked);
   });
 
+  it('the buyer back at the whole venue from a seat while the view waits to build another seat asked for: the view drops that seat too, stays over the whole venue once its section is read, and its caption names no seat the camera is not at', async () => {
+    drawable();
+    const fake = fakeModule(true);
+    const gate = deferred<undefined>();
+    const p = await page({ venue3d: { load: fake.load } }, BALCONY, true, gated(gate.promise, []));
+    const panel = panelOf();
+    p.picker.setVenuePanel(panel);
+    await p.advance(100);
+    const caption = (): string => panel.querySelector('.sp-venue-caption')?.textContent ?? '';
+    const whole = text('venue3d.wholeVenue') + text('venue3d.dragHint');
+    const refit = panel.querySelector<HTMLButtonElement>('.sp-venue-refit');
+    if (refit === null) throw new Error('no refit');
+    // The camera at a seat of the stalls, held from the list.
+    p.picker.showView('list');
+    await pressInList(p, 'SL', 'SL-A-3');
+    expect(last(fake.view.shows)).toEqual(['seat', 'SL-A-3']);
+    // The toggle to the whole venue and back asks the view once each way: the whole venue the picker asked for is not
+    // asked for again as the camera leaves the seat.
+    const before = fake.view.asks.length;
+    toggleOf(panel).click();
+    toggleOf(panel).click();
+    expect(fake.view.asks.slice(before)).toEqual([['overview'], ['seat', 'SL-A-3']]);
+    expect(last(fake.view.shows)).toEqual(['seat', 'SL-A-3']);
+    // Then the list's form for band B: its seat is asked for, its section not read yet, and the camera stays at the stalls.
+    await bestInList(p, 'B');
+    const seat = ids(p.picker.getHold()).find((id) => id !== 'SL-A-3') ?? '';
+    const place = p.picker.getState().holdSections[seat] ?? '';
+    expect(['BL', 'BR']).toContain(place);
+    expect(last(fake.view.asks)).toEqual(['seat', seat]);
+    expect(last(fake.view.shows)).toEqual(['seat', 'SL-A-3']);
+    // The buyer moves the camera, then goes back to the whole venue by the refit.
+    fake.view.move();
+    expect(shownNow(refit)).toBe(true);
+    refit.click();
+    expect(last(fake.view.shows)).toEqual(['overview']);
+    expect(caption()).toBe(whole);
+    expect(toggleOf(panel).textContent).toBe(text('venue3d.fromSeat'));
+    // The list opens the seat's section, which is read: the view builds it and stays over the whole venue.
+    p.container.querySelector<HTMLButtonElement>(`button[data-place="${place}"]`)?.click();
+    gate.resolve(undefined);
+    await p.advance(100);
+    expect(p.picker.getState().sections[place]).toBeDefined();
+    expect(last(fake.view.shows)).toEqual(['overview']);
+    expect(caption()).toBe(whole);
+    expect(toggleOf(panel).textContent).toBe(text('venue3d.fromSeat'));
+    // The seat leaves the hold: the view is still over the whole venue.
+    p.picker.removeSeat(seat);
+    await p.advance(100);
+    expect(ids(p.picker.getHold())).toEqual(['SL-A-3']);
+    expect(last(fake.view.shows)).toEqual(['overview']);
+    expect(caption()).toBe(whole);
+    // The same with the seat's section read, but the view's build of it not done yet when the buyer leaves the seat (Home).
+    p.picker.destroy();
+    const again = fakeModule(true);
+    const wait = deferred<undefined>();
+    const q = await page({ venue3d: { load: again.load } }, BALCONY, true, gated(wait.promise, []));
+    const box = panelOf();
+    q.picker.setVenuePanel(box);
+    await q.advance(100);
+    q.picker.showView('list');
+    await pressInList(q, 'SL', 'SL-A-3');
+    expect(last(again.view.shows)).toEqual(['seat', 'SL-A-3']);
+    await bestInList(q, 'B');
+    const next = ids(q.picker.getHold()).find((id) => id !== 'SL-A-3') ?? '';
+    const section = q.picker.getState().holdSections[next] ?? '';
+    expect(['BL', 'BR']).toContain(section);
+    wait.resolve(undefined);
+    for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+    expect(q.picker.getState().sections[section]).toBeDefined();
+    expect(last(again.view.shows)).toEqual(['seat', 'SL-A-3']);
+    again.view.refit();
+    await q.advance(100);
+    expect(last(again.view.shows)).toEqual(['overview']);
+    expect(box.querySelector('.sp-venue-caption')?.textContent).toBe(whole);
+    expect(toggleOf(box).textContent).toBe(text('venue3d.fromSeat'));
+    q.picker.removeSeat(next);
+    await q.advance(100);
+    expect(ids(q.picker.getHold())).toEqual(['SL-A-3']);
+    expect(last(again.view.shows)).toEqual(['overview']);
+    expect(box.querySelector('.sp-venue-caption')?.textContent).toBe(whole);
+  });
+
   it('a module that fails to load, or a view that reports WEBGL_CONTEXT_LOST, removes the 3D segment, moves a buyer in 3D to Map with focus on its button, keeps the hold, and says failed once', async () => {
     drawable();
     for (const path of ['load', 'context'] as const) {

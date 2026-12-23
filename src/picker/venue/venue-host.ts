@@ -355,12 +355,17 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
           // The buyer left the view from a seat (the Escape key, Home, the refit): the whole venue is shown, and no seat
           // is asked for. The whole venue told before the camera was at a seat (a first build without the seat asked
           // for, which the view flies to once it has built it) leaves the seat asked for.
-          if (camera.mode === 'overview' && mode === 'seat') {
+          const left = camera.mode === 'overview' && mode === 'seat';
+          const dropped = left && viewed !== null;
+          if (left) {
             viewed = null;
             atSeat = null;
           }
           mode = camera.mode;
           moved = camera.moved;
+          // A seat asked for that the view has not built yet, which it would fly to once built (its refit keeps it), is
+          // dropped by the view too: the whole venue asked for, where the camera already goes, ends the wait and no more.
+          if (dropped) view?.show('overview');
           openSeatSection();
           if (state !== undefined) drawKey(state);
           drawChrome();
