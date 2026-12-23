@@ -175,7 +175,9 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
   // its name and its place in the order of Tab come and go, so that the status region in it is never made anew.
   const foot = make(doc, 'div', 'sp-foot', { role: 'group' });
   foot.append(notice, question.element, other.element, announcer.region, summary.element);
-  root.append(...(kind === 'map' ? [places.element, best.element] : [best.element, places.element]), cart.element, foot);
+  // The map keeps the form in a popover of its own, which Best available seats opens from its bar.
+  if (places.bestHome !== undefined) places.bestHome.append(best.element);
+  root.append(...(places.bestHome !== undefined ? [places.element] : kind === 'map' ? [places.element, best.element] : [best.element, places.element]), cart.element, foot);
   container.append(root);
   // The foot stays in sight at the bottom of the view, over what is below it, and takes at most 40% of the view's
   // height: what does not fit scrolls inside it (`picker.css`). The picker's controls keep a scroll margin of its

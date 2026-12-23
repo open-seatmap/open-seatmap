@@ -122,6 +122,8 @@ export interface Places {
   reopen: () => void;
   /** What the places have to say since this was last asked, a line each: the view says it with its own lines. */
   takeSaid?: () => string[];
+  /** Where the view puts its best-available form, where the places have such a place (the map's popover); else the view's own order. */
+  bestHome?: HTMLElement;
 }
 
 /** The places of the chart. `tap` is a press of a seat's button. */

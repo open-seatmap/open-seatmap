@@ -32,6 +32,18 @@ const canvasOf = (page: Page): Locator => page.locator('#picker canvas');
 const cartItems = (page: Page): Locator => page.locator('#picker .sp-cart li');
 const line = (page: Page): Locator => page.locator('#picker .sp-map-line');
 
+/** The bands the map reports it keeps clear at the top of its canvas (its bar) and at the bottom (its foot), in CSS pixels. */
+const bands = (page: Page): Promise<{ top: number; bottom: number }> =>
+  page.locator('#picker .sp-map').evaluate((map) => ({ top: Number(map.getAttribute('data-band-top')), bottom: Number(map.getAttribute('data-band-bottom')) }));
+
+/** What axe finds in the page, or in the parts of it named, by the rules of WCAG 2.1 A and AA: each violation's id and the elements it is of. */
+async function violations(page: Page, parts: string[] = []): Promise<{ id: string; targets: string[] }[]> {
+  let builder = new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']);
+  for (const part of parts) builder = builder.include(part);
+  const results = await builder.analyze();
+  return results.violations.map((violation) => ({ id: violation.id, targets: violation.nodes.map((node) => node.target.join(' ')) }));
+}
+
 /** Waits for the map to be drawn and the store done with its first look for the buyer's hold. */
 async function ready(page: Page): Promise<void> {
   await expect(canvasOf(page)).toBeVisible({ timeout: 20_000 });
@@ -74,7 +86,7 @@ function pixelOf(page: Page, colour: readonly number[], near: { x: number; y: nu
       const inside = (x: number, y: number): boolean => [-2, 0, 2].every((dx) => [-2, 0, 2].every((dy) => is(x + dx, y + dy)));
       let best: { x: number; y: number } | undefined;
       let nearest = Infinity;
-      // Below the band at the top that the line of words takes.
+      // Below a strip at the top, where the buttons of the map's bar lie.
       for (let y = Math.round(40 * ratio); y < height - 2; y += 2) {
         for (let x = 2; x < width - 2; x += 2) {
           if (!inside(x, y)) continue;
@@ -468,7 +480,7 @@ test("a refusal moves neither the map nor the list's first row of seats", async 
   expect(await topOf(firstRow)).toBe(listTop);
 });
 
-test('the line of words takes a tap: no seat under it is pressed', async ({ page }) => {
+test("the line of words in the map's foot takes a tap: no seat under it is pressed", async ({ page }) => {
   await page.goto('/demo/?chart=theatre-50');
   await ready(page);
   await settledReads(page);
@@ -477,14 +489,15 @@ test('the line of words takes a tap: no seat under it is pressed', async ({ page
   if (box === null) throw new Error('the canvas has no box');
   await holdNear(page, LOWER, { x: box.width / 2, y: box.height / 2 });
   await expect(line(page)).not.toHaveText('');
-  // Dragged until the first row of seats lies under the line.
+  // Dragged until the first row of seats lies under the line, in the foot over the canvas's bottom.
   const row = await find(page, LOWER, { x: box.width / 2, y: 0 });
   const lineBox = await line(page).boundingBox();
   if (lineBox === null) throw new Error('the line has no box');
   const middle = lineBox.y - box.y + lineBox.height / 2;
-  await page.mouse.move(box.x + row.x, box.y + row.y + 200);
+  expect(middle).toBeGreaterThan(box.height / 2);
+  await page.mouse.move(box.x + row.x, box.y + row.y + 20);
   await page.mouse.down();
-  await page.mouse.move(box.x + row.x, box.y + middle + 200, { steps: 8 });
+  await page.mouse.move(box.x + row.x, box.y + middle + 20, { steps: 8 });
   await page.mouse.up();
   await page.waitForTimeout(300);
   const calls = (): Promise<number> => page.evaluate(() => (window.demo?.service.calls ?? []).filter((call) => /^(create|change)Hold$/.test(call.method)).length);
@@ -516,8 +529,6 @@ function rowsClear(page: Page, from: number, to: number): Promise<{ clear: boole
   );
 }
 
-/** How far down the canvas the line reaches, in CSS pixels: its height, shown or not. */
-const lineBand = (page: Page): Promise<number> => line(page).evaluate((element) => element.getBoundingClientRect().height);
 
 /**
  * The fonts a test of where things lie runs its page in: the system's, and a wide one with the metrics of Linux's
@@ -546,7 +557,7 @@ async function inFont(page: Page, family: string | null): Promise<void> {
 }
 
 for (const font of FONTS) {
-  test(`at twice the size of text, and with a name of many lines, a fit and a zoom to a section keep the map below the line${font.name}`, async ({ page }) => {
+  test(`at twice the size of text, and with a name of many lines, a fit and a zoom to a section keep the map clear of the bar and of the foot whose line names it${font.name}`, async ({ page }) => {
     await inFont(page, font.family);
     // Twice the size of text, on a desktop, where the arena's fit is held by the canvas's height.
     await page.setViewportSize({ width: 1200, height: 900 });
@@ -563,16 +574,28 @@ for (const font of FONTS) {
     await ready(page);
     expect(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe('32px');
     await canvasOf(page).scrollIntoViewIfNeeded();
-    const band = await lineBand(page);
-    expect(band).toBeGreaterThan(50);
-    expect(await rowsClear(page, 0, band)).toEqual({ clear: true, painted: 0 });
-    // The zoom to a section: the section nearest the top middle of the canvas, whole below the line.
     const box = await canvasOf(page).boundingBox();
     if (box === null) throw new Error('the canvas has no box');
+    // The bands are those the page laid out: down to the bar's foot and its room, and up to the foot's top.
+    const fitted = await bands(page);
+    const laidOut = await page.evaluate(() => {
+      const canvas = document.querySelector('#picker canvas')?.getBoundingClientRect();
+      const bar = document.querySelector('#picker .sp-overlay')?.getBoundingClientRect();
+      const foot = document.querySelector('#picker .sp-map-foot')?.getBoundingClientRect();
+      return canvas === undefined || bar === undefined || foot === undefined ? undefined : { bar: bar.bottom - canvas.top, foot: canvas.bottom - foot.top };
+    });
+    if (laidOut === undefined) throw new Error('no frame');
+    expect(fitted.top).toBe(Math.ceil(laidOut.bar + 16));
+    expect(Math.abs(fitted.bottom - laidOut.foot)).toBeLessThanOrEqual(1);
+    expect(fitted.bottom).toBeGreaterThan(50);
+    expect(await rowsClear(page, 0, fitted.top)).toEqual({ clear: true, painted: 0 });
+    expect(await rowsClear(page, box.height - fitted.bottom, box.height)).toEqual({ clear: true, painted: 0 });
+    // The zoom to a section: the section nearest the top middle of the canvas, whole below the bar.
     await tapAt(page, await find(page, LOWER, { x: box.width / 2, y: 0 }));
     await page.waitForTimeout(800);
-    expect(await rowsClear(page, 0, await lineBand(page))).toEqual({ clear: true, painted: 0 });
-    // A name of many lines on a phone: the theatre's stalls named so, a seat of them held, and the whole map again.
+    expect(await rowsClear(page, 0, (await bands(page)).top)).toEqual({ clear: true, painted: 0 });
+    // A name of many lines on a phone: the theatre's stalls named so, a seat of them held, and the whole map again,
+    // above the foot that the line made taller.
     await page.setViewportSize({ width: 412, height: 915 });
     const long = 'The stalls nearest the stage, under the overhang of the first balcony';
     await page.goto(`/demo/?chart=theatre-50&rename=${encodeURIComponent(long)}`);
@@ -583,15 +606,16 @@ for (const font of FONTS) {
     if (phone === null) throw new Error('the canvas has no box');
     await holdNear(page, LOWER, { x: phone.width / 2, y: phone.height / 2 });
     await expect(line(page)).toContainText(long);
-    const lines = await lineBand(page);
-    expect(lines).toBeGreaterThan(70);
+    expect(await line(page).evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThan(70);
+    // The foot holds the line: the map is kept above the whole of it, scrolled inside itself or not.
+    const foot = await page.locator('#picker .sp-map-foot').evaluate((element) => element.getBoundingClientRect().height);
     await page.getByRole('button', { name: text('map.fit'), exact: true }).click();
     await page.waitForTimeout(800);
-    expect(await rowsClear(page, 0, lines)).toEqual({ clear: true, painted: 0 });
+    expect(await rowsClear(page, phone.height - foot, phone.height)).toEqual({ clear: true, painted: 0 });
   });
 }
 
-test('at three times the size of text, a long name takes at most half of the map in the line over it, the rest of its words scroll inside the line, and the keyboard reaches and scrolls it', async ({ page, browserName }) => {
+test('at three times the size of text, a long name takes at most half of the map in the line in its foot, the rest of its words scroll inside the line, and the keyboard reaches and scrolls it', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 412, height: 915 });
   await page.addInitScript(() => {
     const thrice = (): boolean => {
@@ -609,32 +633,83 @@ test('at three times the size of text, a long name takes at most half of the map
   await canvasOf(page).scrollIntoViewIfNeeded();
   const box = await canvasOf(page).boundingBox();
   if (box === null) throw new Error('the canvas has no box');
-  // A tap on the stalls: at this size it holds a seat of them, whose words in the line begin with the stalls' name.
-  await tapAt(page, await find(page, STALLS, { x: box.width / 2, y: box.height / 2 }));
+  // At this size the bar and the foot take much of the canvas, and the map keeps a quarter of it, partly under the foot.
+  // Wheeled in about the middle of what lies between them, and dragged until a seat of the stalls is there, the stalls
+  // are drawn large enough that a click holds that seat, whose words in the line begin with their name.
+  const open = await page.evaluate(() => {
+    const canvas = document.querySelector('#picker canvas')?.getBoundingClientRect();
+    const bar = document.querySelector('#picker .sp-overlay')?.getBoundingClientRect();
+    const foot = document.querySelector('#picker .sp-map-foot')?.getBoundingClientRect();
+    return canvas === undefined || bar === undefined || foot === undefined ? undefined : { top: bar.bottom - canvas.top, bottom: foot.top - canvas.top };
+  });
+  if (open === undefined) throw new Error('no frame');
+  expect(open.bottom - open.top).toBeGreaterThan(30);
+  const middle = { x: box.width / 2, y: (open.top + open.bottom) / 2 };
+  await wheelIn(page, middle, 3);
+  await page.waitForTimeout(400);
+  const stall = await find(page, STALLS, middle);
+  await page.mouse.move(box.x + middle.x, box.y + middle.y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + middle.x + middle.x - stall.x, box.y + middle.y + middle.y - stall.y, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  const seat = await find(page, STALLS, middle);
+  expect(seat.y).toBeGreaterThan(open.top);
+  expect(seat.y).toBeLessThan(open.bottom);
+  await tapAt(page, seat);
   await expect(line(page)).toContainText(long);
   const sizes = await line(page).evaluate((element) => {
-    const stage = element.parentElement as HTMLElement;
+    const stage = element.closest('.sp-map')?.querySelector('.sp-map-stage') as HTMLElement;
     return { line: element.getBoundingClientRect().height, stage: stage.getBoundingClientRect().height, scroll: element.scrollHeight, client: element.clientHeight };
   });
-  // Half of the map stays in sight below it, whatever the name and the size of text.
+  // Half of the map stays in sight above it, whatever the name and the size of text.
   expect(sizes.line).toBeLessThanOrEqual(sizes.stage / 2 + 1);
   expect(sizes.stage - sizes.line).toBeGreaterThan(100);
   // Nothing of the name is lost: what does not fit is in the line, and scrolls.
   expect(sizes.scroll).toBeGreaterThan(sizes.client);
-  // While it holds more than it shows it is a stop of Tab, after Show the whole map, named, and the keyboard scrolls it.
+  // While it holds more than it shows it is a stop of Tab, after Best available seats in the bar, named, and the keyboard
+  // scrolls it.
   await expect(line(page)).toHaveAttribute('tabindex', '0');
   await expect(line(page)).toHaveAttribute('role', 'group');
   await expect(line(page)).toHaveAttribute('aria-label', text('map.line'));
-  await page.getByRole('button', { name: text('map.fit'), exact: true }).focus();
+  await page.getByRole('button', { name: text('best.heading'), exact: true }).focus();
   await page.keyboard.press(browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab');
   await expect(line(page)).toBeFocused();
-  // Its focus ring is drawn inside it: the stage, which cuts what lies beyond its edge, would cut a ring outside.
+  // Its focus ring is drawn inside it: the foot, which cuts what lies beyond its edge, would cut a ring outside.
   expect(await line(page).evaluate((element) => [getComputedStyle(element).outlineStyle, getComputedStyle(element).outlineOffset])).toEqual(['solid', '-3px']);
   await page.keyboard.press('PageDown');
   await expect.poll(() => line(page).evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
   // And the map in this state raises no accessibility violation: a scroll box the keyboard reaches, with a name.
-  const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
-  expect(results.violations.map((violation) => ({ id: violation.id, targets: violation.nodes.map((node) => node.target.join(' ')) }))).toEqual([]);
+  expect(await violations(page)).toEqual([]);
+});
+
+test('axe finds no violation in the overlay bar and the foot', async ({ page }) => {
+  await page.goto('/demo/?chart=balcony-2-levels');
+  await ready(page);
+  await settledReads(page);
+  await find(page, STALLS, { x: 0, y: 0 });
+  const parts = ['#picker .sp-overlay', '#picker .sp-map-foot'];
+  // The level switch and Best available seats in the bar; the line, the key and the zoom buttons in the foot.
+  await expect(page.locator('#picker .sp-overlay').getByRole('button', { name: text('best.heading'), exact: true })).toBeVisible();
+  await expect(page.locator('#picker .sp-map-foot .sp-zoom').getByRole('button')).toHaveCount(3);
+  expect(await page.locator('#picker .sp-map-foot .sp-legend li').count()).toBeGreaterThan(2);
+  expect(await violations(page, parts)).toEqual([]);
+  // The popover open, its form in it.
+  await page.getByRole('button', { name: text('best.heading'), exact: true }).click();
+  await expect(page.locator('#picker .sp-best-pop .sp-best')).toBeVisible();
+  expect(await violations(page, [...parts, '#picker .sp-best-pop'])).toEqual([]);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#picker .sp-best-pop')).toBeHidden();
+  await expect(page.getByRole('button', { name: text('best.heading'), exact: true })).toBeFocused();
+  // A seat held, which the line names; on the balcony, with its own marks in the key.
+  const box = await canvasOf(page).boundingBox();
+  if (box === null) throw new Error('the canvas has no box');
+  await holdNear(page, STALLS, { x: box.width / 2, y: box.height / 2 });
+  await expect(line(page)).not.toHaveText('');
+  expect(await violations(page, parts)).toEqual([]);
+  await page.getByRole('button', { name: text('level.name', { name: 'Balcony' }), exact: true }).click();
+  await expect(page.locator('#picker .sp-map-foot .sp-legend')).toContainText(text('seat.restrictedView'));
+  expect(await violations(page, parts)).toEqual([]);
 });
 
 test('while a message lies over the canvas, a fit keeps the map clear of it', async ({ page }) => {
@@ -743,7 +818,7 @@ test("with the map shown, the line of the hold in the foot shows how many seats,
 });
 
 for (const font of FONTS) {
-  test(`on a phone the map comes first and the best-seats form after it; neither a refusal nor a hold moves the canvas, nor the list's rows${font.name}`, async ({ page, browserName }) => {
+  test(`on a phone the map comes first, its best-seats form in a popover of its bar; neither a refusal nor a hold moves the canvas, nor the list's rows${font.name}`, async ({ page, browserName }) => {
     await inFont(page, font.family);
     const forward = browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
     await page.setViewportSize({ width: 412, height: 915 });
@@ -752,25 +827,35 @@ for (const font of FONTS) {
     await settledReads(page);
     const canvas = canvasOf(page);
     const form = page.locator('#picker .sp-map-view .sp-best');
-    await expect(form).toBeVisible();
-    // As the page opens: the whole canvas on the first screen, and the form below it.
+    await expect(form).toBeHidden();
+    // As the page opens: the whole canvas on the first screen.
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
     const first = await canvas.boundingBox();
-    const below = await form.boundingBox();
-    if (first === null || below === null) throw new Error('no box');
+    if (first === null) throw new Error('no box');
     expect(first.y + first.height).toBeLessThanOrEqual(915);
-    expect(below.y).toBeGreaterThanOrEqual(first.y + first.height);
-    // From the Map button, Tab goes through the map's three buttons, then to the form's first control.
+    // From the Map button, Tab goes to Best available seats in the map's bar, then through the zoom buttons in its foot.
     await page.getByRole('button', { name: text('view.map'), exact: true }).focus();
     const stops: string[] = [];
     for (let presses = 0; presses < 4; presses += 1) {
       await page.keyboard.press(forward);
       stops.push(await page.evaluate(() => (document.activeElement?.matches('select') === true ? 'select' : (document.activeElement?.textContent ?? ''))));
     }
-    expect(stops).toEqual([text('map.zoomIn'), text('map.zoomOut'), text('map.fit'), 'select']);
+    expect(stops).toEqual([text('best.heading'), text('map.zoomIn'), text('map.zoomOut'), text('map.fit')]);
+    // Best available seats opens the form over the map, its first control taking the focus, and moves nothing.
+    const top = await topOf(canvas);
+    await page.getByRole('button', { name: text('best.heading'), exact: true }).click();
+    await expect(form).toBeVisible();
+    expect(await page.evaluate(() => (document.activeElement?.matches('select') === true ? 'select' : ''))).toBe('select');
+    const over = await form.boundingBox();
+    if (over === null) throw new Error('no box');
+    expect(over.y).toBeGreaterThanOrEqual(first.y);
+    expect(over.y).toBeLessThan(first.y + first.height);
+    expect(await topOf(canvas), 'the popover').toBe(top);
+    await page.keyboard.press('Escape');
+    await expect(form).toBeHidden();
     // A refusal, then a hold: the canvas stays where it was.
     await page.evaluate(() => window.scrollTo(0, 0));
-    const top = await topOf(canvas);
+    expect(await topOf(canvas)).toBe(top);
     const companion = await companionOf(page);
     if (companion === undefined) throw new Error('no companion seat found');
     // One click: a press and its release sent apart may come more than 300 ms apart on a busy machine, which is no tap.

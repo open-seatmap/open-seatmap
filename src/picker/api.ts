@@ -105,6 +105,13 @@ export interface PickerOptions {
    * Default `false`. The store does not read it.
    */
   touchPreview?: boolean;
+  /**
+   * Whether the map's key lists each category after the marks, with its
+   * colour, its name and its price. `false` leaves the categories out, for a
+   * host that draws its own key of them. Read once. Default `true`. The
+   * store does not read it.
+   */
+  legendCategories?: boolean;
   /** The most seats and places together the buyer may choose. The map's `rules.maxSeatsPerOrder` applies as well, and the smaller wins. */
   maxSeats?: number;
   /** Whether a tap on a seat of another category than the hold's is not sent. The service has the rule; this spares the call. */

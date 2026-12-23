@@ -11,7 +11,7 @@
  * A seat's state is never told by its colour alone: a taken seat is struck
  * through and dashed, a seat of the buyer's has a double border and bold
  * text, a seat on its way has a dotted border, and a seat's flags are words.
- * The legend of the map draws each mark of the canvas by its shape. Every
+ * The key of the map draws each mark as the canvas draws it. Every
  * label wraps anywhere, so that a long name never makes the list scroll
  * sideways, and takes its direction from its own text. A button that is
  * pressed (a view, a level) has a thicker border and bold text.
@@ -373,37 +373,38 @@
   font-weight: 700;
 }
 
-/* The map. The canvas fills a stage of its own height; it takes every touch, so the page is scrolled beside it. */
+/*
+ * The map: a frame of one cell, the canvas in it, with the bar and the slot under it over the canvas's top edge, and
+ * the foot over its bottom edge; the popover of the best-available form lies over it too. The canvas fills a stage of
+ * its own height and takes every touch, so the page is scrolled beside it.
+ */
 .sp-list .sp-map {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   margin: 0.5rem 0;
 }
 
-.sp-list .sp-map-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-}
-
 /*
- * The map's buttons and its canvas, in one block as tall as one row of buttons (44px, a control's least height) and
- * the canvas's own height. Where the buttons take more rows (a narrow phone, a wide font, larger text, a host's longer
- * texts), the canvas gives those rows up, down to its least height, rather than move down: what follows the buttons
- * ends where it did, and a phone's first screen still holds the whole canvas.
+ * The canvas and the bar over it, in one block: the stage spans the bar's row, the slot's and the rest. The bar takes
+ * rows of the canvas where its buttons take more than one row (a narrow phone, a wide font, larger text, a host's
+ * longer texts); the canvas never moves down for them, so that what follows ends where it did, and a phone's first
+ * screen still holds the whole canvas.
  */
 .sp-list .sp-map-top {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto 1fr;
+  grid-row: 1;
+  grid-column: 1;
   min-height: calc(24rem + 44px + 1rem);
   min-height: calc(min(65vh, 36rem) + 44px + 1rem);
 }
 
 .sp-list .sp-map-stage {
   position: relative;
-  flex: 1 0 auto;
+  grid-row: 1 / -1;
+  grid-column: 1;
   min-height: 14rem;
-  margin: 0.5rem 0;
   overflow: hidden;
   border: 1px solid var(--sp-section-stroke, #8C959F);
   border-radius: 6px;
@@ -425,39 +426,138 @@
 }
 
 /*
- * The words of the map: what was tapped, or what is in its middle. They lie over the top edge of the canvas, so
- * that they are seen with the map and never move it under a finger. A tap on them is theirs, and does nothing: it
- * never reaches a seat they hide. A fit and a zoom to a place keep the map below them, by their measured height.
- * They take at most half of the map, so that a long name at a large size of text never covers all of it: what does
- * not fit scrolls inside them, and every word is also said in the status region.
+ * The bar, inset 16px inside the canvas's top edge (12px in a phone's window): the level switch at its start, Best
+ * available seats or the fit button at its end. Between its buttons a touch reaches the canvas. The slot under it holds
+ * a host's own element, 8px below it; with nothing in it, it takes no room.
+ */
+.sp-list .sp-overlay {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+  grid-row: 1;
+  grid-column: 1;
+  z-index: 1;
+  margin: 16px 16px 0;
+  pointer-events: none;
+}
+
+.sp-list .sp-overlay-start,
+.sp-list .sp-overlay-end {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.sp-list .sp-overlay-end {
+  margin-inline-start: auto;
+}
+
+.sp-list .sp-overlay-slot {
+  grid-row: 2;
+  grid-column: 1;
+  z-index: 1;
+  min-width: 0;
+  padding: 8px 16px 0;
+  pointer-events: none;
+}
+
+.sp-list .sp-overlay button,
+.sp-list .sp-overlay-slot > * {
+  pointer-events: auto;
+}
+
+.sp-list .sp-overlay-slot:empty {
+  display: none;
+}
+
+@media (max-width: 767.98px) {
+  .sp-list .sp-overlay {
+    margin: 12px 12px 0;
+  }
+
+  .sp-list .sp-overlay-slot {
+    padding: 8px 12px 0;
+  }
+}
+
+/*
+ * The foot, inside the canvas's bottom edge: the line, then the key, and the zoom buttons after it, or under it where
+ * the two do not fit side by side. A fit and a zoom to a place keep the map above it, by its measured height, so it
+ * hides no seat there; a tap on it is its own, and never reaches a seat under it. It takes at most half of the map's
+ * least height, and scrolls inside itself beyond that (larger text, a narrow map): a height of the map's own, not a
+ * share of the cell, which would grow the map with what the foot holds.
+ */
+.sp-list .sp-map-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.25rem 0.75rem;
+  grid-row: 1;
+  grid-column: 1;
+  align-self: end;
+  z-index: 1;
+  min-width: 0;
+  max-height: calc((24rem + 44px + 1rem) / 2);
+  max-height: calc((min(65vh, 36rem) + 44px + 1rem) / 2);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0 1px 1px;
+  padding: 0.25rem 15px 15px;
+  border-radius: 0 0 5px 5px;
+  background: var(--sp-background, #FFFFFF);
+}
+
+/*
+ * The words of the map: what was tapped, the seat under a mouse, or what is in the middle of the map, on a row of their
+ * own. The row is kept with no words, so that what they say never moves the map. A long name at a large size of text
+ * scrolls inside them past a quarter of the window's height, and every word is also said in the status region.
  */
 .sp-list .sp-map-line {
-  position: absolute;
-  top: 0;
-  right: 0;
-  left: 0;
-  max-height: 50%;
+  flex: 1 0 100%;
+  max-height: 25vh;
   overflow-y: auto;
   overscroll-behavior: contain;
   margin: 0;
-  padding: 0.25rem 0.5rem;
   font-weight: 600;
-  background: var(--sp-background, #FFFFFF);
-  border-bottom: 1px solid var(--sp-section-stroke, #8C959F);
 }
 
-/* While it holds more than it shows it is a stop of Tab: its ring is drawn inside it, where the stage does not cut it. */
+/* While it holds more than it shows it is a stop of Tab: its ring is drawn inside it, where the foot does not cut it. */
 .sp-list .sp-map-line:focus-visible {
   outline-offset: -3px;
 }
 
-/* With nothing to say it is unseen and takes no tap, and keeps its height: the band a fit keeps the map below. */
+/* With nothing to say it is unseen, and keeps its row. */
 .sp-list .sp-map-line:empty {
   visibility: hidden;
 }
 
 .sp-list .sp-map-line:empty::before {
   content: "\00a0";
+}
+
+/* The popover of the best-available form, under the bar's end. */
+.sp-list .sp-best-pop {
+  grid-row: 1;
+  grid-column: 1;
+  align-self: start;
+  justify-self: end;
+  z-index: 2;
+  width: 22.5rem;
+  max-width: calc(100% - 32px);
+  max-height: calc(100% - 84px);
+  overflow-y: auto;
+  margin: 68px 16px 0;
+  padding: 0 1rem;
+  border: 1px solid var(--sp-section-stroke, #8C959F);
+  border-radius: 12px;
+  background: var(--sp-background, #FFFFFF);
+}
+
+.sp-list .sp-map-area {
+  grid-column: 1;
 }
 
 .sp-list .sp-map-area:empty {
@@ -472,12 +572,13 @@
   clip: rect(0 0 0 0);
 }
 
-/* The legend: each category with its colour, and each mark of the canvas, drawn by its shape. */
+/* The key: each mark of the canvas the shown level has, drawn as the canvas draws it, then each category. */
 .sp-list .sp-legend {
   display: flex;
+  flex: 1 1 12rem;
   flex-wrap: wrap;
-  gap: 0.5rem 1rem;
-  margin: 0.5rem 0;
+  gap: 0.25rem 1rem;
+  margin: 0;
   padding: 0;
   list-style: none;
 }
@@ -489,93 +590,12 @@
   min-width: 0;
 }
 
-.sp-list .sp-mark {
-  position: relative;
+.sp-list .sp-legend-item > svg {
   flex: none;
-  display: inline-block;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
 }
 
-.sp-list .sp-mark--category {
-  background: var(--sp-swatch, var(--sp-seat-free, #57606A));
-}
-
-.sp-list .sp-mark--free {
-  background: var(--sp-seat-free, #57606A);
-}
-
-.sp-list .sp-mark--taken {
-  border: 1.5px solid var(--sp-seat-taken, #818B98);
-}
-
-.sp-list .sp-mark--taken::after {
-  content: "";
-  position: absolute;
-  top: -1px;
-  bottom: -1px;
-  left: 50%;
-  width: 1.5px;
-  margin-left: -0.75px;
-  background: var(--sp-seat-taken, #818B98);
-  transform: rotate(45deg);
-}
-
-.sp-list .sp-mark--yours {
-  background: var(--sp-seat-yours, #1A7F37);
-}
-
-.sp-list .sp-mark--yours::after {
-  content: "";
-  position: absolute;
-  top: 2px;
-  left: 5px;
-  width: 4px;
-  height: 7px;
-  border: solid var(--sp-background, #FFFFFF);
-  border-width: 0 2px 2px 0;
-  transform: rotate(45deg);
-}
-
-.sp-list .sp-mark--pending {
-  border: 2px dotted var(--sp-seat-pending, #9A6700);
-}
-
-.sp-list .sp-mark--pending::after {
-  content: "";
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 4px;
-  height: 4px;
-  margin: -2px 0 0 -2px;
-  border-radius: 50%;
-  background: var(--sp-seat-pending, #9A6700);
-}
-
-.sp-list .sp-mark--wheelchair,
-.sp-list .sp-mark--companion {
-  border-radius: 0;
-  border: 1.5px solid var(--sp-text, #1F2328);
-}
-
-.sp-list .sp-mark--companion {
-  transform: rotate(45deg) scale(0.75);
-}
-
-.sp-list .sp-mark--restricted {
-  border: 1.5px solid var(--sp-text, #1F2328);
-}
-
-.sp-list .sp-mark--restricted::before {
-  content: "";
-  position: absolute;
-  top: -5px;
-  right: 1px;
-  left: 1px;
-  height: 1.5px;
-  background: var(--sp-text, #1F2328);
+.sp-list .sp-zoom {
+  margin-inline-start: auto;
 }
 
 /*
@@ -617,31 +637,8 @@
     border-color: Highlight;
   }
 
-  /* The marks of the legend that are filled keep their fill, in the system's colours the canvas draws them in. */
-  .sp-list .sp-mark--free,
-  .sp-list .sp-mark--yours,
-  .sp-list .sp-mark--yours::after,
-  .sp-list .sp-mark--pending::after,
-  .sp-list .sp-mark--taken::after,
-  .sp-list .sp-mark--restricted::before {
+  /* The marks of the key keep their colours: the map draws them in the system's colours here, as it draws the canvas. */
+  .sp-list .sp-legend-item > svg {
     forced-color-adjust: none;
-  }
-
-  .sp-list .sp-mark--free,
-  .sp-list .sp-mark--restricted::before {
-    background: CanvasText;
-  }
-
-  .sp-list .sp-mark--yours,
-  .sp-list .sp-mark--pending::after {
-    background: Highlight;
-  }
-
-  .sp-list .sp-mark--yours::after {
-    border-color: Canvas;
-  }
-
-  .sp-list .sp-mark--taken::after {
-    background: GrayText;
   }
 }

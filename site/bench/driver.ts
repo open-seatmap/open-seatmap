@@ -14,10 +14,11 @@
 // draw of the map begins with, so that a phase in which the map did not draw
 // is seen not to have measured it.
 //
-// Where to put the fingers is worked out from the chart and the canvas's
-// size, as the map fits a level: near enough to land on the lower tier, not
-// to the pixel. The tap is the one place where a pixel counts, and it looks
-// for a seat about the point it aims at, as a buyer does.
+// Where to put the fingers is worked out from the chart, the canvas's size
+// and the bands the map reports it keeps clear at the top and the bottom of
+// the canvas, as the map fits a level: near enough to land on the lower tier,
+// not to the pixel. The tap is the one place where a pixel counts, and it
+// looks for a seat about the point it aims at, as a buyer does.
 
 import type { RecordedPhase } from '../../scripts/bench-budget.mjs';
 import type { Chart } from '../../src/format/index';
@@ -33,13 +34,41 @@ export const PHASE_MS = 10_000;
 const STROKE_MS = 500;
 /** The seat pitch the zoom goes to and the seats are panned at, in CSS pixels: the seats level, with room to spare. */
 export const SEATS_PITCH_PX = 20;
+/**
+ * The seat pitch the tap is made at, in CSS pixels: a click of a mouse, which holds a seat drawn 20 pixels or more from
+ * the next. The fit the driver works out from the chart may land the seats level a little short of 20.
+ */
+export const TAP_PITCH_PX = 24;
 /** The pitch of the arena's seats, in its units. */
 export const SEAT_PITCH = 50;
 /** How far apart the two fingers of a pinch are at the fit, in CSS pixels. */
 const PINCH_FROM_PX = 24;
-/** What the map keeps clear above a fit (its line) and round it, in CSS pixels, as it fits a level. */
-const LINE_BAND_PX = 32;
+/** The room the map keeps round a fit, in CSS pixels, inside the bands it reports. */
 const FIT_PADDING = 24;
+/** The least share of the canvas's height the map keeps for the level, whatever its bands say. */
+const MAP_LEAST = 0.25;
+
+/** The bands the map keeps clear at the top of its canvas (its bar) and at the bottom (its foot), in CSS pixels. */
+export interface Bands {
+  top: number;
+  bottom: number;
+}
+
+/**
+ * The bands the map reports on its element once it has measured them
+ * (`data-band-top` and `data-band-bottom`, whole CSS pixels). A page whose
+ * map reports none, or not whole pixels, is refused: the driver has no band
+ * of its own to put in their place.
+ */
+export function bandsOf(map: { getAttribute(name: string): string | null } | null): Bands {
+  const read = (name: string): number => {
+    const value = map?.getAttribute(name);
+    const number = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : NaN;
+    if (!Number.isSafeInteger(number)) throw new Error(`the map reports no ${name.replace('data-', '')} in whole pixels`);
+    return number;
+  };
+  return { top: read('data-band-top'), bottom: read('data-band-bottom') };
+}
 
 /** A draw of the map: when it began, and when the frame after it began, which is when it had been shown; by `performance.now()`. */
 export interface Drawn {
@@ -154,7 +183,7 @@ export async function idle(ms: number): Promise<void> {
   }
 }
 
-/** A finger on the canvas: the pointer events of one touch. */
+/** A finger on the canvas: the pointer events of one touch; or a mouse, its main button. */
 class Finger {
   private down_ = false;
   private at: Point = { x: 0, y: 0 };
@@ -162,6 +191,7 @@ class Finger {
   constructor(
     private readonly target: HTMLElement,
     private readonly id: number,
+    private readonly pointerType: 'touch' | 'mouse' = 'touch',
   ) {}
 
   private send(type: string, point: Point): void {
@@ -170,8 +200,8 @@ class Finger {
     this.target.dispatchEvent(
       new PointerEvent(type, {
         pointerId: this.id,
-        pointerType: 'touch',
-        isPrimary: this.id % 2 === 1,
+        pointerType: this.pointerType,
+        isPrimary: this.pointerType === 'mouse' || this.id % 2 === 1,
         clientX: box.left + point.x,
         clientY: box.top + point.y,
         button: type === 'pointermove' ? -1 : 0,
@@ -210,10 +240,10 @@ class Finger {
   }
 }
 
-/** Makes fingers on a target, each with a pointer id of its own, as each new touch has. */
-export function fingers(target: HTMLElement): () => Finger {
+/** Makes fingers on a target, each with a pointer id of its own, as each new touch has; or a mouse, whose id is 1. */
+export function fingers(target: HTMLElement, pointerType: 'touch' | 'mouse' = 'touch'): () => Finger {
   let next = 1;
-  return () => new Finger(target, (next += 1));
+  return () => new Finger(target, pointerType === 'mouse' ? 1 : (next += 1), pointerType);
 }
 
 /** No draws at all: the count of a page with no map on it yet, for frames recorded before the picker is made. */
@@ -347,10 +377,11 @@ export interface Fit {
  * The fit of the arena's one level on a canvas of `width` by `height` CSS
  * pixels, as the map makes it: the level's bounds (its seats widened by a
  * seat's pitch, its standing areas and its shapes) in the canvas less the
- * band of the line at the top and a padding round it, in the middle of what
- * is left.
+ * bands the map reports at its top and its bottom, which leave it at least a
+ * quarter of the canvas, and a padding round it, in the middle of what is
+ * left.
  */
-export function fitOf(chart: Chart, width: number, height: number): Fit {
+export function fitOf(chart: Chart, width: number, height: number, bands: Bands): Fit {
   let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];
   const add = (x: number, y: number, by = 0): void => {
     minX = Math.min(minX, x - by);
@@ -362,12 +393,15 @@ export function fitOf(chart: Chart, width: number, height: number): Fit {
   for (const section of level?.sections ?? []) for (const row of section.rows) for (const seat of row.seats) add(seat.x, seat.y, SEAT_PITCH);
   for (const area of level?.areas ?? []) for (const [x, y] of area.shape) add(x, y);
   for (const shape of level?.shapes ?? []) for (const [x, y] of shape.points) add(x, y);
-  const below = height - LINE_BAND_PX;
-  const scale = Math.min((width - 2 * FIT_PADDING) / (maxX - minX), (below - 2 * FIT_PADDING) / (maxY - minY));
+  const room = height * (1 - MAP_LEAST);
+  const above = Math.max(0, Math.min(bands.top, room));
+  const under = Math.max(0, Math.min(bands.bottom, room - above));
+  const between = height - above - under;
+  const scale = Math.min((width - 2 * FIT_PADDING) / (maxX - minX), (between - 2 * FIT_PADDING) / (maxY - minY));
   const [middleX, middleY] = [(minX + maxX) / 2, (minY + maxY) / 2];
   return {
     scale,
-    toCanvas: ([x, y]) => ({ x: width / 2 + (x - middleX) * scale, y: LINE_BAND_PX + below / 2 + (y - middleY) * scale }),
+    toCanvas: ([x, y]) => ({ x: width / 2 + (x - middleX) * scale, y: above + between / 2 + (y - middleY) * scale }),
   };
 }
 
@@ -435,9 +469,12 @@ export function aboutPoint(centre: Point, step: number, reach: number): Point[] 
   return points;
 }
 
-/** A tap of a finger at `point`: down, a few frames, and up; `beforeUp` is called just before it is lifted. */
-export async function tap(canvas: HTMLElement, point: Point, beforeUp: () => void): Promise<void> {
-  const finger = fingers(canvas)();
+/**
+ * A tap at `point`: down, a few frames, and up; `beforeUp` is called just before it is lifted. Of a finger, or of a
+ * mouse's main button: a click.
+ */
+export async function tap(canvas: HTMLElement, point: Point, beforeUp: () => void, pointerType: 'touch' | 'mouse' = 'touch'): Promise<void> {
+  const finger = fingers(canvas, pointerType)();
   finger.down(point);
   // About a tenth of a second on the glass, as a tap is, and well under the map's longest tap.
   await idle(80);

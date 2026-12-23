@@ -15,12 +15,13 @@ import { createPicker, type Picker } from '../create';
 import { formatString, type StringKey } from '../strings';
 import { BALCONY, FRESH, HALL, HOLD_READS_OFF, T0, THEATRE, deferred, ids, rig, type Rig, type RigOptions } from '../rig.test';
 import { DOTS_FROM_PX, detailOf, lodFor, type Lod } from './lod';
-import { LINE_BAND_PX, TAP_ZOOM_PITCH_PX, fitBelowLine, mountMapView } from './map-view';
+import { TAP_ZOOM_PITCH_PX, mountMapView } from './map-view';
+import { markSvg, type MarkColours, type MarkSpec } from './marks';
 import type { ModelLevel, ModelSection } from './model';
 import { RecordingContext } from './recording-context';
 import { draw, type DrawState } from './renderer';
 import { seatAt, sectionAt } from './seat-index';
-import { fit, viewRect, type Viewport } from './viewport';
+import { fit, fitBelowLine, viewRect, type Viewport } from './viewport';
 import { zoomAbout } from './gestures';
 import { defaultTheme, type PickerTheme } from '../theme';
 
@@ -29,7 +30,14 @@ vi.mock('./renderer', async (importOriginal) => {
   return { ...actual, draw: vi.fn(actual.draw) };
 });
 
+// The fit the map asks for, read as it is asked: the map calls it from this module.
+vi.mock('./viewport', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./viewport')>();
+  return { ...actual, fitBelowLine: vi.fn(actual.fitBelowLine) };
+});
+
 const drawMock = vi.mocked(draw);
+const fitBelowLineSpy = vi.mocked(fitBelowLine);
 const ARENA = generateArena();
 const text = (key: StringKey, vars: Record<string, string | number> = {}): string => formatString(undefined, key, vars);
 const join = (...parts: string[]): string => parts.join(text('text.separator'));
@@ -122,6 +130,7 @@ function matchMedia(media: string): MediaQueryList {
 const FORCED = '(forced-colors: active)';
 const REDUCED = '(prefers-reduced-motion: reduce)';
 const PHONE = '(max-width: 767.98px)';
+const FINE = '(pointer: fine)';
 
 interface Browser {
   dpr?: number;
@@ -129,6 +138,8 @@ interface Browser {
   reduced?: boolean;
   /** A window narrower than 768 CSS pixels, a phone's: its media query matches. */
   narrow?: boolean;
+  /** A mouse or a trackpad, a fine pointer: its media query matches. Else the page has a coarse one, a finger's. */
+  fine?: boolean;
   /** No 2D context: `getContext` answers `null`, and the page has no CanvasRenderingContext2D. */
   noCanvas?: boolean;
 }
@@ -152,6 +163,7 @@ function install(browser: Browser = {}): void {
   queryOf(FORCED).matches = browser.forced === true;
   queryOf(REDUCED).matches = browser.reduced !== false;
   queryOf(PHONE).matches = browser.narrow === true;
+  queryOf(FINE).matches = browser.fine === true;
 }
 
 const ended: (() => void)[] = [];
@@ -165,6 +177,7 @@ afterEach(() => {
   queries.clear();
   StandInObserver.made = [];
   drawMock.mockClear();
+  fitBelowLineSpy.mockClear();
   vi.useRealTimers();
 });
 
@@ -340,22 +353,347 @@ const levelButton = (r: MapRig, name: string): HTMLButtonElement => r.button(tex
 /** The level of detail a draw drew a place at, from what it was handed: as the renderer works it out. */
 const lodOf = (drawn: Drawn, placeId: string): Lod => detailOf(placeOf(drawn.level, placeId), drawn.viewport.scale, drawn.state.taken, drawn.state.lods).lod;
 
+/** The names of the buttons in an element that are shown: none in a hidden element. */
+const names = (element: Element): string[] =>
+  [...element.querySelectorAll('button')].filter((made) => made.closest('[hidden]') === null).map((made) => made.getAttribute('aria-label') ?? made.textContent ?? '');
+
+/** Gives an element of a root the box `getBoundingClientRect` answers: every edge 0 but those given. */
+function rectOf(root: Element, selector: string, edges: Partial<DOMRect>): void {
+  const element = root.querySelector<HTMLElement>(selector);
+  if (element === null) throw new Error(`no ${selector}`);
+  element.getBoundingClientRect = () => ({ x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, toJSON: () => ({}), ...edges }) as DOMRect;
+}
+
+/** The bands at the top and the bottom of the canvas that the map reports it keeps clear, in CSS pixels. */
+function bandsOf(r: MapRig): [number, number] {
+  const map = r.container.querySelector('.sp-map');
+  const top = map?.getAttribute('data-band-top');
+  const bottom = map?.getAttribute('data-band-bottom');
+  if (top === null || top === undefined || bottom === null || bottom === undefined) throw new Error('the map reports no bands');
+  return [Number(top), Number(bottom)];
+}
+
+/** The words of each item of the map's key, in order. */
+const keyOf = (r: MapRig): string[] => [...r.container.querySelectorAll('.sp-map-foot .sp-legend li')].map((item) => item.textContent ?? '');
+
+describe('the frame', () => {
+  const yours = text('seat.yours');
+  const taken = text('seat.taken');
+  const pending = text('seat.pending');
+  const wheelchair = text('seat.wheelchair');
+  const companion = text('seat.companion');
+  const restricted = text('seat.restrictedView');
+  const categoryText = { A: { name: 'Band A', price: 'CA$25.00' }, B: { name: 'Band B', price: 'CA$15.00' } };
+  const bands = [join('Band A', 'CA$25.00'), join('Band B', 'CA$15.00')];
+
+  it('the overlay bar holds the level switch and Best available seats; on a fine pointer the zoom group of three sits in the foot', async () => {
+    const r = await mapRig({ chart: BALCONY, fine: true });
+    const root = r.container;
+    expect(names(root.querySelector('.sp-overlay')!)).toEqual(expect.arrayContaining(['Best available seats']));
+    expect(names(root.querySelector('.sp-map-foot .sp-zoom')!)).toEqual(['Zoom in', 'Zoom out', 'Show the whole map']);
+    // The level switch first, at the bar's start; Best available seats at its end; nothing of the zoom in the bar.
+    expect(names(root.querySelector('.sp-overlay-start')!)).toEqual([text('level.name', { name: 'Stalls' }), text('level.name', { name: 'Balcony' })]);
+    expect(names(root.querySelector('.sp-overlay-end')!)).toEqual([text('best.heading')]);
+    // The frame's parts in the order of the document: the bar and the slot over the canvas, then the foot.
+    const map = root.querySelector('.sp-map');
+    expect([...(map?.children ?? [])].map((child) => child.className)).toEqual(['sp-map-top', 'sp-map-foot', 'sp-best-pop', 'sp-map-area', 'sp-probe']);
+    expect([...(root.querySelector('.sp-map-top')?.children ?? [])].map((child) => child.className)).toEqual(['sp-overlay', 'sp-overlay-slot', 'sp-map-stage']);
+    expect(root.querySelector('.sp-overlay-slot')?.childNodes.length).toBe(0);
+    expect(root.querySelector('.sp-map-stage > canvas')?.getAttribute('aria-hidden')).toBe('true');
+    expect([...(root.querySelector('.sp-map-foot')?.children ?? [])].map((child) => child.className.split(' ')[0])).toEqual(['sp-map-line', 'sp-legend', 'sp-zoom']);
+    // The zoom buttons work from the foot.
+    const before = r.last().viewport.scale;
+    root.querySelector<HTMLButtonElement>('.sp-zoom .sp-zoom-in')?.click();
+    await r.frames(1);
+    expect(r.last().viewport.scale).toBeCloseTo(2 * before, 9);
+  });
+
+  it('on a coarse pointer no zoom group is shown at fit, and one button named "Show the whole map" appears in the bar once zoomed', async () => {
+    const r = await mapRig();
+    const root = r.container;
+    const bar = root.querySelector('.sp-overlay')!;
+    expect(names(root.querySelector('.sp-map-foot')!)).toEqual([]);
+    expect(names(bar)).toEqual([]);
+    // Zoomed by a pinch: the one button, at the bar's end.
+    await r.pinch(206, 400, 1.6);
+    expect(names(bar)).toEqual(['Show the whole map']);
+    expect(names(root.querySelector('.sp-overlay-end')!)).toEqual(['Show the whole map']);
+    expect(names(root.querySelector('.sp-map-foot')!)).toEqual([]);
+    // It shows the whole map, and goes, as at the fit.
+    const fitted = r.draws()[0]?.viewport;
+    root.querySelector<HTMLButtonElement>('.sp-overlay-end .sp-fit')?.click();
+    await r.frames(2);
+    expect(r.last().viewport).toEqual(fitted);
+    expect(names(bar)).toEqual([]);
+    // A mouse comes: the zoom group and Best available seats are shown, and the bar's own fit goes, zoomed or not.
+    await r.pinch(206, 400, 1.6);
+    setMedia(FINE, true);
+    expect(names(bar)).toEqual([text('best.heading')]);
+    expect(names(root.querySelector('.sp-map-foot')!)).toEqual(['Zoom in', 'Zoom out', 'Show the whole map']);
+    setMedia(FINE, false);
+    expect(names(bar)).toEqual(['Show the whole map']);
+  });
+
+  it('the fit keeps the level inside the top band the bar and the slot measure and the bottom band the foot measures', async () => {
+    const W = 1200;
+    const H = 800;
+    const r = await mapRig({ chart: ARENA, fine: true, width: W, height: H });
+    const root = r.container;
+    const setRect = (selector: string, edges: Partial<DOMRect>): void => rectOf(root, selector, edges);
+    const fitNow = async (): Promise<void> => {
+      root.querySelector<HTMLButtonElement>('.sp-zoom .sp-zoom-fit')?.click();
+      await r.frames(2);
+    };
+    setRect('.sp-overlay', { bottom: 60 });
+    setRect('.sp-overlay-slot', { height: 52 });
+    setRect('.sp-map-foot', { height: 64 });
+    await fitNow();
+    expect(fitBelowLineSpy).toHaveBeenLastCalledWith(expect.anything(), W, H, 60 + 52 + 16, 64);
+    expect(root.querySelector('.sp-map')!.getAttribute('data-band-top')).toBe('128');
+    expect(root.querySelector('.sp-map')!.getAttribute('data-band-bottom')).toBe('64');
+    // The level between the two, by the padding, and the draw keeps its labels below the top one.
+    const { level, viewport, state } = r.last();
+    expect((level.bounds[1] - viewport.y) * viewport.scale).toBeGreaterThanOrEqual(128 + 24 - 1e-6);
+    expect((level.bounds[3] - viewport.y) * viewport.scale).toBeLessThanOrEqual(H - 64 - 24 + 1e-6);
+    expect(state.bandTop).toBe(128);
+    // Measured from the canvas's top: a canvas 100 px down the page, the bar's foot 160 px down.
+    setRect('canvas', { top: 100, bottom: 900, height: 800 });
+    setRect('.sp-overlay', { top: 116, bottom: 160 });
+    await fitNow();
+    expect(fitBelowLineSpy).toHaveBeenLastCalledWith(expect.anything(), W, H, 60 + 52 + 16, 64);
+    // Whole pixels, rounded up.
+    setRect('.sp-overlay', { top: 116, bottom: 160.4 });
+    await fitNow();
+    expect(fitBelowLineSpy).toHaveBeenLastCalledWith(expect.anything(), W, H, 129, 64);
+    // The bar grows while the map is untouched: the observer's word refits it; once the buyer moved it, it stays.
+    setRect('.sp-overlay', { top: 116, bottom: 200 });
+    r.observer().size(W, H);
+    await r.frames(1);
+    expect(bandsOf(r)).toEqual([168, 64]);
+    expect(r.last().viewport).toEqual(fitBelowLine(level, W, H, 168, 64));
+    await r.drag(30, 0);
+    const moved = r.last().viewport;
+    setRect('.sp-map-foot', { height: 90 });
+    r.observer().size(W, H);
+    await r.frames(1);
+    expect(bandsOf(r)).toEqual([168, 90]);
+    expect(r.last().viewport).toEqual(moved);
+    // In a phone's window the bar is inset 12 px: 12 + 44 + 12.
+    const phone = await mapRig({ chart: ARENA, narrow: true });
+    rectOf(phone.container, '.sp-overlay', { top: 12, bottom: 56 });
+    phone.observer().size(412, 915);
+    await phone.frames(1);
+    expect(bandsOf(phone)[0]).toBe(68);
+  });
+
+  it('the key lists Yours always, Taken only where the shown level has a taken seat, "Being held for you" only while a seat is pending, and each flag only where the level has it; then each category with its swatch, name and price', async () => {
+    const r = await mapRig({ fine: true, width: 1200, height: 800, mock: { latencyMs: 60 }, picker: { categoryText } });
+    expect(keyOf(r)).toEqual([yours, wheelchair, companion, ...bands]);
+    // Another buyer takes a seat of the stalls: once it is read, the key has Taken.
+    r.service.takeAsOther(['S1-C-1']);
+    await r.advance(6_000);
+    await r.settle();
+    await r.frames(2);
+    expect(r.state().taken.S1?.has('S1-C-1')).toBe(true);
+    expect(keyOf(r)).toEqual([yours, taken, wheelchair, companion, ...bands]);
+    // A seat on its way to the buyer, and then the buyer's.
+    r.store.toggleSeat('S1-B-3');
+    expect(r.state().pending.add).toEqual(['S1-B-3']);
+    expect(keyOf(r)).toEqual([yours, taken, pending, wheelchair, companion, ...bands]);
+    await r.advance(200);
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    expect(keyOf(r)).toEqual([yours, taken, wheelchair, companion, ...bands]);
+    // Each item: its swatch, then its words.
+    for (const item of r.container.querySelectorAll('.sp-legend li')) {
+      expect(item.className).toBe('sp-legend-item');
+      expect([...item.children].map((child) => child.tagName.toLowerCase())).toEqual(['svg', 'span']);
+      expect(item.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+    }
+    // The balcony has seats of a restricted view and no wheelchair space: its key says so.
+    const two = await mapRig({ chart: BALCONY, fine: true });
+    expect(keyOf(two)).toEqual([yours, wheelchair, companion, 'Stalls', 'Balcony']);
+    levelButton(two, 'Balcony').click();
+    await two.settle();
+    await two.frames(2);
+    expect(keyOf(two)).toEqual([yours, restricted, 'Stalls', 'Balcony']);
+    // Without the colours of categories a free seat is a mark of its own, where the categories were.
+    const plain = await mapRig({ picker: { theme: { noCategoryColors: true } } });
+    expect(keyOf(plain)).toEqual([yours, wheelchair, companion, text('seat.free')]);
+  });
+
+  it('with legendCategories false the key lists the marks and no category', async () => {
+    const r = await mapRig({ fine: true, width: 1200, height: 800, picker: { categoryText, legendCategories: false } });
+    expect(keyOf(r)).toEqual([yours, wheelchair, companion]);
+    for (const words of keyOf(r)) expect(words).not.toMatch(/Band A|Band B/);
+    // Nor the free seat's mark that stands for them without their colours.
+    const plain = await mapRig({ picker: { legendCategories: false, theme: { noCategoryColors: true } } });
+    expect(keyOf(plain)).toEqual([yours, wheelchair, companion]);
+  });
+
+  it('each key swatch is markSvg of the mark the canvas draws', async () => {
+    const r = await mapRig({ fine: true, width: 1200, height: 800 });
+    r.service.takeAsOther(['S1-C-1']);
+    await r.advance(6_000);
+    await r.settle();
+    await r.frames(2);
+    expect(r.state().taken.S1?.has('S1-C-1')).toBe(true);
+    const svgs = (): string[] => [...r.container.querySelectorAll('.sp-legend li > svg')].map((svg) => svg.outerHTML);
+    const expected = (categories: string[]): string[] => {
+      const { theme, categoryColors } = r.last().state;
+      const colours = (fill: string): MarkColours => ({ fill, text: theme.text, background: theme.background, seatYours: theme.seatYours, seatPending: theme.seatPending, seatTaken: theme.seatTaken, seatTakenFill: theme.seatTakenFill });
+      const specs: MarkSpec[] = [
+        { state: 'yours', flags: [], colours: colours(theme.seatFree) },
+        { state: 'taken', flags: [], colours: colours(theme.seatFree) },
+        { state: 'free', flags: ['wheelchair'], colours: colours(theme.seatFree) },
+        { state: 'free', flags: ['companion'], colours: colours(theme.seatFree) },
+        ...categories.map((id): MarkSpec => ({ state: 'free', flags: [], colours: colours(categoryColors[id] ?? theme.seatFree) })),
+      ];
+      return specs.map((spec) => markSvg(document, spec, 16).outerHTML);
+    };
+    expect(r.last().state.categoryColors.A).toBe(computed('#1F6FEB'));
+    expect(svgs()).toEqual(expected(['A', 'B']));
+    // Under forced colours: in the system's colours the canvas draws in, a free seat's mark where the categories were.
+    setMedia(FORCED, true);
+    await r.frames(1);
+    expect(r.last().state.theme.noCategoryColors).toBe(true);
+    const forced = expected([]);
+    const { theme } = r.last().state;
+    forced.push(markSvg(document, { state: 'free', flags: [], colours: { fill: theme.seatFree, text: theme.text, background: theme.background, seatYours: theme.seatYours, seatPending: theme.seatPending, seatTaken: theme.seatTaken, seatTakenFill: theme.seatTakenFill } }, 16).outerHTML);
+    expect(svgs()).toEqual(forced);
+    // The balcony's restricted view.
+    const two = await mapRig({ chart: BALCONY, fine: true });
+    levelButton(two, 'Balcony').click();
+    await two.settle();
+    await two.frames(2);
+    const shown = two.last().state.theme;
+    const restrictedMark = markSvg(document, { state: 'free', flags: ['restricted_view'], colours: { fill: shown.seatFree, text: shown.text, background: shown.background, seatYours: shown.seatYours, seatPending: shown.seatPending, seatTaken: shown.seatTaken, seatTakenFill: shown.seatTakenFill } }, 16).outerHTML;
+    expect([...two.container.querySelectorAll('.sp-legend li > svg')].map((svg) => svg.outerHTML)[1]).toBe(restrictedMark);
+  });
+
+  it('hovering never refits: the line has a reserved row, and its text changes without a new measure', async () => {
+    const r = await mapRig({ fine: true, width: 1200, height: 800 });
+    const before = bandsOf(r);
+    const viewport = r.last().viewport;
+    // Every box a measure of the bands reads, counted.
+    let measures = 0;
+    for (const selector of ['.sp-overlay', '.sp-overlay-slot', '.sp-map-foot', '.sp-map-line', '.sp-foot']) {
+      const element = r.container.querySelector<HTMLElement>(selector);
+      if (element === null) throw new Error(`no ${selector}`);
+      const real = element.getBoundingClientRect.bind(element);
+      element.getBoundingClientRect = () => {
+        measures += 1;
+        return real();
+      };
+    }
+    const seat = seatOf(THEATRE, 'S1-B-3');
+    const [x, y] = r.screen(seat.x, seat.y);
+    r.canvas.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, pointerType: 'mouse', buttons: 0, clientX: x, clientY: y, bubbles: true }));
+    await r.frames(2);
+    // The line says the seat under the mouse.
+    expect(r.last().state.hover).toBe('S1-B-3');
+    expect(r.line()).toContain(join(text('row.name', { name: 'B' }), text('seat.name', { name: '3' })));
+    expect(measures).toBe(0);
+    expect(bandsOf(r)).toEqual(before);
+    expect(r.last().viewport).toEqual(viewport);
+    // The mouse leaves: the line has nothing to say again, and still nothing is measured.
+    r.canvas.dispatchEvent(new PointerEvent('pointerleave', { pointerId: 1, pointerType: 'mouse', bubbles: true }));
+    await r.frames(2);
+    expect(r.line()).toBe('');
+    expect(measures).toBe(0);
+    expect(r.last().viewport).toEqual(viewport);
+    // Its row is kept with no words: unseen, a line's height.
+    const css = readFileSync(new NodeUrl('../picker.css', import.meta.url), 'utf8');
+    expect(css).toMatch(/\.sp-list \.sp-map-line:empty \{\s*visibility: hidden;\s*\}/);
+    expect(css).toMatch(/\.sp-list \.sp-map-line:empty::before \{\s*content: "\\00a0";\s*\}/);
+  });
+
+  it('Best available seats opens the form in a popover; Escape closes it, prevents the default, and gives focus back to the button', async () => {
+    const r = await mapRig({ fine: true });
+    const open = r.container.querySelector<HTMLButtonElement>('.sp-overlay-end .sp-best-open');
+    const pop = r.container.querySelector<HTMLElement>('.sp-map > .sp-best-pop');
+    if (open === null || pop === null) throw new Error('no popover');
+    expect(open.textContent).toBe(text('best.heading'));
+    expect(pop.hidden).toBe(true);
+    expect(pop.querySelector('form.sp-best')).not.toBeNull();
+    // The form is in the popover alone: the view has no other.
+    expect(r.container.querySelectorAll('form.sp-best')).toHaveLength(1);
+    expect([open.getAttribute('aria-expanded'), open.getAttribute('aria-controls')]).toEqual(['false', pop.id]);
+    open.click();
+    expect(pop.hidden).toBe(false);
+    expect(open.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(pop.querySelector('select'));
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    document.activeElement?.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(true);
+    expect(pop.hidden).toBe(true);
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(open);
+    // Closed, the Escape key is the host's: the popover leaves it alone.
+    const again = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    open.dispatchEvent(again);
+    expect(again.defaultPrevented).toBe(false);
+    // The button closes it as it opens it; and the form asks the store from it.
+    open.click();
+    open.click();
+    expect(pop.hidden).toBe(true);
+    open.click();
+    const request = vi.spyOn(r.store, 'requestBestAvailable');
+    pop.querySelector('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    expect(request).toHaveBeenCalledWith('A', 1, undefined);
+  });
+
+  it('a finger reaches 44 px at a table whose seats stand closer than its level\'s pitch, and the next tap holds', async () => {
+    // A table of six seats 30 apart, between the stalls and the circle of theatre-50, whose pitch is 50.
+    const chart = structuredClone(THEATRE);
+    const level = chart.levels[0];
+    if (level === undefined) throw new Error('no level');
+    level.tables = [
+      {
+        id: 'T9',
+        name: 'Table 9',
+        defaultCategory: 'B',
+        seats: Array.from({ length: 6 }, (_, at) => ({ id: `T9-${at + 1}`, label: String(at + 1), x: 375 + 30 * Math.cos((at * Math.PI) / 3), y: 310 + 30 * Math.sin((at * Math.PI) / 3), rank: 1, flags: [] })),
+      },
+    ];
+    const r = await mapRig({ chart });
+    expect(r.last().level.pitch).toBe(50);
+    expect(placeOf(r.last().level, 'T9').pitch).toBeCloseTo(30, 9);
+    const seat = seatOf(chart, 'T9-1');
+    const pitch = (): number => placeOf(r.last().level, 'T9').pitch * r.last().viewport.scale;
+    expect(pitch()).toBeLessThan(44);
+    await r.tap(...r.screen(seat.x, seat.y), 'touch');
+    expect(pitch()).toBeGreaterThanOrEqual(44);
+    expect(pitch()).toBeCloseTo(44, 9);
+    expect(r.state().hold).toBeNull();
+    await r.advance(400);
+    await r.frames(1);
+    await r.tap(...r.screen(seat.x, seat.y), 'touch');
+    expect(ids(r.state().hold)).toEqual(['T9-1']);
+  });
+});
+
 describe('drawing', () => {
-  it("the map hands the draw its word for a stage, the band of the line over the canvas's top, and whether the window is a phone's, narrower than 768 px", async () => {
+  it("the map hands the draw its word for a stage, the band of the bar over the canvas's top, and whether the window is a phone's, narrower than 768 px", async () => {
+    // Nothing is laid out here: the band is the room kept below the bar alone, 12 px in a phone's window, 16 elsewhere.
     const phone = await mapRig({ width: 412, height: 915, narrow: true });
-    expect(phone.last().state).toMatchObject({ stageLabel: text('map.stage'), bandTop: LINE_BAND_PX, compact: true });
+    expect(phone.last().state).toMatchObject({ stageLabel: text('map.stage'), bandTop: 12, compact: true });
+    expect(bandsOf(phone)[0]).toBe(12);
     // The word on the canvas: theatre-50's stage has no label of its own.
     expect(phone.last().context.of('fillText').map((call) => call.args[0])).toContain(text('map.stage'));
     const desk = await mapRig({ width: 1200, height: 800 });
-    expect(desk.last().state).toMatchObject({ stageLabel: text('map.stage'), bandTop: LINE_BAND_PX, compact: false });
-    // The line grown to two lines of words: the next draw keeps the stage's label and the captions below it.
-    const lineElement = desk.container.querySelector('.sp-map-line') as HTMLElement;
-    vi.spyOn(lineElement, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, top: 0, left: 0, right: 1200, bottom: 80, width: 1200, height: 80, toJSON: () => ({}) } as DOMRect);
+    expect(desk.last().state).toMatchObject({ stageLabel: text('map.stage'), bandTop: 16, compact: false });
+    // The bar grown to two rows of buttons, its foot 108 px down: the next draw keeps the stage's label and the captions
+    // below it. A tap on a seat changes nothing of it.
+    rectOf(desk.container, '.sp-overlay', { top: 16, bottom: 108, height: 92 });
+    desk.observer().size(1200, 800);
+    await desk.frames(1);
+    expect(desk.last().state.bandTop).toBe(124);
     const stalls = THEATRE.levels[0]?.sections?.[0]?.rows[1]?.seats[2];
     await desk.tap(...desk.screen(stalls?.x ?? 0, stalls?.y ?? 0));
     await desk.frames(2);
     expect(desk.line()).not.toBe('');
-    expect(desk.last().state.bandTop).toBe(80);
+    expect(desk.last().state.bandTop).toBe(124);
     // The window decides, not the map's own width: a desktop of 1,024 px whose map is 568 px wide is not at a phone's
     // size, and a phone's map is, however wide it is drawn.
     expect((await mapRig({ width: 568, height: 700 })).last().state.compact).toBe(false);
@@ -402,6 +740,15 @@ describe('drawing', () => {
     const drawnWords = hall.last().context.of('fillText');
     expect(drawnWords.map((call) => call.args[0])).toContain('Free: 10');
     expect(drawnWords.find((call) => call.args[0] === 'Standing')?.font).toMatch(/^650 /);
+  });
+
+  it("under noCategoryColors a caption still names the category's price, a standing area's and a section's", async () => {
+    const r = await mapRig({ chart: HALL, width: 1200, height: 800, picker: { categoryText: { A: { name: 'Band A', price: '$25.00' } }, strings: { 'section.free': 'Free: {count}' }, theme: { noCategoryColors: true } } });
+    const { state, context } = r.last();
+    expect(state.theme.noCategoryColors).toBe(true);
+    expect(state.captions?.GA1).toEqual({ title: 'Standing', detail: 'Band A · $25.00', free: 'Free: 10' });
+    expect(state.captions?.S1?.detail).toBe('Band A · $25.00');
+    expect(context.of('fillText').map((call) => call.args[0])).toEqual(expect.arrayContaining(['Standing', 'Band A · $25.00', 'Free: 10']));
   });
 
   it('the map hands the draw the places whose seats it numbered in the frame before, so that numbers stay down to 0.9 of 44 px', async () => {
@@ -652,7 +999,7 @@ describe('a tap', () => {
   it('a tap on a section at fit zoom opens it', async () => {
     const r = await mapRig({ chart: ARENA });
     const { level, viewport, state } = r.last();
-    expect(Math.abs(viewport.scale - fitBelowLine(level, 412, 915).scale)).toBeLessThan(1e-12);
+    expect(Math.abs(viewport.scale - fitBelowLine(level, 412, 915, ...bandsOf(r)).scale)).toBeLessThan(1e-12);
     const section = placeOf(level, 'S101');
     expect(lodFor(section.pitch * viewport.scale)).toBe('sections');
     // Nothing is opened at the fit of the arena.
@@ -856,7 +1203,7 @@ describe('sections on demand', () => {
     expect(r.last().viewport).toEqual(first.viewport);
     r.button(text('map.fit')).click();
     await r.frames(1);
-    expect(r.last().viewport).toEqual(fitBelowLine(level, 412, 915));
+    expect(r.last().viewport).toEqual(fitBelowLine(level, 412, 915, ...bandsOf(r)));
   });
 
   it('each level keeps its viewport when the buyer goes to another and back', async () => {
@@ -902,7 +1249,7 @@ describe('levels', () => {
     if (next === undefined) throw new Error('nothing was drawn');
     expect(next.level.id).toBe('balcony');
     expect(next.level.places.map((place) => place.id)).toEqual(['BL', 'BR']);
-    const fitted = fitBelowLine(next.level, 412, 915);
+    const fitted = fitBelowLine(next.level, 412, 915, ...bandsOf(r));
     expect(Math.abs(next.viewport.scale - fitted.scale)).toBeLessThan(1e-9);
     expect(Math.abs(next.viewport.x - fitted.x)).toBeLessThan(1e-9);
     expect(Math.abs(next.viewport.y - fitted.y)).toBeLessThan(1e-9);
@@ -944,17 +1291,14 @@ describe('levels', () => {
 });
 
 describe('what the canvas does not draw', () => {
-  it('a legend shows each category with its colour, and the marks of the seats in the words of the list', async () => {
+  it("a key in the map's foot names the marks of the seats in the words of the list, then each category in its colour", async () => {
     const r = await mapRig();
-    const items = [...r.container.querySelectorAll('.sp-legend li')];
-    const words = items.map((item) => item.textContent?.trim() ?? '');
-    expect(words).toEqual(['Band A', 'Band B', ...(['seat.taken', 'seat.yours', 'seat.pending', 'seat.wheelchair', 'seat.companion', 'seat.restrictedView'] as const).map((key) => text(key))]);
-    const swatches = items.slice(0, 2).map((item) => item.querySelector<HTMLElement>('.sp-mark')?.style.getPropertyValue('--sp-swatch'));
-    expect(swatches).toEqual(['#1F6FEB', '#D29922']);
-    for (const item of items) expect(item.querySelector('.sp-mark')?.getAttribute('aria-hidden')).toBe('true');
-    // Without the colours of categories, a free seat is a mark of its own.
-    const plain = await mapRig({ picker: { theme: { noCategoryColors: true } } });
-    expect([...plain.container.querySelectorAll('.sp-legend li')].map((item) => item.textContent?.trim())[0]).toBe(text('seat.free'));
+    const items = [...r.container.querySelectorAll('.sp-map-foot .sp-legend li')];
+    expect(items.map((item) => item.textContent?.trim() ?? '')).toEqual([text('seat.yours'), text('seat.wheelchair'), text('seat.companion'), 'Band A', 'Band B']);
+    // Each category's swatch is a free seat's mark in its colour, as the canvas draws it.
+    const fills = items.slice(3).map((item) => [...item.querySelectorAll<SVGElement>('svg *')].map((shape) => shape.style.getPropertyValue('fill')).find((fill) => fill !== '' && fill !== 'none'));
+    expect(fills).toEqual([computed('#1F6FEB'), computed('#D29922')]);
+    for (const item of items) expect(item.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
   });
 
   it('with the map shown, a wheelchair space asks the question first, and the answer holds it', async () => {
@@ -1201,7 +1545,9 @@ describe('the picker on a page', () => {
     // The map first in its view, so that the canvas is whole on a phone's first screen: its places are three buttons of
     // Tab, and the best-seats form comes after them. In the list the form comes first, a few presses of Tab from the
     // buttons of the views, not behind every place. The form's height changes with no answer of the store.
-    expect(order()).toEqual(['sp-map', 'sp-best', 'sp-cart', 'sp-foot']);
+    expect(order()).toEqual(['sp-map', 'sp-cart', 'sp-foot']);
+    // The map's form is in the popover that Best available seats in its bar opens.
+    expect(container.querySelector('.sp-map-view .sp-map > .sp-best-pop > .sp-best')).not.toBeNull();
     viewButton(container, 'view.list').click();
     expect(order()).toEqual(['sp-best', 'sp-places', 'sp-cart', 'sp-foot']);
     const foot = container.querySelector('.sp-foot');
@@ -1445,13 +1791,13 @@ describe('the least zoom', () => {
   const turn = (r: MapRig, deltaY: number, times = 1): void => {
     for (let turns = 0; turns < times; turns += 1) r.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY, clientX: 600, clientY: 300, bubbles: true, cancelable: true }));
   };
-  /** The line and the foot made to cover the canvas: `line` px at its top, `foot` px at its bottom. */
-  const cover = (r: MapRig, line: number, foot: number): void => {
-    const lineElement = r.container.querySelector<HTMLElement>('.sp-map-line');
+  /** The bar and the view's foot made to cover the canvas: the bar's band `bar` px at its top, the foot `foot` px at its bottom. */
+  const cover = (r: MapRig, bar: number, foot: number): void => {
     const footElement = r.container.querySelector<HTMLElement>('.sp-foot');
-    if (lineElement === null || footElement === null) throw new Error('no line or no foot');
+    if (footElement === null) throw new Error('no foot');
     r.canvas.getBoundingClientRect = () => box(100, 400);
-    lineElement.getBoundingClientRect = () => box(100, line);
+    // The room below the bar is 16 px of the band.
+    rectOf(r.container, '.sp-overlay', { top: 100, bottom: 100 + bar - 16, height: bar - 16 });
     footElement.getBoundingClientRect = () => box(500 - foot, foot);
   };
 
@@ -1460,13 +1806,13 @@ describe('the least zoom', () => {
     const { level } = r.last();
     // Held by the height, where bands would change the fit.
     const least = fit(level, 1200, 400).scale / 2;
-    expect(fitBelowLine(level, 1200, 400).scale / 2).toBeLessThan(least * 0.95);
+    expect(fitBelowLine(level, 1200, 400, 62, 60).scale / 2).toBeLessThan(least * 0.95);
     cover(r, 62, 60);
     turn(r, 200, 30);
     await r.frames(1);
     expect(Math.abs(r.last().viewport.scale - least)).toBeLessThan(1e-9);
-    // The message goes and the line is one line again: one step outward leaves the map as it is.
-    cover(r, LINE_BAND_PX, 0);
+    // The message goes and the bar is one row again: one step outward leaves the map as it is.
+    cover(r, 32, 0);
     turn(r, 100);
     await r.frames(1);
     expect(Math.abs(r.last().viewport.scale - least)).toBeLessThan(1e-9);
@@ -1511,17 +1857,35 @@ describe('the line, where it holds more than it shows', () => {
     observer.size(1200, 400);
     expect(stop()).toEqual(['0', 'group', text('map.line')]);
     expect(r.container.querySelector(`[role="group"][aria-label="${text('map.line')}"]`)).toBe(line);
-    // Where it had the focus when it stops being one, the focus goes to the control before it: Show the whole map.
-    line.focus();
+    // Where it had the focus when it stops being one, the focus goes to Show the whole map: the zoom group's after the
+    // line, on a fine pointer; and on a coarse one the bar's, once the map is zoomed (below).
+    const fine = await mapRig({ chart: ARENA, width: 1200, height: 400, fine: true });
+    const fineLine = fine.container.querySelector<HTMLElement>('.sp-map-line');
+    if (fineLine === null) throw new Error('no line');
+    let fineHolds = 600;
+    Object.defineProperty(fineLine, 'scrollHeight', { get: () => fineHolds, configurable: true });
+    Object.defineProperty(fineLine, 'clientHeight', { get: () => Math.min(200, fineHolds), configurable: true });
+    fine.observer().size(1200, 400);
+    fineLine.focus();
+    fineHolds = 30;
+    fine.observer().size(1200, 400);
+    expect(document.activeElement).toBe(fine.container.querySelector('.sp-zoom .sp-zoom-fit'));
+    // The page's pointer is a finger's again, for the first map.
+    setMedia(FINE, false);
     holds = 30;
     observer.size(1200, 400);
-    expect(stop()).toEqual([null, null, null]);
-    expect(document.activeElement).toBe(r.button(text('map.fit')));
     // New words are asked about at once, with no word from the observer.
     holds = 600;
     tapNow(r, ...r.screen(...middleOf(placeOf(r.last().level, 'S101'))));
     expect(r.line()).not.toBe('');
     expect(stop()).toEqual(['0', 'group', text('map.line')]);
+    // The tap zoomed the map: on this coarse pointer, the bar's Show the whole map takes the focus.
+    await r.frames(20);
+    line.focus();
+    holds = 30;
+    observer.size(1200, 400);
+    expect(stop()).toEqual([null, null, null]);
+    expect(document.activeElement).toBe(r.container.querySelector('.sp-overlay-end .sp-fit'));
   });
 
   it('lays the page out only when its words change: a pan through one place, while the store changes under it, reads no height of the line', async () => {
@@ -1571,21 +1935,19 @@ describe('the line, where it holds more than it shows', () => {
   });
 });
 
-describe('the bands of the line and of the foot', () => {
-  it("the band a fit keeps clear at the top follows the line's measured height", async () => {
+describe('the bands of the bar and of the foot', () => {
+  it("the band a fit keeps clear at the top follows the bar's measured foot", async () => {
     const r = await mapRig({ chart: ARENA, width: 1200, height: 400 });
-    const line = r.container.querySelector<HTMLElement>('.sp-map-line');
-    if (line === null) throw new Error('no line');
-    line.getBoundingClientRect = () => box(0, 62);
+    rectOf(r.container, '.sp-overlay', { top: 0, bottom: 46, height: 46 });
     r.button(text('map.fit')).click();
     await r.frames(1);
     const { level, viewport } = r.last();
-    // Held by the height: the level's top is the band and the padding below the top.
+    // Held by the height: the level's top is the band, the room below the bar in it, and the padding below the band.
     expect(Math.abs((level.bounds[1] - viewport.y) * viewport.scale - (62 + 24))).toBeLessThan(1e-6);
-    expect(viewport).toEqual(fitBelowLine(level, 1200, 400, 62));
+    expect(viewport).toEqual(fitBelowLine(level, 1200, 400, 62, 0));
   });
 
-  it("the line's band comes first, up to three quarters of the canvas, the foot's takes what is left of those, and a band that is no number is the least", async () => {
+  it("the bar's band comes first, up to three quarters of the canvas, the foot's takes what is left of those, and a band that is no number is none", async () => {
     const r = await mapRig({ chart: ARENA, width: 1200, height: 400 });
     const { level } = r.last();
     /** Where the level's top and bottom are on the canvas, in CSS pixels. */
@@ -1594,45 +1956,52 @@ describe('the bands of the line and of the foot', () => {
       expect(Math.abs(top - wantTop)).toBeLessThan(1e-6);
       expect(Math.abs(bottom - wantBottom)).toBeLessThan(1e-6);
     };
-    // Held by the height in all of these: the level fills what is between the bands, less the padding. A line of more
-    // than half the canvas (a long name at twice the size of text, in a wide font) is kept clear of whole.
+    // Held by the height in all of these: the level fills what is between the bands, less the padding. A bar of more
+    // than half the canvas (buttons of many rows at twice the size of text, in a wide font) is kept clear of whole.
     near(edges(fitBelowLine(level, 1200, 400, 250, 0)), [250 + 24, 400 - 24]);
     // The map keeps a quarter of the canvas, whatever lies over it.
     near(edges(fitBelowLine(level, 1200, 400, 1000, 0)), [300 + 24, 400 - 24]);
     near(edges(fitBelowLine(level, 1200, 400, 32, 1000)), [32 + 24, 32 + 100 - 24]);
     near(edges(fitBelowLine(level, 1200, 400, 250, 100)), [250 + 24, 400 - 50 - 24]);
-    near(edges(fitBelowLine(level, 1200, 400, Number.NaN, Number.NaN)), [LINE_BAND_PX + 24, 400 - 24]);
+    near(edges(fitBelowLine(level, 1200, 400, Number.NaN, Number.NaN)), [24, 400 - 24]);
     near(edges(fitBelowLine(level, 1200, 400, -10, -10)), [24, 400 - 24]);
+    near(edges(fitBelowLine(level, 1200, 400)), [24, 400 - 24]);
   });
 
-  it("the zoom of a tap on a section keeps it below the line as tall as the section's name makes it", async () => {
+  it("the zoom of a tap on a section keeps it above the foot as tall as the section's name makes the line in it", async () => {
     const r = await mapRig({ chart: ARENA, width: 1200, height: 400 });
     const line = r.container.querySelector<HTMLElement>('.sp-map-line');
     if (line === null) throw new Error('no line');
     const name = text('section.name', { name: '101' });
-    // A name of three lines, at the canvas's width: the line is taller while it says it.
-    line.getBoundingClientRect = () => box(0, (line.textContent ?? '').includes(name) ? 90 : LINE_BAND_PX);
+    // A name of three lines, at the canvas's width: the foot is taller while its line says it.
+    rectOf(r.container, '.sp-map-foot', { height: 40 });
+    const foot = r.container.querySelector<HTMLElement>('.sp-map-foot') as HTMLElement;
+    foot.getBoundingClientRect = () => box(0, (line.textContent ?? '').includes(name) ? 90 : 40);
     expect(r.line()).not.toContain(name);
     const section = placeOf(r.last().level, 'S101');
     tapNow(r, ...r.screen(...middleOf(section)));
     await r.frames(40);
     await r.settle();
     expect(r.line()).toContain(name);
+    const [top] = bandsOf(r);
+    expect(bandsOf(r)).toEqual([16, 90]);
     const zoomed = r.last().viewport;
-    const top = (section.bounds[1] - zoomed.y) * zoomed.scale;
-    const bottom = (section.bounds[3] - zoomed.y) * zoomed.scale;
-    expect(top).toBeGreaterThanOrEqual(90 - 1e-6);
-    expect(Math.abs((top + bottom) / 2 - (90 + (400 - 90) / 2))).toBeLessThan(1e-6);
+    const above = (section.bounds[1] - zoomed.y) * zoomed.scale;
+    const below = (section.bounds[3] - zoomed.y) * zoomed.scale;
+    expect(below).toBeLessThanOrEqual(400 - 90 + 1e-6);
+    expect(above).toBeGreaterThanOrEqual(top - 1e-6);
+    expect(Math.abs((above + below) / 2 - (top + (400 - top - 90) / 2))).toBeLessThan(1e-6);
   });
 
-  it('the zoom of a tap on a section, under a line of more than half the canvas, brings what was tapped to the middle of what the line leaves', async () => {
+  it('the zoom of a tap on a section, over a foot of more than half the canvas, brings what was tapped to the middle of what the foot leaves', async () => {
     const r = await mapRig({ chart: ARENA, width: 1200, height: 400 });
     const line = r.container.querySelector<HTMLElement>('.sp-map-line');
     if (line === null) throw new Error('no line');
     const name = text('section.name', { name: '101' });
-    // A name of many lines at twice the size of text in a wide font: the line covers 250 of the canvas's 400 px, and
+    // A name of many lines at twice the size of text in a wide font: the foot covers 250 of the canvas's 400 px, and
     // the section does not fit whole in what is left at the dots level: the zoom is about the tap.
-    line.getBoundingClientRect = () => box(0, (line.textContent ?? '').includes(name) ? 250 : LINE_BAND_PX);
+    const foot = r.container.querySelector<HTMLElement>('.sp-map-foot') as HTMLElement;
+    foot.getBoundingClientRect = () => box(0, (line.textContent ?? '').includes(name) ? 250 : 40);
     const section = placeOf(r.last().level, 'S101');
     const before = r.last().viewport;
     const [x, y] = r.screen(...middleOf(section));
@@ -1640,12 +2009,13 @@ describe('the bands of the line and of the foot', () => {
     await r.frames(40);
     await r.settle();
     expect(r.line()).toContain(name);
+    const [top] = bandsOf(r);
     const zoomed = r.last().viewport;
     const tapped = before.y + y / before.scale;
-    expect(Math.abs((tapped - zoomed.y) * zoomed.scale - (250 + (400 - 250) / 2))).toBeLessThan(1e-6);
+    expect(Math.abs((tapped - zoomed.y) * zoomed.scale - (top + (400 - top - 250) / 2))).toBeLessThan(1e-6);
   });
 
-  it('while the foot lies over the canvas, a fit and a zoom to a section keep the map clear of it too', async () => {
+  it("while the view's foot lies over the canvas, a fit and a zoom to a section keep the map clear of it too", async () => {
     const r = await mapRig({ chart: ARENA, width: 1200, height: 400 });
     const foot = r.container.querySelector<HTMLElement>('.sp-foot');
     if (foot === null) throw new Error('no foot');
@@ -1654,20 +2024,30 @@ describe('the bands of the line and of the foot', () => {
     r.button(text('map.fit')).click();
     await r.frames(1);
     const { level, viewport } = r.last();
+    const [band] = bandsOf(r);
+    expect(bandsOf(r)).toEqual([band, 60]);
     // 60 px of the canvas lie under the foot: the level's bottom stays above them, by the padding.
     expect(Math.abs((level.bounds[3] - viewport.y) * viewport.scale - (400 - 60 - 24))).toBeLessThan(1e-6);
-    expect(viewport).toEqual(fitBelowLine(level, 1200, 400, LINE_BAND_PX, 60));
+    expect(viewport).toEqual(fitBelowLine(level, 1200, 400, band, 60));
+    // The map's own foot, where it is taller, is the band: the larger of the two.
+    rectOf(r.container, '.sp-map-foot', { height: 72 });
+    r.button(text('map.fit')).click();
+    await r.frames(1);
+    expect(bandsOf(r)).toEqual([band, 72]);
+    rectOf(r.container, '.sp-map-foot', { height: 0 });
     // A section zoomed to is shown whole between the two bands. (The canvas's box begins 100 px down the page: a tap is
     // given where the page has it.)
     const section = placeOf(level, 'S101');
+    r.button(text('map.fit')).click();
+    await r.frames(1);
     const [x, y] = r.screen(...middleOf(section));
     await r.tap(x, y + 100);
     const zoomed = r.last().viewport;
     const top = (section.bounds[1] - zoomed.y) * zoomed.scale;
     const bottom = (section.bounds[3] - zoomed.y) * zoomed.scale;
-    expect(top).toBeGreaterThanOrEqual(LINE_BAND_PX - 1e-6);
+    expect(top).toBeGreaterThanOrEqual(band - 1e-6);
     expect(bottom).toBeLessThanOrEqual(400 - 60 + 1e-6);
-    expect(Math.abs((top + bottom) / 2 - (LINE_BAND_PX + (400 - LINE_BAND_PX - 60) / 2))).toBeLessThan(1e-6);
+    expect(Math.abs((top + bottom) / 2 - (band + (400 - band - 60) / 2))).toBeLessThan(1e-6);
   });
 });
 
@@ -1772,24 +2152,29 @@ describe('the line', () => {
     expect(r.line()).toBe(join(text('section.name', { name: '101' }), ...free));
   });
 
-  it('the fit and the zoom to a section keep the map clear of the band of the line, and a section that fits is shown whole in the middle', async () => {
+  it('the fit and the zoom to a section keep the map clear of the band of the bar, and a section that fits is shown whole in the middle', async () => {
     // On a wide canvas the fit is held by the height: there the band decides where the level's top is, at the first fit.
     const r = await mapRig({ chart: ARENA, width: 1200, height: 400 });
+    rectOf(r.container, '.sp-overlay', { top: 16, bottom: 60, height: 44 });
+    r.observer().size(1200, 400);
+    await r.frames(1);
+    const [band] = bandsOf(r);
+    expect(band).toBe(76);
     const wide = r.last();
-    expect(Math.abs((wide.level.bounds[1] - wide.viewport.y) * wide.viewport.scale - (LINE_BAND_PX + 24))).toBeLessThan(1e-6);
+    expect(Math.abs((wide.level.bounds[1] - wide.viewport.y) * wide.viewport.scale - (band + 24))).toBeLessThan(1e-6);
     r.observer().size(412, 915);
     await r.frames(1);
     const { level, viewport } = r.last();
-    expect((level.bounds[1] - viewport.y) * viewport.scale).toBeGreaterThanOrEqual(LINE_BAND_PX - 1e-9);
+    expect((level.bounds[1] - viewport.y) * viewport.scale).toBeGreaterThanOrEqual(band - 1e-9);
     const section = placeOf(level, 'S101');
     const [mx, my] = middleOf(section);
     const [x, y] = r.screen(mx, my);
     await r.tap(x + 3, y + 3);
     const zoomed = r.last().viewport;
-    expect((section.bounds[1] - zoomed.y) * zoomed.scale).toBeGreaterThanOrEqual(LINE_BAND_PX - 1e-9);
+    expect((section.bounds[1] - zoomed.y) * zoomed.scale).toBeGreaterThanOrEqual(band - 1e-9);
     const middle = [(section.bounds[0] / 2 + section.bounds[2] / 2 - zoomed.x) * zoomed.scale, (section.bounds[1] / 2 + section.bounds[3] / 2 - zoomed.y) * zoomed.scale];
     expect(Math.abs((middle[0] as number) - 206)).toBeLessThan(1e-6);
-    expect(Math.abs((middle[1] as number) - (LINE_BAND_PX + (915 - LINE_BAND_PX) / 2))).toBeLessThan(1e-6);
+    expect(Math.abs((middle[1] as number) - (band + (915 - band) / 2))).toBeLessThan(1e-6);
   });
 
   it('a tap on a section too large to show whole at the dots level zooms in to that level all the same', async () => {
@@ -1825,7 +2210,7 @@ describe('the viewport', () => {
     const { level } = r.last();
     r.observer().size(300, 600);
     await r.frames(1);
-    expect(r.last().viewport).toEqual(fitBelowLine(level, 300, 600));
+    expect(r.last().viewport).toEqual(fitBelowLine(level, 300, 600, ...bandsOf(r)));
     await r.drag(40, 20);
     const moved = r.last().viewport;
     r.observer().size(412, 915);
@@ -2002,12 +2387,13 @@ describe('the theme', () => {
 
   it('the legend follows forced colours as they change', async () => {
     const r = await mapRig();
-    const first = (): string => r.container.querySelector('.sp-legend li')?.textContent?.trim() ?? '';
-    expect(first()).toBe('Band A');
+    const words = (): string[] => [...r.container.querySelectorAll('.sp-legend li')].map((item) => item.textContent?.trim() ?? '');
+    expect(words().slice(-2)).toEqual(['Band A', 'Band B']);
     setMedia(FORCED, true);
-    expect(first()).toBe(text('seat.free'));
+    expect(words().slice(-1)).toEqual([text('seat.free')]);
+    expect(words()).not.toContain('Band A');
     setMedia(FORCED, false);
-    expect(first()).toBe('Band A');
+    expect(words().slice(-2)).toEqual(['Band A', 'Band B']);
   });
 
   it('a new pixel ratio with no new size gives the canvas a backing store of that ratio', async () => {

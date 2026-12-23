@@ -63,3 +63,31 @@ export function fit(level: ModelLevel, width: number, height: number, padding: n
   const middleY = minY / 2 + maxY / 2;
   return { x: middleX - w / 2 / scale, y: middleY - h / 2 / scale, scale, width: w, height: h };
 }
+
+/** The least share of the canvas's height that a fit and a zoom to a place keep for the map, whatever lies over it. */
+export const MAP_LEAST = 0.25;
+
+/**
+ * The bands at the top and the bottom of a canvas `height` tall that a fit
+ * and a zoom to a place keep the map clear of, in CSS pixels. The top one
+ * (the bar's, and what lies under the bar) comes first; the bottom one (the
+ * foot's) takes what is left. Together they leave the map a quarter of the
+ * canvas (`MAP_LEAST`). A band that is no number, or less than none, is none.
+ */
+export function bandsWithin(height: number, top: number, bottom: number): { above: number; under: number } {
+  const room = height * (1 - MAP_LEAST);
+  const above = Math.max(0, Math.min(Number.isFinite(top) ? top : 0, room));
+  const under = Math.max(0, Math.min(Number.isFinite(bottom) ? bottom : 0, room - above));
+  return { above, under };
+}
+
+/**
+ * The viewport that shows the whole of a level between a band at the top of
+ * the canvas and one at the bottom: `fit` into the canvas less the bands,
+ * moved down by the top one. The bands are as `bandsWithin` gives them.
+ */
+export function fitBelowLine(level: ModelLevel, width: number, height: number, top = 0, bottom = 0): Viewport {
+  const { above, under } = bandsWithin(height, top, bottom);
+  const between = fit(level, width, height - above - under);
+  return { ...between, y: between.y - above / between.scale, height };
+}

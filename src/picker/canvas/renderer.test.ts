@@ -2724,6 +2724,27 @@ describe('captions, row letters and seat numbers', () => {
     }
   });
 
+  it("mixed-floor's standing area shows its caption at the dots and seats levels and none at the sections level, and one that does not fit inside it is left out whole", () => {
+    const level = levelOf(built(sample('mixed-floor')).model, 'floor');
+    expect(level.pitch).toBe(1);
+    const short = { title: 'Floor', detail: 'C', free: 'Free: 9' };
+    const long = { title: 'Floor', detail: 'Standing · $15', free: 'Free: 150' };
+    // About the area's centroid, 9.9 m across and 14.5 m down.
+    const words = (scale: number, caption: Caption): unknown[] => drawn(level, around(9.9, 14.5, scale, 1200, 900), { captions: { GA1: caption } }).context.of('fillText').map((call) => call.args[0]);
+    for (const scale of [9, 20]) {
+      expect(lodFor(level.pitch * scale), String(scale)).not.toBe('sections');
+      for (const part of Object.values(short)) expect(words(scale, short).filter((word) => word === part), `${scale}: ${part}`).toHaveLength(1);
+    }
+    expect(lodFor(level.pitch * 3)).toBe('sections');
+    for (const part of Object.values(short)) expect(words(3, short)).not.toContain(part);
+    // At the dots level the long one is wider than the area there: none of it, and the area's name in its place.
+    const tight = words(9, long);
+    for (const part of Object.values(long)) expect(tight).not.toContain(part);
+    expect(tight).toContain('Standing floor');
+    // At the seats level it fits, whole.
+    for (const part of Object.values(long)) expect(words(20, long).filter((word) => word === part), part).toHaveLength(1);
+  });
+
   it("a standing area's caption stands inside it, at its centroid or beside the shapes over it, from the dots level in: whole, else the area's name alone, as before", () => {
     const callsOf = (level: ModelLevel, viewport: Viewport, change: Partial<DrawState>): Recorded[] => drawn(level, viewport, change).context.of('fillText');
     const wordsOf = (level: ModelLevel, viewport: Viewport, change: Partial<DrawState>): string[] => callsOf(level, viewport, change).map((call) => call.args[0] as string);
