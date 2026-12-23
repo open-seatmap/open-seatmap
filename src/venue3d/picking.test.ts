@@ -111,6 +111,22 @@ describe('picking', () => {
     expect(pickSeat(x, y, false, camera, 1280, 800, [seat], seatBoxes([seat]), () => false)).toBeNull();
   });
 
+  it('a tap on a standing area tells the host its id, by a finger or a mouse, wherever the seats are drawn', async () => {
+    const hall = sample('hall-50');
+    const state = stateOf(hall);
+    const m = await mounted(hall, { preset: 'desktop', state });
+    ended.push(() => m.view.dispose());
+    const area = geometryOf(state).areas[0];
+    if (area === undefined) throw new Error('no standing area');
+    const [x, y] = drawnAt(m.camera(), new Vector3(area.centroid[0], area.top, area.centroid[1]), 1280, 800);
+    tap(m.canvas, x, y, 'touch');
+    tap(m.canvas, x, y, 'mouse');
+    expect([m.heard.areas, m.heard.taps]).toEqual([[area.id, area.id], []]);
+    // Off it, nothing.
+    tap(m.canvas, 2, 798, 'mouse');
+    expect(m.heard.areas).toHaveLength(2);
+  });
+
   it('the overview hides the levels above the shown level; the seat view shows every level', async () => {
     const state = stateOf(BALCONY);
     expect(state.levels.map((level) => level.id)).toEqual(['stalls', 'balcony']);
