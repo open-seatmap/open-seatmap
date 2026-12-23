@@ -180,6 +180,11 @@ describe('the view from a seat on the full tier', () => {
     // Every chair the picture shows is drawn.
     const missing = inView(r, camera, 'C-20-20').filter((seat) => !drawn.includes(seat));
     expect(missing.map((seat) => seat.id)).toEqual([]);
+    // The view from a seat ten rows nearer, looking almost the same way: sorted for its own eye, so that the chair right
+    // behind that eye, in front of the first one, is not drawn.
+    const nearer = fromSeat(r, 'C-10-20');
+    expect(nearer.getWorldDirection(new Vector3()).angleTo(forward)).toBeLessThan(MathUtils.degToRad(SEAT_VIEW_CULL_MARGIN_DEG / 2));
+    expect([chairsAt(r, 'C-11-20'), chairsAt(r, 'C-20-20'), chairsAt(r, 'C-9-20')]).toEqual([0, 0, 1]);
   });
 
   it('the lite tier, the overview and the orbit keep the distance rule', () => {
@@ -187,15 +192,31 @@ describe('the view from a seat on the full tier', () => {
     const lite = scene(HOUSES.dense(), 'lite');
     const camera = fromSeat(lite, 'C-20-20');
     expect(chairsAt(lite, 'C-21-20')).toBe(1);
+    // A turn far past the margin sorts nothing on lite while the camera moves.
+    expect(lite.scene.track(seatCamera(lite, seatOf(lite.geometry, 'C-20-20'), { yaw: 0.6 }))).toBe(false);
     const eye = camera.getWorldPosition(new Vector3());
     for (const [id, lod] of chairLods(lite)) {
       const seat = seatOf(lite.geometry, id);
       expect(lod, id).toBe(chairLod(eye.distanceTo(new Vector3(seat.x, seat.floor, seat.z)), 'lite', seat.spacing));
     }
-    // The full tier's overview, from close behind a seat: every chair drawn, each by its distance.
+    // The full tier moved to lite in the view from a seat, as a slow device is: by distance from then on.
+    const moved = scene(HOUSES.dense());
+    fromSeat(moved, 'C-20-20');
+    expect(chairsAt(moved, 'C-21-20')).toBe(0);
+    moved.scene.setTier('lite');
+    expect(chairsAt(moved, 'C-21-20')).toBe(1);
+    // The full tier's flight out of the view from a seat, the whole venue asked for and the camera not yet settled
+    // anywhere: every chair drawn but the seat's own, by its distance from the eye where it was.
     const full = scene(HOUSES.dense());
-    fromSeat(full, 'C-20-20');
+    const at = fromSeat(full, 'C-20-20').getWorldPosition(new Vector3());
     full.scene.setView('overview', null, new Set(['main']));
+    expect(chairsAt(full, 'C-21-20')).toBe(1);
+    expect(full.scene.track(seatCamera(full, seatOf(full.geometry, 'C-20-20'), { yaw: 0.6 }))).toBe(false);
+    for (const [id, lod] of chairLods(full)) {
+      const one = seatOf(full.geometry, id);
+      expect(lod, id).toBe(chairLod(at.distanceTo(new Vector3(one.x, one.floor, one.z)), 'full', one.spacing));
+    }
+    // The full tier's overview, from close behind a seat: every chair drawn, each by its distance.
     const seat = seatOf(full.geometry, 'C-20-20');
     const orbit = new PerspectiveCamera(30, VIEW.width / VIEW.height, 0.05, 2000);
     orbit.position.set(seat.x, seat.floor + 4, seat.z - 6 * seat.facing[1]);
@@ -205,6 +226,15 @@ describe('the view from a seat on the full tier', () => {
     const lods = chairLods(full);
     expect(lods.size).toBe(full.geometry.seats.length);
     for (const [id, lod] of lods) {
+      const one = seatOf(full.geometry, id);
+      expect(lod, id).toBe(chairLod(orbit.position.distanceTo(new Vector3(one.x, one.floor, one.z)), 'full', one.spacing));
+    }
+    // The flight from there to another seat, until the camera settles at it: every chair but that seat's, by its distance
+    // from the orbit's eye, and none left out for the first seat's picture.
+    full.scene.setView('seat', 'L-40-1', new Set(['main']));
+    const flying = chairLods(full);
+    expect(flying.size).toBe(full.geometry.seats.length - 1);
+    for (const [id, lod] of flying) {
       const one = seatOf(full.geometry, id);
       expect(lod, id).toBe(chairLod(orbit.position.distanceTo(new Vector3(one.x, one.floor, one.z)), 'full', one.spacing));
     }
