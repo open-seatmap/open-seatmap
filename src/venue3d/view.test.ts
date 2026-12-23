@@ -257,9 +257,9 @@ describe('the view', () => {
     expect(instancesOf(m.scene(), 'plates:')).toBe(0);
 
     // The view from a seat of the Stalls: the camera looks level at the stage, over every floor of the house, and the
-    // Stalls, the buyer's own place, keep their taken entry, looking ahead, down at the rows before the seat and to
-    // either side; their seats are chairs (the seat itself, under the camera, is not drawn). A seat of a place with no
-    // entry is a plate, and only such a seat.
+    // Stalls, the buyer's own place, keep their taken entry, looking ahead, down at the rows before the seat, up (where
+    // none of their chairs is in the picture) and to either side; their seats are chairs (the seat itself, under the
+    // camera, is not drawn). A seat of a place with no entry is a plate, and only such a seat.
     const seatsOf = (placeId: string): number => (THEATRE.levels[0]?.sections ?? []).filter((section) => section.id === placeId).reduce((sum, section) => sum + section.rows.reduce((one, row) => one + row.seats.length, 0), 0);
     const drawnAsRead = (): void => {
       const read = Object.keys(r.state().taken);
@@ -274,12 +274,16 @@ describe('the view', () => {
     drawnAsRead();
     for (const [dx, dy] of [
       [0, -800],
-      [4000, 800],
+      [0, 4000],
+      [4000, 0],
       [-8000, 0],
     ] as const) {
       drag(m.canvas, dx, dy);
       await m.advance(1000);
       drawnAsRead();
+      // Looking straight up, no point of the Stalls, at its floor or its chairs' tops, is in the picture or near it,
+      // where its seats are drawn 3.6 px apart or more: they are open for being near the eye.
+      if (dy > 0) expect(reach(r.state(), m.camera(), 800, 3.6).get('S1') ?? Infinity).toBeGreaterThan(1.5);
     }
     m.view.show('overview');
     await m.advance(2000);
@@ -326,9 +330,9 @@ describe('the view', () => {
     m.view.setActive(true);
     await m.advance(500);
     expect(sorted(openNow(m))).toEqual(['S1', 'S2']);
-    // Disposed 300 ms into a flight to a seat.
-    m.view.show('seat', 'S1-C-5');
-    await m.advance(300);
+    // Disposed 100 ms into another step.
+    m.view.zoom(-1);
+    await m.advance(100);
     m.view.dispose();
     expect(openNow(m)).toEqual([]);
     await m.advance(3000);
