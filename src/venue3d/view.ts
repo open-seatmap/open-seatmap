@@ -9,10 +9,11 @@
 //   the new one is done. Nothing is thrown at the host: a build that fails is
 //   `onFailure('BUILD_FAILED')`.
 // - A frame is drawn only when something drawn changed, the camera moved, a
-//   flight runs or a held seat's ring pulses, or, while the labels are shown,
-//   the host hands over a state (a caption's words come from it); none while
-//   the view is inactive, off the screen or in a hidden tab. `onReady()`
-//   follows the first frame drawn.
+//   flight runs or a held seat's ring pulses, while a drag or a pinch is
+//   under way and the frame watch still judges the device (below), or, while
+//   the labels are shown, when the host hands over a state (a caption's words
+//   come from it); none while the view is inactive, off the screen or in a
+//   hidden tab. `onReady()` follows the first frame drawn.
 // - It opens, through the store it is handed, each section and table that is
 //   in the picture, at its floor or at its chairs' tops, where its seats are
 //   drawn `DOTS_FROM_PX` apart or more, and in the view from a seat each one
