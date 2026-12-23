@@ -248,6 +248,59 @@ describe('createGestures', () => {
     expect(zooms(heard)).toHaveLength(2);
   });
 
+  it('onTap carries the pointer type, and onPan the button, the shift key and the number of pointers', () => {
+    vi.useFakeTimers({ now: 1_000 });
+    const target = document.createElement('div');
+    document.body.append(target);
+    target.getBoundingClientRect = () => ({ left: 0, top: 0, right: 400, bottom: 300, width: 400, height: 300, x: 0, y: 0, toJSON: () => ({}) });
+    const tapped: [number, number, string][] = [];
+    const panned: { button: number; shiftKey: boolean; pointers: number }[] = [];
+    ended.push(
+      createGestures(target, {
+        onPan: (_dx, _dy, info) => panned.push(info),
+        onZoom: () => undefined,
+        onTap: (x, y, pointerType) => tapped.push([x, y, pointerType]),
+      }),
+    );
+    for (const pointerType of ['mouse', 'touch', 'pen']) {
+      pointer(target, 'pointerdown', 1, 40, 50, { pointerType });
+      pointer(target, 'pointerup', 1, 40, 50, { pointerType });
+    }
+    expect(tapped).toEqual([
+      [40, 50, 'mouse'],
+      [40, 50, 'touch'],
+      [40, 50, 'pen'],
+    ]);
+    // A drag of a mouse, the shift key held from its second move; and of a pen held by its barrel button.
+    pointer(target, 'pointerdown', 7, 100, 100, { pointerType: 'mouse' });
+    pointer(target, 'pointermove', 7, 120, 100, { pointerType: 'mouse' });
+    pointer(target, 'pointermove', 7, 140, 100, { pointerType: 'mouse', shiftKey: true });
+    pointer(target, 'pointerup', 7, 140, 100, { pointerType: 'mouse' });
+    expect(panned).toEqual([
+      { button: 0, shiftKey: false, pointers: 1 },
+      { button: 0, shiftKey: true, pointers: 1 },
+    ]);
+    panned.length = 0;
+    pointer(target, 'pointerdown', 3, 100, 100, { pointerType: 'pen', button: 2, buttons: 2 });
+    pointer(target, 'pointermove', 3, 100, 130, { pointerType: 'pen', button: -1, buttons: 2 });
+    pointer(target, 'pointerup', 3, 100, 130, { pointerType: 'pen', button: 2, buttons: 0 });
+    expect(panned).toEqual([{ button: 2, shiftKey: false, pointers: 1 }]);
+    // Two fingers: the pinch's moves pan with two pointers; the finger left on the glass pans on with one.
+    panned.length = 0;
+    pointer(target, 'pointerdown', 1, 100, 100);
+    pointer(target, 'pointerdown', 2, 200, 100);
+    pointer(target, 'pointermove', 1, 110, 110);
+    pointer(target, 'pointerup', 2, 200, 100);
+    pointer(target, 'pointermove', 1, 130, 110);
+    pointer(target, 'pointerup', 1, 130, 110);
+    expect(panned).toEqual([
+      { button: 0, shiftKey: false, pointers: 2 },
+      { button: 0, shiftKey: false, pointers: 1 },
+    ]);
+    // No tap came of any of them.
+    expect(tapped).toHaveLength(3);
+  });
+
   it('after its end the element answers no gesture', () => {
     const { target, heard, end } = rig();
     end();

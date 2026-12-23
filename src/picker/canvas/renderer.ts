@@ -58,6 +58,15 @@
 // `seatFree`, and everything above is told by its shape. A host turns it on
 // with a theme of system colours, under forced colours.
 //
+// A highlight (`DrawState.highlight`) brings one category forward: at its full
+// strength, the seats of every other category are drawn at 0.26 of their
+// opacity (`SEAT_DIM`), their numbers and bars with them, and the places and
+// standing areas of every other category, whole or as plates, with their
+// captions, at 0.40 (`PLACE_DIM`); between no strength and full, as far
+// between. A place's category is what the overlay sells it as, else its own;
+// a seat's, what the overlay sells the seat as, else the chart's. The names,
+// the stage and the shapes are drawn as they are.
+//
 // The labels: the names of sections and tables at the `sections` level, and
 // a table's in its middle at the others where its seats leave room; a
 // section's caption above its plate at the `dots` and `seats` levels, and a
@@ -196,6 +205,12 @@ export interface DrawState {
   captions?: Readonly<Record<string, Caption>>;
   /** The places whose seats' marks carried their numbers in the frame before, by id, for a caller that draws frame after frame (`numbersAt`). */
   numbered?: Readonly<Record<string, boolean>>;
+  /**
+   * The category brought forward (`PickerState.highlight`), and how far, from 0 to 1, as a caller that eases it in
+   * frame after frame has it: the others are drawn fainter by that much. None where absent or `null`, or where the
+   * strength is no number above zero; a strength above 1 is 1.
+   */
+  highlight?: { category: string; strength: number } | null;
 }
 
 /** The part of a 2D context a draw uses: what a canvas of the page, a worker's canvas and a test's stand-in all have. */
@@ -292,6 +307,10 @@ const STAGE_LABEL_COMPACT_PX = 13;
 const STAGE_LABEL_WEIGHT = 600;
 /** A corner is drawn rounded where its rounding is at least this many CSS pixels: less is not seen, and a draw is shorter without it. */
 const LEAST_ROUNDING = 0.5;
+/** The opacity a seat of a category that is not brought forward is drawn at, under a highlight at its full strength. */
+const SEAT_DIM = 0.26;
+/** The opacity a place, a standing area and a caption of a category that is not brought forward are drawn at, so. */
+const PLACE_DIM = 0.4;
 
 const own = (object: object, key: string): boolean => Object.prototype.hasOwnProperty.call(object, key);
 /** A size in CSS pixels to a thousandth, as a font is written with it. */
@@ -584,6 +603,8 @@ interface Label {
   ink?: string;
   muted?: boolean;
   align?: 'left' | 'right';
+  /** Its opacity, where it is drawn fainter than 1: a caption of a category that is not brought forward. */
+  alpha?: number;
 }
 
 /**
@@ -893,6 +914,12 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
   const meets = (bounds: readonly number[], margin: number): boolean =>
     !((bounds[2] as number) < vx0 - margin || (bounds[0] as number) > vx1 + margin || (bounds[3] as number) < vy0 - margin || (bounds[1] as number) > vy1 + margin);
   const soldAs = overlayOf(state.overlay);
+  // The category brought forward, and how far: none where the draw was handed none, or no strength above zero.
+  const given: unknown = state.highlight;
+  const lit =
+    isObject(given) && typeof given.category === 'string' && typeof given.strength === 'number' && given.strength > 0 ? { category: given.category, strength: Math.min(1, given.strength) } : undefined;
+  /** The opacity of a seat (`SEAT_DIM`) or a place (`PLACE_DIM`) of a category under the highlight: 1 for the category brought forward, and with none. */
+  const dimOf = (category: string, least: number): number => (lit === undefined || category === lit.category ? 1 : least + (1 - least) * (1 - lit.strength));
   const colours = new Map<string, string>();
   const themed = isObject(theme.categoryColors) ? theme.categoryColors : undefined;
   /** A category's colour: the theme's for it, else the store's, else the chart's, else the theme's colour of a free seat. */
@@ -1017,21 +1044,26 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
   const plateAlpha = typeof theme.plateAlpha === 'number' && theme.plateAlpha >= 0 && Number.isFinite(theme.plateAlpha) ? Math.min(1, theme.plateAlpha) : defaultTheme.plateAlpha;
   /** How much a plate's corners are rounded at a pitch on the screen. */
   const plateCorner = (pitchPx: number): number => Math.min(PLATE_CORNER[0], PLATE_CORNER[1] * pitchPx);
-  /** A plate on the path just made: filled at the plates' strength, unless that is none, and outlined dashed where nothing of it is free. */
-  const plateOn = (points: number[], convex: boolean, colour: string, soldOut: boolean): void => {
+  /**
+   * A plate on the path just made: filled at the plates' strength, unless that is none, and outlined dashed where
+   * nothing of it is free; both at `dim` of their opacity, under a highlight of another category.
+   */
+  const plateOn = (points: number[], convex: boolean, colour: string, soldOut: boolean, dim: number): void => {
     if (plateAlpha > 0) {
-      pen.globalAlpha(plateAlpha);
+      pen.globalAlpha(plateAlpha * dim);
       pen.fillStyle(colour);
       context.fill();
-      layer(points, convex, colour, plateAlpha);
+      layer(points, convex, colour, plateAlpha * dim);
     }
     pen.globalAlpha(1);
     if (!soldOut) return;
+    pen.globalAlpha(dim);
     pen.strokeStyle(theme.seatTaken);
     pen.lineWidth(SOLD_OUT_LINE);
     pen.lineDash(SOLD_OUT_DASH);
     context.stroke();
     pen.lineDash([]);
+    pen.globalAlpha(1);
   };
   // The level's pitch on the screen: a standing area is drawn whole at the sections level of it, and a stage's corners
   // are rounded by it.
@@ -1074,7 +1106,7 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
    * where the parts, `CAPTION_SPACE` apart, do not fit between the edge's ends, or one of them is not on the canvas below
    * the bar, or is on a shape, none of it.
    */
-  const captioned = (groups: LabelGroup[], caption: Caption, plate: number[]): void => {
+  const captioned = (groups: LabelGroup[], caption: Caption, plate: number[], alpha: number): void => {
     const edge = topEdge(plate);
     if (edge === undefined) return;
     const foot = edge.top - captionGap;
@@ -1104,7 +1136,7 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
       const box = boxOfLabel(label);
       if (box[0] < 0 || box[2] > viewport.width || box[1] < bandTop || box[3] > viewport.height || !clearOfShapes(box)) return;
     }
-    groups.push({ kind: 'caption', labels: parts });
+    groups.push({ kind: 'caption', labels: alpha < 1 ? parts.map((label) => ({ ...label, alpha })) : parts });
   };
   /**
    * A standing area's caption, one line inside the area (flat CSS-pixel pairs): its title, its detail `CAPTION_SPACE`
@@ -1177,25 +1209,29 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
     if (points.length < 6) continue;
     roundedPath(context, points, plateCorner(levelPitchPx));
     const share = freeShare(area.id, area.capacity);
+    const areaCategory = soldAs(area.id, undefined) ?? area.defaultCategory;
+    const dim = dimOf(areaCategory, PLACE_DIM);
     if (areasWhole) {
-      const fill = plain ? theme.background : colourOf(soldAs(area.id, undefined) ?? area.defaultCategory);
-      const alpha = plain ? 1 : shareAlpha(share);
+      const fill = plain ? theme.background : colourOf(areaCategory);
+      const alpha = (plain ? 1 : shareAlpha(share)) * dim;
       pen.globalAlpha(alpha);
       pen.fillStyle(fill);
       context.fill();
       layer(points, false, fill, alpha);
-      pen.globalAlpha(1);
+      pen.globalAlpha(dim);
       pen.strokeStyle(theme.sectionStroke);
       pen.lineWidth(1);
       pen.lineDash(share === 0 ? SOLD_OUT_DASH : []);
       context.stroke();
       pen.lineDash([]);
-    } else plateOn(points, false, plain ? theme.seatFree : colourOf(soldAs(area.id, undefined) ?? area.defaultCategory), share === 0);
+      pen.globalAlpha(1);
+    } else plateOn(points, false, plain ? theme.seatFree : colourOf(areaCategory), share === 0, dim);
     // From the dots level in, its caption inside it, where the draw has one and it fits whole; and its name, which
     // stands wherever the caption is not drawn: it does not fit, seats keep it out, or it gives way to a label placed
     // before it.
     const caption = areasWhole ? undefined : captionFor(area.id);
-    const group = caption === undefined ? undefined : areaCaption(caption, points);
+    const found = caption === undefined ? undefined : areaCaption(caption, points);
+    const group = found === undefined || dim >= 1 ? found : { ...found, labels: found.labels.map((label) => ({ ...label, alpha: dim })) };
     if (group !== undefined) areaCaptions.push(group);
     const names: LabelGroup[] = [];
     named(names, 'area', area.name, points, false);
@@ -1311,6 +1347,7 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
     const { lod, pitchPx, radius } = detailOf(place, scale, state.taken, state.lods, state.seatRadius);
     const outline = pixels(place.outline);
     const placeCategory = soldAs(place.id, undefined) ?? place.category;
+    const dim = dimOf(placeCategory, PLACE_DIM);
     const share = freeShare(place.id, place.seatCount);
     // A section's plate on the canvas, from the dots level in: what its caption stands above and its rows' letters lie in.
     let sectionPlate: number[] | undefined;
@@ -1319,18 +1356,19 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
       if (outline.length >= 6) {
         roundedPath(context, outline, plateCorner(pitchPx));
         const fill = plain ? theme.background : colourOf(placeCategory);
-        const alpha = plain ? 1 : shareAlpha(share);
+        const alpha = (plain ? 1 : shareAlpha(share)) * dim;
         pen.globalAlpha(alpha);
         pen.fillStyle(fill);
         context.fill();
         layer(outline, true, fill, alpha);
-        pen.globalAlpha(1);
+        pen.globalAlpha(dim);
         pen.strokeStyle(theme.sectionStroke);
         pen.lineWidth(1);
         // Nothing free: told by the outline's dash as well as by the tint, which a theme without colours has not.
         pen.lineDash(share === 0 ? SOLD_OUT_DASH : []);
         context.stroke();
         pen.lineDash([]);
+        pen.globalAlpha(1);
       }
     } else {
       // Under its seats: a section's plate, or a table's top where its seats leave room for one, else its outline, so that a
@@ -1344,18 +1382,18 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
         // What the labels over it see of it: the octagon inside it.
         const ring: number[] = [];
         for (let at = 0; at < 8; at += 1) ring.push(x + r * Math.cos((at * Math.PI) / 4), y + r * Math.sin((at * Math.PI) / 4));
-        plateOn(ring, true, colour, share === 0);
+        plateOn(ring, true, colour, share === 0, dim);
       } else {
         const plate = top !== undefined ? pixels(top.corners) : place.plate !== null ? pixels(place.plate) : outline;
         if (plate.length >= 6) {
           roundedPath(context, plate, plateCorner(pitchPx));
-          plateOn(plate, true, colour, share === 0);
+          plateOn(plate, true, colour, share === 0, dim);
           if (place.kind === 'section' && place.plate !== null) sectionPlate = plate;
         }
       }
       // Its caption above its plate, where the draw was handed one.
       const caption = sectionPlate === undefined ? undefined : captionFor(place.id);
-      if (caption !== undefined && sectionPlate !== undefined) captioned(captionGroups, caption, sectionPlate);
+      if (caption !== undefined && sectionPlate !== undefined) captioned(captionGroups, caption, sectionPlate, dim);
     }
     if (outline.length >= 6) counts.sections += 1;
     if (lod === 'sections' || block === null) {
@@ -1383,7 +1421,7 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
       const mark = stateOf(state, taken, id);
       const flags = block.flags[index] as number;
       const [px, py] = [toX(x), toY(y)];
-      marks.add(lod, mark, flags, plain ? theme.seatFree : colourOf(category), px, py, radius, numbersOn ? numberOn(block.labels[index], mark, flags, radius, px, py) : undefined);
+      marks.add(lod, mark, flags, plain ? theme.seatFree : colourOf(category), px, py, radius, numbersOn ? numberOn(block.labels[index], mark, flags, radius, px, py) : undefined, dimOf(category, SEAT_DIM));
       counts.seats += 1;
     });
     if (lod === 'seats') rowLabels(context, pen, groups, place, sectionPlate ?? outline, pitchPx, radius, fontOf, toX, toY, meets, clearOfShapes);
@@ -1448,6 +1486,8 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
       const [left, , right] = boxOfLabel(label);
       const ground = groundAt(theme.background, layers, (left + right) / 2, label.y, readColour);
       pen.fillStyle(label.ink ?? (label.muted === true ? mutedOn(ground) : undefined) ?? inkOn(ground, theme, readColour));
+      // Under a highlight, a caption of another category fainter; and every other label at full strength.
+      if (lit !== undefined) pen.globalAlpha(label.alpha ?? 1);
       pen.fontOf(fontOf(label.size, label.weight));
       pen.textAlign(label.align ?? 'center');
       pen.directionOf(textDirection(label.text));
@@ -1576,12 +1616,12 @@ function rowLabels(
  * seat are free ones.
  */
 class SeatMarks {
-  /** By kind: the x and y of each seat, and at the `dots` level its radius. */
-  private readonly groups = new Map<string, { lod: 'dots' | 'seats'; state: MarkState; shape: MarkShape; colour: string; radius: number; points: number[] }>();
-  /** The bars of the seats with a restricted view, by state, shape and radius: the x and y of each. */
-  private readonly bars = new Map<string, { state: MarkState; shape: MarkShape; radius: number; points: number[] }>();
-  /** The seats' numbers, by the colour of their seats and the radius of their marks: the x and y of each, and its number. */
-  private readonly numbers = new Map<string, { colour: string; radius: number; points: number[]; labels: string[] }>();
+  /** By kind, and by opacity under a highlight: the x and y of each seat, and at the `dots` level its radius. */
+  private readonly groups = new Map<string, { lod: 'dots' | 'seats'; state: MarkState; shape: MarkShape; colour: string; radius: number; alpha: number; points: number[] }>();
+  /** The bars of the seats with a restricted view, by state, shape, radius and opacity: the x and y of each. */
+  private readonly bars = new Map<string, { state: MarkState; shape: MarkShape; radius: number; alpha: number; points: number[] }>();
+  /** The seats' numbers, by the colour of their seats, the radius of their marks and their opacity: the x and y of each, and its number. */
+  private readonly numbers = new Map<string, { colour: string; radius: number; alpha: number; points: number[]; labels: string[] }>();
   private readonly dpr: number;
 
   constructor(dpr: number) {
@@ -1593,36 +1633,36 @@ class SeatMarks {
     return Math.round(value * this.dpr) / this.dpr;
   }
 
-  /** A seat's mark; `label`, its number, where its mark is to carry it. */
-  add(lod: 'dots' | 'seats', state: MarkState, flags: number, colour: string, x: number, y: number, radius: number, label?: string): void {
+  /** A seat's mark; `label`, its number, where its mark is to carry it; `alpha`, the opacity of all of it. */
+  add(lod: 'dots' | 'seats', state: MarkState, flags: number, colour: string, x: number, y: number, radius: number, label: string | undefined, alpha: number): void {
     const dots = lod === 'dots';
     const drawn: MarkState = dots && (state === 'focused' || state === 'hover') ? 'free' : state;
     const shape = dots ? 'square' : shapeOf(flags);
     // Only a free seat and one being given up are in their category's colour: the others are in the colour of their state.
     const tinted = drawn === 'free' || drawn === 'releasing' || drawn === 'focused' || drawn === 'hover';
-    const key = dots ? `dots|${drawn}|${tinted ? colour : ''}` : `seats|${drawn}|${shape}|${tinted ? colour : ''}|${radius}`;
+    const key = dots ? `dots|${drawn}|${tinted ? colour : ''}|${alpha}` : `seats|${drawn}|${shape}|${tinted ? colour : ''}|${radius}|${alpha}`;
     let group = this.groups.get(key);
     if (group === undefined) {
-      group = { lod, state: drawn, shape, colour: tinted ? colour : '', radius, points: [] };
+      group = { lod, state: drawn, shape, colour: tinted ? colour : '', radius, alpha, points: [] };
       this.groups.set(key, group);
     }
     if (dots) group.points.push(x, y, radius);
     else group.points.push(x, y);
     if (!dots && typeof label === 'string' && label !== '' && numbered(drawn, shape)) {
-      const numberKey = `${colour}|${radius}`;
+      const numberKey = `${colour}|${radius}|${alpha}`;
       let numbers = this.numbers.get(numberKey);
       if (numbers === undefined) {
-        numbers = { colour, radius, points: [], labels: [] };
+        numbers = { colour, radius, alpha, points: [], labels: [] };
         this.numbers.set(numberKey, numbers);
       }
       numbers.points.push(x, y);
       numbers.labels.push(label);
     }
     if (dots || (flags & RESTRICTED_VIEW) === 0) return;
-    const barKey = `${drawn}|${shape}|${radius}`;
+    const barKey = `${drawn}|${shape}|${radius}|${alpha}`;
     let bar = this.bars.get(barKey);
     if (bar === undefined) {
-      bar = { state: drawn, shape, radius, points: [] };
+      bar = { state: drawn, shape, radius, alpha, points: [] };
       this.bars.set(barKey, bar);
     }
     bar.points.push(x, y);
@@ -1633,13 +1673,20 @@ class SeatMarks {
     const groups = [...this.groups.values()].sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state));
     const colours = (fill: string): MarkColours => ({ fill, text: theme.text, background: theme.background, seatYours: theme.seatYours, seatPending: theme.seatPending, seatTaken: theme.seatTaken, seatTakenFill: theme.seatTakenFill });
     for (const group of groups) {
+      pen.globalAlpha(group.alpha);
       if (group.lod === 'dots') this.dots(context, pen, theme, group.state, group.colour, group.points);
       else for (const paint of markPaints(group.state, group.shape, group.radius, colours(group.colour))) this.paint(context, pen, paint, group.points);
     }
     // A restricted view: a bar over the seat, in the colour of text, whatever the seat's state, over every mark.
-    for (const bar of this.bars.values()) this.paint(context, pen, barPaint(bar.state, bar.shape, bar.radius, colours('')), bar.points);
+    for (const bar of this.bars.values()) {
+      pen.globalAlpha(bar.alpha);
+      this.paint(context, pen, barPaint(bar.state, bar.shape, bar.radius, colours('')), bar.points);
+    }
     pen.lineDash([]);
-    if (this.numbers.size === 0) return;
+    if (this.numbers.size === 0) {
+      pen.globalAlpha(1);
+      return;
+    }
     // The seats' numbers, over every mark, in the middle of each: in the ink that stands out on the seat's colour, as
     // `drawMark` draws one, and read left to right, as a number.
     pen.globalAlpha(1);
@@ -1647,11 +1694,13 @@ class SeatMarks {
     context.textBaseline = 'middle';
     pen.directionOf('ltr');
     for (const group of this.numbers.values()) {
+      pen.globalAlpha(group.alpha);
       const rgb = read(group.colour);
       pen.fillStyle(inkOn({ ground: rgb === undefined || (rgb[3] ?? 1) < 1 ? undefined : [rgb[0] as number, rgb[1] as number, rgb[2] as number], fill: undefined }, theme, read));
       pen.fontOf(fontOf(numberSize(group.radius), NUMBER_WEIGHT));
       for (let index = 0; index < group.labels.length; index += 1) context.fillText(group.labels[index] as string, group.points[2 * index] as number, group.points[2 * index + 1] as number);
     }
+    pen.globalAlpha(1);
   }
 
   /** One path of a mark, about every seat of `points` (x and y pairs), painted as `drawMark` paints it. */

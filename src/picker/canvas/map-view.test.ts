@@ -19,6 +19,7 @@ import { LINE_BAND_PX, TAP_ZOOM_PITCH_PX, fitBelowLine, mountMapView } from './m
 import type { ModelLevel, ModelSection } from './model';
 import { RecordingContext } from './recording-context';
 import { draw, type DrawState } from './renderer';
+import { seatAt, sectionAt } from './seat-index';
 import { fit, viewRect, type Viewport } from './viewport';
 import { zoomAbout } from './gestures';
 import { defaultTheme, type PickerTheme } from '../theme';
@@ -210,8 +211,8 @@ const meets = (bounds: readonly number[], viewport: Viewport): boolean => {
   return !((bounds[2] as number) < x0 || (bounds[0] as number) > x1 || (bounds[3] as number) < y0 || (bounds[1] as number) > y1);
 };
 
-function pointer(target: Element, type: string, id: number, x: number, y: number): void {
-  target.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', isPrimary: id === 1, button: 0, buttons: 1, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+function pointer(target: Element, type: string, id: number, x: number, y: number, pointerType = 'touch'): void {
+  target.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType, isPrimary: id === 1, button: 0, buttons: 1, clientX: x, clientY: y, bubbles: true, cancelable: true }));
 }
 
 interface MapRig extends Rig {
@@ -224,7 +225,8 @@ interface MapRig extends Rig {
   last: () => Drawn;
   /** Where a point of the chart is on the canvas, by the last draw. */
   screen: (x: number, y: number) => [number, number];
-  tap: (x: number, y: number) => Promise<void>;
+  /** A tap at (x, y): a click of a mouse, unless another pointer is named (`touch`, `pen`). */
+  tap: (x: number, y: number, pointerType?: string) => Promise<void>;
   /** A drag of one finger by (dx, dy). */
   drag: (dx: number, dy: number) => Promise<void>;
   /** A pinch about (x, y) by `factor`. */
@@ -288,9 +290,9 @@ async function mapRig(options: MapRigOptions = {}): Promise<MapRig> {
       const { viewport } = last();
       return [(x - viewport.x) * viewport.scale, (y - viewport.y) * viewport.scale];
     },
-    tap: async (x, y) => {
-      pointer(canvas, 'pointerdown', 1, x, y);
-      pointer(canvas, 'pointerup', 1, x, y);
+    tap: async (x, y, pointerType = 'mouse') => {
+      pointer(canvas, 'pointerdown', 1, x, y, pointerType);
+      pointer(canvas, 'pointerup', 1, x, y, pointerType);
       await r.settle();
       await frames(2);
       await r.settle();
@@ -1171,8 +1173,8 @@ describe('the picker on a page', () => {
     const seat = seatOf(THEATRE, 'S1-A-1');
     const x = (seat.x - at.viewport.x) * at.viewport.scale;
     const y = (seat.y - at.viewport.y) * at.viewport.scale;
-    pointer(canvas, 'pointerdown', 1, x, y);
-    pointer(canvas, 'pointerup', 1, x, y);
+    pointer(canvas, 'pointerdown', 1, x, y, 'mouse');
+    pointer(canvas, 'pointerup', 1, x, y, 'mouse');
     await advance(50);
     viewButton(container, 'wheelchair.confirm').click();
     await advance(50);
@@ -1272,8 +1274,8 @@ describe('the picker on a page', () => {
       const seat = seatOf(THEATRE, seatId);
       const x = (seat.x - map.viewport.x) * map.viewport.scale;
       const y = (seat.y - map.viewport.y) * map.viewport.scale;
-      canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, pointerType: 'touch', button: 0, clientX: x, clientY: y, bubbles: true }));
-      canvas.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, pointerType: 'touch', button: 0, clientX: x, clientY: y, bubbles: true }));
+      canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, pointerType: 'mouse', button: 0, clientX: x, clientY: y, bubbles: true }));
+      canvas.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, pointerType: 'mouse', button: 0, clientX: x, clientY: y, bubbles: true }));
       await advance(400);
     }
     expect(container.querySelectorAll('.sp-cart li')).toHaveLength(2);
@@ -1312,9 +1314,10 @@ function computed(colour: string): string {
 }
 
 /** Taps a point of the canvas, with nothing run after it: the frames are the test's. */
-function tapNow(r: MapRig, x: number, y: number): void {
-  pointer(r.canvas, 'pointerdown', 1, x, y);
-  pointer(r.canvas, 'pointerup', 1, x, y);
+/** A tap at (x, y), without waiting for anything: a click of a mouse, unless another pointer is named. */
+function tapNow(r: MapRig, x: number, y: number, pointerType = 'mouse'): void {
+  pointer(r.canvas, 'pointerdown', 1, x, y, pointerType);
+  pointer(r.canvas, 'pointerup', 1, x, y, pointerType);
 }
 
 /** The chart's point under (x, y) of the canvas, by a viewport. */
@@ -1668,6 +1671,21 @@ describe('the bands of the line and of the foot', () => {
   });
 });
 
+/**
+ * A click on a seat of the arena's S101 where a tap on the section left it, about 13 px from the next: below 20 px a
+ * click zooms in to 20 px about itself and holds nothing; then the 300 ms after a tap that zoomed go by.
+ */
+async function clickIn(r: MapRig, seat: Seat): Promise<void> {
+  const section = placeOf(r.last().level, 'S101');
+  expect(section.pitch * r.last().viewport.scale).toBeLessThan(TAP_ZOOM_PITCH_PX);
+  expect(lodOf(r.last(), 'S101')).toBe('seats');
+  await r.tap(...r.screen(seat.x, seat.y));
+  expect(r.state().hold).toBeNull();
+  expect(section.pitch * r.last().viewport.scale).toBeCloseTo(TAP_ZOOM_PITCH_PX, 9);
+  await r.advance(400);
+  await r.frames(1);
+}
+
 describe('the line', () => {
   it('a seat whose section the store closed is named by its section, and called neither free nor taken', async () => {
     const r = await mapRig({ chart: ARENA });
@@ -1675,8 +1693,9 @@ describe('the line', () => {
     await r.frames(2);
     await r.settle();
     await r.advance(400);
-    // A seat another buyer took, which the map still shows free: the service refuses it, and the line says taken.
     const seat = seatOf(ARENA, 'S101-R8-10');
+    await clickIn(r, seat);
+    // A seat another buyer took, which the map still shows free: the service refuses it, and the line says taken.
     r.service.takeAsOther([seat.id]);
     await r.tap(...r.screen(seat.x, seat.y));
     expect(r.line()).toMatch(new RegExp(`${text('seat.taken')}$`));
@@ -1699,8 +1718,9 @@ describe('the line', () => {
       await r.advance(100);
       await r.frames(1);
     }
-    // A seat another buyer took, which the map still shows free, tapped; the whole map before the refusal comes back.
     const seat = seatOf(ARENA, 'S101-R8-10');
+    await clickIn(r, seat);
+    // A seat another buyer took, which the map still shows free, tapped; the whole map before the refusal comes back.
     r.service.takeAsOther([seat.id]);
     tapNow(r, ...r.screen(seat.x, seat.y));
     r.button(text('map.fit')).click();
@@ -1720,6 +1740,7 @@ describe('the line', () => {
     await r.settle();
     await r.advance(400);
     const seat = seatOf(ARENA, 'S101-R8-10');
+    await clickIn(r, seat);
     await r.tap(...r.screen(seat.x, seat.y));
     expect(ids(r.state().hold)).toEqual([seat.id]);
     r.button(text('map.fit')).click();
@@ -2039,5 +2060,214 @@ describe('unmounting', () => {
     await r.frames(2);
     expect(r.draws().length).toBe(count);
     expect(toggle.mock.calls).toEqual([['S1-B-3']]);
+  });
+});
+
+describe('the touch rule, the focus and the highlight', () => {
+  /** A point of the canvas, at least 40 px from its edges, with no seat, place or standing area under it: the ground. */
+  function groundOf(r: MapRig): [number, number] {
+    const { level, viewport, state } = r.last();
+    for (let y = 120; y < viewport.height - 40; y += 8) {
+      for (let x = 40; x < viewport.width - 40; x += 8) {
+        if (seatAt(level, viewport, x, y, { taken: state.taken }, undefined, state.seatRadius) !== null || sectionAt(level, viewport, x, y) !== null) continue;
+        const [cx, cy] = under(viewport, x, y);
+        if (level.areas.some((area) => cx >= (area.bounds[0] as number) && cx <= (area.bounds[2] as number) && cy >= (area.bounds[1] as number) && cy <= (area.bounds[3] as number))) continue;
+        return [x, y];
+      }
+    }
+    throw new Error('no ground on the canvas');
+  }
+
+  it('a coarse tap at a 28 px pitch zooms about the tap to a 44 px pitch over 250 ms and sends no hold call', async () => {
+    const r = await mapRig({ reduced: false });
+    const stalls = placeOf(r.last().level, 'S1');
+    const pitch = (): number => stalls.pitch * r.last().viewport.scale;
+    // A phone's fit of theatre-50: about 28 px from seat to seat, where a mark is drawn and a finger is wider than it.
+    expect(Math.round(pitch())).toBe(28);
+    expect(lodOf(r.last(), 'S1')).toBe('seats');
+    const toggle = vi.spyOn(r.store, 'toggleSeat');
+    r.forget();
+    const seat = seatOf(THEATRE, 'S1-B-3');
+    const [x, y] = r.screen(seat.x, seat.y);
+    const start = r.last().viewport;
+    tapNow(r, x, y, 'touch');
+    // The first frame begins the zoom; 240 ms later it is on its way, and at 256 ms it has landed.
+    await r.frames(1);
+    await r.frames(15);
+    expect(pitch()).toBeGreaterThan(28);
+    expect(pitch()).toBeLessThan(44);
+    await r.frames(1);
+    expect(pitch()).toBeCloseTo(44, 9);
+    // About the tap: the point of the chart under the finger is under it still.
+    const [ax, ay] = under(start, x, y);
+    const [bx, by] = under(r.last().viewport, x, y);
+    expect(Math.abs(ax - bx)).toBeLessThan(1e-6);
+    expect(Math.abs(ay - by)).toBeLessThan(1e-6);
+    await r.settle();
+    expect(toggle).not.toHaveBeenCalled();
+    expect(r.holdCalls()).toEqual([]);
+    expect(r.state().hold).toBeNull();
+    expect(r.state().focused).toBeNull();
+    // A pen is a coarse pointer too; under reduced motion the zoom is a jump.
+    const jump = await mapRig();
+    const pen = vi.spyOn(jump.store, 'toggleSeat');
+    await jump.tap(...jump.screen(seat.x, seat.y), 'pen');
+    expect(placeOf(jump.last().level, 'S1').pitch * jump.last().viewport.scale).toBeCloseTo(44, 9);
+    expect(pen).not.toHaveBeenCalled();
+    // A mouse at 28 px holds as it always did.
+    await jump.advance(400);
+    const mouse = await mapRig();
+    await mouse.tap(...mouse.screen(seat.x, seat.y), 'mouse');
+    expect(ids(mouse.state().hold)).toEqual(['S1-B-3']);
+  });
+
+  it('a coarse tap on a free seat at 44 px with touchPreview focuses it and sends no hold call; a mouse click there holds', async () => {
+    const r = await mapRig({ picker: { touchPreview: true } });
+    const seat = seatOf(THEATRE, 'S1-B-3');
+    // One tap of a finger takes the map to 44 px, and chooses nothing.
+    await r.tap(...r.screen(seat.x, seat.y), 'touch');
+    expect(placeOf(r.last().level, 'S1').pitch * r.last().viewport.scale).toBeCloseTo(44, 9);
+    expect(r.state().focused).toBeNull();
+    await r.advance(400);
+    await r.frames(1);
+    const toggle = vi.spyOn(r.store, 'toggleSeat');
+    r.forget();
+    await r.tap(...r.screen(seat.x, seat.y), 'touch');
+    expect(r.state().focused).toBe('S1-B-3');
+    expect(toggle).not.toHaveBeenCalled();
+    expect(r.holdCalls()).toEqual([]);
+    // Drawn with the focused mark, and said: in the status region and on the line.
+    expect(r.last().state.focused).toBe('S1-B-3');
+    const words = join(text('section.name', { name: 'Stalls' }), text('row.name', { name: 'B' }), text('seat.name', { name: '3' }), text('seat.free'));
+    expect(r.said()).toEqual([words]);
+    expect(r.line()).toBe(words);
+    // A taken seat is focused too.
+    r.service.takeAsOther(['S1-B-6']);
+    await r.advance(2_000);
+    await r.settle();
+    await r.frames(2);
+    const taken = seatOf(THEATRE, 'S1-B-6');
+    await r.tap(...r.screen(taken.x, taken.y), 'touch');
+    expect(r.state().focused).toBe('S1-B-6');
+    expect(toggle).not.toHaveBeenCalled();
+    expect(r.holdCalls()).toEqual([]);
+    // A mouse click on the seat holds it, and the focus goes as the seat joins the hold.
+    await r.tap(...r.screen(seat.x, seat.y), 'mouse');
+    expect(toggle.mock.calls).toEqual([['S1-B-3']]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    expect(r.state().focused).toBe('S1-B-6');
+    // Without touchPreview, a finger at 44 px holds as a mouse does.
+    const plain = await mapRig();
+    await plain.tap(...plain.screen(seat.x, seat.y), 'touch');
+    await plain.advance(400);
+    await plain.frames(1);
+    await plain.tap(...plain.screen(seat.x, seat.y), 'touch');
+    expect(ids(plain.state().hold)).toEqual(['S1-B-3']);
+    expect(plain.state().focused).toBeNull();
+  });
+
+  it('a coarse tap on the ground clears the focus', async () => {
+    const r = await mapRig({ picker: { touchPreview: true } });
+    const seat = seatOf(THEATRE, 'S1-B-3');
+    await r.tap(...r.screen(seat.x, seat.y), 'touch');
+    await r.advance(400);
+    await r.frames(1);
+    await r.tap(...r.screen(seat.x, seat.y), 'touch');
+    expect(r.state().focused).toBe('S1-B-3');
+    await r.advance(400);
+    // A mouse click on the ground leaves it.
+    const ground = groundOf(r);
+    await r.tap(...ground, 'mouse');
+    expect(r.state().focused).toBe('S1-B-3');
+    await r.tap(...ground, 'touch');
+    expect(r.state().focused).toBeNull();
+    expect(r.last().state.focused ?? null).toBeNull();
+    expect(r.holdCalls().filter((call) => ['createHold', 'changeHold'].includes(call.method))).toEqual([]);
+  });
+
+  it("the highlight's change runs 160 ms, and at once under reduced motion", async () => {
+    const r = await mapRig({ reduced: false });
+    expect(r.last().state.highlight ?? null).toBeNull();
+    r.store.setHighlight('A');
+    await r.frames(1);
+    expect(r.last().state.highlight).toEqual({ category: 'A', strength: 0 });
+    await r.frames(5);
+    expect(r.last().state.highlight?.category).toBe('A');
+    expect(r.last().state.highlight?.strength).toBeCloseTo(0.5, 9);
+    await r.frames(5);
+    expect(r.last().state.highlight).toEqual({ category: 'A', strength: 1 });
+    // Cleared: back to none over as long.
+    r.store.setHighlight(null);
+    await r.frames(1);
+    expect(r.last().state.highlight).toEqual({ category: 'A', strength: 1 });
+    await r.frames(5);
+    expect(r.last().state.highlight?.strength).toBeCloseTo(0.5, 9);
+    await r.frames(5);
+    expect(r.last().state.highlight ?? null).toBeNull();
+    // Under reduced motion: at once, either way.
+    const jump = await mapRig();
+    jump.store.setHighlight('B');
+    await jump.frames(1);
+    expect(jump.last().state.highlight).toEqual({ category: 'B', strength: 1 });
+    jump.store.setHighlight(null);
+    await jump.frames(1);
+    expect(jump.last().state.highlight ?? null).toBeNull();
+  });
+
+  it('a click reaches the focused seat as far as its larger mark is drawn, and another seat only as far as its own', async () => {
+    // Zoomed in to the most, 64 px from seat to seat, where the focused mark's reach, 6% more, passes 22 px.
+    const r = await mapRig();
+    for (let turns = 0; turns < 60; turns += 1) r.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -200, clientX: 206, clientY: 400, bubbles: true, cancelable: true }));
+    await r.frames(2);
+    const { level, viewport, state } = r.last();
+    const radius = detailOf(placeOf(level, 'S1'), viewport.scale, state.taken, state.lods, state.seatRadius).radius;
+    const [near, far] = [Math.max(22, 1.22 * radius), Math.max(22, 1.06 * 1.22 * radius)];
+    expect(far - near).toBeGreaterThan(1);
+    // A free seat on the canvas, and a point beside it between the two reaches, with no other seat within the near one.
+    const block = placeOf(level, 'S1').seats as NonNullable<ModelSection['seats']>;
+    const onCanvas = (index: number): [number, number] => r.screen(block.x[index] as number, block.y[index] as number);
+    const away = (near + far) / 2;
+    let target: { id: string; at: [number, number] } | undefined;
+    for (let index = 0; index < block.count && target === undefined; index += 1) {
+      const [sx, sy] = onCanvas(index);
+      for (const [dx, dy] of [[away, 0], [-away, 0], [0, away], [0, -away]] as const) {
+        const [px, py] = [sx + dx, sy + dy];
+        if (px < 10 || py < 60 || px > 400 || py > 900) continue;
+        let others = Infinity;
+        for (let other = 0; other < block.count; other += 1) if (other !== index) others = Math.min(others, Math.hypot(onCanvas(other)[0] - px, onCanvas(other)[1] - py));
+        if (others > near + 1) {
+          target = { id: block.ids[index] as string, at: [px, py] };
+          break;
+        }
+      }
+    }
+    if (target === undefined) throw new Error('no seat stands alone at that reach');
+    const toggle = vi.spyOn(r.store, 'toggleSeat');
+    await r.tap(...target.at);
+    expect(toggle).not.toHaveBeenCalled();
+    r.store.focusSeat(target.id);
+    await r.frames(1);
+    expect(r.last().state.focused).toBe(target.id);
+    await r.tap(...target.at);
+    expect(toggle.mock.calls).toEqual([[target.id]]);
+  });
+
+  it('a mouse over a free seat hands the draw its hover, and leaving the map or a finger takes it away', async () => {
+    const r = await mapRig({ width: 1200, height: 800 });
+    const seat = seatOf(THEATRE, 'S1-B-3');
+    const [x, y] = r.screen(seat.x, seat.y);
+    const move = (pointerType: string, type = 'pointermove'): void => {
+      r.canvas.dispatchEvent(new PointerEvent(type, { pointerId: 9, pointerType, button: -1, buttons: 0, clientX: x, clientY: y, bubbles: true }));
+    };
+    move('mouse');
+    await r.frames(1);
+    expect(r.last().state.hover).toBe('S1-B-3');
+    move('mouse', 'pointerleave');
+    await r.frames(1);
+    expect(r.last().state.hover ?? null).toBeNull();
+    move('touch');
+    await r.frames(1);
+    expect(r.last().state.hover ?? null).toBeNull();
+    expect(r.holdCalls()).toEqual([]);
   });
 });

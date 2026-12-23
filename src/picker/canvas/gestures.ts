@@ -13,6 +13,12 @@
 // pointers', which are taken instead); while they drive a pinch, a wheel with
 // Ctrl held is not taken as well. A wheel that turns no way the map zooms (one
 // that only goes sideways) is left to the page.
+//
+// A handler is told what made each gesture, so that a view can take a finger
+// otherwise than a mouse: a tap comes with its pointer's type, and a drag with
+// the button of the press that began it, whether the shift key is held, and
+// how many pointers are down (two while a pinch moves the map). A press of a
+// mouse with a button that is not the main one is no gesture, as before.
 
 import type { Viewport } from './viewport';
 
@@ -27,11 +33,15 @@ const PINCH_WHEEL_RATE = 0.01;
 const WHEEL_MOST = 2;
 
 export interface GestureHandlers {
-  /** The map is dragged by (dx, dy) CSS pixels. */
-  onPan(dx: number, dy: number): void;
+  /**
+   * The map is dragged by (dx, dy) CSS pixels. `info` says with what: the button of the press that began the drag
+   * (the pointer event's, 0 for a finger), whether the shift key is held at this move, and how many pointers are down.
+   */
+  onPan(dx: number, dy: number, info: { button: number; shiftKey: boolean; pointers: number }): void;
   /** The map is zoomed by `factor` about (cx, cy). */
   onZoom(factor: number, cx: number, cy: number): void;
-  onTap(x: number, y: number): void;
+  /** A tap at (x, y), by a pointer of `pointerType` (the pointer event's: `mouse`, `touch` or `pen`). */
+  onTap(x: number, y: number, pointerType: string): void;
 }
 
 /**
@@ -59,7 +69,7 @@ interface Point {
   y: number;
 }
 
-/** A press of one pointer: where and when it began, how far it went, and whether it can still be a tap. */
+/** A press of one pointer: where and when it began, how far it went, whether it can still be a tap, and what made it. */
 interface Press {
   id: number;
   x: number;
@@ -67,6 +77,8 @@ interface Press {
   at: number;
   far: number;
   tap: boolean;
+  button: number;
+  pointerType: string;
 }
 
 /** The event of Safari's own pinch, which the DOM's types do not have. */
@@ -115,7 +127,7 @@ export function createGestures(target: HTMLElement, handlers: GestureHandlers): 
         // A pointer the browser no longer has: its moves come to the element only while it is over it.
       }
       if (pointers.size === 1) {
-        press = { id: event.pointerId, x: at.x, y: at.y, at: event.timeStamp, far: 0, tap: true };
+        press = { id: event.pointerId, x: at.x, y: at.y, at: event.timeStamp, far: 0, tap: true, button: event.button, pointerType: event.pointerType };
         dragging = false;
         last = at;
         pinch = undefined;
@@ -134,12 +146,13 @@ export function createGestures(target: HTMLElement, handlers: GestureHandlers): 
       if (!pointers.has(event.pointerId)) return;
       const at = local(event);
       pointers.set(event.pointerId, at);
+      const info = (): Parameters<GestureHandlers['onPan']>[2] => ({ button: press?.button ?? 0, shiftKey: event.shiftKey, pointers: pointers.size });
       if (pointers.size >= 2) {
         const next = pinchOf();
         if (pinch !== undefined && next !== undefined) {
           // The midpoint's move first, then the zoom about where the midpoint is now: the chart's point under the
           // fingers' middle stays under it.
-          if (next.x !== pinch.x || next.y !== pinch.y) handlers.onPan(next.x - pinch.x, next.y - pinch.y);
+          if (next.x !== pinch.x || next.y !== pinch.y) handlers.onPan(next.x - pinch.x, next.y - pinch.y, info());
           if (pinch.distance > 0 && next.distance > 0 && next.distance !== pinch.distance) handlers.onZoom(next.distance / pinch.distance, next.x, next.y);
         }
         pinch = next;
@@ -153,7 +166,7 @@ export function createGestures(target: HTMLElement, handlers: GestureHandlers): 
         press.tap = false;
         last = { x: press.x, y: press.y };
       }
-      handlers.onPan(at.x - last.x, at.y - last.y);
+      handlers.onPan(at.x - last.x, at.y - last.y, info());
       last = at;
     },
     listen,
@@ -165,7 +178,7 @@ export function createGestures(target: HTMLElement, handlers: GestureHandlers): 
     pointers.delete(event.pointerId);
     if (!cancelled && press !== undefined && press.id === event.pointerId && press.tap && pointers.size === 0) {
       const far = Math.max(press.far, Math.hypot(at.x - press.x, at.y - press.y));
-      if (far < TAP_SLOP_PX && event.timeStamp - press.at < TAP_MS) handlers.onTap(press.x, press.y);
+      if (far < TAP_SLOP_PX && event.timeStamp - press.at < TAP_MS) handlers.onTap(press.x, press.y, press.pointerType);
     }
     if (pointers.size === 1) {
       // The pinch is over: the finger left on the glass drags on, from where it is.

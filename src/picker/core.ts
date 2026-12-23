@@ -265,6 +265,8 @@ export function createCore(options: PickerOptions): CoreState & CoreTools {
       index: null,
       levels: [],
       level: null,
+      focused: null,
+      highlight: null,
       sections: record(),
       free: record(),
       taken: record(),

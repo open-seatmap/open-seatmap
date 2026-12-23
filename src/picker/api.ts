@@ -96,6 +96,15 @@ export interface PickerOptions {
    * alone where it has none. The store does not read it.
    */
   initialView?: 'list' | 'map';
+  /**
+   * Whether a tap of a finger or a pen on a seat, where the map draws seats
+   * 44 CSS pixels apart or more, focuses the seat (`PickerState.focused`)
+   * rather than choosing it: the host shows the seat, and chooses it with a
+   * control of its own. Below 44 pixels such a tap only zooms in, whatever
+   * this says. A mouse chooses the seat it clicks either way. Read once.
+   * Default `false`. The store does not read it.
+   */
+  touchPreview?: boolean;
   /** The most seats and places together the buyer may choose. The map's `rules.maxSeatsPerOrder` applies as well, and the smaller wins. */
   maxSeats?: number;
   /** Whether a tap on a seat of another category than the hold's is not sent. The service has the rule; this spares the call. */
@@ -193,6 +202,19 @@ export interface PickerState {
   levels: { id: string; name: string }[];
   /** The level a view of one level shows. */
   level: string | null;
+  /**
+   * The seat a view shows with the focus, by id, or `null`: one a host or a
+   * tap of the map's focused (`focusSeat`), a taken seat among them. The
+   * store sets it always; it is left out only of a state a host made itself,
+   * where it reads as `null`.
+   */
+  focused?: string | null;
+  /**
+   * The seller's category a view brings forward, by id, or `null`: the views
+   * draw the others fainter (`setHighlight`). The store sets it always; it is
+   * left out only of a state a host made itself, where it reads as `null`.
+   */
+  highlight?: string | null;
   /** The sections loaded so far, by id: all of them for a chart that came whole, the open ones for a split chart. */
   sections: Record<string, Section | undefined>;
   /** For each section, table and standing area: the free places of each of the seller's categories. */
@@ -361,8 +383,24 @@ export interface PickerStore {
   openSection(sectionId: string): void;
   /** Forgets what `openSection` read. */
   closeSection(sectionId: string): void;
-  /** Changes the level shown. An id the chart does not have changes nothing. */
+  /** Changes the level shown. An id the chart does not have changes nothing. A move to another level takes the focus away (`focused`). */
   setLevel(levelId: string): void;
+  /**
+   * Puts the focus on a seat (`PickerState.focused`), which a view then draws
+   * with the focused mark: a seat of a section that is loaded, a taken one
+   * among them, so that a host can show what it is and that it is taken. An
+   * id of no such seat changes nothing; `null` takes the focus away. The
+   * focus also goes when its seat joins the buyer's hold, when the level
+   * shown changes to another, and at `stop()`. Nothing is sent.
+   */
+  focusSeat(seatId: string | null): void;
+  /**
+   * Brings one of the seller's categories forward (`PickerState.highlight`):
+   * the views draw the seats, places and captions of the others fainter. An
+   * id that `categories` does not have changes nothing; `null` ends it.
+   * Nothing is sent.
+   */
+  setHighlight(categoryId: string | null): void;
   /** Whether the picker is on screen. Nothing is read while it is not; the countdown of a hold goes on. */
   setVisible(visible: boolean): void;
 }

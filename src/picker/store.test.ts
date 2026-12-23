@@ -291,6 +291,95 @@ describe('levels', () => {
   });
 });
 
+describe('the focused seat and the highlighted category', () => {
+  it('focusSeat and setHighlight publish focused and highlight; a seat that joins the hold leaves focus', async () => {
+    const r = await rig();
+    // The store sets both from the start.
+    expect(r.state().focused).toBeNull();
+    expect(r.state().highlight).toBeNull();
+    r.forget();
+    const before = r.notified();
+    r.store.focusSeat('S1-C-1');
+    expect(r.state().focused).toBe('S1-C-1');
+    r.store.setHighlight('A');
+    expect(r.state().highlight).toBe('A');
+    expect(r.notified()).toBe(before + 2);
+    // What did not change is the same object as before.
+    const focusedNow = r.state();
+    r.store.focusSeat('S1-C-1');
+    r.store.setHighlight('A');
+    expect(r.state()).toBe(focusedNow);
+    // A taken seat is focused too: a host shows what it is, and that it is taken.
+    r.store.openSection('S1');
+    await r.settle();
+    r.service.takeAsOther(['S1-C-9']);
+    await r.advance(2 * SECOND);
+    await r.settle();
+    expect(r.state().taken.S1?.has('S1-C-9')).toBe(true);
+    r.store.focusSeat('S1-C-9');
+    expect(r.state().focused).toBe('S1-C-9');
+    r.store.focusSeat('S1-C-1');
+    // Nothing of either is sent.
+    await r.settle();
+    expect(r.holdCalls()).toEqual([]);
+    // The seat joins the hold: the focus goes with it, and the highlight stays.
+    r.store.toggleSeat('S1-C-1');
+    expect(r.state().pending.add).toEqual(['S1-C-1']);
+    expect(r.state().focused).toBe('S1-C-1');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-C-1']);
+    expect(r.state().focused).toBeNull();
+    expect(r.state().highlight).toBe('A');
+    // A seat already held keeps the focus it is given, and a seat held already does not take it from another.
+    r.store.focusSeat('S1-C-1');
+    expect(r.state().focused).toBe('S1-C-1');
+    r.store.focusSeat('S1-C-2');
+    r.store.toggleSeat('S1-C-3');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-C-1', 'S1-C-3']);
+    expect(r.state().focused).toBe('S1-C-2');
+    // null clears each.
+    r.store.focusSeat(null);
+    r.store.setHighlight(null);
+    expect(r.state().focused).toBeNull();
+    expect(r.state().highlight).toBeNull();
+  });
+
+  it('setHighlight of a category the map does not have changes nothing; stop() clears focus', async () => {
+    const r = await rig();
+    r.store.setHighlight('B');
+    r.store.focusSeat('S2-D-1');
+    expect(r.state().focused).toBe('S2-D-1');
+    const before = r.state();
+    for (const id of ['Z', 'constructor', '__proto__', '', 7 as unknown as string, undefined as unknown as string]) r.store.setHighlight(id);
+    expect(r.state()).toBe(before);
+    expect(r.state().highlight).toBe('B');
+    r.store.stop();
+    expect(r.state().focused).toBeNull();
+  });
+
+  it('focusSeat keeps only a seat of a loaded section, and a move to another level clears it', async () => {
+    const split = await rig({ mock: { split: true } });
+    // No section of a split chart is loaded until it is opened.
+    const before = split.state();
+    for (const id of ['S1-C-1', 'nowhere', 'constructor', 7 as unknown as string]) split.store.focusSeat(id);
+    expect(split.state()).toBe(before);
+    split.store.openSection('S1');
+    await split.settle();
+    split.store.focusSeat('S1-C-1');
+    expect(split.state().focused).toBe('S1-C-1');
+    const r = await rig({ chart: BALCONY });
+    r.store.focusSeat('SL-A-3');
+    expect(r.state().focused).toBe('SL-A-3');
+    // The level shown again: the focus stays.
+    r.store.setLevel('stalls');
+    expect(r.state().focused).toBe('SL-A-3');
+    r.store.setLevel('balcony');
+    expect(r.state().level).toBe('balcony');
+    expect(r.state().focused).toBeNull();
+  });
+});
+
 describe('view-only: whenever the state of the map is not on_sale', () => {
   it('selectable is false for paused_holds and for an unknown state', async () => {
     for (const state of ['paused_holds', 'paused_admissions', 'paused_payments', 'closed', 'on_sale_soon', 'ON_SALE', 'constructor']) {

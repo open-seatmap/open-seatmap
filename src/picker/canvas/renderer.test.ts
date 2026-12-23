@@ -1151,6 +1151,48 @@ describe('places, the stage and the shapes', () => {
       expect(outlines({ ...plain, noCategoryColors: false }, width, height)).toEqual({ stage: undefined, wall: undefined });
     }
   });
+
+  it("with a highlight at strength 1, other categories' seats draw at alpha 0.26 and their plates and captions at 0.40; at strength 0 nothing is dimmed", () => {
+    const level = theatre50();
+    const captions: Record<string, Caption> = { S1: { title: 'Stalls', detail: 'Band A', free: 'Free: 30' }, S2: { title: 'Circle', detail: 'Band B', free: 'Free: 20' } };
+    const at = (highlight: DrawState['highlight'], viewport: Viewport = fit(level, 1200, 900)): RecordingContext => drawn(level, viewport, highlight === undefined ? { captions } : { captions, highlight }).context;
+    /** An opacity to six places, as the draw's arithmetic gives it near enough. */
+    const six = (value: number): number => Math.round(value * 1e6) / 1e6;
+    const alphas = (context: RecordingContext, colour: string): number[] => [...new Set(context.of('fill').filter((call) => call.fillStyle === colour).map((call) => six(call.globalAlpha)))].sort();
+    const textAlpha = (context: RecordingContext, text: string): number[] => context.of('fillText').filter((call) => call.args[0] === text).map((call) => six(call.globalAlpha));
+    const plate = defaultTheme.plateAlpha;
+    const lit = at({ category: 'A', strength: 1 });
+    // Band B's seats at 0.26, its plate at 0.40 of its strength; band A's as they are.
+    expect(alphas(lit, BAND_B)).toEqual([six(plate * 0.4), 0.26].sort());
+    expect(alphas(lit, BAND_A)).toEqual([plate, 1].sort());
+    for (const text of ['Circle', 'Band B', 'Free: 20']) expect(textAlpha(lit, text), text).toEqual([0.4]);
+    for (const text of ['Stalls', 'Band A', 'Free: 30']) expect(textAlpha(lit, text), text).toEqual([1]);
+    // Half way: as far between.
+    const half = at({ category: 'A', strength: 0.5 });
+    expect(alphas(half, BAND_B)).toEqual([six(plate * 0.7), 0.63].sort());
+    expect(textAlpha(half, 'Circle')).toEqual([0.7]);
+    // At strength 0, and with no highlight, the very same draw as with none handed.
+    const none = at(undefined);
+    expect(alphas(none, BAND_B)).toEqual([plate, 1].sort());
+    expect(at({ category: 'A', strength: 0 }).calls).toEqual(none.calls);
+    expect(at(null).calls).toEqual(none.calls);
+    // Another category lit: the other way round.
+    const other = at({ category: 'B', strength: 1 });
+    expect(alphas(other, BAND_A)).toEqual([six(plate * 0.4), 0.26].sort());
+    expect(alphas(other, BAND_B)).toEqual([plate, 1].sort());
+    // Seats drawn as dots are dimmed as marks are, and so are the numbers on the marks of band B from a pitch of 44 px.
+    const far = around(375, 200, 6 / sectionOf(level, 'S2').pitch, 1200, 900);
+    expect(lodFor(sectionOf(level, 'S2').pitch * far.scale)).toBe('dots');
+    expect(alphas(at({ category: 'A', strength: 1 }, far), BAND_B)).toContain(0.26);
+    expect(alphas(at({ category: 'A', strength: 1 }, far), BAND_A)).toContain(1);
+    const near = around(375, 230, 48 / 50, 1200, 900);
+    const numbers = (context: RecordingContext, seatIds: string[]): number[] => {
+      const labels = new Set(seatIds.map((id) => id.split('-').pop() as string));
+      return [...new Set(context.of('fillText').filter((call) => labels.has(call.args[0] as string) && call.font.startsWith('600 ')).map((call) => six(call.globalAlpha)))].sort();
+    };
+    const close = at({ category: 'A', strength: 1 }, near);
+    expect(numbers(close, ['S2-D-3'])).toEqual([0.26, 1]);
+  });
 });
 
 describe('what a draw leaves to nobody', () => {

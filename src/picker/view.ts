@@ -7,7 +7,9 @@
 // the core while it works the state out: where the map lets accessible
 // seats go, `publish` drops the question about a wheelchair space
 // (`core.asking`), because that is where the rule of the event is worked
-// out from the map, whichever read brought the map.
+// out from the map, whichever read brought the map. And where the seat with
+// the focus joins the buyer's hold, `publish` takes the focus away: the seat
+// is shown as the buyer's from then on, whichever answer brought it.
 
 import { seatCategory, type ChartIndex, type Row, type SeatFlag } from '../format/index';
 import { isCompanion, wheelchairSpacesBeside } from './accessible';
@@ -28,6 +30,9 @@ export function viewPart(core: Core): Pick<Core, 'publish' | 'halt' | 'unavailab
   /** What the host was last told through `onHoldChange`; `undefined` before it was told anything. */
   let told: Hold | null | undefined;
   let categoriesOf: { map: MapDocument | null; index: ChartIndex | null; value: Record<string, CategoryText> } | undefined;
+
+  /** Whether a hold has a seat. */
+  const holds = (hold: Hold | null, seatId: string): boolean => hold !== null && hold.seats.some((seat) => seat.seatId === seatId);
 
   /** Whether two holds are the same in everything a host can show: all of a hold but the service's clock at its answer. */
   const sameShown = (a: Hold, b: Hold): boolean =>
@@ -131,6 +136,10 @@ export function viewPart(core: Core): Pick<Core, 'publish' | 'halt' | 'unavailab
       const left = remainingAt(core.otherBase, now, steady);
       if (left !== next.otherHold.remainingSeconds) next.otherHold = { ...next.otherHold, remainingSeconds: left };
     }
+
+    // The seat with the focus joins the hold: the focus goes. A seat that was held already keeps a focus it is given.
+    const focused = next.focused ?? null;
+    if (focused !== null && holds(next.hold, focused) && !holds(core.state.hold, focused)) next.focused = null;
 
     const flags = record<readonly SeatFlag[]>();
     for (const seat of next.hold?.seats ?? []) {

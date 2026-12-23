@@ -9,11 +9,13 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 ### Breaking
 
 - `PickerTheme` has six new fields, `textMuted`, `seatTakenFill`, `stageFill`, `stageText`, `seatRadius` and `plateAlpha`: an object of the host's typed as a `PickerTheme` adds them. A host that passes a theme of some fields, as the `theme` option takes it, changes nothing.
+- `PickerStore` has two new members, `focusSeat(seatId)` and `setHighlight(categoryId)`: an object of the host's typed as a `PickerStore` adds them.
 
 ### Added
 
 - Theme fields `textMuted`, `seatTakenFill`, `stageFill`, `stageText`, `seatRadius`, `plateAlpha` and `venueColors`.
 - `drawMark` and `markSvg`, the marks the map draws, for a host's own key or swatch.
+- A focused seat and a highlighted category in the state, the option `touchPreview`, and taps on a touch screen that zoom to a 44 px seat pitch before they choose.
 
 ### Changed
 
@@ -22,6 +24,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 - Places are drawn as soft plates in their category's tint; the stage is filled, its front edge curved, and named.
 - Places carry a caption of their name, category, price and free count; rows are lettered at both ends; seat numbers are drawn from a pitch of 44 px.
 - A standing area carries its caption inside it, where it fits whole, and its name alone where it does not.
+- A click of a mouse where the seats are drawn less than 20 px apart zooms in to 20 px about itself and chooses nothing, as a click on seats drawn as dots did; the map rings the free seat under a mouse.
 
 ### New string keys
 
