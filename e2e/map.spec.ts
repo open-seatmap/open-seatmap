@@ -633,17 +633,20 @@ test('at three times the size of text, a long name takes at most half of the map
   await canvasOf(page).scrollIntoViewIfNeeded();
   const box = await canvasOf(page).boundingBox();
   if (box === null) throw new Error('the canvas has no box');
-  // At this size the bar and the foot take much of the canvas, and the map keeps a quarter of it, partly under the foot.
-  // Wheeled in about the middle of what lies between them, and dragged until a seat of the stalls is there, the stalls
-  // are drawn large enough that a click holds that seat, whose words in the line begin with their name.
-  const open = await page.evaluate(() => {
-    const canvas = document.querySelector('#picker canvas')?.getBoundingClientRect();
-    const bar = document.querySelector('#picker .sp-overlay')?.getBoundingClientRect();
-    const foot = document.querySelector('#picker .sp-map-foot')?.getBoundingClientRect();
-    return canvas === undefined || bar === undefined || foot === undefined ? undefined : { top: bar.bottom - canvas.top, bottom: foot.top - canvas.top };
-  });
+  // At this size the bar and the foot take much of the canvas: the foot scrolls inside itself below the band of the
+  // bar, so that a quarter of the canvas shows the map between them. Wheeled in about the middle of that quarter, and
+  // dragged until a seat of the stalls is there, the stalls are drawn large enough that a click holds that seat, whose
+  // words in the line begin with their name.
+  const openPart = (): Promise<{ top: number; bottom: number } | undefined> =>
+    page.evaluate(() => {
+      const canvas = document.querySelector('#picker canvas')?.getBoundingClientRect();
+      const bar = document.querySelector('#picker .sp-overlay')?.getBoundingClientRect();
+      const foot = document.querySelector('#picker .sp-map-foot')?.getBoundingClientRect();
+      return canvas === undefined || bar === undefined || foot === undefined ? undefined : { top: bar.bottom - canvas.top, bottom: foot.top - canvas.top };
+    });
+  const open = await openPart();
   if (open === undefined) throw new Error('no frame');
-  expect(open.bottom - open.top).toBeGreaterThan(30);
+  expect(open.bottom - open.top).toBeGreaterThanOrEqual(box.height / 4);
   const middle = { x: box.width / 2, y: (open.top + open.bottom) / 2 };
   await wheelIn(page, middle, 3);
   await page.waitForTimeout(400);
@@ -662,9 +665,13 @@ test('at three times the size of text, a long name takes at most half of the map
     const stage = element.closest('.sp-map')?.querySelector('.sp-map-stage') as HTMLElement;
     return { line: element.getBoundingClientRect().height, stage: stage.getBoundingClientRect().height, scroll: element.scrollHeight, client: element.clientHeight };
   });
-  // Half of the map stays in sight above it, whatever the name and the size of text.
+  // The line takes at most half of the map, and a quarter of the canvas still shows the map between the bar and the
+  // foot that holds the line, whatever the name and the size of text.
   expect(sizes.line).toBeLessThanOrEqual(sizes.stage / 2 + 1);
-  expect(sizes.stage - sizes.line).toBeGreaterThan(100);
+  const named = await openPart();
+  if (named === undefined) throw new Error('no frame');
+  expect(named.bottom - named.top).toBeGreaterThanOrEqual(box.height / 4);
+  expect(named.bottom - named.top).toBeGreaterThan(100);
   // Nothing of the name is lost: what does not fit is in the line, and scrolls.
   expect(sizes.scroll).toBeGreaterThan(sizes.client);
   // While it holds more than it shows it is a stop of Tab, after Best available seats in the bar, named, and the keyboard
@@ -681,6 +688,75 @@ test('at three times the size of text, a long name takes at most half of the map
   await expect.poll(() => line(page).evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
   // And the map in this state raises no accessibility violation: a scroll box the keyboard reaches, with a name.
   expect(await violations(page)).toEqual([]);
+});
+
+/** The box of the canvas's pixels of a colour, in its own pixels: `[minX, minY, maxX, maxY]`, where the map draws it. */
+function colourBox(page: Page, colour: readonly number[]): Promise<number[]> {
+  return canvasOf(page).evaluate((canvas: HTMLCanvasElement, rgb) => {
+    const context = canvas.getContext('2d');
+    if (context === null) return [];
+    const { width, height } = canvas;
+    const data = context.getImageData(0, 0, width, height).data;
+    const box = [Infinity, Infinity, -Infinity, -Infinity];
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const at = (y * width + x) * 4;
+        if (Math.abs((data[at] as number) - (rgb[0] as number)) > 6 || Math.abs((data[at + 1] as number) - (rgb[1] as number)) > 6 || Math.abs((data[at + 2] as number) - (rgb[2] as number)) > 6) continue;
+        box[0] = Math.min(box[0] as number, x);
+        box[1] = Math.min(box[1] as number, y);
+        box[2] = Math.max(box[2] as number, x);
+        box[3] = Math.max(box[3] as number, y);
+      }
+    }
+    return box;
+  }, colour);
+}
+
+test('at the fit of a narrow map, the words of a seat in two rows of the line, under a mouse and then clicked, move neither the bands nor the map', async ({ page }) => {
+  // 600 px wide: the theatre is fitted with its seats drawn as marks, and a seat of the stalls renamed so takes two rows
+  // of the line.
+  await page.setViewportSize({ width: 600, height: 900 });
+  const long = 'The stalls nearest the stage, under the overhang of the first balcony';
+  await page.goto(`/demo/?chart=theatre-50&rename=${encodeURIComponent(long)}`);
+  await ready(page);
+  await settledReads(page);
+  await canvasOf(page).scrollIntoViewIfNeeded();
+  const box = await canvasOf(page).boundingBox();
+  if (box === null) throw new Error('the canvas has no box');
+  await page.waitForTimeout(300);
+  const fitted = await bands(page);
+  const drawn = await colourBox(page, STALLS);
+  const row = await line(page).evaluate((element) => element.getBoundingClientRect().height);
+  // Every band the map reports from here on, as it reports it.
+  await page.locator('#picker .sp-map').evaluate((map) => {
+    const seen: string[] = [];
+    (window as unknown as { bandsSeen: string[] }).bandsSeen = seen;
+    new MutationObserver(() => seen.push(`${map.getAttribute('data-band-top')} ${map.getAttribute('data-band-bottom')}`)).observe(map, { attributes: true, attributeFilter: ['data-band-top', 'data-band-bottom'] });
+  });
+  const seen = (): Promise<string[]> => page.evaluate(() => [...new Set((window as unknown as { bandsSeen: string[] }).bandsSeen)]);
+  // A seat of the stalls near the middle of the canvas, under the mouse: the line names it in two rows.
+  const middle = await find(page, STALLS, { x: box.width / 2, y: box.height / 2 });
+  await page.mouse.move(box.x + middle.x, box.y + middle.y);
+  await expect(line(page)).toContainText(long);
+  expect(await line(page).evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThan(row * 1.5);
+  await page.waitForTimeout(400);
+  expect(await seen()).toEqual([]);
+  expect(await colourBox(page, STALLS)).toEqual(drawn);
+  // The mouse leaves the canvas: the line has nothing to say, and nothing moves back.
+  await page.mouse.move(1, 1);
+  await expect(line(page)).toHaveText('');
+  await page.waitForTimeout(400);
+  expect(await seen()).toEqual([]);
+  expect(await colourBox(page, STALLS)).toEqual(drawn);
+  // Clicked: the seat is held, and the line names it in two rows. The map ends where it was: the key may take a row
+  // for the seat on its way and give it up, but the line counts as it did at the fit.
+  await canvasOf(page).click({ position: middle });
+  await expect(cartItems(page)).toHaveCount(1);
+  await expect(line(page)).toContainText(long);
+  expect(await line(page).evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThan(row * 1.5);
+  await page.waitForTimeout(600);
+  expect(await bands(page)).toEqual(fitted);
+  expect(await colourBox(page, STALLS)).toEqual(drawn);
 });
 
 test('axe finds no violation in the overlay bar and the foot', async ({ page }) => {
@@ -851,6 +927,7 @@ for (const font of FONTS) {
     expect(over.y).toBeGreaterThanOrEqual(first.y);
     expect(over.y).toBeLessThan(first.y + first.height);
     expect(await topOf(canvas), 'the popover').toBe(top);
+    expect((await canvas.boundingBox())?.height, 'the popover').toBe(first.height);
     await page.keyboard.press('Escape');
     await expect(form).toBeHidden();
     // A refusal, then a hold: the canvas stays where it was.
@@ -884,3 +961,42 @@ for (const font of FONTS) {
     expect(await Promise.all(rows.map(topOf)), 'a hold').toEqual(tops);
   });
 }
+
+test('on a phone at twice the size of text, Best available seats opens its popover under the bar and inside the canvas, and moves and grows nothing', async ({ page }) => {
+  await page.setViewportSize({ width: 412, height: 915 });
+  await page.addInitScript(() => {
+    const twice = (): boolean => {
+      if (document.documentElement === null) return false;
+      document.documentElement.style.fontSize = '200%';
+      return true;
+    };
+    if (!twice()) new MutationObserver((_, observer) => twice() && observer.disconnect()).observe(document, { childList: true });
+  });
+  await page.goto('/demo/?chart=theatre-50');
+  await ready(page);
+  await settledReads(page);
+  const canvas = canvasOf(page);
+  const cart = page.locator('#picker .sp-map-view .sp-cart');
+  const opener = page.getByRole('button', { name: text('best.heading'), exact: true });
+  const pop = page.locator('#picker .sp-best-pop');
+  const before = { top: await topOf(canvas), height: (await canvas.boundingBox())?.height, cart: await topOf(cart) };
+  await opener.click();
+  await expect(pop.locator('.sp-best')).toBeVisible();
+  // Nothing after it moves, and the canvas neither moves nor grows.
+  expect(await topOf(canvas)).toBe(before.top);
+  expect((await canvas.boundingBox())?.height).toBe(before.height);
+  expect(await topOf(cart)).toBe(before.cart);
+  // Under the button, and ending inside the canvas: what does not fit scrolls inside it.
+  const boxes = await page.evaluate(() => {
+    const of = (selector: string): DOMRect | undefined => document.querySelector(selector)?.getBoundingClientRect();
+    const button = of('#picker .sp-best-open');
+    const over = of('#picker .sp-best-pop');
+    const under = of('#picker canvas');
+    const element = document.querySelector('#picker .sp-best-pop');
+    return button === undefined || over === undefined || under === undefined || element === null ? undefined : { button: button.bottom, top: over.top, bottom: over.bottom, canvas: under.bottom, scroll: element.scrollHeight, client: element.clientHeight };
+  });
+  if (boxes === undefined) throw new Error('no popover');
+  expect(boxes.top).toBeGreaterThanOrEqual(boxes.button);
+  expect(boxes.bottom).toBeLessThanOrEqual(boxes.canvas);
+  expect(boxes.scroll).toBeGreaterThan(boxes.client);
+});

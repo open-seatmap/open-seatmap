@@ -15,7 +15,7 @@ import { createPicker, type Picker } from '../create';
 import { formatString, type StringKey } from '../strings';
 import { BALCONY, FRESH, HALL, HOLD_READS_OFF, T0, THEATRE, deferred, ids, rig, type Rig, type RigOptions } from '../rig.test';
 import { DOTS_FROM_PX, detailOf, lodFor, type Lod } from './lod';
-import { TAP_ZOOM_PITCH_PX, mountMapView } from './map-view';
+import { TAP_ZOOM_PITCH_PX, mountMap, mountMapView } from './map-view';
 import { markSvg, type MarkColours, type MarkSpec } from './marks';
 import type { ModelLevel, ModelSection } from './model';
 import { RecordingContext } from './recording-context';
@@ -83,6 +83,24 @@ class StandInObserver {
       };
       this.callback([entry as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
     }
+  }
+
+  /** Tells of a new size of one element it watches, and of no other: as a browser tells of the canvas alone, when only it changed. */
+  sizeOf(target: Element, width: number, height: number): void {
+    if (!this.targets.has(target)) return;
+    const entry = { target, contentRect: { width, height, top: 0, left: 0, right: width, bottom: height, x: 0, y: 0 }, contentBoxSize: [{ inlineSize: width, blockSize: height }], devicePixelContentBoxSize: undefined };
+    this.callback([entry as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
+  }
+
+  /**
+   * Tells, in one call, that the boxes of some elements changed, as a browser tells only of those it watches whose box
+   * changed: an element it does not watch is left out, and nothing is told where none is left.
+   */
+  changed(...elements: Element[]): void {
+    const entries = elements
+      .filter((target) => this.targets.has(target))
+      .map((target) => ({ target, contentRect: { width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, x: 0, y: 0 }, contentBoxSize: [{ inlineSize: 0, blockSize: 0 }] }));
+    if (entries.length > 0) this.callback(entries as unknown as ResizeObserverEntry[], this as unknown as ResizeObserver);
   }
 }
 
@@ -573,26 +591,45 @@ describe('the frame', () => {
 
   it('hovering never refits: the line has a reserved row, and its text changes without a new measure', async () => {
     const r = await mapRig({ fine: true, width: 1200, height: 800 });
-    const before = bandsOf(r);
-    const viewport = r.last().viewport;
-    // Every box a measure of the bands reads, counted.
+    const element = (selector: string): HTMLElement => {
+      const found = r.container.querySelector<HTMLElement>(selector);
+      if (found === null) throw new Error(`no ${selector}`);
+      return found;
+    };
+    const line = element('.sp-map-line');
+    const foot = element('.sp-map-foot');
+    // The boxes as a narrow map lays them out: the line a row tall with no words, and two rows with a seat's, which the
+    // foot grows by. Every box a measure of the bands reads, counted.
+    const lineHeight = (): number => (line.textContent === '' ? 22 : 45);
+    const heights: Record<string, () => number> = { '.sp-overlay': () => 0, '.sp-overlay-slot': () => 0, '.sp-map-foot': () => 121 + lineHeight(), '.sp-map-line': lineHeight };
     let measures = 0;
-    for (const selector of ['.sp-overlay', '.sp-overlay-slot', '.sp-map-foot', '.sp-map-line', '.sp-foot']) {
-      const element = r.container.querySelector<HTMLElement>(selector);
-      if (element === null) throw new Error(`no ${selector}`);
-      const real = element.getBoundingClientRect.bind(element);
-      element.getBoundingClientRect = () => {
+    for (const [selector, height] of Object.entries(heights)) {
+      element(selector).getBoundingClientRect = () => {
         measures += 1;
-        return real();
+        return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: height(), width: 0, height: height(), toJSON: () => ({}) } as DOMRect;
       };
     }
+    // Fitted to them: the bands are measured at a fit.
+    element('.sp-zoom .sp-zoom-fit').click();
+    await r.frames(2);
+    const before = bandsOf(r);
+    expect(before).toEqual([16, 143]);
+    const viewport = r.last().viewport;
+    measures = 0;
+    // The browser tells of each box the words changed: the line's and the foot's.
+    const wordsLaidOut = async (): Promise<void> => {
+      r.observer().changed(line, foot);
+      await r.frames(2);
+    };
     const seat = seatOf(THEATRE, 'S1-B-3');
     const [x, y] = r.screen(seat.x, seat.y);
     r.canvas.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, pointerType: 'mouse', buttons: 0, clientX: x, clientY: y, bubbles: true }));
     await r.frames(2);
-    // The line says the seat under the mouse.
+    // The line says the seat under the mouse, in two rows.
     expect(r.last().state.hover).toBe('S1-B-3');
     expect(r.line()).toContain(join(text('row.name', { name: 'B' }), text('seat.name', { name: '3' })));
+    await wordsLaidOut();
+    expect(heights['.sp-map-foot']?.()).toBe(166);
     expect(measures).toBe(0);
     expect(bandsOf(r)).toEqual(before);
     expect(r.last().viewport).toEqual(viewport);
@@ -600,12 +637,285 @@ describe('the frame', () => {
     r.canvas.dispatchEvent(new PointerEvent('pointerleave', { pointerId: 1, pointerType: 'mouse', bubbles: true }));
     await r.frames(2);
     expect(r.line()).toBe('');
+    await wordsLaidOut();
     expect(measures).toBe(0);
+    expect(bandsOf(r)).toEqual(before);
     expect(r.last().viewport).toEqual(viewport);
+    // A click holds the seat, and the line names it in two rows: the map stays where it is.
+    await r.tap(x, y);
+    await r.advance(200);
+    await r.settle();
+    await r.frames(2);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    expect(r.line()).toContain(join(text('row.name', { name: 'B' }), text('seat.name', { name: '3' })));
+    await wordsLaidOut();
+    expect(measures).toBe(0);
+    expect(bandsOf(r)).toEqual(before);
+    expect(r.last().viewport).toEqual(viewport);
+    // A fit measures again, and keeps the map above the line as tall as its words make it.
+    element('.sp-zoom .sp-zoom-fit').click();
+    await r.frames(2);
+    expect(bandsOf(r)).toEqual([16, 166]);
     // Its row is kept with no words: unseen, a line's height.
     const css = readFileSync(new NodeUrl('../picker.css', import.meta.url), 'utf8');
     expect(css).toMatch(/\.sp-list \.sp-map-line:empty \{\s*visibility: hidden;\s*\}/);
     expect(css).toMatch(/\.sp-list \.sp-map-line:empty::before \{\s*content: "\\00a0";\s*\}/);
+  });
+
+  it('a new size of the key or of the zoom buttons refits a map the buyer has not moved, as one of the bar does, counting the line as it was at the fit; one the buyer moved stays', async () => {
+    const W = 1200;
+    const H = 800;
+    const r = await mapRig({ chart: ARENA, fine: true, width: W, height: H });
+    const root = r.container;
+    const part = (selector: string): HTMLElement => {
+      const found = root.querySelector<HTMLElement>(selector);
+      if (found === null) throw new Error(`no ${selector}`);
+      return found;
+    };
+    const line = part('.sp-map-line');
+    const foot = part('.sp-map-foot');
+    // The foot as a page lays it out: its padding, the line, and the key and the zoom buttons in as many rows as they take.
+    let lineHeight = 22;
+    let rows = 1;
+    const box = (height: () => number) => (): DOMRect => ({ x: 0, y: 0, top: 0, left: 0, right: 0, bottom: height(), width: 0, height: height(), toJSON: () => ({}) }) as DOMRect;
+    line.getBoundingClientRect = box(() => lineHeight);
+    foot.getBoundingClientRect = box(() => 20 + lineHeight + 24 * rows);
+    const laidOut = async (...elements: HTMLElement[]): Promise<void> => {
+      r.observer().changed(...elements, foot);
+      await r.frames(1);
+    };
+    part('.sp-zoom .sp-zoom-fit').click();
+    await r.frames(2);
+    expect(bandsOf(r)).toEqual([16, 66]);
+    const level = r.last().level;
+    // The key wraps to another row, which the foot grows by.
+    rows = 2;
+    await laidOut(part('.sp-legend'));
+    expect(bandsOf(r)).toEqual([16, 90]);
+    expect(r.last().viewport).toEqual(fitBelowLine(level, W, H, 16, 90));
+    // The zoom buttons wrap under the key.
+    rows = 3;
+    await laidOut(part('.sp-zoom'));
+    expect(bandsOf(r)).toEqual([16, 114]);
+    expect(r.last().viewport).toEqual(fitBelowLine(level, W, H, 16, 114));
+    // The line takes two rows for a seat's words, and the key gives a row up meanwhile: the key's row counts, and the
+    // line counts as it was at the fit, so that the words move nothing, by themselves or with the key.
+    lineHeight = 45;
+    await laidOut(line);
+    expect(bandsOf(r)).toEqual([16, 114]);
+    rows = 2;
+    await laidOut(part('.sp-legend'), line);
+    expect(bandsOf(r)).toEqual([16, 90]);
+    expect(r.last().viewport).toEqual(fitBelowLine(level, W, H, 16, 90));
+    // At a fit the line counts as it is.
+    part('.sp-zoom .sp-zoom-fit').click();
+    await r.frames(2);
+    expect(bandsOf(r)).toEqual([16, 113]);
+    // Moved by the buyer: the bands are measured, and the map stays.
+    await r.drag(30, 0);
+    const moved = r.last().viewport;
+    rows = 1;
+    await laidOut(part('.sp-legend'));
+    expect(bandsOf(r)).toEqual([16, 89]);
+    expect(r.last().viewport).toEqual(moved);
+  });
+
+  it("on a coarse pointer the bar's Show the whole map lands at the fit of the bands there are once it has gone; a zoom on its way keeps its target", async () => {
+    const W = 412;
+    const H = 915;
+    const r = await mapRig({ chart: ARENA, narrow: true, reduced: false, width: W, height: H });
+    const root = r.container;
+    const overlay = root.querySelector<HTMLElement>('.sp-overlay');
+    const barFit = root.querySelector<HTMLButtonElement>('.sp-overlay-end .sp-fit');
+    if (overlay === null || barFit === null) throw new Error('no bar');
+    // The bar as a phone lays it out: inset 12 px, and 44 px taller while a button is in it.
+    let more = 0;
+    overlay.getBoundingClientRect = () => ({ x: 0, y: 12, top: 12, left: 0, right: W, bottom: 12 + (barFit.hidden ? 0 : 44) + more, width: W, height: (barFit.hidden ? 0 : 44) + more, toJSON: () => ({}) }) as DOMRect;
+    const barLaidOut = async (): Promise<void> => {
+      r.observer().changed(overlay);
+      await r.frames(1);
+    };
+    await barLaidOut();
+    expect(bandsOf(r)).toEqual([24, 0]);
+    const level = r.last().level;
+    const fitted = r.last().viewport;
+    expect(fitted).toEqual(fitBelowLine(level, W, H, 24, 0));
+    // Zoomed by a pinch: the fit button comes, and the bar grows by it.
+    await r.pinch(206, 400, 1.6);
+    expect(barFit.hidden).toBe(false);
+    await barLaidOut();
+    expect(bandsOf(r)).toEqual([68, 0]);
+    // Pressed: the fit flies from the band of the bar with the button in it. The button goes at the flight's first frame,
+    // and the flight goes on to the fit of the bands there are then.
+    barFit.click();
+    await r.frames(1);
+    expect(barFit.hidden).toBe(true);
+    await barLaidOut();
+    expect(bandsOf(r)).toEqual([24, 0]);
+    await r.frames(30);
+    expect(r.last().viewport).toEqual(fitted);
+    // A zoom of a button on its way, the bar changing under it: it lands where it was going.
+    setMedia(FINE, true);
+    const before = r.last().viewport.scale;
+    root.querySelector<HTMLButtonElement>('.sp-zoom .sp-zoom-in')?.click();
+    await r.frames(1);
+    more = 30;
+    await barLaidOut();
+    expect(bandsOf(r)).toEqual([54, 0]);
+    await r.frames(30);
+    expect(r.last().viewport.scale).toBeCloseTo(2 * before, 9);
+  });
+
+  it('the popover closes once a request it sent holds seats, the focus back on Best available seats; a refusal leaves it open; a press on the canvas closes it, and so does hiding the map', async () => {
+    let setShown: (shown: boolean) => void = () => {};
+    const r = await mapRig({
+      fine: true,
+      mount: (into, store, made) => {
+        const mounted = mountMap(into, store, { adapter: made.window });
+        setShown = mounted.setShown;
+        return mounted.unmount;
+      },
+    });
+    const open = r.container.querySelector<HTMLButtonElement>('.sp-overlay-end .sp-best-open');
+    const pop = r.container.querySelector<HTMLElement>('.sp-map > .sp-best-pop');
+    const submit = pop?.querySelector<HTMLButtonElement>('form.sp-best button[type="submit"]');
+    if (open === null || pop === null || submit === null || submit === undefined) throw new Error('no popover');
+    const answered = async (): Promise<void> => {
+      await r.advance(500);
+      await r.settle();
+      await r.frames(1);
+    };
+    const send = (): void => {
+      submit.focus();
+      submit.closest('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    };
+    open.click();
+    // Refused: no seat is held, and the popover stays for another try.
+    r.service.failNext('createHold', { ok: false, code: 'HOLD_LIMIT_REACHED', max: 8 });
+    send();
+    await answered();
+    expect(r.calls('createHold')).toHaveLength(1);
+    expect(r.state().hold).toBeNull();
+    expect(r.state().busy).toBe(false);
+    expect(pop.hidden).toBe(false);
+    expect(document.activeElement).toBe(submit);
+    // Sent again: open while it is on its way, and closed once it holds a seat, the focus back on the button.
+    send();
+    expect(r.state().busy).toBe(true);
+    expect(pop.hidden).toBe(false);
+    await answered();
+    expect(ids(r.state().hold)).toHaveLength(1);
+    expect(pop.hidden).toBe(true);
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(open);
+    // A form the browser refuses sends nothing, and the popover waits for nothing: a seat held another way leaves it open.
+    open.click();
+    const quantity = pop.querySelector<HTMLInputElement>('input[type="number"]');
+    if (quantity === null) throw new Error('no quantity');
+    quantity.value = '0';
+    r.forget();
+    send();
+    expect(r.calls()).toHaveLength(0);
+    quantity.value = '1';
+    r.store.toggleSeat('S1-B-5');
+    await answered();
+    expect(ids(r.state().hold)).toContain('S1-B-5');
+    expect(pop.hidden).toBe(false);
+    open.click();
+    // Sent while the question before a wheelchair space is open, which the request withdraws as it is made: the popover
+    // still waits for its seats, and closes once they are held.
+    r.store.toggleSeat('S1-A-1');
+    expect(r.state().confirmation?.seatId).toBe('S1-A-1');
+    open.click();
+    send();
+    expect(r.state().confirmation).toBeNull();
+    expect(pop.hidden).toBe(false);
+    await answered();
+    expect(ids(r.state().hold)).toHaveLength(3);
+    expect(pop.hidden).toBe(true);
+    // A press on the canvas closes it.
+    open.click();
+    expect(pop.hidden).toBe(false);
+    pointer(r.canvas, 'pointerdown', 1, 4, 4, 'mouse');
+    expect(pop.hidden).toBe(true);
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    pointer(r.canvas, 'pointerup', 1, 4, 4, 'mouse');
+    // Hiding the map closes it, and showing it again leaves it closed.
+    open.click();
+    expect(pop.hidden).toBe(false);
+    setShown(false);
+    expect(pop.hidden).toBe(true);
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    setShown(true);
+    expect(pop.hidden).toBe(true);
+  });
+
+  it("the popover lies under the bar, its top from the bar's measured foot, and ends above the canvas's foot, as the bar changes too", async () => {
+    const r = await mapRig({ fine: true });
+    const root = r.container;
+    const open = root.querySelector<HTMLButtonElement>('.sp-overlay-end .sp-best-open');
+    const pop = root.querySelector<HTMLElement>('.sp-map > .sp-best-pop');
+    const overlay = root.querySelector<HTMLElement>('.sp-overlay');
+    if (open === null || pop === null || overlay === null) throw new Error('no popover');
+    // The map 100 px down the page, its canvas 600 px tall, the bar's foot 160 px down.
+    rectOf(root, '.sp-map', { top: 100, bottom: 760, height: 660 });
+    rectOf(root, 'canvas', { top: 100, bottom: 700, height: 600 });
+    rectOf(root, '.sp-overlay', { top: 116, bottom: 160 });
+    open.click();
+    // 8 px under the bar, and 16 px above the canvas's foot at most: what does not fit scrolls inside it.
+    expect(pop.style.getPropertyValue('top')).toBe('68px');
+    expect(pop.style.getPropertyValue('max-height')).toBe('516px');
+    // The bar grows while it is open: the popover follows it.
+    rectOf(root, '.sp-overlay', { top: 116, bottom: 200 });
+    r.observer().changed(overlay);
+    expect(pop.style.getPropertyValue('top')).toBe('108px');
+    expect(pop.style.getPropertyValue('max-height')).toBe('476px');
+    // The canvas grows while it is open: it may reach further down.
+    rectOf(root, 'canvas', { top: 100, bottom: 800, height: 700 });
+    r.observer().sizeOf(r.canvas, 412, 700);
+    expect(pop.style.getPropertyValue('max-height')).toBe('576px');
+    // It lies over the map and takes no room of its own: the frame is the box it is placed in.
+    const css = readFileSync(new NodeUrl('../picker.css', import.meta.url), 'utf8');
+    expect(css).toMatch(/\.sp-list \.sp-map \{[^}]*position: relative;/);
+    expect(css).toMatch(/\.sp-list \.sp-best-pop \{[^}]*position: absolute;/);
+  });
+
+  it('the foot takes at most what the bar leaves of three quarters of the canvas, so that the map keeps a quarter of it in sight', async () => {
+    const r = await mapRig({ chart: ARENA, fine: true, narrow: true, width: 314, height: 685 });
+    const root = r.container;
+    const foot = root.querySelector<HTMLElement>('.sp-map-foot');
+    if (foot === null) throw new Error('no foot');
+    const fitNow = async (): Promise<void> => {
+      root.querySelector<HTMLButtonElement>('.sp-zoom .sp-zoom-fit')?.click();
+      await r.frames(2);
+    };
+    const room = (): string => foot.style.getPropertyValue('--sp-foot-room');
+    rectOf(root, 'canvas', { top: 0, bottom: 685, height: 685 });
+    // Three times the size of text: the bar's foot 263 px down, its band 275 px; the foot as tall as its cap lets it.
+    rectOf(root, '.sp-overlay', { bottom: 263 });
+    rectOf(root, '.sp-map-foot', { height: 238 });
+    await fitNow();
+    expect(room()).toBe('238px');
+    expect(bandsOf(r)).toEqual([275, 238]);
+    expect(685 - 275 - 238).toBeGreaterThanOrEqual(685 / 4);
+    // A bar that leaves more: the foot may take more.
+    rectOf(root, '.sp-overlay', { bottom: 50 });
+    await fitNow();
+    expect(room()).toBe('451px');
+    // A bar that leaves nothing: the foot keeps a row of buttons.
+    rectOf(root, '.sp-overlay', { bottom: 600 });
+    await fitNow();
+    expect(room()).toBe('44px');
+    // A new height of the canvas: the room follows it, from the band of the bar as last measured.
+    rectOf(root, '.sp-overlay', { bottom: 263 });
+    await fitNow();
+    await r.drag(0, 30);
+    r.observer().sizeOf(r.canvas, 314, 885);
+    await r.frames(1);
+    expect(room()).toBe(`${Math.floor(885 * 0.75 - 275)}px`);
+    // The cap is the foot's own, with the room as its bound.
+    const css = readFileSync(new NodeUrl('../picker.css', import.meta.url), 'utf8');
+    expect(css).toMatch(/\.sp-list \.sp-map-foot \{[^}]*max-height: min\([^;]*var\(--sp-foot-room/);
   });
 
   it('Best available seats opens the form in a popover; Escape closes it, prevents the default, and gives focus back to the button', async () => {

@@ -375,10 +375,11 @@
 
 /*
  * The map: a frame of one cell, the canvas in it, with the bar and the slot under it over the canvas's top edge, and
- * the foot over its bottom edge; the popover of the best-available form lies over it too. The canvas fills a stage of
- * its own height and takes every touch, so the page is scrolled beside it.
+ * the foot over its bottom edge; the popover of the best-available form lies over it too, placed in the frame and out
+ * of its sizing. The canvas fills a stage of its own height and takes every touch, so the page is scrolled beside it.
  */
 .sp-list .sp-map {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   margin: 0.5rem 0;
@@ -487,8 +488,10 @@
  * The foot, inside the canvas's bottom edge: the line, then the key, and the zoom buttons after it, or under it where
  * the two do not fit side by side. A fit and a zoom to a place keep the map above it, by its measured height, so it
  * hides no seat there; a tap on it is its own, and never reaches a seat under it. It takes at most half of the map's
- * least height, and scrolls inside itself beyond that (larger text, a narrow map): a height of the map's own, not a
- * share of the cell, which would grow the map with what the foot holds.
+ * least height, and at most what the band of the bar leaves of three quarters of the canvas, which the map sets as
+ * `--sp-foot-room`, so that a quarter of the canvas always shows the map; it scrolls inside itself beyond that (larger
+ * text, a narrow map). Heights of the map's own, not a share of the cell, which would grow the map with what the foot
+ * holds.
  */
 .sp-list .sp-map-foot {
   display: flex;
@@ -502,6 +505,7 @@
   min-width: 0;
   max-height: calc((24rem + 44px + 1rem) / 2);
   max-height: calc((min(65vh, 36rem) + 44px + 1rem) / 2);
+  max-height: min(calc((min(65vh, 36rem) + 44px + 1rem) / 2), var(--sp-foot-room, 100vh));
   overflow-y: auto;
   overscroll-behavior: contain;
   margin: 0 1px 1px;
@@ -538,22 +542,34 @@
   content: "\00a0";
 }
 
-/* The popover of the best-available form, under the bar's end. */
+/*
+ * The popover of the best-available form, under the bar's end, over the map: placed in the frame, so that it takes no
+ * room of the frame's and grows nothing, whatever it holds. The map sets its top under the bar's foot and its most
+ * height down to the bar's inset above the canvas's foot, as the page lays them out; what does not fit scrolls inside
+ * it. The values here are for a page where the map has not placed it.
+ */
 .sp-list .sp-best-pop {
-  grid-row: 1;
-  grid-column: 1;
-  align-self: start;
-  justify-self: end;
+  position: absolute;
+  top: 68px;
+  right: 16px;
   z-index: 2;
   width: 22.5rem;
   max-width: calc(100% - 32px);
   max-height: calc(100% - 84px);
   overflow-y: auto;
-  margin: 68px 16px 0;
+  margin: 0;
   padding: 0 1rem;
   border: 1px solid var(--sp-section-stroke, #8C959F);
   border-radius: 12px;
   background: var(--sp-background, #FFFFFF);
+}
+
+/* In a phone's window, at the bar's inset there. */
+@media (max-width: 767.98px) {
+  .sp-list .sp-best-pop {
+    right: 12px;
+    max-width: calc(100% - 24px);
+  }
 }
 
 .sp-list .sp-map-area {

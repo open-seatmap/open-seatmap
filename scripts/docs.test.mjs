@@ -68,13 +68,14 @@ describe('docs/picker.md', () => {
     expect(rows).toHaveLength(fields.length);
   });
 
-  it("says when the map reads a theme of the page's custom properties, which the list and the map's styled parts follow at once", () => {
+  it("says when the map reads a theme of the page's custom properties, which the list and the map's styled parts follow at once, and the canvas and the key's marks when the map is next shown", () => {
     const theme = section(picker, '## The theme');
     for (const words of [
       'The map resolves them when it is shown, the first time and each time again, and when forced colours turn on or off',
-      "reaches at once the list and everything of the map's mode that `picker.css` styles (its buttons, its legend, the cart and the foot), and the canvas only when the map is next shown",
+      "reaches at once the list and everything of the map's mode that `picker.css` styles (its buttons, the cart and the foot), and the canvas and the marks of the key, which are drawn in the colours the map resolved, only when the map is next shown",
     ])
       expect(theme).toContain(words);
+    expect(theme).not.toContain('its legend, the cart and the foot');
   });
 
   it("says that declineConfirmation() withdraws a question of the host's own, where acceptConfirmation() does nothing", () => {

@@ -92,7 +92,7 @@ import { markSvg, type MarkColours, type MarkState } from './marks';
 import { addSection, buildModel, type CanvasModel, type ModelArea, type ModelLevel, type ModelSection } from './model';
 import { draw, type Caption, type DrawContext, type DrawState } from './renderer';
 import { COMPANION, RESTRICTED_VIEW, WHEELCHAIR, sectionAt, seatAt } from './seat-index';
-import { FIT_PADDING, bandsWithin, fit, fitBelowLine, usable, viewRect, type Viewport } from './viewport';
+import { FIT_PADDING, MAP_LEAST, bandsWithin, fit, fitBelowLine, usable, viewRect, type Viewport } from './viewport';
 
 /**
  * The most the map zooms in: a seat pitch of this many CSS pixels, at the level's pitch. Where that would draw a
@@ -137,6 +137,13 @@ export const KEEP_IN_VIEW = 0.25;
  */
 export const BAR_GAP_PX = 16;
 export const BAR_GAP_PHONE_PX = 12;
+/** The room between the bar's foot and the popover of the best-available form under it, in CSS pixels. */
+const POP_GAP_PX = 8;
+/**
+ * The least the foot may take of the canvas, in CSS pixels, a row of buttons: it takes at most what the bar leaves of
+ * the three quarters of the canvas that a fit gives the bands (`MAP_LEAST`), and never less than this.
+ */
+const FOOT_LEAST_PX = 44;
 
 /** The side of a swatch of the key, in CSS pixels: drawn as the map draws a seat at this pitch (`markSvg`). */
 export const KEY_SWATCH_PX = 16;
@@ -329,6 +336,25 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     },
     { signal: ctx.signal },
   );
+  // A request the form in the open popover sends: the seats held as it goes, before the form asks the store; and once
+  // the form has asked, nothing on its way (a request refused at once, or none sent) is no request to wait for.
+  pop.addEventListener(
+    'submit',
+    () => {
+      if (pop.hidden === false) sent = { from: held, asking: true };
+    },
+    { capture: true, signal: ctx.signal },
+  );
+  pop.addEventListener(
+    'submit',
+    () => {
+      if (sent === undefined) return;
+      sent.asking = false;
+      const now = store.getState();
+      if (!now.busy && now.awaitingHost === null) sent = undefined;
+    },
+    { signal: ctx.signal },
+  );
   const areaBox = make(doc, 'div', 'sp-map-area');
   // What the page makes of a colour or a font, for the canvas: an element of the map's that is never seen.
   const probe = make(doc, 'span', 'sp-probe', { 'aria-hidden': 'true' });
@@ -394,10 +420,22 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
   const legendCategories = options.legendCategories !== false;
   /**
    * The bands of the canvas a fit and a zoom to a place keep the map clear of, in whole CSS pixels, as last measured:
-   * at a fit, and when the observer says the bar, the slot or the foot changed its size. The draw keeps the stage's
-   * label and the captions below the top one. A frame, and a change of the line's words, measure nothing.
+   * at a fit, a zoom to a place and a new size of the canvas, and when the observer says the bar, the slot, the key or
+   * the zoom buttons changed their size. The draw keeps the stage's label and the captions below the top one. A frame,
+   * and a change of the line's words, measure nothing.
    */
   let bands = { top: 0, bottom: 0 };
+  /**
+   * The height of the line that the bottom band counts: the line's as it was at the last fit, zoom to a place or new
+   * size of the canvas. A measure for a new size of the bar, the slot, the key or the zoom buttons counts the line at
+   * this height, so that the line's words move the map neither by themselves nor with any of those.
+   */
+  let lineShare = 0;
+  /**
+   * A request the form in the popover sent: the seats held as it went, and whether the form is still asking the store
+   * for it. Until it is answered, the popover waits for its seats.
+   */
+  let sent: { from: ReadonlySet<string>; asking: boolean } | undefined;
   let coloursOf: { from: unknown; key: string; value: Record<string, string> } | undefined;
 
   const forcedQuery = typeof view?.matchMedia === 'function' ? view.matchMedia(FORCED_COLOURS) : undefined;
@@ -437,36 +475,68 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
    * top: at the top, down to the foot of the bar, then the slot under it,
    * then the bar's inset (`BAR_GAP_PX`); at the bottom, the foot's height,
    * or as much of the canvas as the view's own foot lies over where that is
-   * more. Kept for the draw, and set on the map's element.
+   * more. Kept for the draw, and set on the map's element. For a fit (`atFit`)
+   * the foot counts as it is, the line in it as tall as its words make it;
+   * else (a part of the frame changed its size) the line counts as it did at
+   * the last fit, and the foot as tall as it would be with the line so.
    */
-  function bandsNow(): { top: number; bottom: number } {
+  function bandsNow(atFit = true): { top: number; bottom: number } {
     const under = canvas.getBoundingClientRect();
     const gap = phoneQuery?.matches === true ? BAR_GAP_PHONE_PX : BAR_GAP_PX;
-    const top = Math.max(0, finite(overlay.getBoundingClientRect().bottom - under.top)) + Math.max(0, finite(slot.getBoundingClientRect().height)) + gap;
-    let bottom = Math.max(0, finite(foot.getBoundingClientRect().height));
+    const top = Math.ceil(Math.max(0, finite(overlay.getBoundingClientRect().bottom - under.top)) + Math.max(0, finite(slot.getBoundingClientRect().height)) + gap);
+    // First the room the bar leaves the foot, which the foot's height then follows.
+    keepFootRoom(size.height, top);
+    const footHeight = Math.max(0, finite(foot.getBoundingClientRect().height));
+    const lineHeight = Math.max(0, finite(line.getBoundingClientRect().height));
+    let bottom = footHeight;
+    if (atFit) lineShare = lineHeight;
+    else {
+      // What the foot scrolls past its cap, which a line of another height would change, where the foot is at its cap.
+      const beyond = Math.max(0, finite(foot.scrollHeight - foot.clientHeight));
+      const atShare = footHeight + beyond - (lineHeight - lineShare);
+      bottom = Math.max(0, beyond > 1 ? Math.min(footHeight, atShare) : atShare);
+    }
     const viewFoot = element.parentElement?.querySelector(':scope > .sp-foot');
     if (viewFoot instanceof HTMLElement) {
       const over = viewFoot.getBoundingClientRect();
       if (over.height > 0 && under.height > 0) bottom = Math.max(bottom, finite(Math.min(under.bottom, over.bottom) - Math.max(under.top, over.top)));
     }
-    bands = { top: Math.ceil(top), bottom: Math.ceil(bottom) };
+    bands = { top, bottom: Math.ceil(bottom) };
     setAttribute(element, 'data-band-top', String(bands.top));
     setAttribute(element, 'data-band-bottom', String(bands.bottom));
     return bands;
   }
 
   /**
-   * The bar, the slot or the foot changed its size: the bands are measured again, and a level the buyer has not moved
-   * is fitted to them again, as a new size of the canvas fits it. One the buyer moved stays where it is.
+   * The most of the canvas the foot takes, set on it for `picker.css`: what the band of the bar leaves of the three
+   * quarters of the canvas that a fit gives the bands, so that the map keeps a quarter in sight between the two
+   * whatever the size of text, the foot scrolling inside itself beyond it; and at least a row of buttons. Nothing while
+   * the canvas has no height.
+   */
+  function keepFootRoom(height: number, top: number): void {
+    if (height > 0) foot.style.setProperty('--sp-foot-room', `${Math.max(FOOT_LEAST_PX, Math.floor(height * (1 - MAP_LEAST) - top))}px`);
+    else foot.style.removeProperty('--sp-foot-room');
+  }
+
+  /**
+   * The bar, the slot, the key or the zoom buttons changed their size: the bands are measured again, the line counted
+   * as at the last fit, and a level the buyer has not moved is fitted to them again, as a new size of the canvas fits
+   * it. A fit on its way goes on to the fit of these bands, from where it is: the bar's own fit button goes as the fit
+   * begins, and the bar with it. One the buyer moved, and a zoom on its way, stay as they are.
    */
   function bandsChanged(): void {
     const before = bands;
-    const now = bandsNow();
+    const now = bandsNow(false);
+    placePop();
     if (now.top === before.top && now.bottom === before.bottom) return;
     const level = currentLevel();
-    const entry = level === undefined ? undefined : views.get(level.id);
-    if (level !== undefined && entry !== undefined && !entry.touched && flight === undefined && size.width > 0 && size.height > 0) {
-      views.set(level.id, { viewport: fitBelowLine(level, size.width, size.height, now.top, now.bottom), touched: false });
+    if (level !== undefined && size.width > 0 && size.height > 0) {
+      const going = flight;
+      if (going !== undefined) {
+        if (going.level === level.id && !going.touched) {
+          flight = { level: level.id, from: views.get(level.id)?.viewport ?? going.from, to: fitBelowLine(level, size.width, size.height, now.top, now.bottom), touched: false, start: undefined };
+        }
+      } else if (views.get(level.id)?.touched === false) views.set(level.id, { viewport: fitBelowLine(level, size.width, size.height, now.top, now.bottom), touched: false });
     }
     invalidate();
   }
@@ -675,16 +745,38 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
   }
 
   /**
-   * Opens or closes the popover of the best-available form. Opened, the focus goes to its first control; closed from
-   * inside it, back to Best available seats.
+   * Opens or closes the popover of the best-available form. Opened, it is placed under the bar and the focus goes to
+   * its first control; closed from inside it, the focus goes back to Best available seats, unless `focusBack` is false
+   * (the map is being hidden). Closed, it waits for no request it sent.
    */
-  function setPopOpen(open: boolean): void {
+  function setPopOpen(open: boolean, focusBack = true): void {
     if (open === !pop.hidden) return;
     const inside = pop.contains(doc.activeElement);
     show(pop, open);
     setAttribute(bestOpen, 'aria-expanded', open ? 'true' : 'false');
-    if (open) pop.querySelector<HTMLElement>('select, input, button')?.focus();
-    else if (inside) bestOpen.focus();
+    if (open) {
+      placePop();
+      pop.querySelector<HTMLElement>('select, input, button')?.focus();
+    } else {
+      sent = undefined;
+      if (inside && focusBack) bestOpen.focus();
+    }
+  }
+
+  /**
+   * Places the open popover over the map, out of the frame's sizing (`picker.css`): its top `POP_GAP_PX` under the
+   * bar's foot, as the page lays the bar out, and its foot no lower than the bar's inset above the canvas's foot, what
+   * does not fit scrolling inside it. Asked as it opens, and as the bar or the canvas changes its size while it is open.
+   */
+  function placePop(): void {
+    if (pop.hidden !== false) return;
+    const frame = element.getBoundingClientRect();
+    const under = canvas.getBoundingClientRect();
+    const gap = phoneQuery?.matches === true ? BAR_GAP_PHONE_PX : BAR_GAP_PX;
+    const top = Math.round(Math.max(0, finite(overlay.getBoundingClientRect().bottom - frame.top)) + POP_GAP_PX);
+    pop.style.setProperty('top', `${top}px`);
+    if (under.height > 0) pop.style.setProperty('max-height', `${Math.max(0, Math.floor(finite(under.bottom - frame.top) - gap - top))}px`);
+    else pop.style.removeProperty('max-height');
   }
 
   /** Opens the places that meet the canvas at the dots level or finer, and closes those that left it. */
@@ -876,6 +968,13 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     }
     areaForm?.form.update(next);
     drawLine();
+    // A request the popover sent: once it holds a seat, the popover has done its work and closes; answered with none
+    // held (refused), it stays open for another try.
+    const request = sent;
+    if (request !== undefined) {
+      if ([...heldNow].some((seatId) => !request.from.has(seatId))) setPopOpen(false);
+      else if (!request.asking && !next.busy && next.awaitingHost === null) sent = undefined;
+    }
     if (changed) invalidate();
   }
 
@@ -1141,6 +1240,8 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     { signal: ctx.signal },
   );
   canvas.addEventListener('pointerleave', () => hoverAt(undefined), { signal: ctx.signal });
+  // A press on the map outside the popover closes it: the buyer has gone back to the map.
+  canvas.addEventListener('pointerdown', () => setPopOpen(false), { signal: ctx.signal });
 
   // ——— The level switch and the legend.
 
@@ -1231,6 +1332,9 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
     if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
     size = { width, height, ratio: width > 0 && pixelWidth > 0 ? pixelWidth / width : ratio };
+    // The room the foot may take follows the canvas's height, from the band of the bar as last measured.
+    keepFootRoom(height, bands.top);
+    placePop();
     invalidate();
   }
 
@@ -1244,7 +1348,8 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
         else if (entry.target === line) keepLineReachable();
         else part = true;
       }
-      // The bar, the slot or the foot: measured once for all of them.
+      // The bar, the slot, the key or the zoom buttons: measured once for all of them. Not the foot, which also grows
+      // and shrinks with the line's words: those move nothing.
       if (part) bandsChanged();
     });
     try {
@@ -1252,7 +1357,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     } catch {
       observer.observe(canvas);
     }
-    for (const part of [line, overlay, slot, foot]) observer.observe(part);
+    for (const part of [line, overlay, slot, legend, zoom]) observer.observe(part);
   } else if (view !== null) {
     const measure = (): void => {
       resized(canvas.clientWidth, canvas.clientHeight, undefined);
@@ -1339,6 +1444,8 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     setShown: (now) => {
       if (shown === now) return;
       shown = now;
+      // Hidden, the map closes its popover: shown again, it opens with nothing over it.
+      if (!now) setPopOpen(false, false);
       // Shown again: the theme is resolved anew, by the page it is in now, and the key with it.
       themeOf = undefined;
       drawLegend();
