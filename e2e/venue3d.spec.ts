@@ -37,6 +37,8 @@ interface Demo {
 declare global {
   interface Window {
     longTasks?: { start: number; duration: number }[];
+    /** When the 3D view's renderer began and ended its own creation, as the page sees it (`comingUp`). */
+    rendererMade?: { start: number; end: number };
     shot?: ImageData;
   }
 }
@@ -546,11 +548,15 @@ test('losing the context mid-session moves 3D to Map and keeps the hold', async 
  * What the 3D view's coming up costs the page's main thread: the page opened at a width under 1,024 px, where it gives
  * no panel, the 3D view shown once the map has drawn the chart, and every long task recorded from then until `after` ms
  * past the view's first frame. The mount makes the renderer and its context, in the task that loaded the module, and
- * returns; that task is the mount's, the same for any chart. Every other task from the mount's return on is the view's
- * own: the build, slice after slice, the programs readied, the end turn that hands the venue to the view, its first
- * frame, and what follows, a split chart's sections read and its chairs first drawn among them.
+ * returns; that task is the mount's. The renderer's own creation, the call of the browser's that makes the context and
+ * the queries that follow it, is timed as the page sees it: from the call that asks the view's canvas for its context
+ * to the return of the last call of WebGL made on that context before the canvas is first sized, which the view does
+ * once the renderer's constructor has returned. The rest of the mount's task, its length less that,
+ * is the view's own, as is every task from the mount's return on: the build, slice after slice, the programs readied,
+ * the end turn that hands the venue to the view, its first frame, and what follows, a split chart's sections read and
+ * its chairs first drawn among them.
  */
-async function comingUp(page: Page, query: string, motion: boolean, after: number): Promise<{ mount: { ms: number; tasks: number[] }; tasks: { start: number; duration: number }[]; ready: number; mounted: { start: number; end: number }; seats: number }> {
+async function comingUp(page: Page, query: string, motion: boolean, after: number): Promise<{ mount: { ms: number; rendererMs: number; tasks: number[]; rest: number[] }; tasks: { start: number; duration: number }[]; ready: number; mounted: { start: number; end: number }; seats: number }> {
   await page.setViewportSize({ width: 1000, height: 720 });
   await page.emulateMedia({ reducedMotion: motion ? 'no-preference' : 'reduce' });
   await page.addInitScript(() => {
@@ -559,6 +565,58 @@ async function comingUp(page: Page, query: string, motion: boolean, after: numbe
     new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) tasks.push({ start: entry.startTime, duration: entry.duration });
     }).observe({ type: 'longtask', buffered: true });
+    // Every call of WebGL is timed, and the canvas's context and size are watched, until the view's canvas is first
+    // sized; then the page's own methods are put back.
+    const back: (() => void)[] = [];
+    let making: { canvas: HTMLCanvasElement; gl: unknown; start: number; end: number } | null = null;
+    const replace = (proto: object, name: string, change: (own: PropertyDescriptor) => PropertyDescriptor): void => {
+      const own = Object.getOwnPropertyDescriptor(proto, name);
+      if (own === undefined) return;
+      Object.defineProperty(proto, name, change(own));
+      back.push(() => Object.defineProperty(proto, name, own));
+    };
+    const gl2 = WebGL2RenderingContext.prototype;
+    for (const name of Object.getOwnPropertyNames(gl2)) {
+      if (name === 'constructor' || typeof Object.getOwnPropertyDescriptor(gl2, name)?.value !== 'function') continue;
+      replace(gl2, name, (own) => {
+        const call = own.value as (...args: unknown[]) => unknown;
+        return {
+          ...own,
+          value(this: unknown, ...args: unknown[]): unknown {
+            const result = call.apply(this, args);
+            if (making !== null && this === making.gl) making.end = performance.now();
+            return result;
+          },
+        };
+      });
+    }
+    const canvases = HTMLCanvasElement.prototype;
+    replace(canvases, 'getContext', (own) => {
+      const call = own.value as (this: HTMLCanvasElement, kind: string, attributes?: unknown) => unknown;
+      return {
+        ...own,
+        value(this: HTMLCanvasElement, kind: string, attributes?: unknown): unknown {
+          const start = performance.now();
+          const gl = call.call(this, kind, attributes);
+          if (making === null && gl !== null && kind === 'webgl2' && this.closest('.sp-venue-view') !== null) making = { canvas: this, gl, start, end: performance.now() };
+          return gl;
+        },
+      };
+    });
+    replace(canvases, 'width', (own) => {
+      const set = own.set as (this: HTMLCanvasElement, value: number) => void;
+      return {
+        ...own,
+        set(this: HTMLCanvasElement, value: number): void {
+          if (making !== null && this === making.canvas) {
+            window.rendererMade = { start: making.start, end: making.end };
+            making = null;
+            for (const put of back) put();
+          }
+          set.call(this, value);
+        },
+      };
+    });
   });
   await open(page, query);
   await expect(page.locator('#picker canvas').first()).toBeVisible({ timeout: 30_000 });
@@ -570,13 +628,16 @@ async function comingUp(page: Page, query: string, motion: boolean, after: numbe
   const run = await page.evaluate(() => {
     const demo = window.demo as unknown as Demo;
     const sections = demo.pickers[0]?.getState().index?.levels.flatMap((level) => level.sections ?? []) ?? [];
-    return { mounted: demo.mounted(), ready: demo.statuses.find(([status]) => status === 'ready')?.[2], tasks: window.longTasks ?? [], seats: sections.reduce((sum, section) => sum + section.rows.reduce((rows, row) => rows + row.seatCount, 0), 0) };
+    return { mounted: demo.mounted(), made: window.rendererMade, ready: demo.statuses.find(([status]) => status === 'ready')?.[2], tasks: window.longTasks ?? [], seats: sections.reduce((sum, section) => sum + section.rows.reduce((rows, row) => rows + row.seatCount, 0), 0) };
   });
-  const { mounted, ready } = run;
+  const { mounted, made, ready } = run;
   if (mounted === undefined || ready === undefined) throw new Error('the 3D view was not mounted, or drew no frame');
-  const mountTasks = run.tasks.filter((task) => task.start <= mounted.start && task.start + task.duration >= mounted.end);
+  if (made === undefined || made.start < mounted.start || made.end > mounted.end) throw new Error(`the renderer was not seen being made within the mount: ${JSON.stringify({ mounted, made })}`);
+  const rendererMs = made.end - made.start;
+  // The one task the mount ran in: any long task that overlaps it, whatever its times are rounded to.
+  const mountTasks = run.tasks.filter((task) => task.start < mounted.end && task.start + task.duration > mounted.start);
   return {
-    mount: { ms: mounted.end - mounted.start, tasks: mountTasks.map((task) => task.duration) },
+    mount: { ms: mounted.end - mounted.start, rendererMs, tasks: mountTasks.map((task) => task.duration), rest: mountTasks.map((task) => task.duration - rendererMs) },
     tasks: run.tasks.filter((task) => task.start >= mounted.end && task.start <= ready + after),
     ready,
     mounted,
@@ -586,32 +647,43 @@ async function comingUp(page: Page, query: string, motion: boolean, after: numbe
 
 const ms = (value: number): number => Number(value.toFixed(1));
 
-test('building the 30,000-seat arena makes no long task over 50 ms once the renderer is made: the build, its end turn and its first frame included', async ({ page }) => {
+test("building the 30,000-seat arena makes no long task over 50 ms, the renderer's own creation set aside: the rest of its mount's task, the build, its end turn and its first frame included", async ({ page }) => {
   const run = await comingUp(page, 'chart=arena&tier=lite', false, 1000);
   expect(run.seats).toBe(30_000);
   // Where motion is reduced the opening flight is a cut, so that the end turn's settling, over every seat, runs in the
   // task of the first frame, which is held with the rest.
   const summary = {
     mountMs: ms(run.mount.ms),
+    rendererMs: ms(run.mount.rendererMs),
     mountToFirstFrameMs: ms(run.ready - run.mounted.start),
     mountLongTasksMs: run.mount.tasks.map(ms),
+    mountTaskLessRendererMs: run.mount.rest.map(ms),
     longTasksAfterMountMs: run.tasks.map((task) => [ms(task.start - run.ready), ms(task.duration)]),
   };
   test.info().annotations.push({ type: 'arena build', description: JSON.stringify(summary) });
   console.log(`arena build: ${JSON.stringify(summary)}`);
+  expect(run.mount.rest.filter((rest) => rest > 50), JSON.stringify(summary)).toEqual([]);
   expect(run.tasks.filter((task) => task.duration > 50), JSON.stringify(summary)).toEqual([]);
 });
 
 for (const [tier, motion] of [['lite', false], ['full', false], ['full', true]] as const) {
-  test(`${tier}${motion ? '' : ', motion reduced'}: theatre-50's 3D view makes no long task over 50 ms once the renderer is made, until 4 s after its first frame: the build${tier === 'full' ? ' with the room environment' : ''}, the first frame and the frame that first draws its chairs included`, async ({ page }) => {
+  test(`${tier}${motion ? '' : ', motion reduced'}: theatre-50's 3D view makes no long task over 50 ms, the renderer's own creation set aside, until 4 s after its first frame: the rest of its mount's task, the build${tier === 'full' ? ' with the room environment' : ''}, the first frame and the frame that first draws its chairs included`, async ({ page }) => {
     const run = await comingUp(page, `chart=theatre-50&tier=${tier}`, motion, 4000);
-    // Every task from the mount's return on: the build, slice after slice, the programs readied, the end turn, the
-    // first frame, which ends as the view says it is ready, and every task after it.
-    const summary = { mountMs: ms(run.mount.ms), mountLongTasksMs: run.mount.tasks.map(ms), longTasksAfterMountMs: run.tasks.map((task) => [ms(task.start - run.ready), ms(task.duration)]) };
+    // The mount's task less the renderer's own creation, and every task from the mount's return on: the build, slice
+    // after slice, the programs readied, the end turn, the first frame, which ends as the view says it is ready, and
+    // every task after it.
+    const summary = {
+      mountMs: ms(run.mount.ms),
+      rendererMs: ms(run.mount.rendererMs),
+      mountLongTasksMs: run.mount.tasks.map(ms),
+      mountTaskLessRendererMs: run.mount.rest.map(ms),
+      longTasksAfterMountMs: run.tasks.map((task) => [ms(task.start - run.ready), ms(task.duration)]),
+    };
     test.info().annotations.push({ type: 'coming up', description: JSON.stringify(summary) });
     expect((await inspect(page)).tier).toBe(tier);
     // The chairs are drawn by then: the sections the view sees were read.
     expect(await page.evaluate(() => Object.keys((window.demo as unknown as Demo).pickers[0]?.getState().taken ?? {}).length)).toBeGreaterThan(0);
+    expect(run.mount.rest.filter((rest) => rest > 50), JSON.stringify(summary)).toEqual([]);
     expect(run.tasks.filter((task) => task.duration > 50), JSON.stringify(summary)).toEqual([]);
   });
 }
