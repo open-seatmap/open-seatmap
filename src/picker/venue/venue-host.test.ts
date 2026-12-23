@@ -694,11 +694,22 @@ describe('the 3D view inside the picker', () => {
     expect(p.picker.getState().sections[place]).toBeDefined();
     expect(last(fake.view.shows)).toEqual(['seat', seat]);
     expect(caption()).toBe(text('venue3d.fromSeat') + heldWordsOf(p.picker, seat));
-    // The seat leaves the hold: the view goes back to the seat of the stalls, and the section read for it is closed.
+    // The view opens and closes that section itself, through the store it was handed: the picker's own count of it
+    // keeps it open.
+    fake.view.store.openSection(place);
+    fake.view.store.closeSection(place);
+    await p.advance(100);
+    expect(p.picker.getState().sections[place]).toBeDefined();
+    // The seat leaves the hold while the view has the section open itself: the view goes back to the seat of the
+    // stalls; the section stays open while the view has it, and is closed once the view closes it too.
+    fake.view.store.openSection(place);
     p.picker.removeSeat(seat);
     await p.advance(100);
     expect(ids(p.picker.getHold())).toEqual(['SL-A-3']);
     expect(last(fake.view.shows)).toEqual(['seat', 'SL-A-3']);
+    expect(p.picker.getState().sections[place]).toBeDefined();
+    fake.view.store.closeSection(place);
+    await p.advance(100);
     expect(p.picker.getState().sections[place]).toBeUndefined();
     // Over the whole venue at first, the caption says the whole venue until the view is at the seat asked for.
     p.picker.destroy();
@@ -720,6 +731,12 @@ describe('the 3D view inside the picker', () => {
     expect(again.view.shows).toEqual([['seat', best]]);
     expect(box.querySelector('.sp-venue-caption')?.textContent).toBe(text('venue3d.fromSeat') + heldWordsOf(q.picker, best));
     expect(toggleOf(box).textContent).toBe(text('venue3d.wholeVenue'));
+    // A view that fails: the section opened for its seat is closed with it.
+    const opened = q.picker.getState().holdSections[best] ?? '';
+    expect(q.picker.getState().sections[opened]).toBeDefined();
+    again.view.fail('WEBGL_CONTEXT_LOST');
+    await q.advance(100);
+    expect(q.picker.getState().sections[opened]).toBeUndefined();
   });
 
   it('a seat held before the view is first built, in a section that build does not have, stays the seat asked for: the view flies to it once it has it, and leaves it for the whole venue when it leaves the hold', async () => {
