@@ -325,12 +325,19 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
     request();
   }
 
-  /** Ends a flight where it goes, at once. */
+  /** A camera at the size and placement of now: the whole venue at the fit where the buyer has not moved it, and the view from a seat at the field of view of the picture's aspect. */
+  function current(c: Cam): Cam {
+    if (c.mode === 'overview') return !moved && fitted !== null ? { mode: 'overview', orbit: fitted } : c;
+    const fov0 = seatFov(w / h);
+    return { ...c, look: heldLook({ ...c.look, fov: (c.look.fov * fov0) / c.look.fov0, fov0 }) };
+  }
+
+  /** Ends a flight where it goes, at once, at the size and placement of now: a resize or a placement in flight is not lost. */
   function land(): void {
     const flying = trip;
     if (flying === null) return;
     trip = null;
-    cam = flying.to;
+    cam = current(flying.to);
     if (flying.lights !== null) scene?.setHouseLights(flying.lights[1]);
     tell();
     settle();
@@ -487,11 +494,7 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
     h = root.clientHeight || 150;
     renderer.setSize(w, h);
     fitted = fit();
-    if (cam?.mode === 'overview' && !moved && trip === null && fitted !== null) cam = { mode: 'overview', orbit: fitted };
-    if (cam?.mode === 'seat') {
-      const fov0 = seatFov(w / h);
-      cam = { ...cam, look: heldLook({ ...cam.look, fov: (cam.look.fov * fov0) / cam.look.fov0, fov0 }) };
-    }
+    if (cam !== null && (cam.mode === 'seat' || trip === null)) cam = current(cam);
     settle();
   }
 

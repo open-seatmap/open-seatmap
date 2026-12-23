@@ -11,7 +11,7 @@ import { lookPose, orbitPose, seatLook, type Pose } from './camera';
 import { FLIGHT_MS, RAISE, easeInOut, easeOut, flight } from './flight';
 import type { FakeGl } from './gl-rig.test';
 import { seatOf, stateOf } from './scene-rig.test';
-import { drag, expectAt, fittedOf, geometryOf, key, mounted, tap, type Mounted } from './view-rig.test';
+import { INSETS, drag, expectAt, fittedOf, geometryOf, key, mounted, tap, type Mounted } from './view-rig.test';
 
 vi.mock('three', async (importOriginal) => {
   const three = await importOriginal<typeof import('three')>();
@@ -119,6 +119,45 @@ describe('the flights', () => {
     const frames = since(cut.gl, t0);
     expect(frames).toHaveLength(1);
     expectAt(frames[0]?.eye ?? new Vector3(), seatEye('S1-C-5'));
+  });
+
+  it('a flight to the fitted whole venue lands at the fit of the size and placement the view has as it lands, and a flight to a seat at the field of view of that size', async () => {
+    const state = stateOf(THEATRE);
+    const resized = (m: Mounted, width: number, height: number): void => {
+      Object.defineProperty(m.view.element, 'clientWidth', { configurable: true, get: () => width });
+      Object.defineProperty(m.view.element, 'clientHeight', { configurable: true, get: () => height });
+    };
+    // Back from a seat to the fit, the view moved from the panel into the desktop frame 300 ms in.
+    const m = await mounted(THEATRE, { preset: 'panel', state });
+    ended.push(() => m.view.dispose());
+    m.view.show('seat', 'S1-C-5');
+    await m.advance(1600);
+    m.view.show('overview');
+    await m.advance(300);
+    resized(m, 1280, 800);
+    m.view.setPlacement({ preset: 'desktop', picking: true, insets: INSETS.desktop });
+    await m.advance(2000);
+    expectAt(m.eye(), orbitPose(fittedOf(state, 'desktop')).eye);
+    expect([m.view.inspect().yaw, m.view.inspect().pitch, m.view.inspect().fovDeg]).toEqual([0.3, 0.8, 30]);
+    expect(m.heard.cameras[m.heard.cameras.length - 1]).toEqual({ mode: 'overview', moved: false });
+    // To a seat, the view made smaller 300 ms in: the field of view of the new size's aspect.
+    m.view.show('seat', 'S1-C-5');
+    await m.advance(300);
+    resized(m, 400, 300);
+    m.view.resize();
+    await m.advance(2000);
+    expect(m.camera().fov).toBeCloseTo(46.83, 2);
+    // The opening dolly, the view resized 100 ms in: the fit of the new size.
+    vi.resetModules();
+    const mount = (await import('./index')).mountVenueView;
+    const first = await mounted(THEATRE, { preset: 'panel', state, mount, run: 0, keepTimers: true });
+    ended.push(() => first.view.dispose());
+    for (let k = 0; first.gl.drawn.length === 0 && k < 1000; k += 1) await vi.advanceTimersToNextTimerAsync();
+    await first.advance(100);
+    resized(first, 480, 360);
+    first.view.resize();
+    await first.advance(2000);
+    expectAt(first.eye(), orbitPose(fittedOf(state, 'panel', [480, 360])).eye);
   });
 
   it('the intro runs once per page session, and never with a seat held or under reduced motion', async () => {
