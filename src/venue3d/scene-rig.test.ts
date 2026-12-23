@@ -25,6 +25,45 @@ export function sample(name: string): Chart {
 }
 
 /**
+ * A proscenium house, read as a reader reads a chart: a stage 12 m wide and 6 m deep, then `rows` rows of a block of
+ * `side` seats, an aisle, a block of `centre` seats (section `C`, its seats `C-<row>-<seat>`), an aisle and another
+ * block of `side` seats, the seats `pitch` cm apart and the rows `rowPitch` cm.
+ */
+export function house(rows: number, side: number, centre: number, pitch: number, rowPitch: number): Chart {
+  const blocks = [
+    { id: 'L', x0: -150 - side * pitch - 600, n: side },
+    { id: 'C', x0: -((centre - 1) * pitch) / 2, n: centre },
+    { id: 'R', x0: 150 + 600 + pitch, n: side },
+  ];
+  const json = {
+    schemaVersion: 1,
+    name: 'House',
+    units: 'cm',
+    categories: [{ id: 'A', name: 'A', color: '#1F6FEB' }],
+    levels: [
+      {
+        id: 'main',
+        name: 'Main',
+        shapes: [{ kind: 'stage', points: [[-600, -650], [600, -650], [600, -50], [-600, -50]] }],
+        sections: blocks.map((block) => ({
+          id: block.id,
+          name: block.id,
+          defaultCategory: 'A',
+          rows: Array.from({ length: rows }, (_, r) => ({
+            id: `${block.id}-${r + 1}`,
+            label: String(r + 1),
+            seats: Array.from({ length: block.n }, (_, s) => ({ id: `${block.id}-${r + 1}-${s + 1}`, label: String(s + 1), x: Math.round(block.x0 + s * pitch), y: 150 + r * rowPitch, rank: 1, flags: [] })),
+          })),
+        })),
+      },
+    ],
+  };
+  const read = parseChartBytes(new TextEncoder().encode(JSON.stringify(json)));
+  if (read.chart === null) throw new Error('the house is not a valid chart');
+  return read.chart;
+}
+
+/**
  * The state of a store that has read every section of a chart: every section and table has its own entry in
  * `taken`, the seats `taken` names for it or none, but for the places `unknown` names, which have none.
  */

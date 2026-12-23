@@ -1,0 +1,247 @@
+// The chairs of the view from a seat on the full tier: those outside the
+// picture, widened by a margin on each side, are not drawn; of those in it,
+// the nearest to the eye take the most detail and the rest less; and they are
+// sorted again only when the look leaves the margin or the zoom changes. The
+// houses are proscenium houses of the format drawn at their seats' own
+// spacing, and the arena of 30,000 seats.
+
+import { Frustum, InstancedMesh, MathUtils, Matrix4, Mesh, PerspectiveCamera, Sphere, Vector3, type Object3D } from 'three';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { Chart } from '../format/index';
+import { generateArena } from '../samples/arena';
+import { chairLod, triangles } from './chair';
+import { lookPose, placeCamera, seatLook, type Look } from './camera';
+import type { GeoSeat } from './geometry';
+import { SEAT_VIEW_CULL_MARGIN_DEG, SEAT_VIEW_LOD0_CAP } from './scene';
+import { VIEW, built, chairsAt, drawnNow, house, instanceSeats, named, seatOf, show, type Built } from './scene-rig.test';
+
+/** The most triangles the full tier draws in one frame. */
+const FULL_TRIANGLES = 1_500_000;
+/** The reach of a chair from a point 0.5 m over its floor, as the scene measures it. */
+const REACH = 0.7;
+const INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
+
+/** The houses: 1,440 seats about 30 m deep, 2,520 at 50 × 85 cm, and 3,200 at 48 × 80 cm. */
+const HOUSES = {
+  deep: (): Chart => house(30, 12, 24, 52, 90),
+  middle: (): Chart => house(30, 21, 42, 50, 85),
+  dense: (): Chart => house(40, 20, 40, 48, 80),
+};
+
+const made: Built[] = [];
+afterEach(() => {
+  for (const r of made.splice(0)) r.scene.dispose();
+});
+
+/** The scene of a chart on a tier, every seat free. */
+function scene(chart: Chart, tier: 'full' | 'lite' = 'full'): Built {
+  const r = built(chart, { tier });
+  made.push(r);
+  show(r);
+  return r;
+}
+
+/** The camera of the view from a seat, as the view places it: its look turned and zoomed, at a picture's size. */
+function seatCamera(r: Built, seat: GeoSeat, change: Partial<Pick<Look, 'yaw' | 'pitch' | 'fov'>> = {}, size: { w: number; h: number } = { w: VIEW.width, h: VIEW.height }): PerspectiveCamera {
+  const look = { ...seatLook(seat, r.geometry, size.w / size.h), ...change };
+  const camera = new PerspectiveCamera();
+  placeCamera(camera, lookPose(look), size.w, size.h, INSETS, 2000);
+  camera.updateProjectionMatrix();
+  return camera;
+}
+
+/** Shows the view from a seat and settles the camera there. */
+function fromSeat(r: Built, id: string, change: Partial<Pick<Look, 'yaw' | 'pitch' | 'fov'>> = {}, size?: { w: number; h: number }): PerspectiveCamera {
+  const seat = seatOf(r.geometry, id);
+  const camera = seatCamera(r, seat, change, size);
+  r.scene.setView('seat', id, new Set(r.geometry.seats.map((one) => one.levelId)));
+  r.scene.rebucket(camera);
+  return camera;
+}
+
+const frustumOf = (camera: PerspectiveCamera): Frustum => new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+
+/** The triangles three draws in a frame: of each mesh drawn whose bounding sphere meets the picture, its instances' all. */
+function drawnTriangles(root: Object3D, camera: PerspectiveCamera): number {
+  const frustum = frustumOf(camera);
+  let sum = 0;
+  root.updateMatrixWorld(true);
+  root.traverse((object) => {
+    if (!(object instanceof Mesh) || !drawnNow(object)) return;
+    const instanced = object instanceof InstancedMesh;
+    if (instanced && object.count === 0) return;
+    let sphere: Sphere;
+    if (instanced) {
+      if (object.boundingSphere === null) object.computeBoundingSphere();
+      sphere = (object.boundingSphere as Sphere).clone();
+    } else {
+      if (object.geometry.boundingSphere === null) object.geometry.computeBoundingSphere();
+      sphere = (object.geometry.boundingSphere as Sphere).clone();
+    }
+    sphere.applyMatrix4(object.matrixWorld);
+    if (object.frustumCulled && !frustum.intersectsSphere(sphere)) return;
+    const range = object.geometry.drawRange.count;
+    const own = Number.isFinite(range) ? Math.min(range / 3, triangles(object.geometry)) : triangles(object.geometry);
+    sum += own * (instanced ? object.count : 1);
+  });
+  return sum;
+}
+
+/** Each chair drawn, by its seat's id, with its level of detail. */
+function chairLods(r: Built): Map<string, number> {
+  const lods = new Map<string, number>();
+  for (const mesh of named(r.scene.scene, 'chairs:')) {
+    if (!drawnNow(mesh)) continue;
+    const lod = Number(mesh.name.split(':')[2]);
+    for (const seat of instanceSeats(mesh, r.geometry)) lods.set(seat.id, lod);
+  }
+  return lods;
+}
+
+/** The chairs whose reach meets the picture of a camera, but the seat's own and the wheelchair spaces, nearest the eye first. */
+function inView(r: Built, camera: PerspectiveCamera, own: string): GeoSeat[] {
+  const frustum = frustumOf(camera);
+  const eye = camera.getWorldPosition(new Vector3());
+  return r.geometry.seats
+    .filter((seat) => seat.id !== own && !seat.flags.includes('wheelchair') && frustum.intersectsSphere(new Sphere(new Vector3(seat.x, seat.floor + 0.5, seat.z), REACH)))
+    .sort((a, b) => eye.distanceTo(new Vector3(a.x, a.floor, a.z)) - eye.distanceTo(new Vector3(b.x, b.floor, b.z)));
+}
+
+describe('the view from a seat on the full tier', () => {
+  it('visible triangles stay at most 1.5 M in the seat view: the dense house at C-20-20, the 2,520-seat 50 × 85 cm house at its middle seat, and an arena seat', () => {
+    const cases: [Chart, string][] = [
+      [HOUSES.dense(), 'C-20-20'],
+      [HOUSES.middle(), 'C-15-21'],
+      [generateArena(), 'S215-R15-1'],
+    ];
+    for (const [chart, id] of cases) {
+      const r = scene(chart);
+      for (const size of [{ w: 800, h: 600 }, { w: 390, h: 600 }]) {
+        const camera = fromSeat(r, id, {}, size);
+        const drawn = drawnTriangles(r.scene.scene, camera);
+        expect(drawn, `${id} at ${size.w} × ${size.h}`).toBeLessThanOrEqual(FULL_TRIANGLES);
+        expect(drawn, `${id} at ${size.w} × ${size.h}`).toBeGreaterThan(50_000);
+      }
+      r.scene.dispose();
+      made.pop();
+    }
+  });
+
+  it('from the back row of the 1,440-seat 30 m house, every chair in view among the nearest 1,200 is LOD0', () => {
+    const r = scene(HOUSES.deep());
+    const camera = fromSeat(r, 'C-30-12');
+    const seen = inView(r, camera, 'C-30-12');
+    // More chairs are in view than the distance rule gives LOD0, and fewer than the cap.
+    expect(seen.length).toBeGreaterThan(600);
+    expect(seen.length).toBeLessThanOrEqual(SEAT_VIEW_LOD0_CAP);
+    const lods = chairLods(r);
+    const eye = camera.getWorldPosition(new Vector3());
+    expect(seen.filter((seat) => chairLod(eye.distanceTo(new Vector3(seat.x, seat.floor, seat.z)), 'full', seat.spacing) !== 0).length).toBeGreaterThan(300);
+    expect(seen.filter((seat) => lods.get(seat.id) !== 0).map((seat) => seat.id)).toEqual([]);
+  });
+
+  it('beyond the nearest 1,200 chairs in view, no chair is LOD0', () => {
+    const r = scene(generateArena());
+    const camera = fromSeat(r, 'S215-R15-1');
+    const seen = inView(r, camera, 'S215-R15-1');
+    expect(seen.length).toBeGreaterThan(SEAT_VIEW_LOD0_CAP);
+    const lods = chairLods(r);
+    const finest = [...lods.values()].filter((lod) => lod === 0).length;
+    expect(finest).toBeLessThanOrEqual(SEAT_VIEW_LOD0_CAP);
+    // The nearest in view take LOD0; the farthest in view do not.
+    expect(seen.slice(0, 50).filter((seat) => lods.get(seat.id) !== 0).map((seat) => seat.id)).toEqual([]);
+    expect(seen.slice(-50).filter((seat) => lods.get(seat.id) === 0).map((seat) => seat.id)).toEqual([]);
+    expect(seen.slice(-50).every((seat) => lods.has(seat.id))).toBe(true);
+  });
+
+  it('a chair behind the eye is not drawn, nor one past the margin to either side', () => {
+    const r = scene(HOUSES.dense());
+    const camera = fromSeat(r, 'C-20-20');
+    // The chair right behind the eye, in the row behind, and one three rows behind.
+    expect(chairsAt(r, 'C-21-20')).toBe(0);
+    expect(chairsAt(r, 'C-23-20')).toBe(0);
+    // The chair in front, and the one beside, are.
+    expect(chairsAt(r, 'C-19-20')).toBe(1);
+    expect(chairsAt(r, 'C-20-21')).toBe(1);
+    // No chair drawn is behind the eye by more than its reach, or outside the picture widened by the margin and its reach.
+    const eye = camera.getWorldPosition(new Vector3());
+    const forward = camera.getWorldDirection(new Vector3());
+    const wide = camera.clone();
+    wide.clearViewOffset();
+    wide.fov = camera.fov + 2 * SEAT_VIEW_CULL_MARGIN_DEG;
+    wide.aspect = Math.tan(MathUtils.degToRad(MathUtils.radToDeg(Math.atan(Math.tan(MathUtils.degToRad(camera.fov / 2)) * camera.aspect)) + SEAT_VIEW_CULL_MARGIN_DEG)) / Math.tan(MathUtils.degToRad(wide.fov / 2));
+    wide.updateProjectionMatrix();
+    wide.updateMatrixWorld(true);
+    const widened = frustumOf(wide);
+    const drawn = [...chairLods(r).keys()].map((id) => seatOf(r.geometry, id));
+    expect(drawn.length).toBeGreaterThan(100);
+    expect(drawn.filter((seat) => new Vector3(seat.x, seat.floor + 0.5, seat.z).sub(eye).dot(forward) < -REACH).map((seat) => seat.id)).toEqual([]);
+    expect(drawn.filter((seat) => !widened.intersectsSphere(new Sphere(new Vector3(seat.x, seat.floor + 0.5, seat.z), REACH))).map((seat) => seat.id)).toEqual([]);
+    // Every chair the picture shows is drawn.
+    const missing = inView(r, camera, 'C-20-20').filter((seat) => !drawn.includes(seat));
+    expect(missing.map((seat) => seat.id)).toEqual([]);
+  });
+
+  it('the lite tier, the overview and the orbit keep the distance rule', () => {
+    // The lite tier's view from a seat draws the chair behind the eye, by its distance.
+    const lite = scene(HOUSES.dense(), 'lite');
+    const camera = fromSeat(lite, 'C-20-20');
+    expect(chairsAt(lite, 'C-21-20')).toBe(1);
+    const eye = camera.getWorldPosition(new Vector3());
+    for (const [id, lod] of chairLods(lite)) {
+      const seat = seatOf(lite.geometry, id);
+      expect(lod, id).toBe(chairLod(eye.distanceTo(new Vector3(seat.x, seat.floor, seat.z)), 'lite', seat.spacing));
+    }
+    // The full tier's overview, from close behind a seat: every chair drawn, each by its distance.
+    const full = scene(HOUSES.dense());
+    fromSeat(full, 'C-20-20');
+    full.scene.setView('overview', null, new Set(['main']));
+    const seat = seatOf(full.geometry, 'C-20-20');
+    const orbit = new PerspectiveCamera(30, VIEW.width / VIEW.height, 0.05, 2000);
+    orbit.position.set(seat.x, seat.floor + 4, seat.z - 6 * seat.facing[1]);
+    orbit.lookAt(new Vector3(seat.x, seat.floor, seat.z));
+    orbit.updateMatrixWorld();
+    full.scene.rebucket(orbit);
+    const lods = chairLods(full);
+    expect(lods.size).toBe(full.geometry.seats.length);
+    for (const [id, lod] of lods) {
+      const one = seatOf(full.geometry, id);
+      expect(lod, id).toBe(chairLod(orbit.position.distanceTo(new Vector3(one.x, one.floor, one.z)), 'full', one.spacing));
+    }
+  });
+
+  it('a turn inside the margin keeps the chairs where they are; a turn past it, or a zoom, sorts them again', () => {
+    const r = scene(HOUSES.dense());
+    const at = (yaw: number, fov?: number): PerspectiveCamera => {
+      const seat = seatOf(r.geometry, 'C-20-20');
+      return seatCamera(r, seat, { yaw: MathUtils.degToRad(yaw), ...(fov === undefined ? {} : { fov }) });
+    };
+    r.scene.setView('seat', 'C-20-20', new Set(['main']));
+    r.scene.rebucket(at(0));
+    const first = [...chairLods(r).keys()].sort();
+    // A chair that only a turn of 8° to the left brings into the widened picture: not drawn at first.
+    const turned = inView(r, at(8 + SEAT_VIEW_CULL_MARGIN_DEG), 'C-20-20').map((seat) => seat.id);
+    const fresh = turned.filter((id) => !first.includes(id));
+    expect(fresh.length).toBeGreaterThan(0);
+    // A turn of 6°, inside the margin: nothing is sorted again.
+    r.scene.rebucket(at(6));
+    expect([...chairLods(r).keys()].sort()).toEqual(first);
+    // A turn of 8° more, 14° in all, past the margin: sorted again, the chairs it brings in drawn.
+    r.scene.rebucket(at(14));
+    const second = chairLods(r);
+    expect(fresh.filter((id) => !second.has(id))).toEqual([]);
+    // Back to 6° from where it was sorted last, inside the margin: kept.
+    const kept = [...second.keys()].sort();
+    r.scene.rebucket(at(8));
+    expect([...chairLods(r).keys()].sort()).toEqual(kept);
+    // A zoom in, inside the margin as it is: sorted again, to the narrower picture.
+    const fov0 = seatLook(seatOf(r.geometry, 'C-20-20'), r.geometry, VIEW.width / VIEW.height).fov;
+    r.scene.rebucket(at(8, fov0 / 2));
+    const zoomed = chairLods(r);
+    expect(zoomed.size).toBeLessThan(kept.length);
+    // The turns the view makes while the camera moves sort again only once the look leaves the margin.
+    expect(r.scene.track(at(10, fov0 / 2))).toBe(false);
+    expect([...chairLods(r).keys()].sort()).toEqual([...zoomed.keys()].sort());
+    expect(r.scene.track(at(30, fov0 / 2))).toBe(true);
+  });
+});

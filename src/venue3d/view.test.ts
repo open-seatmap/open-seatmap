@@ -3,7 +3,7 @@
 // sections it opens and closes through the store on split and whole charts,
 // its disposal, its build in slices, its renderer and its failures.
 
-import { MathUtils, PerspectiveCamera, Vector3, type HemisphereLight, type Material, type Object3D, type Texture } from 'three';
+import { Frustum, MathUtils, Matrix4, PerspectiveCamera, Sphere, Vector3, type HemisphereLight, type Material, type Object3D, type Texture } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PickerState } from '../picker/index';
 import { rig, sample } from '../picker/rig.test';
@@ -11,7 +11,7 @@ import { generateArena } from '../samples/arena';
 import { orbitPose } from './camera';
 import { lastRenderer } from './gl-rig.test';
 import { mountVenueView } from './index';
-import { COLOURS, stateOf } from './scene-rig.test';
+import { COLOURS, house, instanceSeats, named, stateOf } from './scene-rig.test';
 import { resolveHeights } from './heights';
 import { INSETS, T0, WORDS, drag, expectAt, fittedOf, geometryOf, instancesOf, key, mounted, pointer, type Mounted } from './view-rig.test';
 import { sampleSteps } from './view';
@@ -881,5 +881,34 @@ describe('the view', () => {
     ended.push(() => failing.view.dispose());
     expect(failing.heard.failures).toEqual(['BUILD_FAILED']);
     expect(failing.gl.drawn).toEqual([]);
+  });
+
+  it('in the view from a seat on the full tier, a turn inside the margin sorts no chair again, and a turn past it draws the chairs it brings in at once, before the camera settles', async () => {
+    const chart = house(20, 10, 20, 50, 85);
+    const state = stateOf(chart);
+    const geometry = geometryOf(state);
+    const m = await mounted(chart, { preset: 'desktop', tier: 'full', state });
+    ended.push(() => m.view.dispose());
+    m.view.show('seat', 'C-15-10');
+    await m.advance(1600);
+    expect(m.view.inspect().mode).toBe('seat');
+    const drawnChairs = (): string[] => named(m.scene(), 'chairs:').flatMap((mesh) => instanceSeats(mesh, geometry).map((seat) => seat.id)).sort();
+    const before = drawnChairs();
+    // A turn of 5°, inside the margin, and the camera settled after it: the chairs are as they were.
+    expect(key(m.view, 'ArrowLeft')).toBe(true);
+    await m.advance(400);
+    expect(drawnChairs()).toEqual(before);
+    // Two more, 15° in all, past the margin: the chairs the picture now shows are drawn 50 ms on, before the camera
+    // settles (150 ms after it stops).
+    key(m.view, 'ArrowLeft');
+    key(m.view, 'ArrowLeft');
+    await m.advance(50);
+    const camera = m.camera();
+    const frustum = new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    const seen = geometry.seats.filter((seat) => seat.id !== 'C-15-10' && frustum.intersectsSphere(new Sphere(new Vector3(seat.x, seat.floor + 0.5, seat.z), 0.7))).map((seat) => seat.id);
+    const fresh = seen.filter((id) => !before.includes(id));
+    expect(fresh.length).toBeGreaterThan(0);
+    const now = drawnChairs();
+    expect(fresh.filter((id) => !now.includes(id))).toEqual([]);
   });
 });

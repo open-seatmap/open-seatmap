@@ -322,7 +322,12 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
         if (flying.lights !== null) scene.setHouseLights(flying.lights[0] + (flying.lights[1] - flying.lights[0]) * easeInOut(Math.min(1, share)));
         if (share >= 1) land();
         else request();
-      } else place(poseOf(cam));
+      } else {
+        place(poseOf(cam));
+        // A turn of the view from a seat that leaves the margin its chairs were sorted for sorts them now, so that none is
+        // missing at the picture's edge while the buyer turns; inside the margin, nothing is sorted.
+        if (cam.mode === 'seat') scene.track(camera);
+      }
       if (paint()) request();
       renderer.render(scene.scene, camera);
       frames += 1;

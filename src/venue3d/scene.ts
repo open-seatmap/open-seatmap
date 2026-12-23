@@ -11,6 +11,15 @@
 // to its bucket by its distance from the camera (`chairLod`), when the camera
 // settles (`rebucket`), not at each frame.
 //
+// But in the view from a seat on the full tier, where three would draw every
+// chair of a bucket whose sphere meets the picture: a chair outside the
+// picture widened by `SEAT_VIEW_CULL_MARGIN_DEG` on each side (behind the eye
+// among them) is not drawn; of the chairs in it, the `SEAT_VIEW_LOD0_CAP`
+// nearest to the eye take LOD0 and the rest LOD1, or LOD2 where the distance
+// rule gives them LOD2. They are sorted so when the camera settles there
+// and the eye, the zoom or the picture's size changed, or the look left the
+// margin; and while it turns (`track`), only once the look leaves the margin.
+//
 // States, as the map draws them (`seatStates`):
 //
 //   free         the category's colour (its twin, `VenueColours.chairs`);
@@ -86,8 +95,13 @@ export interface VenueScene {
   update(states: (seatId: string) => SeatDrawState, held: ReadonlySet<string>, highlight: string | null, focused: string | null, hover: string | null, bandOf?: (placeId: string, seatId: string) => string | undefined): boolean;
   /** The whole venue, or the view from `viewedSeat`; the levels drawn. */
   setView(mode: 'overview' | 'seat', viewedSeat: string | null, shownLevels: ReadonlySet<string>): void;
-  /** Puts each chair in the bucket of its distance from the camera, and the plaques at its pitch: when the camera settles, not at each frame. */
+  /**
+   * Puts each chair in the bucket of its distance from the camera, and the plaques at its pitch: when the camera settles,
+   * not at each frame. In the view from a seat on the full tier, by what the eye sees, and only where that changed.
+   */
   rebucket(camera: PerspectiveCamera): void;
+  /** In the view from a seat on the full tier, while the camera turns: sorts the chairs again where the look left the margin they were sorted for; answers whether it did. */
+  track(camera: PerspectiveCamera): boolean;
   /** The house lights' share: 1 normally, 0.35 in the view from a seat. */
   setHouseLights(share: number): void;
   setTier(tier: Tier): void;
@@ -121,8 +135,28 @@ const PULSE_MS = 1800;
 /** The most held seats that get a ring on the floor. */
 const RINGS = 64;
 const NOSING = 0.02;
+/** How far past each edge of the picture the view from a seat on the full tier draws chairs, in degrees; how many of those, the nearest to the eye, take LOD0. */
+export const SEAT_VIEW_CULL_MARGIN_DEG = 10;
+export const SEAT_VIEW_LOD0_CAP = 1200;
+/** How far a chair reaches from the point 0.5 m over its floor, its contact shadow too, in metres. */
+const REACH = 0.7;
 
 type V3 = readonly [number, number, number];
+/** The tangents of a picture's edges, left, right, bottom and top, as a camera sees: x / depth and y / depth. */
+type Edges = readonly [number, number, number, number];
+
+/** Where a camera's picture ends, as the tangents of its edges; a view offset moves them. */
+function edgesOf(camera: PerspectiveCamera): Edges {
+  const e = camera.projectionMatrix.elements;
+  const [sx, ox, sy, oy] = [e[0] as number, e[8] as number, e[5] as number, e[9] as number];
+  return [(ox - 1) / sx, (ox + 1) / sx, (oy - 1) / sy, (oy + 1) / sy];
+}
+
+/** Edges widened by an angle each way, short of a right angle. */
+function widened(edges: Edges, degrees: number): Edges {
+  const turn = (tangent: number, by: number): number => Math.tan(Math.max(-1.55, Math.min(1.55, Math.atan(tangent) + (by * Math.PI) / 180)));
+  return [turn(edges[0], -degrees), turn(edges[1], degrees), turn(edges[2], -degrees), turn(edges[3], degrees)];
+}
 
 /** Flat triangles, each with its normal, gathered into one geometry, a quad at a time. */
 class Surfaces {
@@ -610,11 +644,87 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
   let focused = -1;
   let aimed = -1;
   let ringCount = 0;
+  /**
+   * What the chairs of the view from a seat on the full tier were sorted for: the eye, the edges of its picture and those
+   * edges widened by the margin, and the camera's inverse. `null` where the chairs go by their distance.
+   */
+  let sight: Sight | null = null;
+  interface Sight {
+    eye: Vector3;
+    edges: Edges;
+    wide: Edges;
+    inverse: Matrix4;
+  }
+
+  const sightOf = (camera: PerspectiveCamera): Sight => {
+    const edges = edgesOf(camera);
+    return { eye: camera.getWorldPosition(new Vector3()), edges, wide: widened(edges, SEAT_VIEW_CULL_MARGIN_DEG), inverse: camera.matrixWorld.clone().invert() };
+  };
+
+  /** Whether a camera at a sight's eye sees only what lies inside its margin: each corner of its picture inside the widened edges. */
+  function within(at: Sight, camera: PerspectiveCamera): boolean {
+    if (camera.getWorldPosition(new Vector3()).distanceTo(at.eye) > 1e-3) return false;
+    const [l, r, b, t] = edgesOf(camera);
+    const [wl, wr, wb, wt] = at.wide;
+    const corner = new Vector3();
+    for (const [x, y] of [[l, b], [l, t], [r, b], [r, t]] as const) {
+      corner.set(x, y, -1).transformDirection(camera.matrixWorld).transformDirection(at.inverse);
+      const depth = -corner.z;
+      if (!(depth > 0) || corner.x < wl * depth || corner.x > wr * depth || corner.y < wb * depth || corner.y > wt * depth) return false;
+    }
+    return true;
+  }
+
+  /**
+   * The level of detail of each chair in the view from a seat, or -1 for one not drawn: a chair whose reach lies wholly
+   * outside the widened picture, or behind the eye. Of the chairs in it, the `SEAT_VIEW_LOD0_CAP` nearest to the eye take
+   * LOD0 (LOD1 where seats stand too close for it, as `chairLod` says), and the rest LOD1, or LOD2 where the distance
+   * rule gives them LOD2: an arena's far side, thousands of chairs a few pixels wide, would take the full tier past its
+   * triangles at LOD1.
+   */
+  function seatLods(at: Sight): Int8Array {
+    const lods = new Int8Array(count).fill(-1);
+    const away = new Float64Array(count);
+    const near: number[] = [];
+    const [l, r, b, t] = at.wide;
+    const [nl, nr, nb, nt] = [l, r, b, t].map((tangent) => REACH * Math.hypot(1, tangent)) as [number, number, number, number];
+    const point = new Vector3();
+    for (let i = 0; i < count; i += 1) {
+      if (kinds[i] !== CHAIR || i === viewed) continue;
+      const seat = seats[i] as GeoSeat;
+      point.set(seat.x, seat.floor + 0.5, seat.z).applyMatrix4(at.inverse);
+      const depth = -point.z;
+      if (depth < -REACH || r * depth - point.x < -nr || point.x - l * depth < -nl || t * depth - point.y < -nt || point.y - b * depth < -nb) continue;
+      const distance = Math.hypot(seat.x - at.eye.x, seat.floor - at.eye.y, seat.z - at.eye.z);
+      away[i] = distance;
+      lods[i] = 1;
+      near.push(distance);
+    }
+    // The distance of the last of the nearest in view, and how many at that distance still take LOD0.
+    let last = Infinity;
+    let ties = 0;
+    if (near.length > SEAT_VIEW_LOD0_CAP) {
+      const sorted = Float64Array.from(near).sort();
+      last = sorted[SEAT_VIEW_LOD0_CAP - 1] as number;
+      let below = 0;
+      while ((sorted[below] as number) < last) below += 1;
+      ties = SEAT_VIEW_LOD0_CAP - below;
+    }
+    for (let i = 0; i < count; i += 1) {
+      if (lods[i] !== 1) continue;
+      const distance = away[i] as number;
+      const finest = distance < last || (distance === last && ties-- > 0);
+      const spacing = (seats[i] as GeoSeat).spacing;
+      lods[i] = finest ? chairLod(0, 'full', spacing) : Math.max(1, chairLod(distance, 'full', spacing));
+    }
+    return lods;
+  }
 
   /** Puts each seat where its state and the camera say: a chair in a bucket, a plate or a tile; then the rings and the plaques. */
   function assign(): void {
     for (const bucket of buckets) bucket.count = bucket.armCount = 0;
     const counts = { plates: new Uint32Array(levelIds.length), tiles: new Uint32Array(levelIds.length) };
+    const sorted = sight !== null && mode === 'seat' && tier === 'full' ? seatLods(sight) : null;
     for (let i = 0; i < count; i += 1) {
       const seat = seats[i] as GeoSeat;
       const at = levelAt[i] as number;
@@ -632,8 +742,8 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
         (figures[at] as InstancedMesh).setMatrixAt(slot, compose(seat.x, seat.floor, seat.z, turn, side, side));
         counts.tiles[at] = slot + 1;
       } else if (!(mode === 'seat' && i === viewed)) {
-        const distance = eye === null ? Infinity : Math.hypot(seat.x - eye.x, seat.floor - eye.y, seat.z - eye.z);
-        const lod = chairLod(distance, tier, seat.spacing);
+        const lod = sorted !== null ? (sorted[i] as number) : chairLod(eye === null ? Infinity : Math.hypot(seat.x - eye.x, seat.floor - eye.y, seat.z - eye.z), tier, seat.spacing);
+        if (lod < 0) continue;
         const bucket = buckets[at * 3 + lod] as Bucket;
         const slot = bucket.count;
         bucket.chairs.instanceMatrix.array.set(matrices.subarray(i * 16, i * 16 + 16), slot * 16);
@@ -816,7 +926,22 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
       eye = camera.getWorldPosition(new Vector3());
       camera.getWorldDirection(forward);
       focal = renderer.getSize(new Vector2()).y / 2 / Math.tan((camera.getEffectiveFOV() * Math.PI) / 360);
+      if (mode === 'seat' && tier === 'full') {
+        // Sorted for this eye, this zoom and this picture already, and still inside the margin: kept as they are.
+        const edges = edgesOf(camera);
+        const kept = sight;
+        if (kept !== null && edges.every((tangent, k) => Math.abs(tangent - (kept.edges[k] as number)) < 1e-9) && within(kept, camera)) return;
+        sight = sightOf(camera);
+      } else sight = null;
       assign();
+    },
+    track(camera) {
+      if (sight === null || mode !== 'seat' || tier !== 'full' || within(sight, camera)) return false;
+      sight = sightOf(camera);
+      eye = sight.eye.clone();
+      camera.getWorldDirection(forward);
+      assign();
+      return true;
     },
     setHouseLights(share) {
       house.value = share;
