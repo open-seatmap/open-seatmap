@@ -52,9 +52,9 @@ const openNow = (m: Mounted): string[] => [...new Set(m.opened)].filter((id) => 
 
 /**
  * For each section of a state, how far into a camera's picture its rows come, as the largest of a point's distances
- * across and up from the middle, a half of the picture being 1, counting only the points (each row's first, middle
- * and last seat and its ends) where its seats are drawn `least` px apart or more. Its seats' distance apart is its
- * rows' length over their gaps, from the chart's index.
+ * across and up from the middle, a half of the picture being 1, counting only the points (each point of a row's
+ * tread, at the tread and 1.02 m over it, at a chair's top) where its seats are drawn `least` px apart or more. Its
+ * seats' distance apart is its rows' length over their gaps, from the chart's index.
  */
 function reach(state: PickerState, camera: PerspectiveCamera, height: number, least: number): Map<string, number> {
   const g = geometryOf(state);
@@ -71,10 +71,12 @@ function reach(state: PickerState, camera: PerspectiveCamera, height: number, le
   const found = new Map<string, number>();
   for (const tread of g.treads) {
     for (let k = 0; k + 1 < tread.path.length; k += 2) {
-      const at = new Vector3(tread.path[k], tread.top, tread.path[k + 1]).applyMatrix4(camera.matrixWorldInverse);
-      if (((apart.get(tread.placeId) ?? 0) * lens) / -at.z < least) continue;
-      at.applyMatrix4(camera.projectionMatrix);
-      found.set(tread.placeId, Math.min(found.get(tread.placeId) ?? Infinity, Math.max(Math.abs(at.x), Math.abs(at.y))));
+      for (const up of [0, 1.02]) {
+        const at = new Vector3(tread.path[k], tread.top + up, tread.path[k + 1]).applyMatrix4(camera.matrixWorldInverse);
+        if (((apart.get(tread.placeId) ?? 0) * lens) / -at.z < least) continue;
+        at.applyMatrix4(camera.projectionMatrix);
+        found.set(tread.placeId, Math.min(found.get(tread.placeId) ?? Infinity, Math.max(Math.abs(at.x), Math.abs(at.y))));
+      }
     }
   }
   return found;
@@ -192,16 +194,18 @@ describe('the view', () => {
     m.view.setActive(false);
     expect(sorted(m.closed.slice(closedBefore))).toEqual(open);
 
-    // Two levels, split: the balcony's sections open only while its level is shown, and close when it is hidden.
-    const b = await mounted(BALCONY, { preset: 'desktop', state: split(BALCONY, [], 'stalls') });
+    // Two levels, split: the balcony's sections open only while its level is shown, and close when it is hidden, at
+    // once, with the chart as it was (the store keeps its index when the level changes) and the camera still.
+    const stalls = split(BALCONY, [], 'stalls');
+    const b = await mounted(BALCONY, { preset: 'desktop', state: stalls });
     ended.push(() => b.view.dispose());
     expect(sorted(b.opened)).toEqual(['SL', 'SR']);
-    b.update(split(BALCONY, [], 'balcony'));
-    await b.advance(400);
+    b.update({ ...stalls, level: 'balcony' });
     expect(sorted(b.opened)).toEqual(['BL', 'BR', 'SL', 'SR']);
-    b.update(split(BALCONY, [], 'stalls'));
-    await b.advance(400);
+    b.update({ ...stalls, level: 'stalls' });
     expect(sorted(b.closed)).toEqual(['BL', 'BR']);
+    await b.advance(400);
+    expect(sorted(openNow(b))).toEqual(['SL', 'SR']);
 
     // The arena from afar: a section opens only where its seats are drawn 4 px apart or more, in the picture; one
     // that was open stays open while some row of it is near the picture, within half its size again, and drawn
@@ -251,6 +255,84 @@ describe('the view', () => {
     expect(instancesOf(m.scene(), 'chairs:')).toBe(49);
     expect(instancesOf(m.scene(), 'tiles:')).toBe(1);
     expect(instancesOf(m.scene(), 'plates:')).toBe(0);
+
+    // The view from a seat of the Stalls: the camera looks level at the stage, over every floor of the house, and the
+    // Stalls, the buyer's own place, keep their taken entry, looking ahead, down at the rows before the seat and to
+    // either side; their seats are chairs (the seat itself, under the camera, is not drawn). A seat of a place with no
+    // entry is a plate, and only such a seat.
+    const seatsOf = (placeId: string): number => (THEATRE.levels[0]?.sections ?? []).filter((section) => section.id === placeId).reduce((sum, section) => sum + section.rows.reduce((one, row) => one + row.seats.length, 0), 0);
+    const drawnAsRead = (): void => {
+      const read = Object.keys(r.state().taken);
+      expect(read).toContain('S1');
+      const unread = ['S1', 'S2'].filter((id) => !read.includes(id)).reduce((sum, id) => sum + seatsOf(id), 0);
+      expect(instancesOf(m.scene(), 'plates:')).toBe(unread);
+      expect(instancesOf(m.scene(), 'chairs:') + instancesOf(m.scene(), 'tiles:')).toBe(50 - unread - 1);
+    };
+    m.view.show('seat', 'S1-C-5');
+    await m.advance(2000);
+    expect(m.view.inspect().mode).toBe('seat');
+    drawnAsRead();
+    for (const [dx, dy] of [
+      [0, -800],
+      [4000, 800],
+      [-8000, 0],
+    ] as const) {
+      drag(m.canvas, dx, dy);
+      await m.advance(1000);
+      drawnAsRead();
+    }
+    m.view.show('overview');
+    await m.advance(2000);
+    expect(sorted(Object.keys(r.state().taken))).toEqual(['S1', 'S2']);
+    expect(instancesOf(m.scene(), 'plates:')).toBe(0);
+  });
+
+  it('on a whole chart of two levels with the 3D view shown alone, the level the store shows is opened and drawn as chairs as soon as it is shown, and closed when it is hidden', async () => {
+    const r = await rig({ chart: BALCONY });
+    const m = await mounted(BALCONY, {
+      store: r.store,
+      state: r.state(),
+      keepTimers: true,
+      first: (view) => {
+        ended.push(r.store.subscribe(() => view.update(r.state(), new Set())));
+      },
+    });
+    ended.push(() => m.view.dispose());
+    ended.push(() => r.store.stop());
+    expect(r.state().level).toBe('stalls');
+    expect(sorted(Object.keys(r.state().taken))).toEqual(['SL', 'SR']);
+    r.store.setLevel('balcony');
+    await m.advance(1000);
+    expect(sorted(Object.keys(r.state().taken))).toEqual(['BL', 'BR', 'SL', 'SR']);
+    expect(instancesOf(m.scene(), 'plates:')).toBe(0);
+    expect(instancesOf(m.scene(), 'chairs:') + instancesOf(m.scene(), 'tiles:')).toBe(48);
+    r.store.setLevel('stalls');
+    await m.advance(1000);
+    expect(sorted(Object.keys(r.state().taken))).toEqual(['SL', 'SR']);
+  });
+
+  it('an inactive view, and a view disposed, close every place they have open, in the middle of a flight too', async () => {
+    const m = await mounted(THEATRE, { preset: 'desktop', state: split(THEATRE) });
+    ended.push(() => m.view.dispose());
+    expect(sorted(openNow(m))).toEqual(['S1', 'S2']);
+    // A zoom step flies for 260 ms: made inactive 100 ms into it, the view closes both at once, and keeps them closed.
+    m.view.zoom(1);
+    await m.advance(100);
+    m.view.setActive(false);
+    expect(openNow(m)).toEqual([]);
+    await m.advance(3000);
+    expect(openNow(m)).toEqual([]);
+    // Active again, the step lands and the places in the picture open again.
+    m.view.setActive(true);
+    await m.advance(500);
+    expect(sorted(openNow(m))).toEqual(['S1', 'S2']);
+    // Disposed 300 ms into a flight to a seat.
+    m.view.show('seat', 'S1-C-5');
+    await m.advance(300);
+    m.view.dispose();
+    expect(openNow(m)).toEqual([]);
+    await m.advance(3000);
+    expect(openNow(m)).toEqual([]);
   });
 
   it('a seat asked for before its section is read is flown to once it is built, unless the whole venue was asked for since; a seat asked for again in flight does not start the flight again', async () => {

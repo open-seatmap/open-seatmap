@@ -13,11 +13,14 @@
 //   inactive, off the screen or in a hidden tab. `onReady()` follows the first
 //   frame drawn.
 // - It opens, through the store it is handed, each section and table that is
-//   in the picture where its seats are drawn `DOTS_FROM_PX` apart or more,
-//   whether the chart is whole or split; it keeps one open while it is near
-//   the picture, and closes it when it is not, when its level is hidden, and
-//   when the view is inactive. That is all it does with the store: the state
-//   comes through `update`, from the host's own subscription.
+//   in the picture, at its floor or at its chairs' tops, where its seats are
+//   drawn `DOTS_FROM_PX` apart or more, and in the view from a seat each one
+//   within 5 m of the eye and not behind the way it first looks, whether the
+//   chart is whole or split; it keeps one open while it is near the picture,
+//   and closes it when it is not, when its level is hidden (at once, when the
+//   state shows another level), and when the view is inactive or disposed,
+//   in flight too. That is all it does with the store: the state comes
+//   through `update`, from the host's own subscription.
 // - A drag orbits the whole venue, or turns the view from a seat; two
 //   fingers, the right button or the shift key move the point it orbits; a
 //   pinch or a wheel dollies (about the floor under the pointer) or narrows
@@ -39,6 +42,7 @@
 
 import { Box3, MathUtils, PerspectiveCamera, Plane, Raycaster, Vector2, Vector3, WebGLRenderer, type InstancedMesh, type Material } from 'three';
 import { DOTS_FROM_PX, createGestures, seatStates, type CameraPreset, type PickerState, type PickerStore, type SeatDrawState, type VenueInsets, type VenueView, type VenueViewOptions } from '../picker/index';
+import { CHAIR_TOP } from './chair';
 import { NEAREST_M, centreLine, dollyRange, fitOrbit, fitPoints, heldLook, heldOrbit, lookPose, orbitPose, placeCamera, seatFov, seatLook, type Look, type Orbit, type Pose } from './camera';
 import { FLIGHT_MS, RAISE, easeInOut, easeOut, flight } from './flight';
 import { geometrySteps, type GeoSeat, type VenueGeometry } from './geometry';
@@ -63,6 +67,9 @@ const ORBIT_TURN = 0.0055;
 const ORBIT_TILT = 0.0045;
 /** How far past the picture's edge a place stays open, as a share of the picture's half. */
 const KEEP = 1.5;
+/** Where a place is seen from: its floor, and its chairs' tops. How near the eye of the view from a seat a place is open, in metres: a turn of the head shows it. */
+const HEIGHTS = [0, CHAIR_TOP] as const;
+const NEAR_M = 5;
 /** What each arrow key turns by: a turn left and a tilt up. */
 const ARROWS: Readonly<Record<string, readonly [number, number]>> = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
 
@@ -276,26 +283,44 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
     settleTimer = setTimeout(settle, SETTLE_MS);
   }
 
-  /** Opens the places in the picture, keeps those near it, and closes the rest; all of them while the view is inactive. */
+  /**
+   * How a place is seen by the camera as it is placed: 2 where a point of it, at its floor or at its chairs' tops, is
+   * in the picture with its seats drawn `DOTS_FROM_PX` apart or more, or, from a seat, within `NEAR_M` of the eye and
+   * not behind the way the view first looks; 1 where one is near the picture, its seats drawn 0.9 of that apart; else 0.
+   */
+  function sight(sample: { xyz: number[]; spacing: number }, look: Look | null, lens: number): number {
+    const at = new Vector3();
+    const [ahead, across] = look === null ? [0, 0] : [Math.cos(look.yaw0), Math.sin(look.yaw0)];
+    let seen = 0;
+    for (let k = 0; k + 2 < sample.xyz.length; k += 3) {
+      for (const up of HEIGHTS) {
+        at.fromArray(sample.xyz, k).y += up;
+        if (look !== null && at.distanceTo(look.eye) <= NEAR_M && (at.x - look.eye.x) * across + (at.z - look.eye.z) * ahead >= 0) return 2;
+        at.applyMatrix4(camera.matrixWorldInverse);
+        const pitch = (sample.spacing * lens) / -at.z;
+        if (!(pitch >= DOTS_FROM_PX * 0.9)) continue;
+        at.applyMatrix4(camera.projectionMatrix);
+        const off = Math.max(Math.abs(at.x), Math.abs(at.y));
+        if (off <= 1 && pitch >= DOTS_FROM_PX) return 2;
+        if (off <= KEEP) seen = 1;
+      }
+    }
+    return seen;
+  }
+
+  /** Opens the places in the picture, keeps those near it, and closes the rest; all of them while the view is inactive or gone, in flight too. */
   function sync(): void {
-    if (trip !== null) return;
+    if (trip !== null && active && !gone) return;
     const want = new Set<string>();
     const keep = new Set<string>();
     if (active && !gone && cam !== null) {
       const levels = shownLevels();
       const lens = focal(camera.fov);
-      const at = new Vector3();
+      const look = cam.mode === 'seat' ? cam.look : null;
       for (const [id, sample] of samples) {
-        if (!levels.has(sample.levelId)) continue;
-        for (let k = 0; k + 2 < sample.xyz.length; k += 3) {
-          at.fromArray(sample.xyz, k).applyMatrix4(camera.matrixWorldInverse);
-          const pitch = (sample.spacing * lens) / -at.z;
-          if (!(pitch >= DOTS_FROM_PX * 0.9)) continue;
-          at.applyMatrix4(camera.projectionMatrix);
-          const off = Math.max(Math.abs(at.x), Math.abs(at.y));
-          if (off <= 1 && pitch >= DOTS_FROM_PX) want.add(id);
-          else if (off <= KEEP) keep.add(id);
-        }
+        const seen = levels.has(sample.levelId) ? sight(sample, look, lens) : 0;
+        if (seen === 2) want.add(id);
+        else if (seen === 1) keep.add(id);
       }
     }
     for (const id of want) {
@@ -614,10 +639,16 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
     update(next, nextHeld) {
       // A highlight moved is a frame owed for the captions, where it changes no chair.
       const lit = ((next as Shown).highlight ?? null) !== ((state as Shown).highlight ?? null);
+      const before = [...shownLevels()].join(' ');
       state = next;
       held = nextHeld;
       states = seatStates(next, nextHeld);
       if (fresh()) build();
+      // A level shown or hidden: the places on it are opened or closed now, not at the camera's next move.
+      if (cam !== null && trip === null && [...shownLevels()].join(' ') !== before) {
+        place(poseOf(cam));
+        sync();
+      }
       if (paint() || lit) request();
     },
     setPlacement(next) {
