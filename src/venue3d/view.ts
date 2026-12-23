@@ -62,6 +62,7 @@ import { geometrySteps, type GeoSeat, type VenueGeometry } from './geometry';
 import { resolveHeights } from './heights';
 import { captionAnchors, createLabels, labelSpots, type Anchor } from './labels';
 import { pickSeat, pitchOf, screenOf, seatBoxSteps, seatPoint } from './picking';
+import { readyPrograms, type Programs } from './programs';
 import { sceneSteps, type VenueScene } from './scene';
 import { createFrameWatch } from './tier';
 
@@ -204,6 +205,8 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
   let states: (seatId: string) => SeatDrawState = () => 'unknown';
   let g: VenueGeometry | null = null;
   let scene: VenueScene | null = null;
+  /** The programs of the scene drawn, readied before its first frame; what of them is the view's own is freed with the scene. */
+  let programs: Programs | null = null;
   let boxes: InstancedMesh | null = null;
   let seats = new Map<string, GeoSeat>();
   let anchors: Anchor[] = [];
@@ -575,12 +578,31 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
       return { geometry, made, boxes: madeBoxes, anchors: madeAnchors, categories: madeCategories, ...seen, points: madePoints, fit: { ...asked, orbit } };
     })();
     let made: Built | null = null;
+    let ready: Programs | null = null;
+    let used = false;
     const slice = (): void => {
       if (gone) return;
       const end = now() + SLICE_MS;
       try {
-        // The build's end, which hands the venue to the view, has a turn of its own.
-        if (made !== null) return done(from, made);
+        if (made !== null) {
+          // The programs the venue draws with, readied before it is handed over, so that no frame waits for one: compiled,
+          // then each used once, in short turns of their own.
+          if (ready === null) {
+            ready = readyPrograms(renderer, made.made.scene, camera);
+            void ready.compiled.then(() => {
+              if (!gone) buildTimer = setTimeout(slice, 0);
+            });
+            return;
+          }
+          if (!used) {
+            do used = !ready.use();
+            while (!used && now() < end);
+            buildTimer = setTimeout(slice, 0);
+            return;
+          }
+          // The build's end, which hands the venue to the view, has a turn of its own.
+          return done(from, made, ready);
+        }
         for (;;) {
           const step = steps.next();
           if (step.done === true) {
@@ -601,9 +623,11 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
   /** Whether the state has what the built venue does not: another chart, or a section read since. */
   const fresh = (): boolean => state.index !== null && (state.index !== builtIndex || Object.keys(state.sections).some((id) => state.sections[id] !== undefined && !built.has(id)));
 
-  function done(from: PickerState, b: Built): void {
+  function done(from: PickerState, b: Built, ready: Programs): void {
     building = false;
     scene?.dispose();
+    programs?.dispose();
+    programs = ready;
     boxes?.geometry.dispose();
     (boxes?.material as Material | undefined)?.dispose();
     g = b.geometry;
@@ -850,6 +874,7 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
       stopGestures();
       observer?.disconnect();
       scene?.dispose();
+      programs?.dispose();
       boxes?.geometry.dispose();
       (boxes?.material as Material | undefined)?.dispose();
       renderer.dispose();

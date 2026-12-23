@@ -3,7 +3,7 @@
 // sections it opens and closes through the store on split and whole charts,
 // its disposal, its build in slices, its renderer and its failures.
 
-import { Frustum, MathUtils, Matrix4, PerspectiveCamera, Sphere, Vector3, type HemisphereLight, type Material, type Object3D, type Texture } from 'three';
+import { Frustum, MathUtils, Matrix4, PerspectiveCamera, Sphere, Vector3, type HemisphereLight, type Material, type Mesh, type Object3D, type Texture } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PickerState } from '../picker/index';
 import { rig, sample } from '../picker/rig.test';
@@ -941,6 +941,39 @@ describe('the view', () => {
     expect(m.view.inspect().mode).toBe('seat');
     expect(drawnChairs().has('L-14-5')).toBe(false);
     expect(drawnChairs().has('L-12-5')).toBe(true);
+  });
+
+  it("the programs a venue draws with are compiled, and each used once, before its first frame, and again for the venue built once a split chart's sections are read: on the full tier the shadow maps' too", async () => {
+    for (const tier of ['lite', 'full'] as const) {
+      const m = await mounted(THEATRE, { tier, state: split(THEATRE) });
+      ended.push(() => m.view.dispose());
+      // The sections read: the venue is built again, its chairs drawn in place of the seats not known before.
+      m.update(split(THEATRE, ['S1', 'S2']));
+      await m.advance(1000);
+      // The venues drawn, not the scenes three draws the full tier's room environment from.
+      const scenes = [...new Set(m.gl.drawn.map((one) => one.scene))].filter((one) => named(one, 'chairs:').length > 0);
+      expect(scenes.length, tier).toBe(2);
+      for (const drawn of scenes) {
+        const first = m.gl.events.findIndex((event) => event.kind === 'draw' && event.scene === drawn);
+        const before = m.gl.events.slice(0, first);
+        // The scene compiled as it is drawn, straight to the picture; on the full tier, next to it, its shadow maps'
+        // programs, into a render target.
+        const at = before.findIndex((event) => event.kind === 'compile' && event.root === drawn && event.target === null);
+        expect(at, tier).toBeGreaterThanOrEqual(0);
+        const next = before[at + 1];
+        const depths = next?.kind === 'compile' && next.target !== null ? [next.root] : [];
+        expect(depths.length, tier).toBe(tier === 'full' ? 1 : 0);
+        // Each settled, then every material of the scene and of the stand-ins used, before the first frame of the scene.
+        const trees = [drawn, ...depths];
+        const settled = trees.map((root) => before.findIndex((event) => event.kind === 'compiled' && event.root === root));
+        expect(settled.every((one) => one > at), tier).toBe(true);
+        const used = new Set(before.slice(Math.max(...settled)).flatMap((event) => (event.kind === 'use' ? [event.material] : [])));
+        const materials = new Set<Material>();
+        for (const root of trees) root.traverse((object) => [(object as Partial<Mesh>).material ?? []].flat().forEach((material) => materials.add(material)));
+        expect(materials.size, tier).toBeGreaterThan(10);
+        expect([...materials].filter((material) => !used.has(material)).map((material) => material.type), tier).toEqual([]);
+      }
+    }
   });
 
   it('inspect() counts the draw calls and triangles of the last frame\'s picture, and leaves out what the frame drew into its shadow maps', async () => {

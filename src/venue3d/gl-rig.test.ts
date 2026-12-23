@@ -34,6 +34,11 @@ export interface FakeGl {
   drawn: Drawn[];
   /** `dispose` and `forceContextLoss`, in the order they were called. */
   calls: string[];
+  /**
+   * What was readied and drawn, in order: each tree `compileAsync` was handed and the render target then, when it
+   * settled, each material whose program was used, and each frame drawn, by its scene.
+   */
+  events: ({ kind: 'compile'; root: Three.Object3D; target: unknown } | { kind: 'compiled'; root: Three.Object3D } | { kind: 'use'; material: Three.Material } | { kind: 'draw'; scene: Three.Scene })[];
 }
 
 /** What each frame of a stand-in renderer counts as drawn: into its shadow maps, and in its picture. */
@@ -54,7 +59,8 @@ export function lastRenderer(): FakeGl {
 /** A class to stand in for `WebGLRenderer`, built from three's module. */
 export function fakeRenderers(three: typeof Three): typeof Three.WebGLRenderer {
   function FakeWebGLRenderer(params: { canvas?: HTMLCanvasElement; antialias?: boolean } = {}): object {
-    const record: FakeGl = { params, pixelRatio: 1, width: 300, height: 150, drawn: [], calls: [] };
+    const record: FakeGl = { params, pixelRatio: 1, width: 300, height: 150, drawn: [], calls: [], events: [] };
+    let target: unknown = null;
     renderers.push(record);
     // What a frame draws, as three counts it: its shadow maps first, inside the same render, then its picture.
     const info = { render: { calls: 0, triangles: 0 }, memory: { geometries: 0, textures: 0 } };
@@ -85,13 +91,33 @@ export function fakeRenderers(three: typeof Three): typeof Three.WebGLRenderer {
         record.height = height;
       },
       getSize: (target: Three.Vector2) => target.set(record.width, record.height),
-      getRenderTarget: () => null,
+      getRenderTarget: () => target,
       getActiveCubeFace: () => 0,
       getActiveMipmapLevel: () => 0,
       getClearColor: (target: Three.Color) => target,
-      setRenderTarget: () => undefined,
+      setRenderTarget: (next: unknown) => {
+        target = next;
+      },
       clearDepth: () => undefined,
       compile: () => undefined,
+      // As three's does where the device cannot say when a program is linked: settled on a later turn, 10 ms on.
+      compileAsync: (root: Three.Object3D) => {
+        record.events.push({ kind: 'compile', root, target });
+        return new Promise((resolve) =>
+          setTimeout(() => {
+            record.events.push({ kind: 'compiled', root });
+            resolve(root);
+          }, 10),
+        );
+      },
+      properties: {
+        get: (material: Three.Material) => ({
+          currentProgram: {
+            getUniforms: () => record.events.push({ kind: 'use', material }),
+            getAttributes: () => undefined,
+          },
+        }),
+      },
       render: (scene: Three.Scene, camera: Three.PerspectiveCamera) => {
         info.render.calls = 0;
         info.render.triangles = 0;
@@ -99,6 +125,7 @@ export function fakeRenderers(three: typeof Three): typeof Three.WebGLRenderer {
         info.render.calls += PICTURE_DRAWS.calls;
         info.render.triangles += PICTURE_DRAWS.triangles;
         record.drawn.push({ scene, camera, eye: camera.position.clone(), fov: camera.fov, at: performance.now() });
+        record.events.push({ kind: 'draw', scene });
       },
       dispose: () => {
         record.calls.push('dispose');

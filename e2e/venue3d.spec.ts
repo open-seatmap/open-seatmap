@@ -545,11 +545,17 @@ test('losing the context mid-session moves 3D to Map and keeps the hold', async 
   await expect(page.locator(VIEW)).toHaveCount(0);
 });
 
-test('building the 30,000-seat arena makes no long task over 50 ms', async ({ page }) => {
-  // A window narrower than 1,024 px, where the page gives no panel: the 3D view is built when it is shown, once the map
-  // has drawn the arena, so that the long tasks after its mount are its own.
+/**
+ * What the 3D view's coming up costs the page's main thread: the page opened at a width under 1,024 px, where it gives
+ * no panel, the 3D view shown once the map has drawn the chart, and every long task recorded from then until `after` ms
+ * past the view's first frame. The mount makes the renderer and its context, in the task that loaded the module, and
+ * returns; that task is the mount's, the same for any chart. Every other task from the mount's return on is the view's
+ * own: the build, slice after slice, the programs readied, the end turn that hands the venue to the view, its first
+ * frame, and what follows, a split chart's sections read and its chairs first drawn among them.
+ */
+async function comingUp(page: Page, query: string, motion: boolean, after: number): Promise<{ mount: { ms: number; tasks: number[] }; tasks: { start: number; duration: number }[]; ready: number; mounted: { start: number; end: number }; seats: number }> {
   await page.setViewportSize({ width: 1000, height: 720 });
-  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.emulateMedia({ reducedMotion: motion ? 'no-preference' : 'reduce' });
   await page.addInitScript(() => {
     const tasks: { start: number; duration: number }[] = [];
     window.longTasks = tasks;
@@ -557,38 +563,61 @@ test('building the 30,000-seat arena makes no long task over 50 ms', async ({ pa
       for (const entry of list.getEntries()) tasks.push({ start: entry.startTime, duration: entry.duration });
     }).observe({ type: 'longtask', buffered: true });
   });
-  await open(page, 'chart=arena&tier=lite');
+  await open(page, query);
   await expect(page.locator('#picker canvas').first()).toBeVisible({ timeout: 30_000 });
   await expect.poll(() => page.evaluate(() => (window.demo as unknown as Demo).pickers[0]?.getState().status), { timeout: 30_000 }).toBe('ready');
   await page.waitForTimeout(2000);
   await page.evaluate(() => (window.demo as unknown as Demo).pickers[0]?.showView('venue3d'));
-  await settled(page);
+  await expect(page.locator(`${VIEW}[data-ready]`)).toBeVisible({ timeout: 30_000 });
+  await page.waitForTimeout(after);
   const run = await page.evaluate(() => {
     const demo = window.demo as unknown as Demo;
     const sections = demo.pickers[0]?.getState().index?.levels.flatMap((level) => level.sections ?? []) ?? [];
     return { mounted: demo.mounted(), ready: demo.statuses.find(([status]) => status === 'ready')?.[2], tasks: window.longTasks ?? [], seats: sections.reduce((sum, section) => sum + section.rows.reduce((rows, row) => rows + row.seatCount, 0), 0) };
   });
-  expect(run.seats).toBe(30_000);
   const { mounted, ready } = run;
   if (mounted === undefined || ready === undefined) throw new Error('the 3D view was not mounted, or drew no frame');
-  // The mount makes the renderer and its context, in the task that loaded the module, and returns. The build runs from
-  // there, in tasks of its own, slice after slice, to its end, which hands the venue to the view; the first frame
-  // follows, drawn in the task that ends as the view says it is ready.
-  const mounting = run.tasks.filter((task) => task.start <= mounted.start && task.start + task.duration >= mounted.end);
-  const after = run.tasks.filter((task) => task.start >= mounted.end);
-  const frame = after.filter((task) => task.start + task.duration >= ready - 1);
-  const build = after.filter((task) => !frame.includes(task));
+  const mountTasks = run.tasks.filter((task) => task.start <= mounted.start && task.start + task.duration >= mounted.end);
+  return {
+    mount: { ms: mounted.end - mounted.start, tasks: mountTasks.map((task) => task.duration) },
+    tasks: run.tasks.filter((task) => task.start >= mounted.end && task.start <= ready + after),
+    ready,
+    mounted,
+    seats: run.seats,
+  };
+}
+
+const ms = (value: number): number => Number(value.toFixed(1));
+
+test('building the 30,000-seat arena makes no long task over 50 ms once the renderer is made: the build, its end turn and its first frame included', async ({ page }) => {
+  const run = await comingUp(page, 'chart=arena&tier=lite', false, 1000);
+  expect(run.seats).toBe(30_000);
+  // Where motion is reduced the opening flight is a cut, so that the end turn's settling, over every seat, runs in the
+  // task of the first frame, which is held with the rest.
   const summary = {
-    mountMs: Number((mounted.end - mounted.start).toFixed(1)),
-    mountToFirstFrameMs: Number((ready - mounted.start).toFixed(1)),
-    mountLongTasksMs: mounting.map((task) => Number(task.duration.toFixed(1))),
-    buildLongTasksMs: build.map((task) => Number(task.duration.toFixed(1))),
-    firstFrameLongTasksMs: frame.map((task) => Number(task.duration.toFixed(1))),
+    mountMs: ms(run.mount.ms),
+    mountToFirstFrameMs: ms(run.ready - run.mounted.start),
+    mountLongTasksMs: run.mount.tasks.map(ms),
+    longTasksAfterMountMs: run.tasks.map((task) => [ms(task.start - run.ready), ms(task.duration)]),
   };
   test.info().annotations.push({ type: 'arena build', description: JSON.stringify(summary) });
   console.log(`arena build: ${JSON.stringify(summary)}`);
-  expect(build.filter((task) => task.duration > 50), JSON.stringify(summary)).toEqual([]);
+  expect(run.tasks.filter((task) => task.duration > 50), JSON.stringify(summary)).toEqual([]);
 });
+
+for (const [tier, motion] of [['lite', false], ['full', false], ['full', true]] as const) {
+  test(`${tier}${motion ? '' : ', motion reduced'}: theatre-50's 3D view makes no long task over 50 ms from its first frame to 4 s after it, the frame that first draws its chairs included`, async ({ page }) => {
+    const run = await comingUp(page, `chart=theatre-50&tier=${tier}`, motion, 4000);
+    // The task of the first frame, which ends as the view says it is ready, and every task after it.
+    const frames = run.tasks.filter((task) => task.start + task.duration >= run.ready - 1);
+    const summary = { longTasksAfterMountMs: run.tasks.map((task) => [ms(task.start - run.ready), ms(task.duration)]) };
+    test.info().annotations.push({ type: 'coming up', description: JSON.stringify(summary) });
+    expect((await inspect(page)).tier).toBe(tier);
+    // The chairs are drawn by then: the sections the view sees were read.
+    expect(await page.evaluate(() => Object.keys((window.demo as unknown as Demo).pickers[0]?.getState().taken ?? {}).length)).toBeGreaterThan(0);
+    expect(frames.filter((task) => task.duration > 50), JSON.stringify(summary)).toEqual([]);
+  });
+}
 
 test('theatre-50 and balcony-heights draw in at most 40 calls, the arena in at most 80; triangles stay under 0.6 M on lite and 1.5 M on full', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
