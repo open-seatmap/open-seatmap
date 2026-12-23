@@ -13,7 +13,7 @@ import { lastRenderer } from './gl-rig.test';
 import { mountVenueView } from './index';
 import { COLOURS, stateOf } from './scene-rig.test';
 import { resolveHeights } from './heights';
-import { INSETS, T0, WORDS, drag, expectAt, fittedOf, geometryOf, instancesOf, key, mounted, type Mounted } from './view-rig.test';
+import { INSETS, T0, WORDS, drag, expectAt, fittedOf, geometryOf, instancesOf, key, mounted, pointer, type Mounted } from './view-rig.test';
 import { sampleSteps } from './view';
 
 vi.mock('three', async (importOriginal) => {
@@ -597,6 +597,71 @@ describe('the view', () => {
     // The view's own camera is placed for the build's end and its first frame, and not for a fit again.
     expect(still.own).toBeLessThanOrEqual(3);
     for (const change of ['after two turns', 'while fitting'] as const) expectAt((await build(change)).eye, orbitPose(fittedOf(state, 'panel')).eye);
+  });
+
+  it("the frame watch judges a drag's frames as it does a flight's: 60 slow frames of a drag move the full tier to lite, and 60 more on lite are TOO_SLOW, where motion is reduced too", async () => {
+    for (const reduced of [false, true]) {
+      // A view in a page that has flown its opening dolly already, so that the first motion is the buyer's drag.
+      const warm = await mounted(THEATRE, { preset: 'panel', reduced });
+      warm.view.dispose();
+      const m = await mounted(THEATRE, { preset: 'panel', reduced, tier: 'full', keepTimers: true });
+      ended.push(() => m.view.dispose());
+      expect(m.view.inspect().tier).toBe('full');
+      // A drag of a device that draws a frame in 50 ms: each move of the pointer comes as the last frame is done.
+      const slowDrag = async (until: () => boolean): Promise<number> => {
+        let x = 200;
+        pointer(m.canvas, 'pointerdown', 9, x, 150, { pointerType: 'mouse' });
+        let moves = 0;
+        for (; !until() && moves < 400; moves += 1) {
+          x += moves === 0 ? 10 : Math.floor(moves / 50) % 2 === 0 ? 2 : -2;
+          pointer(m.canvas, 'pointermove', 9, x, 150, { pointerType: 'mouse' });
+          await m.advance(50);
+        }
+        pointer(m.canvas, 'pointerup', 9, x, 150, { pointerType: 'mouse' });
+        return moves;
+      };
+      // The first frame of the drag follows a still one; each of the next 60 is a frame time.
+      expect(await slowDrag(() => m.view.inspect().tier === 'lite')).toBe(61);
+      expect(m.heard.failures).toEqual([]);
+      await m.advance(500);
+      expect(await slowDrag(() => m.heard.failures.length > 0)).toBe(61);
+      expect(m.heard.failures).toEqual(['TOO_SLOW']);
+    }
+  });
+
+  it('the frame watch takes no turn of a key, no notch of a wheel and no pause between drags for a frame time; a fast drag keeps the full tier, and once it is kept nothing more is judged', async () => {
+    const warm = await mounted(THEATRE, { preset: 'panel' });
+    warm.view.dispose();
+    const m = await mounted(THEATRE, { preset: 'panel', tier: 'full', keepTimers: true });
+    ended.push(() => m.view.dispose());
+    for (let k = 0; k < 130; k += 1) {
+      key(m.view, k % 2 === 0 ? 'ArrowLeft' : 'ArrowRight');
+      await m.advance(50);
+    }
+    for (let k = 0; k < 130; k += 1) {
+      m.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: k % 2 === 0 ? -100 : 100, clientX: 200, clientY: 150, bubbles: true, cancelable: true }));
+      await m.advance(50);
+    }
+    expect([m.view.inspect().tier, m.heard.failures]).toEqual(['full', []]);
+    // 60 short drags, half a second apart: two moves each, drawn a frame apart.
+    for (let k = 0; k < 60; k += 1) {
+      pointer(m.canvas, 'pointerdown', 9, 200, 150, { pointerType: 'mouse' });
+      pointer(m.canvas, 'pointermove', 9, 210, 150, { pointerType: 'mouse' });
+      await m.advance(16);
+      pointer(m.canvas, 'pointermove', 9, 212, 150, { pointerType: 'mouse' });
+      await m.advance(16);
+      pointer(m.canvas, 'pointerup', 9, 212, 150, { pointerType: 'mouse' });
+      await m.advance(500);
+    }
+    expect([m.view.inspect().tier, m.heard.failures]).toEqual(['full', []]);
+    // Judged and kept: a slow drag after it changes nothing.
+    pointer(m.canvas, 'pointerdown', 9, 200, 150, { pointerType: 'mouse' });
+    for (let k = 0; k < 130; k += 1) {
+      pointer(m.canvas, 'pointermove', 9, 210 + (k % 2) * 2, 150, { pointerType: 'mouse' });
+      await m.advance(50);
+    }
+    pointer(m.canvas, 'pointerup', 9, 210, 150, { pointerType: 'mouse' });
+    expect([m.view.inspect().tier, m.heard.failures]).toEqual(['full', []]);
   });
 
   it('the renderer: antialias on full, the pixel ratio held to 2 on full and 1.5 on lite; a lost context fails once and is not brought back; a build that throws fails, and nothing is thrown at the host', async () => {

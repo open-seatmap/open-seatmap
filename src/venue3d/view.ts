@@ -38,7 +38,10 @@
 //   it, else in the chart's.
 // - A lost context is `onFailure('WEBGL_CONTEXT_LOST')`, once; one given back
 //   brings nothing back. The frame watch moves a slow device to the lite tier
-//   and a slower one to `onFailure('TOO_SLOW')`.
+//   and a slower one to `onFailure('TOO_SLOW')`, by the time from one frame
+//   of motion to the next: frames of a flight, or that draw a drag or a pinch
+//   (where motion is reduced too); a key's turn and a wheel's notch, which
+//   come at the pace of the hand, are not timed.
 
 import { Box3, MathUtils, PerspectiveCamera, Plane, Raycaster, Vector2, Vector3, WebGLRenderer, type InstancedMesh, type Material } from 'three';
 import { DOTS_FROM_PX, createGestures, seatStates, type CameraPreset, type PickerState, type PickerStore, type SeatDrawState, type VenueInsets, type VenueView, type VenueViewOptions } from '../picker/index';
@@ -211,6 +214,9 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
   let frames = 0;
   let lastAt = 0;
   let lastMoving = false;
+  /** Whether a drag or a pinch of the buyer's moved the camera since the last frame; whether the gesture now is a wheel's. */
+  let stirred = false;
+  let wheeled = false;
   let viewKey = '';
   let told = '';
   let buildTimer: ReturnType<typeof setTimeout> | undefined;
@@ -292,8 +298,12 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
     if (paint()) request();
     renderer.render(scene.scene, camera);
     frames += 1;
-    if (flying !== null && lastMoving) watch.frame(t - lastAt, true);
-    lastMoving = flying !== null;
+    // A frame of motion is one of a flight, or one that draws a drag or a pinch: from one such frame to the next is a
+    // frame time. A key's turn and a wheel's notch come at the pace of the hand, not of the device, and are not.
+    const moving = flying !== null || stirred;
+    stirred = false;
+    if (moving && lastMoving) watch.frame(t - lastAt, true);
+    lastMoving = moving;
     lastAt = t;
     const stage = g?.stage;
     const stageLabel = stage === null || stage === undefined ? undefined : state.index?.levels.find((level) => level.id === stage.levelId)?.shapes?.[stage.shapeIndex]?.label;
@@ -594,9 +604,13 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
     return pickSeat(x, y, coarse, camera, w, h, g.seats, boxes, (seat) => levels.has(seat.levelId), pitched);
   }
 
+  const on = { signal: listen.signal };
+  // Around the gestures' own listener of the wheel: whether the zoom it makes is a wheel's.
+  canvas.addEventListener('wheel', () => (wheeled = true), on);
   const stopGestures = createGestures(canvas, {
     onPan(dx, dy, info) {
       if (trip !== null || cam === null) return;
+      stirred = true;
       if (cam.mode === 'seat') {
         const rate = MathUtils.degToRad(cam.look.fov) / h;
         return turn(dx * rate, dy * rate);
@@ -609,7 +623,9 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
       move({ mode: 'overview', orbit: heldOrbit({ ...o, az: o.az - dx * ORBIT_TURN, polar: o.polar - dy * ORBIT_TILT }, dolly(o)) });
     },
     onZoom(factor, x, y) {
-      if (trip === null) zoomBy(factor, 0, x, y);
+      if (trip !== null) return;
+      stirred ||= !wheeled;
+      zoomBy(factor, 0, x, y);
     },
     onTap(x, y, pointerType) {
       const found = picked(x, y, pointerType === 'touch' || pointerType === 'pen');
@@ -618,8 +634,7 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
       if (area !== null) options.onAreaTap(area);
     },
   }, { buttons: 'any' });
-
-  const on = { signal: listen.signal };
+  canvas.addEventListener('wheel', () => (wheeled = false), on);
   canvas.addEventListener(
     'pointermove',
     (event) => {
