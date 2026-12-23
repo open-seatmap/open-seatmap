@@ -20,7 +20,8 @@
 // how many pointers are down (two while a pinch moves the map). A press of a
 // mouse with a button that is not the main one is no gesture, as before,
 // unless the caller asks for every button (`buttons: 'any'`): then such a
-// press drags with its button in `onPan`, and is never a tap.
+// press drags with its button in `onPan`, and is never a tap, and the
+// browser's menu (`contextmenu`) does not open on the element.
 
 import type { Viewport } from './viewport';
 
@@ -51,7 +52,8 @@ export interface GestureOptions {
   /**
    * The buttons of a mouse whose press is a gesture. `'main'`, the default: the main button's only. `'any'`: every
    * button's, where a press of one that is not the main one drags, with its button in `onPan`'s `info.button`, and is
-   * never a tap.
+   * never a tap; and the browser's menu does not open on the element (its `contextmenu` event's default action is
+   * prevented), so that it takes no drag of the right button.
    */
   buttons?: 'main' | 'any';
 }
@@ -211,6 +213,10 @@ export function createGestures(target: HTMLElement, handlers: GestureHandlers, o
 
   target.addEventListener('pointerup', (event) => lift(event, false), listen);
   target.addEventListener('pointercancel', (event) => lift(event, true), listen);
+
+  // A drag of the right button is a gesture: the browser's menu, which a right press opens (at the press on some
+  // systems, at the release on others), would take the rest of the drag or come at its end.
+  if (anyButton) target.addEventListener('contextmenu', (event) => event.preventDefault(), listen);
 
   target.addEventListener(
     'wheel',

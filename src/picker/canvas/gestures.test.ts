@@ -341,6 +341,31 @@ describe('createGestures', () => {
     }
   });
 
+  it("with buttons: 'any', the browser's menu does not open on the element, so that it takes no drag of the right button; without it, and after the end, it opens as before", () => {
+    const made = (options?: Parameters<typeof createGestures>[2]): { target: HTMLElement; end: () => void } => {
+      const target = document.createElement('div');
+      document.body.append(target);
+      const handlers: GestureHandlers = { onPan: () => undefined, onZoom: () => undefined, onTap: () => undefined };
+      const end = options === undefined ? createGestures(target, handlers) : createGestures(target, handlers, options);
+      ended.push(end);
+      return { target, end };
+    };
+    /** Whether the menu's event, as a right press brings it, had its default action taken away. */
+    const menuPrevented = (target: HTMLElement): boolean => {
+      const event = new MouseEvent('contextmenu', { button: 2, buttons: 2, clientX: 100, clientY: 100, bubbles: true, cancelable: true });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const any = made({ buttons: 'any' });
+    expect(menuPrevented(any.target)).toBe(true);
+    // Without the option, and with `buttons: 'main'`, the menu is the browser's, as for the map and the editor.
+    expect(menuPrevented(made().target)).toBe(false);
+    expect(menuPrevented(made({ buttons: 'main' }).target)).toBe(false);
+    // After its end, the element's menu is the browser's again.
+    any.end();
+    expect(menuPrevented(any.target)).toBe(false);
+  });
+
   it('after its end the element answers no gesture', () => {
     const { target, heard, end } = rig();
     end();
