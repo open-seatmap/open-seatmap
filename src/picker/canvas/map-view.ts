@@ -88,8 +88,8 @@ import { FIT_PADDING, fit, usable, viewRect, type Viewport } from './viewport';
 export const MAX_PITCH_PX = 64;
 /**
  * The most a place whose seats stand close raises the most zoom, as a multiple of `MAX_PITCH_PX`: a place drawn with
- * seats nearly on top of each other does not take the whole level that far in. Its seats are chosen with a mouse or
- * in the list.
+ * seats nearly on top of each other does not take the whole level that far in. Its seats are chosen in the list, and
+ * with a mouse only where this zoom draws them at least `TAP_ZOOM_PITCH_PX` apart.
  */
 const MAX_RAISE = 3;
 /** The seat pitch a click of a mouse below it zooms in to, in CSS pixels (`touch.ts`). */

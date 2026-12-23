@@ -24,7 +24,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 - Places are drawn as soft plates in their category's tint; the stage is filled, its front edge curved, and named.
 - Places carry a caption of their name, category, price and free count; rows are lettered at both ends; seat numbers are drawn from a pitch of 44 px.
 - A standing area carries its caption inside it, where it fits whole, and its name alone where it does not.
-- A click of a mouse on seats drawn less than 20 px apart, or between them in their place, zooms in to 20 px about itself and chooses nothing, as a click on seats drawn as dots did. A tap or a click off every place and standing area leaves the map where it is, as before; a finger's or a pen's takes the focus away. The map rings the free seat under a mouse.
+- A click of a mouse on seats drawn less than 20 px apart, or between them in their place, zooms in about itself to 20 px, or to the most zoom where 20 px lies past it, and chooses nothing, as a click on seats drawn as dots did. A tap or a click off every place and standing area leaves the map where it is, as before; a finger's or a pen's takes the focus away. The map rings the free seat under a mouse.
 - Where a seat pitch of 64 px at the level's pitch would draw a place's seats less than 44 px apart, the map zooms in further, as far as draws the closest of them 44 px apart, and at most to a seat pitch of 192 px at the level's pitch.
 
 ### New string keys

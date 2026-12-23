@@ -2369,6 +2369,53 @@ describe('the touch rule, the focus and the highlight', () => {
     }
   });
 
+  it("a mouse chooses in a place whose seats stand closer than its level's only where the most zoom draws them 20 px apart; closer still, every click zooms and holds nothing", async () => {
+    // On a level whose pitch is 50 the most zoom is a pitch of 192 px, where the first click on the place takes it. Seats
+    // 2 and 5 apart are drawn 7.68 and 19.2 px apart there: below 20 px a click only zooms, and the zoom is already at
+    // its most. Seats 5.25 apart are drawn 20.16 px apart there, and the next click holds.
+    for (const [spacing, holds] of [
+      [2, false],
+      [5, false],
+      [5.25, true],
+    ] as const) {
+      const chart = structuredClone(THEATRE);
+      for (const section of chart.levels[0]?.sections ?? []) {
+        if (section.id !== 'S2') continue;
+        for (const row of section.rows) row.seats.forEach((seat, index) => (seat.x = 150 + index * spacing));
+      }
+      const r = await mapRig({ chart });
+      expect(r.last().level.pitch).toBe(50);
+      expect(placeOf(r.last().level, 'S2').pitch).toBe(spacing);
+      r.store.openSection('S2');
+      await r.settle();
+      const seat = seatOf(chart, 'S2-D-5');
+      const levelPx = (): number => r.last().level.pitch * r.last().viewport.scale;
+      const placePx = (): number => placeOf(r.last().level, 'S2').pitch * r.last().viewport.scale;
+      let clicks = 0;
+      let before = { levelPx: 0, placePx: 0 };
+      for (; clicks < 12 && r.state().hold === null; clicks += 1) {
+        before = { levelPx: levelPx(), placePx: placePx() };
+        await r.tap(...r.screen(seat.x, seat.y), 'mouse');
+        await r.advance(400);
+        await r.frames(2);
+        await r.settle();
+      }
+      if (holds) {
+        expect(ids(r.state().hold), `spacing ${spacing}`).toEqual(['S2-D-5']);
+        // The click that held it came at the most zoom, where its seats were drawn 20 px apart or more.
+        expect(clicks).toBe(2);
+        expect(before.levelPx).toBeCloseTo(192, 9);
+        expect(before.placePx).toBeGreaterThanOrEqual(20);
+      } else {
+        expect(clicks).toBe(12);
+        expect(r.state().hold, `spacing ${spacing}`).toBeNull();
+        expect(r.holdCalls().filter((call) => ['createHold', 'changeHold'].includes(call.method))).toEqual([]);
+        expect(levelPx(), `level at spacing ${spacing}`).toBeCloseTo(192, 9);
+        expect(placePx(), `S2 at spacing ${spacing}`).toBeCloseTo(spacing * (192 / 50), 9);
+      }
+    }
+  });
+
   it('from one category to another, the highlight takes the first out over 80 ms and brings the next in over 80 ms, and at once under reduced motion', async () => {
     const r = await mapRig({ reduced: false });
     r.store.setHighlight('A');
