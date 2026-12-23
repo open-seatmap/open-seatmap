@@ -540,12 +540,14 @@ describe('the view', () => {
     expect(building[building.length - 1]?.[1]).toHaveLength(1);
   });
 
-  it("in its thread's work, no step of the build takes more than a slice and no turn of it more than two, its own and the step that ends it: the floors, the chairs, the boxes clicks are cast against, where each place is seen from and the fit of the arena are each made in short steps", async () => {
-    // The clock the build is sliced by is the real one, and each step and turn of the build is weighed by the work of
-    // this thread, which neither another process nor a pause of the machine's adds to. A first view builds the arena
-    // before, so that what is weighed is the work and not the first compilation of its code; and the best of three
-    // builds is judged, so that a collection of garbage in one of them is not taken for a long step: a long step is
-    // long in each. A turn takes steps until its slice is over, so it is its slice and the last step at most.
+  it("in its thread's work, no step of the build is more than a twentieth of all its steps together: the floors, the chairs, the boxes clicks are cast against, where each place is seen from and the fit of the arena are each made in short steps", async () => {
+    // The clock the build is sliced by is the real one, and each step of the build is weighed by the work of this
+    // thread, which neither another process nor a pause of the machine's adds to. A step is judged against the work of
+    // the same build's steps together, never against a number of milliseconds, so that the speed of the machine the
+    // test runs on cancels out: a slower one makes every step slower alike. A first view builds the arena before, so
+    // that what is weighed is the work and not the first compilation of its code; and the best of three builds is
+    // judged, so that a collection of garbage in one of them is not taken for a long step: a long step is long in each.
+    // Where a turn ends is held by the test before, on a clock of work the test hands over.
     vi.useFakeTimers({ now: T0, toNotFake: ['performance', 'hrtime'] });
     const clock = performance.now.bind(performance);
     const work = (): number => {
@@ -562,8 +564,9 @@ describe('the view', () => {
     });
     const state = stateOf(ARENA);
     const store = { openSection: () => undefined, closeSection: () => undefined } as unknown as Parameters<typeof mountVenueView>[1];
-    const within = (one: { turns: number[]; steps: number[] }): boolean => Math.max(...one.turns) <= 2 * 8 && Math.max(...one.steps) <= 8;
-    const weighed: { turns: number[]; steps: number[] }[] = [];
+    const share = (steps: readonly number[]): number => Math.max(...steps) / steps.reduce((sum, step) => sum + step, 0);
+    const within = (steps: readonly number[]): boolean => share(steps) <= 1 / 20;
+    const weighed: number[][] = [];
     for (let run = 0; run < 4 && !weighed.some(within); run += 1) {
       const host = document.createElement('div');
       document.body.append(host);
@@ -591,23 +594,22 @@ describe('the view', () => {
       readings.length = 0;
       // The turns before the first frame are the build's, the last of them the build's end, which hands the venue to
       // the view.
-      const turns: number[] = [];
+      let turns = 0;
       for (let k = 0; !ready && k < 20_000; k += 1) {
-        const [before, drawn] = [work(), gl.drawn.length];
+        const drawn = gl.drawn.length;
         turn = k;
         await vi.advanceTimersToNextTimerAsync();
-        if (gl.drawn.length === drawn) turns.push(work() - before);
+        if (gl.drawn.length === drawn) turns += 1;
       }
       expect(ready).toBe(true);
       view.dispose();
-      const steps = readings.slice(1).flatMap(([at, done], k) => (readings[k]?.[0] === at && at < turns.length ? [done - (readings[k]?.[1] ?? done)] : []));
-      expect(turns.length).toBeGreaterThan(5);
+      const steps = readings.slice(1).flatMap(([at, done], k) => (readings[k]?.[0] === at && at < turns ? [done - (readings[k]?.[1] ?? done)] : []));
+      expect(turns).toBeGreaterThan(5);
       expect(steps.length).toBeGreaterThan(100);
-      if (run > 0) weighed.push({ turns, steps });
+      if (run > 0) weighed.push(steps);
     }
-    const best = weighed.find(within) ?? weighed[weighed.length - 1];
-    expect(Math.max(...(best?.turns ?? [Infinity]))).toBeLessThanOrEqual(2 * 8);
-    expect(Math.max(...(best?.steps ?? [Infinity]))).toBeLessThanOrEqual(8);
+    const best = weighed.find(within) ?? weighed[weighed.length - 1] ?? [Infinity];
+    expect(share(best)).toBeLessThanOrEqual(1 / 20);
   });
 
   it('where each place is seen from is laid in steps of 5,000 points of the rows and 5,000 seats', () => {
