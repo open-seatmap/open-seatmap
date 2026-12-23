@@ -481,6 +481,8 @@ describe('the view', () => {
     const building = [...turns.entries()].filter(([at]) => at < turn);
     expect(building.length).toBeGreaterThan(20);
     for (const [, values] of building) expect(Math.max(...values) - Math.min(...values)).toBeLessThanOrEqual(8);
+    // The build's end, which hands the venue to the view, has a turn of its own: it reads the clock once and takes no step.
+    expect(building[building.length - 1]?.[1]).toHaveLength(1);
   });
 
   it("in its thread's work, no turn of the build takes more than four slices and no step of it more than two: the floors, the chairs, the boxes clicks are cast against, where each place is seen from and the fit of the arena are each made in short steps", async () => {
