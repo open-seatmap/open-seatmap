@@ -629,6 +629,22 @@ describe('the view', () => {
     }
   });
 
+  it("the frame watch times a flight's frames: on a device that draws a frame in 48 ms, the flights' first 60 frames move the full tier to lite", async () => {
+    const warm = await mounted(THEATRE, { preset: 'panel' });
+    warm.view.dispose();
+    // The clock the view reads runs three times as fast as the frames come: each frame takes 48 ms by it.
+    const fake = performance.now.bind(performance);
+    vi.spyOn(performance, 'now').mockImplementation(() => 3 * fake());
+    const m = await mounted(THEATRE, { preset: 'panel', tier: 'full', keepTimers: true });
+    ended.push(() => m.view.dispose());
+    expect(m.view.inspect().tier).toBe('full');
+    for (let k = 0; k < 8 && m.view.inspect().tier === 'full'; k += 1) {
+      m.view.show(k % 2 === 0 ? 'seat' : 'overview', 'S1-C-5');
+      await m.advance(1000);
+    }
+    expect(m.view.inspect().tier).toBe('lite');
+  });
+
   it('the frame watch takes no turn of a key, no notch of a wheel and no pause between drags for a frame time; a fast drag keeps the full tier, and once it is kept nothing more is judged', async () => {
     const warm = await mounted(THEATRE, { preset: 'panel' });
     warm.view.dispose();
