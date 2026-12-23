@@ -5,7 +5,9 @@
 // compile, which cannot be split, takes longer than that; where `CI` is set,
 // the tests hold a tripwire of 250 ms against a gross regression instead.
 // Every timing test of the coming up reads the limit from there, and
-// docs/benchmark.md says so.
+// docs/benchmark.md says so. On CI's runner, with motion on, the view's
+// opening flight lands, and the sections it sees are read, about 4 s after
+// its first frame: only that case, only there, waits for the read.
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
@@ -33,6 +35,12 @@ describe("the browser tests of the 3D view's coming up", () => {
     expect(spec.match(/\.filter\(\(task\) => task\.duration > LONG_TASK\)/g)).toHaveLength(2);
     expect(spec).not.toMatch(/\brest > \d/);
     expect(spec).not.toMatch(/\bduration > \d/);
+  });
+
+  it('wait for the sections the view sees to be read only where CI is set and motion is on, and hold the read to 4 s after the first frame everywhere else', () => {
+    const spec = read('e2e/venue3d.spec.ts');
+    expect(spec.match(/process\.env\.CI\b/g)).toHaveLength(1);
+    expect(spec).toMatch(/^ {4}if \(motion && process\.env\.CI !== undefined\) await expect\.poll\(sectionsRead, \{ timeout: 30_000 \}\)\.toBeGreaterThan\(0\);\n {4}else expect\(await sectionsRead\(\)\)\.toBeGreaterThan\(0\);$/m);
   });
 
   it('docs/benchmark.md says where each limit holds', () => {

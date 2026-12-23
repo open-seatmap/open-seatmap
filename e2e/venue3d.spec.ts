@@ -687,8 +687,16 @@ for (const [tier, motion] of [['lite', false], ['full', false], ['full', true]] 
     };
     test.info().annotations.push({ type: 'coming up', description: JSON.stringify(summary) });
     expect((await inspect(page)).tier).toBe(tier);
-    // The chairs are drawn by then: the sections the view sees were read.
-    expect(await page.evaluate(() => Object.keys((window.demo as unknown as Demo).pickers[0]?.getState().taken ?? {}).length)).toBeGreaterThan(0);
+    // The chairs are drawn by then: the sections the view sees were read. The view reads them once its camera is still:
+    // with motion on, once its opening flight lands, on the first frame drawn after the flight's 600 ms. On CI's runner
+    // the browser's GPU process, drawing the full tier in software for the first time, holds every frame of the page
+    // for seconds, with no long task on the page's own thread: the flight lands, and the sections are read, about 4 s
+    // after the first frame, before or after it. The view keeps its tier there, as the line above holds (the frame
+    // watch judges 60 frames of motion, and the flight draws about 15), and reads the sections once it lands; so where
+    // `CI` is set and motion is on, the test waits for that read.
+    const sectionsRead = (): Promise<number> => page.evaluate(() => Object.keys((window.demo as unknown as Demo).pickers[0]?.getState().taken ?? {}).length);
+    if (motion && process.env.CI !== undefined) await expect.poll(sectionsRead, { timeout: 30_000 }).toBeGreaterThan(0);
+    else expect(await sectionsRead()).toBeGreaterThan(0);
     expect(run.mount.rest.filter((rest) => rest > LONG_TASK), JSON.stringify(summary)).toEqual([]);
     expect(run.tasks.filter((task) => task.duration > LONG_TASK), JSON.stringify(summary)).toEqual([]);
   });
