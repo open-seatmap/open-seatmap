@@ -42,10 +42,13 @@ jobs:
           RANGE: ${{ github.event_name == 'pull_request' && 'HEAD^2' || 'HEAD' }}
 
   # The browser tests: the built site in Chromium and in WebKit. Playwright's
-  # report is kept when a test fails.
+  # report is kept when a test fails. The job's limit leaves room for a slow
+  # mirror of the runner's packages: installing the browsers' system packages
+  # once took 7 minutes for one package, and the job was cancelled at 15
+  # before a test ran (scripts/workflows.test.mjs).
   e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with:
