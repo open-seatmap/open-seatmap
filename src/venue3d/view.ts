@@ -58,9 +58,9 @@ let introduced = false;
 /** The most work of one slice of the build, in milliseconds; how long the camera is still before it settles. */
 const SLICE_MS = 8;
 const SETTLE_MS = 150;
-/** How many seats are taken by their ids, and how many points of the places laid, between two steps of the view's own part of the build. */
-const SEAT_STEP = 5000;
+/** How many points of the places' rows are laid, and how many seats taken by their ids, between two steps of the view's own part of the build. */
 const POINT_STEP = 5000;
+const SEAT_STEP = 5000;
 /** The house lights' share in the view from a seat; a zoom step; a key's turn and tilt; the orbit's turn and tilt for each pixel dragged. */
 const HOUSE_DOWN = 0.35;
 const STEP = 1.35;
@@ -97,11 +97,11 @@ interface Built {
 }
 
 /**
- * Where the seats of each place are, a step at a time (the generator yields after every 5,000 points): each point of
- * each row's tread and each seat at a table, with how far apart its seats are, a section's rows' length over their
- * gaps; and the box of them all.
+ * Where the seats of each place are, a step at a time (the generator yields after every 5,000 points of the rows'
+ * treads and every 5,000 seats): each point of each row's tread and each seat at a table, with how far apart its
+ * seats are, a section's rows' length over their gaps; the box of them all; and the seats by their ids.
  */
-function* sampleSteps(from: PickerState, geometry: VenueGeometry, metres: number): Generator<void, { samples: Map<string, Sample>; floors: Box3 }> {
+export function* sampleSteps(from: PickerState, geometry: VenueGeometry, metres: number): Generator<void, { samples: Map<string, Sample>; floors: Box3; seats: Map<string, GeoSeat> }> {
   const spacing = new Map<string, number>();
   for (const level of from.index?.levels ?? []) {
     for (const section of level.sections ?? []) {
@@ -131,8 +131,13 @@ function* sampleSteps(from: PickerState, geometry: VenueGeometry, metres: number
       yield;
     }
   }
-  for (const seat of geometry.seats) if (seat.rowId === null) add(seat.placeId, seat.levelId, seat.x, seat.floor, seat.z, seat.spacing);
-  return { samples, floors };
+  const seats = new Map<string, GeoSeat>();
+  for (const seat of geometry.seats) {
+    seats.set(seat.id, seat);
+    if (seat.rowId === null) add(seat.placeId, seat.levelId, seat.x, seat.floor, seat.z, seat.spacing);
+    if (seats.size % SEAT_STEP === 0) yield;
+  }
+  return { samples, floors, seats };
 }
 
 export function createVenueView(element: HTMLElement, store: PickerStore, options: VenueViewOptions): VenueView {
@@ -492,13 +497,8 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
       const made = yield* sceneSteps(geometry, { tier: at, colours: options.colours, reducedMotion: options.reducedMotion, doc, renderer });
       if (at !== tier) made.setTier(tier);
       yield;
-      // The view's own parts of the venue, in short steps too: the seats by their ids, the boxes clicks are cast
-      // against, where each place is seen from, what the fit holds, and the fit at the size and placement of now.
-      const byId = new Map<string, GeoSeat>();
-      for (const seat of geometry.seats) {
-        byId.set(seat.id, seat);
-        if (byId.size % SEAT_STEP === 0) yield;
-      }
+      // The view's own parts of the venue, in short steps too: the boxes clicks are cast against, where each place is
+      // seen from and the seats by their ids, what the fit holds, and the fit at the size and placement of now.
       const madeBoxes = yield* seatBoxSteps(geometry.seats);
       const madeAnchors = captionAnchors(geometry);
       const madeCategories = new Map((from.index?.levels ?? []).flatMap((level) => [...(level.sections ?? []), ...(level.areas ?? [])].map((place) => [place.id, place.defaultCategory] as const)));
@@ -508,7 +508,7 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
       yield;
       const asked = { w, h, placement };
       const orbit = yield* fitSteps(madePoints, centreLine(geometry, madePoints), asked.placement.preset, asked.w, asked.h, asked.placement.insets, new PerspectiveCamera());
-      return { geometry, made, seats: byId, boxes: madeBoxes, anchors: madeAnchors, categories: madeCategories, ...seen, points: madePoints, fit: { ...asked, orbit } };
+      return { geometry, made, boxes: madeBoxes, anchors: madeAnchors, categories: madeCategories, ...seen, points: madePoints, fit: { ...asked, orbit } };
     })();
     const slice = (): void => {
       if (gone) return;

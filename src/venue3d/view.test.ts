@@ -13,7 +13,8 @@ import { lastRenderer } from './gl-rig.test';
 import { mountVenueView } from './index';
 import { COLOURS, stateOf } from './scene-rig.test';
 import { resolveHeights } from './heights';
-import { T0, WORDS, drag, expectAt, fittedOf, geometryOf, instancesOf, key, mounted, type Mounted } from './view-rig.test';
+import { INSETS, T0, WORDS, drag, expectAt, fittedOf, geometryOf, instancesOf, key, mounted, type Mounted } from './view-rig.test';
+import { sampleSteps } from './view';
 
 vi.mock('three', async (importOriginal) => {
   const three = await importOriginal<typeof import('three')>();
@@ -507,6 +508,65 @@ describe('the view', () => {
     const steps = readings.slice(1).flatMap(([at, value], k) => (readings[k]?.[0] === at && at < building.length ? [value - (readings[k]?.[1] ?? value)] : []));
     expect(steps.length).toBeGreaterThan(100);
     expect(Math.max(...steps)).toBeLessThanOrEqual(8);
+  });
+
+  it('where each place is seen from is laid in steps of 5,000 points of the rows and 5,000 seats', () => {
+    const state = stateOf(ARENA);
+    const g = geometryOf(state);
+    let [expected, laid] = [0, 0];
+    for (const tread of g.treads) {
+      laid += tread.path.length / 2;
+      if (laid >= 5000) [expected, laid] = [expected + 1, 0];
+    }
+    expected += Math.floor(g.seats.length / 5000);
+    const steps = sampleSteps(state, g, resolveHeights(state).metresPerUnit);
+    let yields = 0;
+    let made = steps.next();
+    while (made.done !== true) {
+      yields += 1;
+      made = steps.next();
+    }
+    expect(yields).toBe(expected);
+    expect(made.value.seats.size).toBe(g.seats.length);
+    const points = [...made.value.samples.values()].reduce((sum, one) => sum + one.xyz.length / 3, 0);
+    expect(points).toBe(g.treads.reduce((sum, tread) => sum + tread.path.length / 2, 0) + g.seats.filter((seat) => seat.rowId === null).length);
+  });
+
+  it('a size and a placement that change while the venue is built are fitted at the end of the build', async () => {
+    vi.useFakeTimers({ now: T0 });
+    // The work clock: every reading of it is a millisecond of work since the last, so that the build takes turns.
+    let work = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => (work += 1));
+    const state = stateOf(THEATRE);
+    const host = document.createElement('div');
+    document.body.append(host);
+    const store = { openSection: () => undefined, closeSection: () => undefined } as unknown as Parameters<typeof mountVenueView>[1];
+    const view = mountVenueView(host, store, {
+      tier: 'lite',
+      colours: COLOURS,
+      words: WORDS,
+      reducedMotion: () => true,
+      onSeatTap: () => undefined,
+      onSeatHover: () => undefined,
+      onAreaTap: () => undefined,
+      onCamera: () => undefined,
+      onFailure: () => undefined,
+      onReady: () => undefined,
+    });
+    ended.push(() => view.dispose());
+    const gl = lastRenderer();
+    let size = [1280, 800];
+    Object.defineProperty(view.element, 'clientWidth', { configurable: true, get: () => size[0] });
+    Object.defineProperty(view.element, 'clientHeight', { configurable: true, get: () => size[1] });
+    view.setPlacement({ preset: 'desktop', picking: true, insets: INSETS.desktop });
+    view.update(state, new Set());
+    await vi.advanceTimersToNextTimerAsync();
+    await vi.advanceTimersToNextTimerAsync();
+    expect(gl.drawn).toEqual([]);
+    size = [400, 300];
+    view.setPlacement({ preset: 'panel', picking: true, insets: INSETS.panel });
+    for (let k = 0; gl.drawn.length === 0 && k < 1000; k += 1) await vi.advanceTimersToNextTimerAsync();
+    expectAt(gl.drawn[0]?.eye ?? new Vector3(), orbitPose(fittedOf(state, 'panel')).eye);
   });
 
   it('the renderer: antialias on full, the pixel ratio held to 2 on full and 1.5 on lite; a lost context fails once and is not brought back; a build that throws fails, and nothing is thrown at the host', async () => {

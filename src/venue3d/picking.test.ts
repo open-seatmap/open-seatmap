@@ -3,11 +3,12 @@
 // mounts and through `pickSeat` itself; and which levels the whole venue and
 // the view from a seat show.
 
-import { InstancedMesh, Vector3 } from 'three';
+import { Box3, InstancedMesh, Matrix4, Mesh, Vector3 } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sample } from '../picker/rig.test';
+import { generateArena } from '../samples/arena';
 import { orbitPose } from './camera';
-import { pickSeat, pitchOf, seatBoxes, seatPoint } from './picking';
+import { pickSeat, pitchOf, seatBoxSteps, seatBoxes, seatPoint } from './picking';
 import { seatOf, stateOf } from './scene-rig.test';
 import { drag, drawnAt, fittedOf, geometryOf, mounted, tap } from './view-rig.test';
 
@@ -56,6 +57,8 @@ describe('picking', () => {
     expect(Math.hypot(point[0] - (at.x as number), point[1] - (at.y as number))).toBeLessThan(1e-6);
     tap(m.canvas, top[0], top[1], 'mouse');
     expect(m.heard.taps[1]?.slice(0, 2)).toEqual(['S1-C-5', 'mouse']);
+    // So is it against the box of that one seat alone: what a ray is tried against first holds the whole box.
+    expect(pickSeat(top[0], top[1], false, m.camera(), 1280, 800, [seat], seatBoxes([seat]), () => true)?.seat.id).toBe('S1-C-5');
     expect(Math.abs((m.heard.taps[1]?.[2] ?? 0) - 48)).toBeLessThan(48 * 0.05);
     // Nearer than the buyer's dolly stops where it must be: 60 px apart here is nearer than where the seats under the
     // orbit's point are 64 px apart, and the seat is drawn so.
@@ -109,6 +112,29 @@ describe('picking', () => {
     expect(pick(reach + 0.5, true)).toBeNull();
     // A seat a level does not show is never meant.
     expect(pickSeat(x, y, false, camera, 1280, 800, [seat], seatBoxes([seat]), () => false)).toBeNull();
+  });
+
+  it('the boxes are placed in steps of 2,000 seats, and every box lies in the sphere a ray is tried against first', () => {
+    const g = geometryOf(stateOf(generateArena()));
+    const steps = seatBoxSteps(g.seats);
+    let yields = 0;
+    let made = steps.next();
+    while (made.done !== true) {
+      yields += 1;
+      made = steps.next();
+    }
+    expect(yields).toBe(Math.floor(g.seats.length / 2000));
+    const boxes = made.value;
+    const sphere = boxes.boundingSphere;
+    if (sphere === null) throw new Error('no sphere');
+    const box = new Box3();
+    for (let i = 0; i < g.seats.length; i += 997) {
+      box.setFromObject(new Mesh(boxes.geometry)).applyMatrix4(new Matrix4().fromArray(boxes.instanceMatrix.array, i * 16));
+      for (let k = 0; k < 8; k += 1) {
+        const corner = new Vector3(k & 1 ? box.max.x : box.min.x, k & 2 ? box.max.y : box.min.y, k & 4 ? box.max.z : box.min.z);
+        expect(sphere.distanceToPoint(corner)).toBeLessThanOrEqual(1e-9);
+      }
+    }
   });
 
   it('a tap on a standing area tells the host its id, by a finger or a mouse, wherever the seats are drawn', async () => {

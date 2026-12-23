@@ -4,10 +4,10 @@
 // whole venue, its limits, its dolly and its fit inside each preset's safe
 // rectangle.
 
-import { Box3, MathUtils, Vector3 } from 'three';
+import { Box3, MathUtils, PerspectiveCamera, Vector3 } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CameraPreset } from '../picker/index';
-import { dollyRange, fitPoints, fovRange, orbitPose, seatFov, seatLook } from './camera';
+import { centreLine, dollyRange, fitOrbit, fitPoints, fitSteps, fovRange, orbitPose, seatFov, seatLook } from './camera';
 import { CHAIR_TOP } from './chair';
 import { captionAnchors, stagePoint } from './labels';
 import { sample } from '../picker/rig.test';
@@ -288,4 +288,19 @@ it('the eye stands 1.25 m over a wheelchair space', () => {
   const g = geometryOf(stateOf(THEATRE));
   const space = seatOf(g, 'S1-A-1');
   expect(seatLook(space, g, 4 / 3).eye.y).toBeCloseTo(space.floor + 1.25, 9);
+});
+
+// The fit, a step at a time.
+it('the fit is found in steps of 8 halvings, and is the orbit found at once', () => {
+  const g = geometryOf(stateOf(THEATRE));
+  const points = fitPoints(g, captionAnchors(g));
+  const steps = fitSteps(points, centreLine(g, points), 'panel', 400, 300, INSETS.panel, new PerspectiveCamera());
+  let yields = 0;
+  let found = steps.next();
+  while (found.done !== true) {
+    yields += 1;
+    found = steps.next();
+  }
+  expect(yields).toBe(48 / 8);
+  expect(found.value).toEqual(fitOrbit(points, centreLine(g, points), 'panel', 400, 300, INSETS.panel, new PerspectiveCamera()));
 });
