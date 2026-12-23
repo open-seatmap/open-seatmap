@@ -637,3 +637,35 @@ test('axe finds no violation in the 3D frame and the panel', async ({ page }) =>
   await expect.poll(async () => (await inspect(page)).mode).toBe('seat');
   expect(await violations(page, ['#picker .sp-venue-mode'])).toEqual([]);
 });
+
+test("the 3D view's labels keep their words readable: 4.5:1 against a label's own pill, or against the venue's dark where it has none", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await open(page, 'chart=theatre-50&tier=lite&view=venue3d');
+  await settled(page);
+  await hold(page, 'S1-C-5');
+  await page.evaluate(() => (window.demo as unknown as Demo).view()?.show('overview'));
+  await expect.poll(async () => (await inspect(page)).mode).toBe('overview');
+  await settled(page);
+  // The words of every label shown, each line's colour, and the colour behind it: its label's pill, else the venue's
+  // ground (#09090b), which the view clears its canvas to.
+  const lines = await page.evaluate(() => {
+    const rgb = (value: string): number[] | null => {
+      const parts = /rgba?\(([^)]+)\)/.exec(value)?.[1]?.split(',').map((part) => Number(part.trim()));
+      return parts === undefined || (parts[3] !== undefined && parts[3] < 1) ? null : parts.slice(0, 3);
+    };
+    return [...document.querySelectorAll<HTMLElement>('#picker .sp-venue-label')]
+      .filter((label) => label.style.getPropertyValue('visibility') === 'visible')
+      .flatMap((label) => [...label.querySelectorAll('span')].map((span) => ({ kind: label.className, text: span.textContent ?? '', colour: rgb(getComputedStyle(span).color), pill: rgb(getComputedStyle(label).backgroundColor) !== null, behind: rgb(getComputedStyle(label).backgroundColor) ?? [9, 9, 11] })));
+  });
+  const kinds = new Set(lines.map((line) => line.kind));
+  for (const kind of ['caption', 'stage', 'row', 'yours']) expect(kinds.has(`sp-venue-label sp-venue-label-${kind}`), kind).toBe(true);
+  const ratio = (a: number[], b: number[]): number => {
+    const [la, lb] = [luminance(a as Rgb), luminance(b as Rgb)];
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  };
+  const faint = lines.filter((line) => line.colour === null || ratio(line.colour, line.behind) < 4.5);
+  expect(faint).toEqual([]);
+  // A place's caption, the stage's name and the pin each stand on a pill of their own; a row's letter on none.
+  expect(lines.filter((line) => !line.kind.endsWith('-row') && !line.pill).map((line) => line.text)).toEqual([]);
+  expect(lines.filter((line) => line.kind.endsWith('-row') && line.pill).map((line) => line.text)).toEqual([]);
+});
