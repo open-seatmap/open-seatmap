@@ -1111,15 +1111,22 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
    * (a long name at a large size of text), it is a stop of Tab, a group named by `map.line`, which the keyboard
    * scrolls; it stops being one, and loses the name, once it shows all it holds. Where it had the focus then, the focus
    * goes to Show the whole map: the zoom group's with a fine pointer, else the bar's where it is shown; else (a coarse
-   * pointer at the fit) to Best available seats. Asked when its words change, and when the observer says that its size
-   * changed (the canvas's height, the width, the size of text).
+   * pointer at the fit) to Best available seats; and where that control takes no focus (a style of the host's hides
+   * it, which sets no `hidden`), to the heading of the cart. Asked when its words change, and when the observer says
+   * that its size changed (the canvas's height, the width, the size of text).
    */
   function keepLineReachable(): void {
     const more = line.scrollHeight > line.clientHeight + 1;
+    // Read before the tabindex goes: Chromium drops the focus of an element the moment it stops being focusable, WebKit
+    // only later.
+    const hadFocus = doc.activeElement === line;
     setAttribute(line, 'tabindex', more ? '0' : null);
     setAttribute(line, 'role', more ? 'group' : null);
     setAttribute(line, 'aria-label', more ? ctx.text('map.line') : null);
-    if (!more && doc.activeElement === line) [fitButton, barFit, bestOpen].find((control) => control.closest('[hidden]') === null)?.focus();
+    if (more || !hadFocus) return;
+    const controls = [fitButton, barFit, bestOpen];
+    controls.find((control) => control.closest('[hidden]') === null)?.focus();
+    if (!controls.some((control) => control === doc.activeElement)) ctx.focusHome();
   }
 
   /** Says what a tap found, in the status region, and shows it on the line. */

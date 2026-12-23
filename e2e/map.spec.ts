@@ -1191,3 +1191,73 @@ for (const direction of ['ltr', 'rtl'] as const) {
     });
   });
 }
+
+/**
+ * Has the line of the foot hold more than it shows, by a style that squeezes it, so that it is a stop of Tab; puts the
+ * focus on it; then takes the style away, so that it shows all it holds and stops being one, with the focus on it.
+ */
+async function lineStopsBeingAStop(page: Page): Promise<void> {
+  await expect(line(page)).not.toHaveText('');
+  const squeeze = await page.addStyleTag({ content: '#picker .sp-map-line { max-height: 4px !important; overflow: auto !important; }' });
+  await expect(line(page)).toHaveAttribute('tabindex', '0');
+  await line(page).focus();
+  await expect(line(page)).toBeFocused();
+  await squeeze.evaluate((element) => element.parentNode?.removeChild(element));
+  await expect(line(page)).not.toHaveAttribute('tabindex', '0');
+}
+
+test("with a mouse, where the line of the foot stops being a stop of Tab with the focus on it, the zoom group's Show the whole map takes the focus, not the page", async ({ page }) => {
+  await page.goto('/demo/?chart=theatre-50');
+  await ready(page);
+  await settledReads(page);
+  expect(await page.evaluate(() => matchMedia('(pointer: fine)').matches), 'a fine pointer').toBe(true);
+  const box = await canvasOf(page).boundingBox();
+  if (box === null) throw new Error('the canvas has no box');
+  // A seat held, which the line names; the mouse then off the map, so that the line names the seat held, not one under it.
+  await holdNear(page, STALLS, { x: box.width / 2, y: box.height / 2 });
+  await page.mouse.move(0, 0);
+  await lineStopsBeingAStop(page);
+  await expect(page.locator('#picker .sp-map-foot .sp-zoom .sp-zoom-fit')).toBeFocused();
+});
+
+test.describe('with a finger, 390 CSS pixels wide, at the fit', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  for (const hostHides of [false, true]) {
+    test(`where the line of the foot stops being a stop of Tab with the focus on it, ${hostHides ? "with a style of the host's that hides Best available seats, the heading of the cart" : 'Best available seats'} takes the focus, not the page`, async ({ page }) => {
+      await page.goto('/demo/?chart=theatre-50');
+      await ready(page);
+      await settledReads(page);
+      expect(await page.evaluate(() => matchMedia('(pointer: fine)').matches), 'a coarse pointer').toBe(false);
+      const fit = page.locator('#picker .sp-overlay-end .sp-fit');
+      const opener = page.locator('#picker .sp-overlay-end .sp-best-open');
+      // A finger's tap zooms the map to a finger's pitch, and a second one on a seat names it on the line (a wheelchair
+      // space asks first: the question is declined). The bar's Show the whole map puts the map back at the fit, where
+      // neither that button nor the zoom group is shown, and the line keeps its words.
+      const stalls = await find(page, STALLS, { x: 180, y: 300 });
+      const box = await canvasOf(page).boundingBox();
+      if (box === null) throw new Error('the canvas has no box');
+      await page.touchscreen.tap(box.x + stalls.x, box.y + stalls.y);
+      await expect(fit).toBeVisible();
+      await page.waitForTimeout(800);
+      const seat = await find(page, STALLS, { x: box.width / 2, y: box.height / 2 });
+      await page.touchscreen.tap(box.x + seat.x, box.y + seat.y);
+      await expect(line(page)).not.toHaveText('');
+      await page.waitForTimeout(600);
+      const decline = page.getByRole('button', { name: text('wheelchair.cancel'), exact: true });
+      if (await decline.isVisible()) await decline.click();
+      await fit.tap();
+      await expect(fit).toBeHidden();
+      await expect(page.locator('#picker .sp-map-foot .sp-zoom')).toBeHidden();
+      await page.waitForTimeout(600);
+      if (hostHides) {
+        await page.addStyleTag({ content: '#picker .sp-best-open { display: none; }' });
+        await expect(opener).toBeHidden();
+      } else {
+        await expect(opener).toBeVisible();
+      }
+      await lineStopsBeingAStop(page);
+      await expect(hostHides ? page.locator('#picker .sp-map-view .sp-cart .sp-heading') : opener).toBeFocused();
+    });
+  }
+});

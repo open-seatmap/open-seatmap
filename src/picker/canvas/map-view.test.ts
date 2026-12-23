@@ -2521,6 +2521,69 @@ describe('the line, where it holds more than it shows', () => {
     expect(document.activeElement).toBe(r.container.querySelector('.sp-overlay-end .sp-fit'));
   });
 
+  it("hands its focus on where the browser drops it the moment it stops being a stop of Tab, as Chromium does, and where a style of the host's hides the control, to the heading of the cart", async () => {
+    /**
+     * The line of a map, made to hold more than it shows or not at the word of the observer. Where `drops`, it loses
+     * the focus to the page as its tabindex goes, at once, as Chromium does; else it keeps it until later, as WebKit
+     * does and as this document does.
+     */
+    const lineOf = (r: MapRig, drops: boolean): { focusWhileMore: () => void; showAll: () => Element | null } => {
+      const line = r.container.querySelector<HTMLElement>('.sp-map-line');
+      if (line === null) throw new Error('no line');
+      let holds = 30;
+      Object.defineProperty(line, 'scrollHeight', { get: () => holds, configurable: true });
+      Object.defineProperty(line, 'clientHeight', { get: () => Math.min(200, holds), configurable: true });
+      line.removeAttribute = (name: string): void => {
+        Element.prototype.removeAttribute.call(line, name);
+        if (drops && name === 'tabindex') line.blur();
+      };
+      return {
+        focusWhileMore: () => {
+          holds = 600;
+          r.observer().sizeOf(line, 1200, 200);
+          expect(line.getAttribute('tabindex')).toBe('0');
+          line.focus();
+          expect(document.activeElement).toBe(line);
+        },
+        showAll: () => {
+          holds = 30;
+          r.observer().sizeOf(line, 1200, 30);
+          expect(line.hasAttribute('tabindex')).toBe(false);
+          return document.activeElement;
+        },
+      };
+    };
+    // A mouse: the zoom group's Show the whole map.
+    const fine = await mapRig({ chart: ARENA, width: 1200, height: 400, fine: true });
+    const fineLine = lineOf(fine, true);
+    fineLine.focusWhileMore();
+    expect(fineLine.showAll()).toBe(fine.container.querySelector('.sp-zoom .sp-zoom-fit'));
+    // A finger at the fit, where neither the zoom group nor the bar's fit button is shown: Best available seats.
+    const r = await mapRig({ chart: ARENA, width: 1200, height: 400 });
+    const open = r.container.querySelector<HTMLButtonElement>('.sp-overlay-end .sp-best-open');
+    if (open === null) throw new Error('no Best available seats');
+    expect(r.container.querySelector('.sp-overlay-end .sp-fit')?.closest('[hidden]')).not.toBeNull();
+    expect(r.container.querySelector('.sp-zoom')?.closest('[hidden]')).not.toBeNull();
+    const dropping = lineOf(r, true);
+    dropping.focusWhileMore();
+    expect(dropping.showAll()).toBe(open);
+    // A host's style hides Best available seats, which sets no `hidden` and takes no focus then: the focus goes to the
+    // heading of the cart, not to the page, whether the browser dropped it or not.
+    open.focus = (): void => undefined;
+    dropping.focusWhileMore();
+    expect(dropping.showAll()).toBe(r.container.querySelector('.sp-cart h2'));
+    const keeping = lineOf(r, false);
+    keeping.focusWhileMore();
+    expect(keeping.showAll()).toBe(r.container.querySelector('.sp-cart h2'));
+    Reflect.deleteProperty(open, 'focus');
+    // Zoomed by a tap: the bar's Show the whole map.
+    tapNow(r, ...r.screen(...middleOf(placeOf(r.last().level, 'S101'))));
+    await r.frames(20);
+    const zoomed = lineOf(r, true);
+    zoomed.focusWhileMore();
+    expect(zoomed.showAll()).toBe(r.container.querySelector('.sp-overlay-end .sp-fit'));
+  });
+
   it('lays the page out only when its words change: a pan through one place, while the store changes under it, reads no height of the line', async () => {
     const r = await mapRig({ chart: ARENA });
     const section = placeOf(r.last().level, 'S101');
