@@ -731,9 +731,21 @@ describe('the 3D view inside the picker', () => {
     expect(again.view.shows).toEqual([['seat', best]]);
     expect(box.querySelector('.sp-venue-caption')?.textContent).toBe(text('venue3d.fromSeat') + heldWordsOf(q.picker, best));
     expect(toggleOf(box).textContent).toBe(text('venue3d.wholeVenue'));
-    // A view that fails: the section opened for its seat is closed with it.
+    // The view lies nowhere (no panel): the section opened for its seat is closed at once; in a panel again, it is read again.
     const opened = q.picker.getState().holdSections[best] ?? '';
     expect(q.picker.getState().sections[opened]).toBeDefined();
+    q.picker.setVenuePanel(null);
+    expect(q.picker.getState().sections[opened]).toBeUndefined();
+    q.picker.setVenuePanel(box);
+    await q.advance(100);
+    expect(q.picker.getState().sections[opened]).toBeDefined();
+    // The store started again: the section is asked for again.
+    again.view.store.stop();
+    again.view.store.start();
+    await q.advance(100);
+    expect(ids(q.picker.getHold())).toEqual([best]);
+    expect(q.picker.getState().sections[opened]).toBeDefined();
+    // A view that fails: the section opened for its seat is closed with it, as the picker takes the view away.
     again.view.fail('WEBGL_CONTEXT_LOST');
     await q.advance(100);
     expect(q.picker.getState().sections[opened]).toBeUndefined();

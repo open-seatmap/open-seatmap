@@ -407,7 +407,6 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
       view = undefined;
       waiting = undefined;
       box.remove();
-      openSeatSection();
       status('failed', code);
       hooks.gone();
     });
@@ -582,9 +581,10 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
       const seat = [...order].reverse().find((seatId) => state?.holdSections[seatId] === placeId);
       if (seat !== undefined) look(seat);
     },
+    // The section of the seat asked for is not among them: a store started again knows no seat's section until it has
+    // found it again, and the seat's section is closed until then, and opened again once it is found (`update`).
     reopen: () => {
       for (const id of asked) store.openSection(id);
-      if (seatSection !== undefined) hooks.sections.openSection(seatSection);
     },
     barHome,
     slot,
