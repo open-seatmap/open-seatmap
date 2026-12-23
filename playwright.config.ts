@@ -27,13 +27,9 @@ export default defineConfig({
     { name: 'webkit', use: { ...devices['Desktop Safari'] } },
     // The 3D view's tests, alone, in Chromium drawing WebGL with SwiftShader, a renderer in software that draws the same
     // pixels on every machine, so that a test can read them; the other pages' tests are not run again under it.
-    // SwiftShader draws on the processor, and these tests time the page's tasks: two of them at once share its cores
-    // and make each other's tasks longer. So they run one at a time, and last, after the other projects' tests are
-    // handed out (`scripts/playwright-config.test.mjs`).
     {
       name: 'chromium-webgl',
       testMatch: /venue3d\.spec\.ts/,
-      workers: 1,
       use: { ...devices['Desktop Chrome'], launchOptions: { args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] } },
     },
   ],
