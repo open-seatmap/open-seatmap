@@ -4,7 +4,8 @@
 
 import { describe, expectTypeOf, test } from 'vitest';
 import type { SeatFlag } from '../format/index';
-import type { AccessibleRequest, CartOffers, Picker, PickerOptions, PickerState, PickerStore, PickerView, cartOffers } from './index';
+import type { SeatPickerHandle } from '../react/index';
+import type { AccessibleRequest, CartOffers, Picker, PickerOptions, PickerState, PickerStore, PickerView, Venue3dModule, VenueFailureCode, VenueStatus, VenueTier, cartOffers, probeVenueTier } from './index';
 
 describe('the handle of a picker', () => {
   test('releaseHold() resolves with nothing, as in 0.1.0, and tryReleaseHold() with a boolean', () => {
@@ -55,6 +56,19 @@ describe('the handle of a picker', () => {
     // An object of a host's typed as a picker has the nine.
     // @ts-expect-error a picker without the calls of the shown view is not a Picker
     const partial: Picker = { ...({} as Omit<Picker, 'toggleSeat' | 'removeSeat' | 'giveUpHold' | 'focusSeat' | 'setHighlight' | 'showView' | 'getView' | 'openBestAvailable' | 'setOverlay'>) };
+    void partial;
+  });
+
+  test("the 3D view: a loader read once, a status that is live, a host's panel on the picker and on the handle, and the probe", () => {
+    expectTypeOf<NonNullable<PickerOptions['venue3d']>>().toEqualTypeOf<{ load(): Promise<Venue3dModule>; tier?: 'full' | 'lite' }>();
+    expectTypeOf<NonNullable<PickerOptions['onVenueStatus']>>().toEqualTypeOf<(status: VenueStatus, code?: VenueFailureCode) => void>();
+    expectTypeOf<VenueStatus>().toEqualTypeOf<'none' | 'loading' | 'ready' | 'failed'>();
+    expectTypeOf<VenueTier>().toEqualTypeOf<'full' | 'lite' | 'off'>();
+    expectTypeOf<typeof probeVenueTier>().toEqualTypeOf<(doc: Document, options?: { tier?: 'full' | 'lite' }) => VenueTier>();
+    expectTypeOf<Picker['setVenuePanel']>().toEqualTypeOf<(element: HTMLElement | null) => void>();
+    expectTypeOf<SeatPickerHandle['setVenuePanel']>().toEqualTypeOf<(element: HTMLElement | null) => void>();
+    // @ts-expect-error a picker without setVenuePanel is not a Picker
+    const partial: Picker = { ...({} as Omit<Picker, 'setVenuePanel'>) };
     void partial;
   });
 });

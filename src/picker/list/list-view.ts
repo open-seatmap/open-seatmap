@@ -141,12 +141,14 @@ export function mountListView(container: HTMLElement, store: PickerStore, option
  * available seats with the form under it, and the key, first, then the
  * places; in the map the places first, then the form; then the cart, and
  * the notices, the question, the other hold, the status region and a line of
- * the hold at the foot. The root is `.sp-list`, and `.sp-list.sp-map-view` for
- * the map. `bar`: where the places have no bar of their own, the view makes
- * one at its top (`.sp-list-bar`), for the switch of a picker's views. The
- * answer is the view's controller; its `unmount` is `mountListView`'s answer.
+ * the hold at the foot. The root is `.sp-list`, `.sp-list.sp-map-view` for
+ * the map, and `.sp-list.sp-venue-mode` for the 3D view of the venue, whose
+ * parts are in the map's order. `bar`: where the places have no bar of their
+ * own, the view makes one at its top (`.sp-list-bar`), for the switch of a
+ * picker's views. The answer is the view's controller; its `unmount` is
+ * `mountListView`'s answer.
  */
-export function mountView(container: HTMLElement, store: PickerStore, options: PickerOptions, makePlaces: PlacesMaker, kind: 'list' | 'map', bar = false): MountedView {
+export function mountView(container: HTMLElement, store: PickerStore, options: PickerOptions, makePlaces: PlacesMaker, kind: 'list' | 'map' | 'venue', bar = false): MountedView {
   const doc = container.ownerDocument;
   const controller = new AbortController();
   const prefix = `sp${(mounts += 1)}-`;
@@ -195,7 +197,7 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
 
   const restoreTheme = keepTheme(container);
   applyTheme(container, options.theme ?? {});
-  const root = make(doc, 'div', kind === 'map' ? 'sp-list sp-map-view' : 'sp-list');
+  const root = make(doc, 'div', kind === 'list' ? 'sp-list' : kind === 'map' ? 'sp-list sp-map-view' : 'sp-list sp-venue-mode');
   const announcer = createAnnouncer(ctx);
   const notice = make(doc, 'div', 'sp-notice', { tabindex: '-1' });
   const noticeText = label(doc, 'p', 'sp-notice-text', '');
@@ -253,7 +255,7 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
   const ownBar = places.barHome === undefined && bar ? make(doc, 'div', 'sp-list-bar') : undefined;
   root.append(
     ...(ownBar === undefined ? [] : [ownBar]),
-    ...(places.bestHome !== undefined ? [places.element] : kind === 'map' ? [places.element, best.element] : [...top, places.element]),
+    ...(places.bestHome !== undefined ? [places.element] : kind === 'list' ? [...top, places.element] : [places.element, best.element]),
     ...(cart === undefined ? [] : [cart.element]),
     foot,
   );

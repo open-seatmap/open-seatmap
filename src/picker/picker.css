@@ -1,7 +1,9 @@
 /*
  * The styles of the picker: the only ones it has, every one of them under
- * `.sp-list` (the list mode; the map mode, `.sp-list.sp-map-view`; the switch
- * of a picker's views, `.sp-views`, lies in the bar of the one shown), so that
+ * `.sp-list` (the list mode; the map mode, `.sp-list.sp-map-view`; the 3D
+ * view, `.sp-list.sp-venue-mode`, whose view and controls lie in a box of
+ * their own, `.sp-list.sp-venue-box`, in its frame or in a host's panel; the
+ * switch of a picker's views, `.sp-views`, lies in the bar of the one shown), so that
  * no class of the host's page is styled by them, but the one rule of the React
  * component's own box, `.sp-picker`, at the end. The picker injects no style
  * element, so a strict content security policy lets it be. Every colour and
@@ -743,6 +745,120 @@
 
 .sp-list .sp-zoom {
   margin-inline-start: auto;
+}
+
+/*
+ * The 3D view's frame, as the map's: one cell, the stage in it, with the bar and the slot over its top edge and the
+ * foot, with its key, over its bottom edge. The stage is the venue's dark ground. The box of the view and its controls
+ * fills it, and fills a host's panel the same way, as tall as the panel; it takes the bands of the frame's bar and foot,
+ * which the picker sets on it, and none in a panel.
+ */
+.sp-list .sp-venue {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto 1fr auto;
+  min-height: calc(24rem + 44px + 1rem);
+  min-height: calc(min(65vh, 36rem) + 44px + 1rem);
+  margin: 0.5rem 0;
+}
+
+.sp-list .sp-venue-stage {
+  position: relative;
+  display: grid;
+  grid-row: 1 / -1;
+  grid-column: 1;
+  min-height: 14rem;
+  overflow: hidden;
+  border-radius: 16px;
+  background: #18181B;
+}
+
+.sp-list .sp-venue-foot {
+  grid-row: 4;
+  grid-column: 1;
+  align-self: end;
+  z-index: 1;
+  min-width: 0;
+  padding: 0.25rem 15px 15px;
+  color: #D4D4D8;
+  pointer-events: none;
+}
+
+.sp-list .sp-venue-foot .sp-legend {
+  margin: 0;
+}
+
+.sp-list.sp-venue-box {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+
+.sp-list .sp-venue-view {
+  width: 100%;
+  height: 100%;
+}
+
+/* The caption, at the top start, under the frame's bar; in a panel, 12px in. */
+.sp-list .sp-venue-caption {
+  position: absolute;
+  top: calc(var(--sp-venue-top, 0px) + 12px);
+  inset-inline-start: 12px;
+  z-index: 1;
+  max-width: calc(100% - 24px);
+  padding: 8px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  background: #18181B;
+  color: #FAFAFA;
+  pointer-events: none;
+}
+
+.sp-list .sp-venue-caption p {
+  margin: 0;
+}
+
+.sp-list .sp-venue-caption-title {
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.sp-list .sp-venue-caption-line {
+  font-size: 0.75rem;
+  color: #A1A1AA;
+}
+
+/* The toggle at the bottom start, the zoom buttons and the refit at the bottom end, above the frame's foot. */
+.sp-list .sp-venue-controls {
+  position: absolute;
+  bottom: calc(var(--sp-venue-bottom, 0px) + 12px);
+  inset-inline: 12px;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.sp-list .sp-venue-controls button {
+  pointer-events: auto;
+  border-radius: 10px;
+  background: #FFFFFF;
+  color: #09090B;
+  font-weight: 600;
+}
+
+.sp-list .sp-venue-toggle {
+  margin-inline-end: auto;
+}
+
+.sp-list .sp-venue-area:empty {
+  display: none;
 }
 
 /*

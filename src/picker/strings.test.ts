@@ -112,6 +112,27 @@ describe('the strings of the picker', () => {
     expect(formatString({ 'section.category': '{price} ({name})' }, 'section.category', { name: 'A석', price: '₩25,000' })).toBe('₩25,000 (A석)');
   });
 
+  it("has the words of the venue's 3D view: the seven keys, each with its English and no placeholder", () => {
+    const keys: readonly string[] = STRING_KEYS;
+    const wanted: [StringKey, string][] = [
+      ['view.venue3d', '3D'],
+      ['venue3d.fromSeat', 'View from your seat'],
+      ['venue3d.wholeVenue', 'Whole venue'],
+      ['venue3d.dragHint', 'Drag to look around'],
+      ['venue3d.unavailable', '3D view is not available here. The seat map still works.'],
+      ['venue3d.description', 'A 3D picture of the venue. The seat map and the list show the same seats.'],
+      ['venue3d.keyboardNote', 'This 3D map works with a pointer or touch. To choose seats with a keyboard or a screen reader, use the List view.'],
+    ];
+    for (const [key, english] of wanted) {
+      expect(keys, key).toContain(key);
+      expect(defaultStrings[key], key).toBe(english);
+      expect(formatString(undefined, key), key).not.toMatch(/[{}]/);
+    }
+    // The switch reads Map, 3D, List in the order of the keys too.
+    expect(keys.indexOf('view.venue3d')).toBe(keys.indexOf('view.map') + 1);
+    expect(formatString({ 'view.venue3d': '3D 보기' }, 'view.venue3d')).toBe('3D 보기');
+  });
+
   it('a section is named by its own name; the separator and the clock give the English forms', () => {
     expect(formatString(undefined, 'section.name', { name: 'Section 1' })).toBe('Section 1');
     expect(defaultStrings['text.separator']).toBe(', ');

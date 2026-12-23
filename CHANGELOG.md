@@ -10,7 +10,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 
 - `PickerTheme` has six new fields, `textMuted`, `seatTakenFill`, `stageFill`, `stageText`, `seatRadius` and `plateAlpha`: an object of the host's typed as a `PickerTheme` adds them. A host that passes a theme of some fields, as the `theme` option takes it, changes nothing.
 - `PickerStore` has two new members, `focusSeat(seatId)` and `setHighlight(categoryId)`: an object of the host's typed as a `PickerStore` adds them.
-- `Picker` and `SeatPickerHandle` have new members, `toggleSeat`, `removeSeat`, `giveUpHold`, `focusSeat`, `setHighlight`, `showView`, `getView`, `openBestAvailable` and `setOverlay`: an object of the host's typed as one adds them.
+- `Picker` and `SeatPickerHandle` have new members, `toggleSeat`, `removeSeat`, `giveUpHold`, `focusSeat`, `setHighlight`, `showView`, `getView`, `openBestAvailable`, `setOverlay` and `setVenuePanel`: an object of the host's typed as one adds them.
 
 ### Added
 
@@ -23,6 +23,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 - `seatStates` and the types `SeatDrawState` and `VenueColours`: the state of each seat as the map and the 3D view draw it, a seat of a place whose taken seats are not known being `'unknown'` and never drawn as free, and the colours the 3D view draws with. `docs/picker.md` lists them under "For open-seatmap/venue3d: may change in any minor".
 - `mountVenueView`: the whole venue and the view from a seat, with zoom by field of view, look-around limits, flights, and picking.
 - `createGestures`, `DOTS_FROM_PX`, and the types `Caption`, `Venue3dModule`, `VenueView`, `VenueViewOptions`, `VenueWords`, `VenueInsets`, `CameraPreset`, `VenueFailureCode`, `GestureHandlers` and `GestureOptions`, which `docs/picker.md` lists under "For open-seatmap/venue3d: may change in any minor".
+- The 3D view as the picker's third view, from the option `venue3d` (a loader of `open-seatmap/venue3d`), `setVenuePanel` for a host's own panel, `onVenueStatus`, and `probeVenueTier`.
 
 ### Changed
 
@@ -36,6 +37,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 - The map's controls sit in one bar inside its top edge, the zoom buttons and the key in its foot; the key draws each mark as the map does and lists only the marks the shown level has, then the categories; best available seats opens from the bar.
 - The map's line of words is in its foot, above the key, and names the seat under a mouse too.
 - The view switch reads Map, then List.
+- A seat newly held on another level than the one shown, from the list or by best available seats, moves the shown level to it.
 - The view switch is no longer a row of its own before the views (`.sp-list.sp-views`): it is `.sp-views`, in the bar of the view shown, at the start of the map's bar (`.sp-overlay-start`, before the level switch) or in the list's own bar (`.sp-list-bar`). The box that held the map's level switch beside it (`.sp-views-levels`) is gone: the level switch is in the map's bar.
 - The list's sections open from a header that states the category, price and free count; seats show a mark for wheelchair spaces, companion seats and restricted views, and a price only where it differs from the section's.
 - The list's classes: a section's header is `button.sp-section-head`, which holds `.sp-section-name` and, for each category, a `.sp-section-line` that begins with its `.sp-section-dot`; `.sp-toggle`, `.sp-place-name`, `.sp-free-item` and `.sp-free-word` are gone. A row's label has `.sp-row-name` beside `.sp-row-label`. A seat's button holds `.sp-seat-label`, which is now the box of an optional `.sp-seat-glyph` and the `.sp-seat-number`, then its flag words (`.sp-seat-flag`) and, where its price differs from its section's, `.sp-seat-price`.
@@ -50,6 +52,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 
 - `map.stage`
 - `section.category`, `section.summary`
+- `view.venue3d`, `venue3d.fromSeat`, `venue3d.wholeVenue`, `venue3d.dragHint`, `venue3d.unavailable`, `venue3d.description`, `venue3d.keyboardNote`
 
 ### Spec
 

@@ -25,9 +25,10 @@ export const STRING_KEYS = [
   'code.INTERNAL_ERROR',
   'code.NETWORK',
   'code.unknown',
-  // The two views.
+  // The views.
   'view.list',
   'view.map',
+  'view.venue3d',
   // Levels, sections, rows and seats.
   'level.name',
   'level.switch',
@@ -88,6 +89,14 @@ export const STRING_KEYS = [
   'map.fit',
   'map.line',
   'map.stage',
+  // The 3D view of the venue: its caption, its toggle, what a drag does, why it is gone, its name, and the note for a
+  // keyboard and a screen reader.
+  'venue3d.fromSeat',
+  'venue3d.wholeVenue',
+  'venue3d.dragHint',
+  'venue3d.unavailable',
+  'venue3d.description',
+  'venue3d.keyboardNote',
   // What the picker as a whole is doing, and the states of a map in which seats cannot be chosen.
   'status.loading',
   'status.unavailable',
@@ -150,6 +159,7 @@ export const defaultStrings: PickerStrings = Object.freeze({
   'code.unknown': 'That did not work. Please try again.',
   'view.list': 'List',
   'view.map': 'Map',
+  'view.venue3d': '3D',
   'level.name': 'Level: {name}',
   'level.switch': 'Choose a level',
   'section.name': '{name}',
@@ -202,6 +212,12 @@ export const defaultStrings: PickerStrings = Object.freeze({
   'map.fit': 'Show the whole map',
   'map.line': 'Map details',
   'map.stage': 'Stage',
+  'venue3d.fromSeat': 'View from your seat',
+  'venue3d.wholeVenue': 'Whole venue',
+  'venue3d.dragHint': 'Drag to look around',
+  'venue3d.unavailable': '3D view is not available here. The seat map still works.',
+  'venue3d.description': 'A 3D picture of the venue. The seat map and the list show the same seats.',
+  'venue3d.keyboardNote': 'This 3D map works with a pointer or touch. To choose seats with a keyboard or a screen reader, use the List view.',
   'status.loading': 'Loading the seat map',
   'status.unavailable': 'This seat map is not available.',
   'status.viewOnly': 'Seats cannot be chosen right now. You can look at the map.',

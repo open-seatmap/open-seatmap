@@ -14,7 +14,7 @@
 // component and not by a picker: a host subscribes as early as a layout effect
 // or the ref itself, before the component's own effect has made a picker, and
 // strict mode makes two. Each picker the component makes is given them all,
-// and so the host's element given to `setOverlay`. The handle's other calls of
+// and so the host's elements given to `setOverlay` and `setVenuePanel`. The handle's other calls of
 // the view shown reach the picker that runs, and do nothing while none does.
 
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
@@ -71,6 +71,11 @@ export interface SeatPickerHandle {
    * given to the picker that runs.
    */
   setOverlay(element: HTMLElement | null): void;
+  /**
+   * The picker's `setVenuePanel`. Given before there is a picker, or between strict mode's two, the element is kept and
+   * given to the picker that runs.
+   */
+  setVenuePanel(element: HTMLElement | null): void;
 }
 
 export type SeatPickerProps = PickerOptions & {
@@ -111,8 +116,9 @@ export const SeatPicker = forwardRef<SeatPickerHandle, SeatPickerProps>(function
   const running = useRef<Picker | null>(null);
   // The host's listeners, each with the end of its subscription to the picker that runs, where one runs.
   const listeners = useRef(new Map<() => void, (() => void) | undefined>());
-  // The host's element for the slot under the map's bar, which each picker made is given.
+  // The host's element for the slot under the map's bar, and its panel for the 3D view, which each picker made is given.
   const overlay = useRef<HTMLElement | null>(null);
+  const panel = useRef<HTMLElement | null>(null);
   // The view the picker is to show first, of the first drawing: what getView() answers before there is a picker.
   const firstView = useRef<PickerView>(options.initialView ?? 'map');
 
@@ -125,6 +131,7 @@ export const SeatPicker = forwardRef<SeatPickerHandle, SeatPickerProps>(function
     picker.current = made;
     running.current = made;
     if (overlay.current !== null) made.setOverlay(overlay.current);
+    if (panel.current !== null) made.setVenuePanel(panel.current);
     const waiting = [...heard.keys()];
     for (const listener of waiting) heard.set(listener, made.subscribe(listener));
     // The state was null, or a destroyed picker's: each is told that there is another to read.
@@ -150,6 +157,7 @@ export const SeatPicker = forwardRef<SeatPickerHandle, SeatPickerProps>(function
       oneCategoryPerHold: options.oneCategoryPerHold,
       confirmAccessibleRequest: options.confirmAccessibleRequest,
       onViewChange: options.onViewChange,
+      onVenueStatus: options.onVenueStatus,
     });
   });
 
@@ -183,6 +191,10 @@ export const SeatPicker = forwardRef<SeatPickerHandle, SeatPickerProps>(function
       setOverlay: (element) => {
         overlay.current = element;
         running.current?.setOverlay(element);
+      },
+      setVenuePanel: (element) => {
+        panel.current = element;
+        running.current?.setVenuePanel(element);
       },
     };
   }

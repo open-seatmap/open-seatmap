@@ -203,10 +203,28 @@ export interface PickerOptions {
   onError?(error: { code: string }): void;
   /**
    * Called with the view a picker shows, each time it shows another: by a
-   * press of the switch, or by `showView`. Not for the view it shows first,
-   * and never for the view it shows already. The store does not read it.
+   * press of the switch, by `showView`, or by a 3D view that failed while it
+   * was shown, which shows the map. Not for the view it shows first, and
+   * never for the view it shows already. The store does not read it.
    */
   onViewChange?(view: PickerView): void;
+  /**
+   * The 3D view of the venue, for `createPicker`: a loader of the module
+   * `open-seatmap/venue3d` (an `import()` of it, say), and the tier it is
+   * drawn at, where the host chooses it (`probeVenueTier`). With it, on a
+   * device that can draw it, the picker has a third view, between the map
+   * and the list, and loads the module when it is first needed: the 3D
+   * view shown, or a panel given (`setVenuePanel`). Read once. The store
+   * does not read it.
+   */
+  venue3d?: { load(): Promise<Venue3dModule>; tier?: 'full' | 'lite' };
+  /**
+   * Called with what the 3D view is doing: `none` once, when the picker is
+   * made, where it has no 3D view; `loading` when its module is first
+   * asked for; `ready` once its first frame is drawn; `failed`, with the
+   * code, once, when it can no longer be shown. The store does not read it.
+   */
+  onVenueStatus?(status: VenueStatus, code?: VenueFailureCode): void;
 }
 
 /** A text to show, by its key, with the values its placeholders stand for. */
@@ -266,6 +284,9 @@ export interface VenueWords {
 
 /** Why the 3D view is not shown: its module could not be loaded, its context was lost, the device is too slow for it, or its scene could not be built. */
 export type VenueFailureCode = 'LOAD_FAILED' | 'WEBGL_CONTEXT_LOST' | 'TOO_SLOW' | 'BUILD_FAILED';
+
+/** What a picker's 3D view is doing (`onVenueStatus`): there is none, its module is loading, its first frame is drawn, or it failed. */
+export type VenueStatus = 'none' | 'loading' | 'ready' | 'failed';
 
 /** What `mountVenueView` is handed besides its element and its store. */
 export interface VenueViewOptions {

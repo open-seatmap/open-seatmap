@@ -1,0 +1,721 @@
+// @vitest-environment jsdom
+// The 3D view of the venue inside a picker: its segment in the switch, the
+// one view a picker mounts, in the 3D view's frame or in a host's panel, the
+// policy of a tap in it, how it follows the hold, its failure and its end.
+// The module is a stand-in whose view records every call made of it and can
+// tap, fail and draw its first frame when a test says so. The page is given
+// a 2D context (a recording one) and a WebGL2 context the probe asks for and
+// gives back.
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createMockService, type MockService } from '../../mock/index';
+import type { CameraPreset, PickerStore, Venue3dModule, VenueFailureCode, VenueInsets, VenueView, VenueViewOptions } from '../api';
+import { RecordingContext } from '../canvas/recording-context';
+import { createPicker, type AccessibleRequest, type Picker, type PickerOptions, type PickerView } from '../index';
+import { BALCONY, FRESH, T0, THEATRE, deferred, fresh, ids, ok } from '../rig.test';
+import { formatString, type StringKey } from '../strings';
+import type { Chart } from '../../format/index';
+
+const made: Picker[] = [];
+const realGetContext = HTMLCanvasElement.prototype.getContext;
+
+afterEach(() => {
+  for (const picker of made.splice(0)) picker.destroy();
+  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+  Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+  Reflect.deleteProperty(HTMLCanvasElement.prototype, 'clientWidth');
+  Reflect.deleteProperty(HTMLCanvasElement.prototype, 'clientHeight');
+  document.body.replaceChildren();
+  HTMLCanvasElement.prototype.getContext = realGetContext;
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+/** A page that draws: a recording 2D context, and a WebGL2 context the probe of the 3D view asks for and gives back. */
+function drawable(webgl2 = true): void {
+  HTMLCanvasElement.prototype.getContext = function getContext(kind: string) {
+    if (kind === '2d') return new RecordingContext();
+    if (kind === 'webgl2' && webgl2) return { getParameter: () => 16384, getExtension: () => ({ loseContext: () => undefined }) };
+    return null;
+  } as unknown as typeof realGetContext;
+  vi.stubGlobal('CanvasRenderingContext2D', function CanvasRenderingContext2D() {});
+}
+
+const text = (key: StringKey, vars?: Record<string, string | number>): string => formatString(undefined, key, vars);
+const join = (...parts: string[]): string => parts.join(text('text.separator'));
+const last = <T>(list: readonly T[]): T | undefined => list[list.length - 1];
+
+interface Placement {
+  preset: CameraPreset;
+  picking: boolean;
+  insets: VenueInsets;
+}
+
+/** A view of the stand-in module: what it was handed, and every call made of it. */
+interface FakeView extends VenueView {
+  readonly options: VenueViewOptions;
+  readonly store: PickerStore;
+  readonly placements: Placement[];
+  readonly shows: string[][];
+  readonly zooms: [string, number][];
+  readonly calls: string[];
+  updates: number;
+  active: boolean | undefined;
+  disposed: number;
+  /** A tap on a seat, as the view reports one. */
+  tap(seatId: string, pointerType: string, pitchPx: number): void;
+  fail(code: Exclude<VenueFailureCode, 'LOAD_FAILED'>): void;
+  /** The first frame is drawn. */
+  ready(): void;
+  /** The buyer moves the camera from the fit of the whole venue. */
+  move(): void;
+}
+
+interface Fake {
+  loads: number;
+  mounts: number;
+  disposes: number;
+  views: FakeView[];
+  readonly view: FakeView;
+  module: Venue3dModule;
+  load: () => Promise<Venue3dModule>;
+}
+
+function fakeModule(): Fake {
+  const module: Venue3dModule = {
+    mountVenueView(host, store, options) {
+      fake.mounts += 1;
+      const element = document.createElement('div');
+      element.className = 'sp-venue-view';
+      element.tabIndex = 0;
+      element.append(document.createElement('canvas'));
+      host.append(element);
+      let mode: 'overview' | 'seat' = 'overview';
+      const view: FakeView = {
+        element,
+        options,
+        store,
+        placements: [],
+        shows: [],
+        zooms: [],
+        calls: [],
+        updates: 0,
+        active: undefined,
+        disposed: 0,
+        update: () => {
+          view.updates += 1;
+        },
+        setPlacement: (placement) => {
+          view.placements.push(placement);
+        },
+        show: (to, seatId) => {
+          mode = to;
+          view.shows.push(seatId === undefined ? [to] : [to, seatId]);
+          options.onCamera({ mode: to, moved: false });
+        },
+        zoom: (direction) => {
+          view.calls.push(`zoom ${direction}`);
+        },
+        refit: () => {
+          view.calls.push('refit');
+          options.onCamera({ mode, moved: false });
+        },
+        zoomToPitch: (seatId, pitchPx) => {
+          view.zooms.push([seatId, pitchPx]);
+        },
+        project: () => null,
+        inspect: () => ({ mode, fovDeg: 50, yaw: 0, pitch: 0, frames: 0, drawCalls: 0, triangles: 0, tier: options.tier }),
+        setActive: (active) => {
+          view.active = active;
+        },
+        resize: () => undefined,
+        dispose: () => {
+          view.disposed += 1;
+          fake.disposes += 1;
+          element.remove();
+        },
+        tap: (seatId, pointerType, pitchPx) => options.onSeatTap(seatId, pointerType, pitchPx),
+        fail: (code) => options.onFailure(code),
+        ready: () => options.onReady(),
+        move: () => options.onCamera({ mode, moved: true }),
+      };
+      fake.views.push(view);
+      return view;
+    },
+  };
+  const fake: Fake = {
+    loads: 0,
+    mounts: 0,
+    disposes: 0,
+    views: [],
+    get view(): FakeView {
+      const view = last(fake.views);
+      if (view === undefined) throw new Error('no view was mounted');
+      return view;
+    },
+    module,
+    load: () => {
+      fake.loads += 1;
+      return Promise.resolve(module);
+    },
+  };
+  return fake;
+}
+
+interface Page {
+  service: MockService;
+  container: HTMLElement;
+  picker: Picker;
+  advance: (ms?: number) => Promise<void>;
+}
+
+async function page(options: Partial<PickerOptions> = {}, chart: Chart = THEATRE, split = false): Promise<Page> {
+  vi.useFakeTimers({ now: T0 });
+  const service = createMockService({ chart, now: () => Date.now(), lifetimesMs: FRESH, split });
+  const container = document.createElement('div');
+  document.body.append(container);
+  const picker = createPicker(container, { adapter: service.adapter('buyer-1'), ...options });
+  made.push(picker);
+  const advance = async (ms = 0): Promise<void> => {
+    await vi.advanceTimersByTimeAsync(ms);
+  };
+  await advance();
+  await advance();
+  return { service, container, picker, advance };
+}
+
+/** The buttons of the switch, in its order, and their words. */
+const switchOf = (container: HTMLElement): HTMLButtonElement[] => [...container.querySelectorAll<HTMLButtonElement>('.sp-views > button')];
+const labels = (container: HTMLElement): string[] => switchOf(container).map((button) => button.textContent ?? '');
+const button = (container: HTMLElement, words: string): HTMLButtonElement => {
+  const found = switchOf(container).find((one) => one.textContent === words);
+  if (found === undefined) throw new Error(`no ${words} in the switch`);
+  return found;
+};
+/** What the status region of the 3D view says beside the store's message, a line each. */
+const saidIn3d = (container: HTMLElement): string[] => [...container.querySelectorAll('.sp-venue-mode [role="status"] .sp-said > *')].map((line) => line.textContent ?? '');
+const creates = (service: MockService): unknown[] => service.calls.filter((call) => call.method === 'createHold');
+const writes = (service: MockService): unknown[] => service.calls.filter((call) => ['createHold', 'changeHold', 'releaseHold'].includes(call.method));
+const statusOf = (statuses: string[]) => (status: string, code?: string) => statuses.push(code === undefined ? status : `${status} ${code}`);
+const toggleOf = (root: ParentNode): HTMLButtonElement => {
+  const found = root.querySelector<HTMLButtonElement>('.sp-venue-toggle');
+  if (found === null) throw new Error('no toggle');
+  return found;
+};
+const shownNow = (element: Element): boolean => element.closest('[hidden]') === null;
+
+function visibility(state: 'visible' | 'hidden'): void {
+  Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+  Object.defineProperty(document, 'hidden', { value: state === 'hidden', configurable: true });
+  document.dispatchEvent(new Event('visibilitychange'));
+}
+
+function panelOf(): HTMLElement {
+  const panel = document.createElement('div');
+  panel.className = 'host-panel';
+  document.body.append(panel);
+  return panel;
+}
+
+describe('the 3D view inside the picker', () => {
+  it('with no venue3d option, or a probe of off, the switch reads Map, List and onVenueStatus says none once', async () => {
+    drawable();
+    const statuses: string[] = [];
+    const without = await page({ onVenueStatus: statusOf(statuses) });
+    expect(labels(without.container)).toEqual([text('view.map'), text('view.list')]);
+    expect(statuses).toEqual(['none']);
+    without.picker.destroy();
+    // A device with no WebGL2: the probe says off, the loader is never called, and showView('venue3d') changes nothing.
+    drawable(false);
+    const fake = fakeModule();
+    const heard: string[] = [];
+    const off = await page({ venue3d: { load: fake.load }, onVenueStatus: statusOf(heard) });
+    expect(labels(off.container)).toEqual([text('view.map'), text('view.list')]);
+    off.picker.showView('venue3d');
+    off.picker.setVenuePanel(panelOf());
+    await off.advance();
+    expect(off.picker.getView()).toBe('map');
+    expect([fake.loads, fake.mounts]).toEqual([0, 0]);
+    expect(heard).toEqual(['none']);
+    // The page cannot draw a map at all: the list alone, and none.
+    HTMLCanvasElement.prototype.getContext = realGetContext;
+    vi.unstubAllGlobals();
+    const alone: string[] = [];
+    const list = await page({ venue3d: { load: fake.load }, onVenueStatus: statusOf(alone) });
+    expect(list.picker.getView()).toBe('list');
+    expect(alone).toEqual(['none']);
+  });
+
+  it('the 3D segment sits between Map and List; showing it loads the module once and mounts one view with picking on; status goes loading, then ready', async () => {
+    drawable();
+    const fake = fakeModule();
+    const statuses: string[] = [];
+    const p = await page({ venue3d: { load: fake.load }, onVenueStatus: statusOf(statuses) });
+    expect(labels(p.container)).toEqual([text('view.map'), '3D', text('view.list')]);
+    expect(text('view.venue3d')).toBe('3D');
+    // Nothing is loaded before it is needed.
+    expect([fake.loads, statuses]).toEqual([0, []]);
+    p.picker.showView('venue3d');
+    expect(statuses).toEqual(['loading']);
+    expect(fake.loads).toBe(1);
+    await p.advance();
+    expect(fake.mounts).toBe(1);
+    const view = fake.view;
+    expect(p.container.contains(view.element)).toBe(true);
+    expect(last(view.placements)).toEqual({ preset: 'desktop', picking: true, insets: { top: 0, right: 0, bottom: 0, left: 0 } });
+    expect(view.active).toBe(true);
+    expect(view.options.tier).toBe('full');
+    expect(view.updates).toBeGreaterThan(0);
+    expect(view.element.hasAttribute('data-ready')).toBe(false);
+    view.ready();
+    expect(statuses).toEqual(['loading', 'ready']);
+    expect(view.element.hasAttribute('data-ready')).toBe(true);
+    // Back and forth: no second load, no second view, and ready is said once.
+    p.picker.showView('map');
+    p.picker.showView('venue3d');
+    await p.advance();
+    view.ready();
+    expect([fake.loads, fake.mounts, statuses]).toEqual([1, 1, ['loading', 'ready']]);
+    // Under 768 px the frame's pose is the phone's.
+    vi.stubGlobal('matchMedia', (media: string) => ({ matches: media === '(max-width: 767.98px)', media, addEventListener: () => undefined }));
+    p.picker.showView('list');
+    p.picker.showView('venue3d');
+    expect(last(view.placements)).toMatchObject({ preset: 'phone', picking: true });
+  });
+
+  it('setVenuePanel moves the one view into the panel with picking off while Map or List is shown, and back into the frame for 3D', async () => {
+    drawable();
+    const fake = fakeModule();
+    const { picker, container, advance } = await page({ venue3d: { load: fake.load } });
+    const panel = panelOf();
+    picker.setVenuePanel(panel);
+    await advance();
+    expect(panel.contains(fake.view.element)).toBe(true);
+    expect(fake.view.placements[fake.view.placements.length - 1]).toEqual({ preset: 'panel', picking: false, insets: { top: 56, right: 12, bottom: 64, left: 12 } });
+    expect(fake.view.active).toBe(true);
+    picker.showView('venue3d');
+    expect(panel.contains(fake.view.element)).toBe(false);
+    expect(container.contains(fake.view.element)).toBe(true);
+    expect(last(fake.view.placements)?.picking).toBe(true);
+    expect(fake.mounts).toBe(1);
+    picker.showView('list');
+    expect(panel.contains(fake.view.element)).toBe(true);
+    expect(last(fake.view.placements)).toEqual({ preset: 'panel', picking: false, insets: { top: 56, right: 12, bottom: 64, left: 12 } });
+    expect([fake.loads, fake.mounts, fake.disposes]).toEqual([1, 1, 0]);
+  });
+
+  it('setVenuePanel(null) detaches the view from the old panel and makes it inactive; a new panel element gets the same view back', async () => {
+    drawable();
+    const fake = fakeModule();
+    const { picker, advance } = await page({ venue3d: { load: fake.load } });
+    const panel = panelOf();
+    picker.setVenuePanel(panel);
+    await advance();
+    picker.setVenuePanel(null);
+    expect(panel.contains(fake.view.element)).toBe(false);
+    expect(fake.view.element.isConnected).toBe(false);
+    expect(fake.view.active).toBe(false);
+    const next = document.createElement('div');
+    document.body.append(next);
+    picker.setVenuePanel(next);
+    expect(next.contains(fake.view.element)).toBe(true);
+    expect(fake.view.active).toBe(true);
+    expect([fake.mounts, fake.disposes]).toEqual([1, 0]);
+  });
+
+  it("the 3D view's section closes go through the one shared factory: a section it closes stays open in the store while the map has it", async () => {
+    // theatre-50 whole, the map 800 by 600 at its fit: its seats are drawn, and the map opens S1 and S2.
+    drawable();
+    Object.defineProperty(HTMLCanvasElement.prototype, 'clientWidth', { configurable: true, get: () => 800 });
+    Object.defineProperty(HTMLCanvasElement.prototype, 'clientHeight', { configurable: true, get: () => 600 });
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load } });
+    window.dispatchEvent(new Event('resize'));
+    await p.advance(100);
+    expect(p.picker.getState().taken.S1).toBeDefined();
+    p.picker.setVenuePanel(panelOf());
+    await p.advance();
+    // The 3D view, through the store mountVenueView got, opens S1 and then closes it: the map still has it.
+    fake.view.store.openSection('S1');
+    fake.view.store.closeSection('S1');
+    await p.advance(100);
+    expect(p.picker.getState().taken.S1).toBeDefined();
+    expect(p.picker.getView()).toBe('map');
+  });
+
+  it("a fine click in 3D holds through the 3D view's act; a coarse tap at p ≥ 44 with touchPreview focuses; at p < 44 it zooms to 48 px and holds nothing", async () => {
+    drawable();
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d', touchPreview: true });
+    await p.advance();
+    fake.view.tap('S1-B-3', 'mouse', 30);
+    await p.advance();
+    expect(ids(p.picker.getHold())).toEqual(['S1-B-3']);
+    // Said in the 3D view as a press of the seat is: its name and its state.
+    expect(saidIn3d(p.container)).toContain(join('Stalls', 'Row B', 'Seat 3', text('seat.yours')));
+    const before = writes(p.service).length;
+    fake.view.tap('S1-B-5', 'touch', 50);
+    fake.view.tap('S1-B-6', 'pen', 44);
+    await p.advance();
+    expect(p.picker.getState().focused).toBe('S1-B-6');
+    fake.view.tap('S1-B-7', 'touch', 43.9);
+    await p.advance();
+    expect(fake.view.zooms).toEqual([['S1-B-7', 48]]);
+    expect(writes(p.service)).toHaveLength(before);
+    expect(ids(p.picker.getHold())).toEqual(['S1-B-3']);
+    // Without touchPreview a finger at 44 px or more holds, as a click does.
+    p.picker.destroy();
+    const plain = fakeModule();
+    const q = await page({ venue3d: { load: plain.load }, initialView: 'venue3d' });
+    await q.advance();
+    plain.view.tap('S1-C-2', 'touch', 60);
+    await q.advance();
+    expect(ids(q.picker.getHold())).toEqual(['S1-C-2']);
+    // A tap the view reports in the panel, where picking is off, does nothing.
+    q.picker.setVenuePanel(panelOf());
+    q.picker.showView('map');
+    plain.view.tap('S1-C-3', 'mouse', 60);
+    await q.advance();
+    expect(ids(q.picker.getHold())).toEqual(['S1-C-2']);
+  });
+
+  it("a 3D tap on S1-A-1 asks the wheelchair question in the 3D view's foot, then confirmAccessibleRequest, and sends nothing before an exact true", async () => {
+    drawable();
+    // An answer that is not exactly true sends nothing.
+    const near = fakeModule();
+    const first = await page({ venue3d: { load: near.load }, initialView: 'venue3d', confirmAccessibleRequest: () => Promise.resolve(1 as unknown as boolean) });
+    await first.advance();
+    near.view.tap('S1-A-1', 'mouse', 60);
+    first.container.querySelector<HTMLButtonElement>('.sp-venue-mode .sp-answer--yes')?.click();
+    await first.advance(1000);
+    expect(creates(first.service)).toEqual([]);
+    first.picker.destroy();
+
+    const fake = fakeModule();
+    const answer = deferred<boolean>();
+    const gate = vi.fn<(request: AccessibleRequest) => Promise<boolean>>(() => answer.promise);
+    const { picker, service, container, advance } = await page({ venue3d: { load: fake.load }, initialView: 'venue3d', confirmAccessibleRequest: gate });
+    await advance();
+    fake.view.tap('S1-A-1', 'mouse', 60);
+    expect(picker.getState().confirmation).not.toBeNull();
+    expect(creates(service)).toEqual([]);
+    expect(gate).not.toHaveBeenCalled();
+    // The question is in the 3D view's own foot.
+    const yes = container.querySelector<HTMLButtonElement>('.sp-venue-mode .sp-foot .sp-answer--yes');
+    if (yes === null || !shownNow(yes)) throw new Error("no question in the 3D view's foot");
+    yes.click();
+    expect(gate).toHaveBeenCalledWith(expect.objectContaining({ kind: 'seat', seatId: 'S1-A-1' }));
+    expect(creates(service)).toEqual([]);
+    await advance(1000);
+    expect(creates(service)).toEqual([]);
+    answer.resolve(true);
+    await advance();
+    expect(creates(service)).toHaveLength(1);
+    expect(ids(picker.getHold())).toEqual(['S1-A-1']);
+    // The seat pressed is said as the 3D view's act says it, once answered.
+    expect(saidIn3d(container)).toContain(join('Stalls', 'Row A', 'Seat 1', text('seat.wheelchair'), text('seat.yours')));
+  });
+
+  it('a newly held seat flies the view to its seat view; when it leaves the hold, to the most recent remaining, else the whole venue', async () => {
+    drawable();
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d' });
+    await p.advance();
+    const shows = fake.view.shows;
+    expect(shows).toEqual([]);
+    for (const seat of ['S1-B-3', 'S1-B-4', 'S1-B-5']) {
+      p.picker.toggleSeat(seat);
+      await p.advance();
+      expect(last(shows)).toEqual(['seat', seat]);
+    }
+    p.picker.removeSeat('S1-B-5');
+    await p.advance();
+    expect(last(shows)).toEqual(['seat', 'S1-B-4']);
+    // A seat that is not the one viewed leaves: the view stays where it is.
+    const flown = shows.length;
+    p.picker.removeSeat('S1-B-3');
+    await p.advance();
+    expect(shows).toHaveLength(flown);
+    p.picker.removeSeat('S1-B-4');
+    await p.advance();
+    expect(last(shows)).toEqual(['overview']);
+    // A seat held before the view is mounted is where it opens.
+    p.picker.destroy();
+    const later = fakeModule();
+    const q = await page({ venue3d: { load: later.load } });
+    q.picker.toggleSeat('S1-C-4');
+    await q.advance();
+    q.picker.showView('venue3d');
+    await q.advance();
+    expect(later.view.shows).toEqual([['seat', 'S1-C-4']]);
+  });
+
+  it('holding a seat on another level, from the list, moves the shown level to it and the panel to its seat view', async () => {
+    drawable();
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load } }, BALCONY);
+    const panel = panelOf();
+    p.picker.setVenuePanel(panel);
+    await p.advance();
+    expect(p.picker.getState().level).toBe('stalls');
+    p.picker.showView('list');
+    const press = async (placeId: string, seatId: string): Promise<void> => {
+      p.container.querySelector<HTMLButtonElement>(`button[data-place="${placeId}"]`)?.click();
+      await p.advance();
+      const seat = p.container.querySelector<HTMLButtonElement>(`button[data-seat="${seatId}"]`);
+      if (seat === null) throw new Error(`no seat ${seatId} in the list`);
+      seat.click();
+      await p.advance();
+    };
+    // A seat of the stalls first: the store moves the level of a first hold by itself, and of no later one.
+    await press('SL', 'SL-A-3');
+    expect(p.picker.getState().level).toBe('stalls');
+    expect(last(fake.view.shows)).toEqual(['seat', 'SL-A-3']);
+    await press('BL', 'BL-A-3');
+    expect(ids(p.picker.getHold()).sort()).toEqual(['BL-A-3', 'SL-A-3']);
+    expect(p.picker.getState().level).toBe('balcony');
+    expect(last(fake.view.shows)).toEqual(['seat', 'BL-A-3']);
+    expect(panel.contains(fake.view.element)).toBe(true);
+    // The map shows the balcony when it is shown again.
+    p.picker.showView('map');
+    expect(p.container.querySelector('.sp-levels [aria-pressed="true"]')?.textContent).toContain('Balcony');
+  });
+
+  it('the best seats of a split chart, held on another level in a section not read yet, move the shown level there once the store has found their section', async () => {
+    drawable();
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load } }, BALCONY, true);
+    p.picker.setVenuePanel(panelOf());
+    await p.advance();
+    expect(p.picker.getState().level).toBe('stalls');
+    expect(p.picker.getState().sections.BL).toBeUndefined();
+    expect(p.picker.getState().sections.BR).toBeUndefined();
+    // A seat of the stalls first, from the list: the store moves the level of a first hold by itself, and of no other.
+    p.picker.showView('list');
+    p.container.querySelector<HTMLButtonElement>('button[data-place="SL"]')?.click();
+    await p.advance(100);
+    p.container.querySelector<HTMLButtonElement>('button[data-seat="SL-A-3"]')?.click();
+    await p.advance(100);
+    expect(ids(p.picker.getHold())).toEqual(['SL-A-3']);
+    expect(p.picker.getState().level).toBe('stalls');
+    // Then the list's form, for one seat of band B, which only the balcony sells.
+    const form = p.container.querySelector<HTMLFormElement>('form.sp-best');
+    const select = form?.querySelector('select');
+    if (form === null || form === undefined || select === null || select === undefined) throw new Error('no form');
+    select.value = 'B';
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await p.advance(100);
+    const held = ids(p.picker.getHold());
+    expect(held).toHaveLength(2);
+    const seat = held.find((id) => id !== 'SL-A-3');
+    expect(seat?.startsWith('B')).toBe(true);
+    expect(p.picker.getState().sections.BL === undefined || p.picker.getState().sections.BR === undefined).toBe(true);
+    expect(p.picker.getState().holdSections[seat ?? '']).toBeDefined();
+    expect(p.picker.getState().level).toBe('balcony');
+    expect(last(fake.view.shows)).toEqual(['seat', seat]);
+  });
+
+  it('a hold that a poll reads as ended flies the view to the whole venue and the toggle goes', async () => {
+    drawable();
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load }, holdPollSeconds: 5 });
+    const panel = panelOf();
+    p.picker.setVenuePanel(panel);
+    await p.advance();
+    p.picker.toggleSeat('S1-B-3');
+    await p.advance();
+    expect(last(fake.view.shows)).toEqual(['seat', 'S1-B-3']);
+    const toggle = toggleOf(panel);
+    expect(shownNow(toggle)).toBe(true);
+    expect(toggle.textContent).toBe(text('venue3d.wholeVenue'));
+    // Another window of the buyer gives the hold up; the next read of it says it ended.
+    ok(await p.service.adapter('buyer-1').releaseHold(p.picker.getHold()?.holdId ?? '', fresh()));
+    await p.advance(6000);
+    expect(p.picker.getHold()).toBeNull();
+    expect(last(fake.view.shows)).toEqual(['overview']);
+    expect(shownNow(toggle)).toBe(false);
+    expect(panel.querySelector('.sp-venue-caption')?.textContent).toBe(text('venue3d.wholeVenue') + text('venue3d.dragHint'));
+  });
+
+  it('a module that fails to load, or a view that reports WEBGL_CONTEXT_LOST, removes the 3D segment, moves a buyer in 3D to Map with focus on its button, keeps the hold, and says failed once', async () => {
+    drawable();
+    for (const path of ['load', 'context'] as const) {
+      const fake = fakeModule();
+      let reject: (reason: Error) => void = () => undefined;
+      const loading = { promise: new Promise<Venue3dModule>((_resolve, no) => (reject = no)) };
+      const statuses: string[] = [];
+      const changes: PickerView[] = [];
+      const load = path === 'load' ? () => loading.promise : fake.load;
+      const p = await page({ venue3d: { load }, initialView: 'venue3d', onVenueStatus: statusOf(statuses), onViewChange: (view) => changes.push(view) });
+      const panel = panelOf();
+      p.picker.setVenuePanel(panel);
+      p.picker.toggleSeat('S1-B-3');
+      await p.advance();
+      expect(ids(p.picker.getHold()), path).toEqual(['S1-B-3']);
+      const before = writes(p.service).length;
+      if (path === 'load') reject(new Error('the chunk is gone'));
+      else fake.view.fail('WEBGL_CONTEXT_LOST');
+      await p.advance();
+      const code = path === 'load' ? 'LOAD_FAILED' : 'WEBGL_CONTEXT_LOST';
+      expect(statuses, path).toEqual(['loading', `failed ${code}`]);
+      expect(labels(p.container), path).toEqual([text('view.map'), text('view.list')]);
+      expect(p.picker.getView(), path).toBe('map');
+      expect(changes, path).toEqual(['map']);
+      expect(document.activeElement, path).toBe(button(p.container, text('view.map')));
+      expect(ids(p.picker.getHold()), path).toEqual(['S1-B-3']);
+      expect(writes(p.service), path).toHaveLength(before);
+      // The view is gone, from the frame and from the panel, and nothing brings 3D back in this run.
+      expect(panel.childNodes, path).toHaveLength(0);
+      expect(p.container.querySelector('.sp-venue-mode'), path).toBeNull();
+      expect(fake.disposes, path).toBe(path === 'load' ? 0 : 1);
+      if (path === 'context') fake.view.fail('WEBGL_CONTEXT_LOST');
+      p.picker.showView('venue3d');
+      p.picker.setVenuePanel(document.createElement('div'));
+      await p.advance();
+      expect(p.picker.getView(), path).toBe('map');
+      expect(statuses, path).toEqual(['loading', `failed ${code}`]);
+      expect([fake.loads, fake.mounts], path).toEqual(path === 'load' ? [0, 0] : [1, 1]);
+      p.picker.destroy();
+    }
+    // A buyer on the map, with the view in the panel: the panel empties, and the focus is left where it was.
+    const fake = fakeModule();
+    const statuses: string[] = [];
+    const p = await page({ venue3d: { load: fake.load }, onVenueStatus: statusOf(statuses) });
+    const panel = panelOf();
+    p.picker.setVenuePanel(panel);
+    await p.advance();
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    outside.focus();
+    fake.view.fail('TOO_SLOW');
+    await p.advance();
+    expect(statuses).toEqual(['loading', 'failed TOO_SLOW']);
+    expect(panel.childNodes).toHaveLength(0);
+    expect(document.activeElement).toBe(outside);
+    expect(fake.disposes).toBe(1);
+  });
+
+  it('twenty mounts and destroys leave no live view: each destroy disposes its view once', async () => {
+    drawable();
+    vi.useFakeTimers({ now: T0 });
+    const fake = fakeModule();
+    const service = createMockService({ chart: THEATRE, now: () => Date.now(), lifetimesMs: FRESH });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const panel = panelOf();
+    for (let k = 0; k < 20; k += 1) {
+      const picker = createPicker(container, { adapter: service.adapter('buyer-1'), venue3d: { load: fake.load }, initialView: k % 2 === 0 ? 'map' : 'venue3d' });
+      picker.setVenuePanel(panel);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.mounts).toBe(k + 1);
+      picker.destroy();
+      expect(fake.disposes).toBe(k + 1);
+    }
+    expect([fake.mounts, fake.disposes]).toEqual([20, 20]);
+    expect(fake.views.map((view) => view.disposed)).toEqual(Array.from({ length: 20 }, () => 1));
+    expect(panel.childNodes).toHaveLength(0);
+    // Destroyed while its module loads: no view is mounted when the module comes.
+    const picker = createPicker(container, { adapter: service.adapter('buyer-1'), venue3d: { load: fake.load } });
+    picker.setVenuePanel(panel);
+    picker.destroy();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([fake.loads, fake.mounts, fake.disposes]).toEqual([21, 20, 20]);
+    expect(panel.childNodes).toHaveLength(0);
+  });
+
+  it('the frame starts with the hidden keyboard note, then the List segment is the next focusable; the region is role img named by venue3d.description and the canvas is aria-hidden', async () => {
+    drawable();
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d' });
+    await p.advance();
+    const frame = p.container.querySelector<HTMLElement>('.sp-venue');
+    if (frame === null) throw new Error('no frame');
+    const note = frame.firstElementChild;
+    expect(note?.classList.contains('sp-visually-hidden')).toBe(true);
+    expect(note?.textContent).toBe('This 3D map works with a pointer or touch. To choose seats with a keyboard or a screen reader, use the List view.');
+    // In the order of Tab after the note: the switch's segments up to List, then the view, then its controls.
+    const focusable = [...frame.querySelectorAll<HTMLElement>('button, [tabindex]:not([tabindex="-1"])')].filter((element) => shownNow(element) && (note?.compareDocumentPosition(element) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const [map, three, list] = switchOf(p.container);
+    expect(focusable.slice(0, 4)).toEqual([map, three, list, fake.view.element]);
+    // The note names List, and the List segment is the first stop after the note that is not the view shown or one before it.
+    expect(focusable.find((element) => element !== map && element !== three)).toBe(list);
+    expect(fake.view.element.getAttribute('role')).toBe('img');
+    expect(fake.view.element.getAttribute('aria-label')).toBe('A 3D picture of the venue. The seat map and the list show the same seats.');
+    expect(fake.view.element.tabIndex).toBe(0);
+    expect(fake.view.element.querySelector('canvas')?.getAttribute('aria-hidden')).toBe('true');
+    // The note is the frame's alone: the view in a host's panel goes without it.
+    const panel = panelOf();
+    p.picker.setVenuePanel(panel);
+    p.picker.showView('map');
+    expect(panel.textContent).not.toContain(text('venue3d.keyboardNote'));
+    expect(panel.querySelector('[role="img"]')).toBe(fake.view.element);
+  });
+
+  it('the toggle reads "View from your seat" in the overview and "Whole venue" in the seat view, and is absent with nothing held', async () => {
+    drawable();
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d' });
+    await p.advance();
+    const frame = p.container.querySelector<HTMLElement>('.sp-venue');
+    if (frame === null) throw new Error('no frame');
+    const toggle = toggleOf(frame);
+    const caption = (): string => frame.querySelector('.sp-venue-caption')?.textContent ?? '';
+    const refit = frame.querySelector<HTMLButtonElement>('.sp-venue-refit');
+    if (refit === null) throw new Error('no refit');
+    expect(shownNow(toggle)).toBe(false);
+    expect(caption()).toBe(text('venue3d.wholeVenue') + text('venue3d.dragHint'));
+    p.picker.toggleSeat('S1-B-3');
+    await p.advance();
+    expect(shownNow(toggle)).toBe(true);
+    expect(toggle.textContent).toBe('Whole venue');
+    expect(caption()).toBe('View from your seat' + join('Stalls', 'Row B', 'Seat 3'));
+    toggle.click();
+    expect(last(fake.view.shows)).toEqual(['overview']);
+    expect(toggle.textContent).toBe('View from your seat');
+    expect(caption()).toBe('Whole venue' + 'Drag to look around');
+    toggle.click();
+    expect(last(fake.view.shows)).toEqual(['seat', 'S1-B-3']);
+    expect(toggle.textContent).toBe('Whole venue');
+    // The zoom buttons and the refit, which shows once the buyer has moved the camera.
+    const [zoomIn, zoomOut] = [...frame.querySelectorAll<HTMLButtonElement>('.sp-venue-zoom-in, .sp-venue-zoom-out')];
+    expect([zoomIn?.textContent, zoomOut?.textContent, refit.textContent]).toEqual([text('map.zoomIn'), text('map.zoomOut'), text('venue3d.wholeVenue')]);
+    zoomIn?.click();
+    zoomOut?.click();
+    expect(shownNow(refit)).toBe(false);
+    fake.view.move();
+    expect(shownNow(refit)).toBe(true);
+    refit.click();
+    expect(fake.view.calls).toEqual(['zoom 1', 'zoom -1', 'refit']);
+    expect(shownNow(refit)).toBe(false);
+    // Focus order: the toggle, the zoom buttons, the refit.
+    fake.view.move();
+    const order = [...frame.querySelectorAll<HTMLButtonElement>('.sp-venue-box button')].filter(shownNow);
+    expect(order).toEqual([toggle, zoomIn, zoomOut, refit]);
+  });
+
+  it('the view is inactive while neither in the frame nor in a panel, and while the document is hidden', async () => {
+    drawable();
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d' });
+    await p.advance();
+    const view = fake.view;
+    expect(view.active).toBe(true);
+    visibility('hidden');
+    expect(view.active).toBe(false);
+    visibility('visible');
+    expect(view.active).toBe(true);
+    p.picker.showView('map');
+    expect(view.active).toBe(false);
+    const panel = panelOf();
+    p.picker.setVenuePanel(panel);
+    expect(view.active).toBe(true);
+    visibility('hidden');
+    expect(view.active).toBe(false);
+    visibility('visible');
+    expect(view.active).toBe(true);
+    p.picker.setVenuePanel(null);
+    expect(view.active).toBe(false);
+    p.picker.showView('list');
+    expect(view.active).toBe(false);
+  });
+});
