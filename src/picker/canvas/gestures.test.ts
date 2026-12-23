@@ -301,6 +301,71 @@ describe('createGestures', () => {
     expect(tapped).toHaveLength(3);
   });
 
+  it("with buttons: 'any', a drag of a mouse's other button pans with that button and a press of one is never a tap; without it, neither moves anything", () => {
+    vi.useFakeTimers({ now: 1_000 });
+    const made = (options?: Parameters<typeof createGestures>[2]): { target: HTMLElement; tapped: string[]; panned: { dx: number; button: number }[] } => {
+      const target = document.createElement('div');
+      document.body.append(target);
+      target.getBoundingClientRect = () => ({ left: 0, top: 0, right: 400, bottom: 300, width: 400, height: 300, x: 0, y: 0, toJSON: () => ({}) });
+      const tapped: string[] = [];
+      const panned: { dx: number; button: number }[] = [];
+      const handlers: GestureHandlers = { onPan: (dx, _dy, info) => panned.push({ dx, button: info.button }), onZoom: () => undefined, onTap: (_x, _y, pointerType) => tapped.push(pointerType) };
+      ended.push(options === undefined ? createGestures(target, handlers) : createGestures(target, handlers, options));
+      return { target, tapped, panned };
+    };
+    const press = (target: HTMLElement, button: number, to: number): void => {
+      pointer(target, 'pointerdown', 7, 100, 100, { pointerType: 'mouse', button, buttons: 1 << button });
+      if (to !== 100) pointer(target, 'pointermove', 7, to, 100, { pointerType: 'mouse', button: -1, buttons: 1 << button });
+      pointer(target, 'pointerup', 7, to, 100, { pointerType: 'mouse', button, buttons: 0 });
+    };
+    const any = made({ buttons: 'any' });
+    // A drag of the right button, then of the middle one: each pans, with its button.
+    press(any.target, 2, 130);
+    press(any.target, 1, 90);
+    expect(any.panned).toEqual([
+      { dx: 30, button: 2 },
+      { dx: -10, button: 1 },
+    ]);
+    // A click of the right button is no tap; one of the main button still is.
+    press(any.target, 2, 100);
+    expect(any.tapped).toEqual([]);
+    press(any.target, 0, 100);
+    expect(any.tapped).toEqual(['mouse']);
+    // Without the option, and with `buttons: 'main'`, the other buttons are no gesture.
+    for (const plain of [made(), made({ buttons: 'main' })]) {
+      press(plain.target, 2, 130);
+      press(plain.target, 2, 100);
+      press(plain.target, 1, 90);
+      expect(plain.panned).toEqual([]);
+      expect(plain.tapped).toEqual([]);
+    }
+  });
+
+  it("with buttons: 'any', the browser's menu does not open on the element, so that it takes no drag of the right button; without it, and after the end, it opens as before", () => {
+    const made = (options?: Parameters<typeof createGestures>[2]): { target: HTMLElement; end: () => void } => {
+      const target = document.createElement('div');
+      document.body.append(target);
+      const handlers: GestureHandlers = { onPan: () => undefined, onZoom: () => undefined, onTap: () => undefined };
+      const end = options === undefined ? createGestures(target, handlers) : createGestures(target, handlers, options);
+      ended.push(end);
+      return { target, end };
+    };
+    /** Whether the menu's event, as a right press brings it, had its default action taken away. */
+    const menuPrevented = (target: HTMLElement): boolean => {
+      const event = new MouseEvent('contextmenu', { button: 2, buttons: 2, clientX: 100, clientY: 100, bubbles: true, cancelable: true });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const any = made({ buttons: 'any' });
+    expect(menuPrevented(any.target)).toBe(true);
+    // Without the option, and with `buttons: 'main'`, the menu is the browser's, as for the map and the editor.
+    expect(menuPrevented(made().target)).toBe(false);
+    expect(menuPrevented(made({ buttons: 'main' }).target)).toBe(false);
+    // After its end, the element's menu is the browser's again.
+    any.end();
+    expect(menuPrevented(any.target)).toBe(false);
+  });
+
   it('after its end the element answers no gesture', () => {
     const { target, heard, end } = rig();
     end();

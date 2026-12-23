@@ -46,7 +46,7 @@ export type { SeatDrawState } from './canvas/seat-states';
 export type { VenueColours } from './api';
 export type { Caption, CameraPreset, Venue3dModule, VenueFailureCode, VenueInsets, VenueView, VenueViewOptions, VenueWords } from './api';
 export { createGestures } from './canvas/gestures';
-export type { GestureHandlers } from './canvas/gestures';
+export type { GestureHandlers, GestureOptions } from './canvas/gestures';
 export { DOTS_FROM_PX } from './canvas/lod';
 export type { DrawContext } from './canvas/renderer';
 export { applyTheme } from './list/apply-theme';

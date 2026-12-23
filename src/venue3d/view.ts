@@ -527,7 +527,7 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
       const area = cam?.mode === 'overview' && placement.picking && trip === null ? areaAt(x, y, shownLevels()) : null;
       if (area !== null) options.onAreaTap(area);
     },
-  });
+  }, { buttons: 'any' });
 
   const on = { signal: listen.signal };
   canvas.addEventListener(

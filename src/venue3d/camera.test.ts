@@ -4,7 +4,7 @@
 // whole venue, its limits, its dolly and its fit inside each preset's safe
 // rectangle.
 
-import { MathUtils, Vector3 } from 'three';
+import { Box3, MathUtils, Vector3 } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CameraPreset } from '../picker/index';
 import { dollyRange, fitPoints, fovRange, orbitPose, seatFov, seatLook } from './camera';
@@ -12,7 +12,7 @@ import { CHAIR_TOP } from './chair';
 import { captionAnchors } from './labels';
 import { sample } from '../picker/rig.test';
 import { seatOf, stateOf } from './scene-rig.test';
-import { INSETS, SIZES, drag, drawnAt, expectAt, fittedOf, geometryOf, labelAt, mounted, wheel } from './view-rig.test';
+import { INSETS, SIZES, drag, drawnAt, expectAt, fittedOf, geometryOf, labelAt, mounted, pointer, wheel } from './view-rig.test';
 
 vi.mock('three', async (importOriginal) => {
   const three = await importOriginal<typeof import('three')>();
@@ -145,6 +145,69 @@ describe('the cameras', () => {
     expect(dollyRange(34, 300, nearest.spacing, fitted.dist)).toEqual([Math.max(2.5, (nearest.spacing * focal) / 64), 1.5 * fitted.dist]);
     // Seats close together are never neared past 2.5 m.
     expect(dollyRange(34, 300, 0.1, 40)).toEqual([2.5, 60]);
+  });
+
+  it("two fingers, the right button or the shift key move the orbit's point, held inside the seats' box a metre wider each way, from a metre under the lowest floor to 3 m over the highest; near 0.05 m, far at least 3 house diagonals", async () => {
+    const state = stateOf(THEATRE);
+    const fitted = fittedOf(state, 'panel');
+    const m = await mounted(THEATRE, { preset: 'panel', state });
+    ended.push(() => m.view.dispose());
+    const offset = orbitPose(fitted).eye.sub(fitted.at);
+    // A pan leaves the angles and the distance: the point is the eye less the orbit's offset.
+    const point = (): Vector3 => m.eye().clone().sub(offset);
+    expectAt(point(), fitted.at);
+    const box = new Box3();
+    const g = geometryOf(state);
+    for (const tread of g.treads) for (let k = 0; k + 1 < tread.path.length; k += 2) box.expandByPoint(new Vector3(tread.path[k], tread.top, tread.path[k + 1]));
+    const [least, most] = [box.min.clone().subScalar(1), box.max.clone().add(new Vector3(1, 3, 1))];
+    const pans: [string, Partial<PointerEventInit>][] = [
+      ['right button', { button: 2, buttons: 2 }],
+      ['shift key', { shiftKey: true }],
+    ];
+    for (const [, how] of pans) {
+      m.view.refit();
+      await m.advance(1000);
+      drag(m.canvas, 30, 0, how);
+      await m.advance(50);
+      expect([m.view.inspect().yaw, m.view.inspect().pitch]).toEqual([fitted.az, fitted.polar]);
+      expect(point().distanceTo(fitted.at)).toBeGreaterThan(0.1);
+      expect(m.eye().distanceTo(point())).toBeCloseTo(fitted.dist, 6);
+    }
+    // Two fingers that move together pan, and leave the angles as they were. (Each finger moves 4 px at a time, so
+    // that the pinch each move makes and the next undoes never meets the dolly's limits.)
+    m.view.refit();
+    await m.advance(1000);
+    pointer(m.canvas, 'pointerdown', 1, 100, 150);
+    pointer(m.canvas, 'pointerdown', 2, 200, 150);
+    for (let k = 1; k <= 10; k += 1) {
+      pointer(m.canvas, 'pointermove', 1, 100 + k * 4, 150);
+      pointer(m.canvas, 'pointermove', 2, 200 + k * 4, 150);
+    }
+    pointer(m.canvas, 'pointerup', 1, 140, 150);
+    pointer(m.canvas, 'pointerup', 2, 240, 150);
+    await m.advance(50);
+    expect([m.view.inspect().yaw, m.view.inspect().pitch]).toEqual([fitted.az, fitted.polar]);
+    expect(point().distanceTo(fitted.at)).toBeGreaterThan(0.1);
+    // However far it is dragged, the point stays in the box, at its edge.
+    for (const [dx, dy] of [
+      [6000, 0],
+      [0, 6000],
+      [-12000, -12000],
+    ] as const) {
+      drag(m.canvas, dx, dy, { shiftKey: true });
+      await m.advance(50);
+      const at = point();
+      for (const axis of ['x', 'y', 'z'] as const) {
+        expect(at[axis]).toBeGreaterThanOrEqual(least[axis] - 1e-6);
+        expect(at[axis]).toBeLessThanOrEqual(most[axis] + 1e-6);
+      }
+      expect(Math.min(Math.abs(at.x - least.x), Math.abs(at.x - most.x), Math.abs(at.z - least.z), Math.abs(at.z - most.z))).toBeLessThan(1e-6);
+    }
+    // The planes: 0.05 m near; far, 3 diagonals of the house, or farther where the eye stands farther off.
+    const room = new Box3(new Vector3(...g.bounds.min), new Vector3(...g.bounds.max));
+    const diagonal = room.getSize(new Vector3()).length();
+    expect(m.camera().near).toBe(0.05);
+    expect(m.camera().far).toBeCloseTo(Math.max(3 * diagonal, m.eye().distanceTo(room.getCenter(new Vector3())) + diagonal), 6);
   });
 
   it("the fit keeps every seat, the stage's front and the captions inside each preset's safe rectangle", async () => {

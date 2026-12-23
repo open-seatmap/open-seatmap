@@ -18,7 +18,10 @@
 // otherwise than a mouse: a tap comes with its pointer's type, and a drag with
 // the button of the press that began it, whether the shift key is held, and
 // how many pointers are down (two while a pinch moves the map). A press of a
-// mouse with a button that is not the main one is no gesture, as before.
+// mouse with a button that is not the main one is no gesture, as before,
+// unless the caller asks for every button (`buttons: 'any'`): then such a
+// press drags with its button in `onPan`, and is never a tap, and the
+// browser's menu (`contextmenu`) does not open on the element.
 
 import type { Viewport } from './viewport';
 
@@ -42,6 +45,17 @@ export interface GestureHandlers {
   onZoom(factor: number, cx: number, cy: number): void;
   /** A tap at (x, y), by a pointer of `pointerType` (the pointer event's: `mouse`, `touch` or `pen`). */
   onTap(x: number, y: number, pointerType: string): void;
+}
+
+/** What `createGestures` takes beside its handlers. */
+export interface GestureOptions {
+  /**
+   * The buttons of a mouse whose press is a gesture. `'main'`, the default: the main button's only. `'any'`: every
+   * button's, where a press of one that is not the main one drags, with its button in `onPan`'s `info.button`, and is
+   * never a tap; and the browser's menu does not open on the element (its `contextmenu` event's default action is
+   * prevented), so that it takes no drag of the right button.
+   */
+  buttons?: 'main' | 'any';
 }
 
 /**
@@ -88,7 +102,8 @@ type SafariGesture = Event & { scale?: number; clientX?: number; clientY?: numbe
  * Listens for the gestures on `target` and hands each to its handler. The
  * answer removes every listener.
  */
-export function createGestures(target: HTMLElement, handlers: GestureHandlers): () => void {
+export function createGestures(target: HTMLElement, handlers: GestureHandlers, options: GestureOptions = {}): () => void {
+  const anyButton = options.buttons === 'any';
   const controller = new AbortController();
   const listen = { signal: controller.signal };
   const pointers = new Map<number, Point>();
@@ -117,7 +132,8 @@ export function createGestures(target: HTMLElement, handlers: GestureHandlers): 
   target.addEventListener(
     'pointerdown',
     (event) => {
-      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      const otherButton = event.pointerType === 'mouse' && event.button !== 0;
+      if (otherButton && !anyButton) return;
       if (pointers.size >= 2 || pointers.has(event.pointerId)) return;
       const at = local(event);
       pointers.set(event.pointerId, at);
@@ -127,7 +143,8 @@ export function createGestures(target: HTMLElement, handlers: GestureHandlers): 
         // A pointer the browser no longer has: its moves come to the element only while it is over it.
       }
       if (pointers.size === 1) {
-        press = { id: event.pointerId, x: at.x, y: at.y, at: event.timeStamp, far: 0, tap: true, button: event.button, pointerType: event.pointerType };
+        // A mouse's other button drags only.
+        press = { id: event.pointerId, x: at.x, y: at.y, at: event.timeStamp, far: 0, tap: !otherButton, button: event.button, pointerType: event.pointerType };
         dragging = false;
         last = at;
         pinch = undefined;
@@ -196,6 +213,10 @@ export function createGestures(target: HTMLElement, handlers: GestureHandlers): 
 
   target.addEventListener('pointerup', (event) => lift(event, false), listen);
   target.addEventListener('pointercancel', (event) => lift(event, true), listen);
+
+  // A drag of the right button is a gesture: the browser's menu, which a right press opens (at the press on some
+  // systems, at the release on others), would take the rest of the drag or come at its end.
+  if (anyButton) target.addEventListener('contextmenu', (event) => event.preventDefault(), listen);
 
   target.addEventListener(
     'wheel',
