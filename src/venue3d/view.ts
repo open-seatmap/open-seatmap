@@ -219,11 +219,10 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
   let frames = 0;
   let lastAt = 0;
   let lastMoving = false;
-  /** Whether a drag or a pinch of the buyer's moved the camera since the last frame; whether the gesture now is a wheel's. */
+  /** Whether a drag or a pinch of the buyer's moved the camera since the last frame. */
   let stirred = false;
-  let wheeled = false;
-  /** The zoom of the wheel's turn now, at the venue's rate. */
-  let turned: number | null = null;
+  /** The wheel's turn the gestures zoom by now: `undefined` for none, `null` for one with Ctrl (a trackpad's pinch), else its zoom at the venue's rate. */
+  let wheelTurn: number | null | undefined;
   let viewKey = '';
   let told = '';
   let buildTimer: ReturnType<typeof setTimeout> | undefined;
@@ -622,9 +621,8 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
   canvas.addEventListener(
     'wheel',
     (event) => {
-      wheeled = true;
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvas.clientHeight || 800 : 1;
-      turned = event.ctrlKey ? null : MathUtils.clamp(Math.exp(-event.deltaY * unit * WHEEL_RATE), 0.5, 2);
+      wheelTurn = event.ctrlKey ? null : MathUtils.clamp(Math.exp(-event.deltaY * unit * WHEEL_RATE), 0.5, 2);
     },
     on,
   );
@@ -645,8 +643,8 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
     },
     onZoom(factor, x, y) {
       if (trip !== null) return;
-      stirred ||= !wheeled;
-      zoomBy(turned ?? factor, 0, x, y);
+      stirred ||= wheelTurn === undefined;
+      zoomBy(wheelTurn ?? factor, 0, x, y);
     },
     onTap(x, y, pointerType) {
       const found = picked(x, y, pointerType === 'touch' || pointerType === 'pen');
@@ -655,14 +653,7 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
       if (area !== null) options.onAreaTap(area);
     },
   }, { buttons: 'any' });
-  canvas.addEventListener(
-    'wheel',
-    () => {
-      wheeled = false;
-      turned = null;
-    },
-    on,
-  );
+  canvas.addEventListener('wheel', () => (wheelTurn = undefined), on);
   canvas.addEventListener(
     'pointermove',
     (event) => {
