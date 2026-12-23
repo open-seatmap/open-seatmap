@@ -444,10 +444,10 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
     lastStatus = state.status;
     // The control that had the focus went away, or is hidden now: the focus stays in the list, on the heading of the
     // cart, or on the foot where the host draws the cart. A browser would otherwise drop it on the page when it next
-    // draws.
+    // draws. A focus given to an element of the host's (the one that opened the map's popover, as it closes) stays there.
     const active = doc.activeElement;
     const hidden = active !== null && root.contains(active) && active.closest('[hidden]') !== null;
-    if ((focused && !holdsFocus(root, doc)) || hidden) home().focus();
+    if ((focused && (active === null || active === doc.body)) || hidden) home().focus();
   }
 
   /**

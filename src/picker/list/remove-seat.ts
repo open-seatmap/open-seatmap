@@ -14,7 +14,10 @@
 import type { CartModel } from './cart';
 import type { ListContext } from './dom';
 
-/** Removes a seat of the hold, as the cart's Remove does; for a seat the hold does not have, or one being given up, nothing. */
+/**
+ * Removes a seat of the hold, as the cart's Remove does. A seat on its way into the hold is let through, and taken
+ * back; for a seat the hold does not have and that is not on its way into it, or one being given up, nothing.
+ */
 export function removeSeat(ctx: ListContext, model: CartModel, seatId: string): void {
   // What the store has now: a tap on any other seat would ask for it, and a tap on a seat on its way out takes it back.
   const now = ctx.store.getState();

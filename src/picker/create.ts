@@ -89,8 +89,9 @@ export interface Picker {
    */
   toggleSeat(seatId: string): void;
   /**
-   * Removes a seat of the hold as the cart's Remove does: of a split chart, by opening its section first. A seat the
-   * hold does not have, or one already being given up, sends nothing.
+   * Removes a seat of the hold as the cart's Remove does: of a split chart, by opening its section first. A seat on its
+   * way into the hold is let through, and taken back. A seat the hold does not have and that is not on its way into
+   * it, or one already being given up, sends nothing.
    */
   removeSeat(seatId: string): void;
   /** Gives up the whole hold as the cart's Give up all seats does, and says the outcome. */

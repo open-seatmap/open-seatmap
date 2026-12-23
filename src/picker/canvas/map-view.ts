@@ -415,6 +415,13 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
    * for it. Until it is answered, the popover waits for its seats.
    */
   let sent: { from: ReadonlySet<string>; asking: boolean } | undefined;
+  /**
+   * Where a host opened the popover (`openBest`), the element that had the focus then, a button of the host's say, which
+   * gets it back as the popover closes. None while the popover is closed, or where Best available seats opened it.
+   */
+  let popOpener: HTMLElement | null = null;
+  /** Whether the observer last said that Best available seats has no box: a host's style hides it, for a button of its own. */
+  let openHidden = false;
   let coloursOf: { from: unknown; key: string; value: Record<string, string> } | undefined;
 
   const forcedQuery = typeof view?.matchMedia === 'function' ? view.matchMedia(FORCED_COLOURS) : undefined;
@@ -754,40 +761,68 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
 
   /**
    * Opens or closes the popover of the best-available form. Opened, it is placed under the bar and the focus goes to
-   * its first control; closed from inside it, the focus goes back to Best available seats, unless `focusBack` is false
-   * (the map is being hidden). Closed, it waits for no request it sent.
+   * its first control; closed from inside it, the focus goes back (`giveFocusBack`), unless `focusBack` is false (the
+   * map is being hidden). Best available seats is `aria-expanded` while the popover is open, unless a host's style
+   * hides it. Closed, it waits for no request it sent.
    */
   function setPopOpen(open: boolean, focusBack = true): void {
     if (open === !pop.hidden) return;
     const inside = pop.contains(doc.activeElement);
+    const opener = popOpener;
     show(pop, open);
-    setAttribute(bestOpen, 'aria-expanded', open ? 'true' : 'false');
+    setAttribute(bestOpen, 'aria-expanded', open && !openHidden ? 'true' : 'false');
     if (open) {
       placePop();
       pop.querySelector<HTMLElement>('select, input, button')?.focus();
     } else {
       sent = undefined;
-      if (inside && focusBack) bestOpen.focus();
+      popOpener = null;
+      if (inside && focusBack) giveFocusBack(opener, false);
     }
+  }
+
+  /**
+   * Gives the focus back as the popover closes: to the element that had it where a host opened the popover, where that
+   * takes the focus still; else to Best available seats; else where the view puts the focus of a control that goes.
+   * Never to Best available seats where a host's style hides it, or where it has just left the page (`gone`). A browser
+   * asked to focus an element it does not lay out, or one that is disabled or gone, leaves the focus where it was.
+   */
+  function giveFocusBack(opener: HTMLElement | null, gone: boolean): void {
+    for (const target of [opener, bestOpen]) {
+      if (target === null || (target === bestOpen && (gone || openHidden))) continue;
+      target.focus();
+      if (doc.activeElement === target) return;
+    }
+    ctx.focusHome();
   }
 
   /**
    * The popover is never open without its button: where Best available seats leaves the page (a host that hides it for
    * a button of its own, or the map's box hidden), the popover closes, and the focus that was in it, or on the button,
-   * open or closed, goes where the view puts the focus of a control that goes. A host's style sets no `hidden` the view
-   * could find when it next draws, so the focus is put there at once. Asked when the observer says the button's box
-   * changed; a box with no size is the box of an element that is not laid out. Where the browser has dropped the
-   * button's focus before that word, the button's blur has sent it home already.
+   * open or closed, goes where the view puts the focus of a control that goes, or back to the element of a host's that
+   * opened the popover. A host's style sets no `hidden` the view could find when it next draws, so the focus is put
+   * there at once. Asked when the observer says the button's box changed; a box with no size is the box of an element
+   * that is not laid out. Where the browser has dropped the button's focus before that word, the button's blur has
+   * sent it home already. A popover that a host opens while the button is hidden stays open; where the button comes
+   * back while it is open, the button says that it is.
    */
   function keepOpener(box: { width: number; height: number }): void {
-    if (box.width > 0 || box.height > 0) return;
+    openHidden = !(box.width > 0 || box.height > 0);
+    if (!openHidden) {
+      setAttribute(bestOpen, 'aria-expanded', pop.hidden ? 'false' : 'true');
+      return;
+    }
     openerGone(pop.contains(doc.activeElement) || bestOpen.contains(doc.activeElement));
   }
 
-  /** Best available seats has left the page: the popover closes, and the focus that was in it or on it goes home. */
+  /**
+   * Best available seats has left the page: the popover closes, and the focus that was in it or on it goes back, to
+   * the element of a host's that opened the popover, or home.
+   */
   function openerGone(hadFocus: boolean): void {
+    const opener = popOpener;
     setPopOpen(false, false);
-    if (hadFocus) ctx.focusHome();
+    if (hadFocus) giveFocusBack(opener, true);
   }
 
   /**
@@ -1466,10 +1501,17 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
     update,
     seatName,
     bestHome: pop,
-    // As Best available seats does; and where the popover is open already, the focus goes back into it.
+    // As Best available seats does; and where the popover is open already, the focus goes back into it. The element that
+    // had the focus, a host's own button say, gets it back as the popover closes; asked again with the focus in the
+    // popover, the element that opened it keeps that.
     openBest: () => {
-      if (!bestUsable()) ctx.act(() => undefined);
-      else if (pop.hidden) setPopOpen(true);
+      if (!bestUsable()) {
+        ctx.act(() => undefined);
+        return;
+      }
+      const active = doc.activeElement;
+      if (active instanceof HTMLElement && active !== doc.body && !pop.contains(active)) popOpener = active;
+      if (pop.hidden) setPopOpen(true);
       else pop.querySelector<HTMLElement>('select, input, button')?.focus();
     },
     barHome: overlayStart,

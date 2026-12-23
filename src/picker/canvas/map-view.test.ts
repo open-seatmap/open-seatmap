@@ -2181,6 +2181,112 @@ describe('the picker on a page', () => {
     expect(pop.hidden).toBe(false);
   });
 
+  it("where a host hides the bar's Best available seats and opens the popover through openBestAvailable, closing it gives the focus back to the element that had it, else where the view puts it, never to the hidden button, which is not left expanded", async () => {
+    const { container, made, advance } = await picker();
+    const open = container.querySelector<HTMLButtonElement>('.sp-overlay-end .sp-best-open');
+    const pop = container.querySelector<HTMLElement>('.sp-map > .sp-best-pop');
+    const select = pop?.querySelector('select');
+    const submit = pop?.querySelector<HTMLButtonElement>('form.sp-best button[type="submit"]');
+    const home = container.querySelector<HTMLElement>('.sp-map-view .sp-cart h2');
+    if (open === null || pop === null || select === null || select === undefined || submit === null || submit === undefined || home === null) throw new Error('no popover');
+    const observer = StandInObserver.made.find((watching) => watching.targets.has(open));
+    if (observer === undefined) throw new Error('nothing observes Best available seats');
+    const escape = (): void => {
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    };
+    // A host's layout hides the bar's button with a style of its own, which sets no `hidden`, and has a button of its own.
+    observer.sizeOf(open, 0, 0);
+    const hosts = document.createElement('button');
+    hosts.textContent = text('best.heading');
+    hosts.addEventListener('click', () => made.openBestAvailable());
+    document.body.append(hosts);
+    hosts.focus();
+    hosts.click();
+    // Open, and open it stays, with the hidden button not expanded.
+    expect(pop.hidden).toBe(false);
+    expect(document.activeElement).toBe(select);
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    // The Escape key closes it, the focus back on the host's button.
+    escape();
+    expect(pop.hidden).toBe(true);
+    expect(document.activeElement).toBe(hosts);
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    // Asked again while it is open, the focus in it: the focus still goes back to the host's button.
+    hosts.click();
+    made.openBestAvailable('B');
+    expect(document.activeElement).toBe(select);
+    escape();
+    expect(document.activeElement).toBe(hosts);
+    // A request it sent holds seats: it closes, the focus back on the host's button.
+    hosts.click();
+    submit.focus();
+    submit.closest('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await advance(500);
+    expect(made.getState().hold?.seats).toHaveLength(1);
+    expect(pop.hidden).toBe(true);
+    expect(document.activeElement).toBe(hosts);
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    // Where the host's button takes no focus now (disabled, or gone from the page), the focus goes where the view puts
+    // the focus of a control that goes: the heading of the cart.
+    hosts.click();
+    hosts.disabled = true;
+    escape();
+    expect(pop.hidden).toBe(true);
+    expect(document.activeElement).toBe(home);
+    hosts.disabled = false;
+    hosts.focus();
+    hosts.click();
+    hosts.remove();
+    escape();
+    expect(document.activeElement).toBe(home);
+    // Opened with the focus on the page: the same, where the page itself would take the focus too (a tabindex on it).
+    home.blur();
+    expect(document.activeElement).toBe(document.body);
+    made.openBestAvailable();
+    expect(pop.hidden).toBe(false);
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    escape();
+    expect(document.activeElement).toBe(home);
+    document.body.tabIndex = -1;
+    try {
+      home.blur();
+      made.openBestAvailable();
+      escape();
+      expect(document.activeElement).toBe(home);
+    } finally {
+      document.body.removeAttribute('tabindex');
+    }
+    // The bar's button back on the page while the popover is open: it is expanded, and the focus of the page comes back
+    // to it.
+    home.blur();
+    made.openBestAvailable();
+    observer.sizeOf(open, 180, 20);
+    expect(pop.hidden).toBe(false);
+    expect(open.getAttribute('aria-expanded')).toBe('true');
+    escape();
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(open);
+    // Opened by the host's button while the bar's is shown, and the bar's hidden then: the popover closes with it, and
+    // the focus goes back to the host's button.
+    document.body.append(hosts);
+    hosts.focus();
+    hosts.click();
+    expect(open.getAttribute('aria-expanded')).toBe('true');
+    observer.sizeOf(open, 0, 0);
+    expect(pop.hidden).toBe(true);
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(hosts);
+    // The bar's button hidden with the focus on it, the popover closed: the focus goes to the heading of the cart, and
+    // not back to the host's button that opened the popover before.
+    observer.sizeOf(open, 180, 20);
+    hosts.click();
+    escape();
+    expect(document.activeElement).toBe(hosts);
+    open.focus();
+    observer.sizeOf(open, 0, 0);
+    expect(document.activeElement).toBe(home);
+  });
+
   it("each view's root carries its foot's height, which the picker's controls keep clear of as a scroll margin", async () => {
     const { container, made } = await picker();
     for (const view of ['view.map', 'view.list'] as const) {
@@ -2995,28 +3101,44 @@ describe('sections on demand, as the map moves', () => {
     expect(r.state().hold).toBeNull();
   });
 
+  /** Two levels, a standing area on the first. */
+  const twoLevels: Chart = {
+    schemaVersion: 1,
+    name: 'Two',
+    units: 'cm',
+    categories: [{ id: 'A', name: 'A', color: '#1F6FEB' }],
+    levels: [
+      {
+        id: 'L1',
+        name: 'Ground',
+        sections: [{ id: 'S1', name: 'Front', defaultCategory: 'A', rows: [{ id: 'S1-A', label: 'A', seats: [0, 50, 100].map((x, at) => ({ id: `S1-A-${at + 1}`, label: String(at + 1), x, y: 0, rank: 1, flags: [] })) }] }],
+        areas: [{ id: 'GA', name: 'Floor', capacity: 10, defaultCategory: 'A', shape: [[0, 300], [400, 300], [400, 600], [0, 600]] }],
+      },
+      { id: 'L2', name: 'Upper', sections: [{ id: 'S2', name: 'Back', defaultCategory: 'A', rows: [{ id: 'S2-A', label: 'A', seats: [0, 50, 100].map((x, at) => ({ id: `S2-A-${at + 1}`, label: String(at + 1), x, y: 0, rank: 1, flags: [] })) }] }] },
+    ],
+  };
+
   it("a standing area's form goes when its level is not shown", async () => {
-    const chart: Chart = {
-      schemaVersion: 1,
-      name: 'Two',
-      units: 'cm',
-      categories: [{ id: 'A', name: 'A', color: '#1F6FEB' }],
-      levels: [
-        {
-          id: 'L1',
-          name: 'Ground',
-          sections: [{ id: 'S1', name: 'Front', defaultCategory: 'A', rows: [{ id: 'S1-A', label: 'A', seats: [0, 50, 100].map((x, at) => ({ id: `S1-A-${at + 1}`, label: String(at + 1), x, y: 0, rank: 1, flags: [] })) }] }],
-          areas: [{ id: 'GA', name: 'Floor', capacity: 10, defaultCategory: 'A', shape: [[0, 300], [400, 300], [400, 600], [0, 600]] }],
-        },
-        { id: 'L2', name: 'Upper', sections: [{ id: 'S2', name: 'Back', defaultCategory: 'A', rows: [{ id: 'S2-A', label: 'A', seats: [0, 50, 100].map((x, at) => ({ id: `S2-A-${at + 1}`, label: String(at + 1), x, y: 0, rank: 1, flags: [] })) }] }] },
-      ],
-    };
-    const r = await mapRig({ chart });
+    const r = await mapRig({ chart: twoLevels });
     await r.tap(...r.screen(200, 450));
     expect(r.container.querySelector('.sp-map .sp-area-form')).not.toBeNull();
     levelButton(r, 'Upper').click();
     await r.frames(2);
     expect(r.container.querySelector('.sp-map .sp-area-form')).toBeNull();
+  });
+
+  it('a control that had the focus and leaves the page as the view draws, the form of a standing area whose level goes, gives the focus to the heading of the cart, not to the page', async () => {
+    const r = await mapRig({ chart: twoLevels });
+    await r.tap(...r.screen(200, 450));
+    const input = r.container.querySelector<HTMLInputElement>('.sp-map .sp-area-form input');
+    if (input === null) throw new Error('no form of the standing area');
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    // The level changes with the focus in the form (a host's own control, say): the form goes, and the focus with it.
+    r.store.setLevel('L2');
+    await r.frames(2);
+    expect(input.isConnected).toBe(false);
+    expect(document.activeElement).toBe(r.container.querySelector('.sp-cart h2'));
   });
 });
 
