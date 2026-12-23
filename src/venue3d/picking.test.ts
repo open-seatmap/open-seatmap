@@ -57,6 +57,11 @@ describe('picking', () => {
     tap(m.canvas, top[0], top[1], 'mouse');
     expect(m.heard.taps[1]?.slice(0, 2)).toEqual(['S1-C-5', 'mouse']);
     expect(Math.abs((m.heard.taps[1]?.[2] ?? 0) - 48)).toBeLessThan(48 * 0.05);
+    // Nearer than the buyer's dolly stops where it must be: 60 px apart here is nearer than where the seats under the
+    // orbit's point are 64 px apart, and the seat is drawn so.
+    m.view.zoomToPitch('S1-C-5', 60);
+    await m.advance(500);
+    expect(pitchOf(seat, m.camera(), 1280, 800, g.seats)).toBeCloseTo(60, 0);
     // Far from every seat: nothing.
     tap(m.canvas, 5, 795, 'mouse');
     expect(m.heard.taps).toHaveLength(2);

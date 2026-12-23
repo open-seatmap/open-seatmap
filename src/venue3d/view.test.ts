@@ -212,16 +212,25 @@ describe('the view', () => {
     for (let k = 0; k < 4; k += 1) arena.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -300, clientX: 200, clientY: 230, bubbles: true, cancelable: true }));
     await arena.advance(400);
     const inPicture = (least: number, within: number): string[] => [...reach(arena.state(), arena.camera(), 300, least)].filter(([, off]) => off <= within).map(([id]) => id);
-    const wanted = inPicture(4, 1);
-    expect(wanted.length).toBeGreaterThan(0);
-    expect(sorted(openNow(arena))).toEqual(sorted(wanted));
-    // Looked at from a little to the side: the sections still near the picture stay open.
-    drag(arena.canvas, 60, 0, { shiftKey: true });
+    expect(inPicture(4, 1).length).toBeGreaterThan(0);
+    expect(sorted(openNow(arena))).toEqual(sorted(inPicture(4, 1)));
+    // Moved a little aside and back: those still in the picture 4 px apart are open, and of those that were, those near
+    // it 3.6 px apart are kept; among them some just past its edge and some just under 4 px apart.
+    let before = openNow(arena);
+    drag(arena.canvas, 120, 0, { shiftKey: true });
+    arena.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: Math.log(1.05) / 0.002, clientX: 200, clientY: 150, bubbles: true, cancelable: true }));
     await arena.advance(400);
-    const near = inPicture(3.6, 1.5);
-    const kept = wanted.filter((id) => near.includes(id) && !inPicture(4, 1).includes(id));
-    expect(kept.length).toBeGreaterThan(0);
+    const kept = before.filter((id) => inPicture(3.6, 1.5).includes(id) && !inPicture(4, 1).includes(id));
+    expect(kept.filter((id) => !inPicture(3.6, 1).includes(id)).length).toBeGreaterThan(0);
+    expect(kept.filter((id) => inPicture(3.6, 1).includes(id)).length).toBeGreaterThan(0);
     expect(sorted(openNow(arena))).toEqual(sorted([...new Set([...inPicture(4, 1), ...kept])]));
+    // Farther out: those near the picture but drawn closer than 3.6 px are closed.
+    before = openNow(arena);
+    arena.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: Math.log(1.25) / 0.002, clientX: 200, clientY: 150, bubbles: true, cancelable: true }));
+    await arena.advance(400);
+    expect(before.filter((id) => inPicture(0, 1.5).includes(id) && !inPicture(3.6, 1.5).includes(id)).length).toBeGreaterThan(0);
+    const still = before.filter((id) => inPicture(3.6, 1.5).includes(id) && !inPicture(4, 1).includes(id));
+    expect(sorted(openNow(arena))).toEqual(sorted([...new Set([...inPicture(4, 1), ...still])]));
   });
 
   it('on a whole chart with the 3D view shown alone, the sections it sees get taken entries and are drawn as chairs, not plates', async () => {

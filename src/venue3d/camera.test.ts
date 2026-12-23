@@ -211,9 +211,13 @@ describe('the cameras', () => {
   });
 
   it("the fit keeps every seat, the stage's front and the captions inside each preset's safe rectangle", async () => {
-    // And a hall with no stage, whose captions stand before its front rows with nothing beyond them.
-    const bare = structuredClone(sample('hall-50'));
-    for (const level of bare.levels) level.shapes = (level.shapes ?? []).filter((shape) => shape.kind !== 'stage');
+    // And a narrow theatre with no stage, three seats a row, whose captions stand before its front rows with nothing
+    // beyond them, so that they reach farther than any seat.
+    const bare = structuredClone(THEATRE);
+    for (const level of bare.levels) {
+      level.shapes = (level.shapes ?? []).filter((shape) => shape.kind !== 'stage');
+      for (const section of level.sections ?? []) for (const row of section.rows) row.seats = row.seats.slice(0, 3);
+    }
     for (const chart of [THEATRE, BALCONY, bare]) {
       for (const preset of ['desktop', 'panel', 'phone'] as CameraPreset[]) {
         const state = stateOf(chart, {});
