@@ -176,8 +176,8 @@ export function viewPart(core: Core): Pick<Core, 'publish' | 'halt' | 'unavailab
     // A field that is left out now and was there before is a change too.
     const keys = [...new Set([...Object.keys(next), ...Object.keys(core.state)])] as (keyof PickerState)[];
     if (keys.every((key) => next[key] === core.state[key])) return;
-    // Frozen: the views and the host it is handed to cannot write what a tap is decided by, such as the rule of
-    // accessible seats.
+    // Frozen: the views and the host it is handed to cannot write its fields, the rule of accessible seats that a tap
+    // is decided by among them.
     core.state = Object.freeze(next);
     for (const listener of [...listeners]) {
       try {
