@@ -188,7 +188,7 @@ function gpuDone(gl: WebGL2RenderingContext, now: () => number): () => boolean {
   };
 }
 
-export function createVenueView(element: HTMLElement, store: PickerStore, options: VenueViewOptions): VenueView {
+export function createVenueView(element: HTMLElement, store: Pick<PickerStore, 'openSection' | 'closeSection'>, options: VenueViewOptions): VenueView {
   const doc = element.ownerDocument;
   const win = doc.defaultView ?? window;
   const root = doc.createElement('div');

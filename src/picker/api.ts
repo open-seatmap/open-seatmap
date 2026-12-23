@@ -339,9 +339,12 @@ export interface VenueView {
   dispose(): void;
 }
 
-/** What `open-seatmap/venue3d` exports, as a host's loader hands it over. */
+/**
+ * What `open-seatmap/venue3d` exports, as a host's loader hands it over. A picker hands `mountVenueView` only the two
+ * calls of its store that the view makes, `openSection` and `closeSection`, in a frozen object.
+ */
 export interface Venue3dModule {
-  mountVenueView(element: HTMLElement, store: PickerStore, options: VenueViewOptions): VenueView;
+  mountVenueView(element: HTMLElement, store: Pick<PickerStore, 'openSection' | 'closeSection'>, options: VenueViewOptions): VenueView;
 }
 
 export interface PickerState {

@@ -46,6 +46,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 - The list's classes: a section's header is `button.sp-section-head`, which holds `.sp-section-name` and, for each category, a `.sp-section-line` that begins with its `.sp-section-dot`; `.sp-toggle`, `.sp-place-name`, `.sp-free-item` and `.sp-free-word` are gone. A row's label has `.sp-row-name` beside `.sp-row-label`. A seat's button holds `.sp-seat-label`, which is now the box of an optional `.sp-seat-glyph` and the `.sp-seat-number`, then its flag words (`.sp-seat-flag`) and, where its price differs from its section's, `.sp-seat-price`.
 - The list's top holds a row of Best available seats (`.sp-best-row`, a button that shows and hides the form under it) and a key of the marks the list shows (`.sp-legend`, hidden from a screen reader), before the places.
 - A seat's flag words in the list (`.sp-seat-flag`) are hidden from the eye, which sees the seat's mark instead; a screen reader still hears them in the seat's name.
+- The 3D view's module is given only the calls it needs: a picker hands `mountVenueView` only its store's `openSection` and `closeSection`, in a frozen object, and `Venue3dModule.mountVenueView` and `open-seatmap/venue3d`'s `mountVenueView` take `Pick<PickerStore, 'openSection' | 'closeSection'>`.
 
 ### Fixed
 

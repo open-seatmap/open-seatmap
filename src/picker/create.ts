@@ -46,7 +46,7 @@ import { mountView, type MountedView } from './list/list-view';
 import { createPlaces } from './list/section';
 import { createPickerStore } from './store';
 import { formatString } from './strings';
-import { venueMaker, type ViewHooks } from './venue/venue-host';
+import { sectionCalls, venueMaker, type ViewHooks } from './venue/venue-host';
 
 export interface Picker {
   /** Gives up the buyer's hold. Resolves when the service has answered, or could not be reached; never rejected. */
@@ -272,7 +272,7 @@ function mountViews(container: HTMLElement, store: PickerStore, options: PickerO
   for (const [id, maker] of makers) {
     if (id === 'map' || id === 'list') continue;
     const host = box();
-    const mounted = maker.mount(host, shared(id), options, { gone: () => gone(id), sections: shared(`${id}:seat`) });
+    const mounted = maker.mount(host, shared(id), options, { gone: () => gone(id), sections: sectionCalls(shared(`${id}:seat`)) });
     if (mounted !== undefined) others.push({ id, name: maker.name(options), host, mounted });
   }
   // The switch, in the order of the views: Map, then the views registered, then List.

@@ -19,9 +19,24 @@ import type { Chart } from '../../format/index';
 
 const made: Picker[] = [];
 const realGetContext = HTMLCanvasElement.prototype.getContext;
+/** Every store a picker of this file made, the newest last: the 3D module is handed none of them, and a test that stops and starts one reaches it here. */
+const stores = vi.hoisted((): PickerStore[] => []);
+
+vi.mock('../store', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../store')>();
+  return {
+    ...real,
+    createPickerStore: (options: PickerOptions): PickerStore => {
+      const store = real.createPickerStore(options);
+      stores.push(store);
+      return store;
+    },
+  };
+});
 
 afterEach(() => {
   for (const picker of made.splice(0)) picker.destroy();
+  stores.splice(0);
   Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
   Object.defineProperty(document, 'hidden', { value: false, configurable: true });
   Reflect.deleteProperty(HTMLCanvasElement.prototype, 'clientWidth');
@@ -55,7 +70,7 @@ interface Placement {
 /** A view of the stand-in module: what it was handed, and every call made of it. */
 interface FakeView extends VenueView {
   readonly options: VenueViewOptions;
-  readonly store: PickerStore;
+  readonly store: Pick<PickerStore, 'openSection' | 'closeSection'>;
   readonly placements: Placement[];
   /** Where the camera went: each flight, or cut, to the whole venue or to the view from a seat. */
   readonly shows: string[][];
@@ -278,6 +293,20 @@ const toggleOf = (root: ParentNode): HTMLButtonElement => {
 };
 const shownNow = (element: Element): boolean => element.closest('[hidden]') === null;
 
+/** Every member of the store but the two a 3D view's module calls, and the handle's acts: none of them is the module's. */
+const NOT_THE_MODULES = ['getState', 'subscribe', 'start', 'stop', 'settle', 'toggleSeat', 'acceptConfirmation', 'declineConfirmation', 'requestBestAvailable', 'requestPlaces', 'releaseHold', 'releaseOtherHold', 'setLevel', 'focusSeat', 'setHighlight', 'setBestAvailableOpen', 'setVisible', 'removeSeat', 'giveUpHold'];
+
+/** Whether what a module was handed holds exactly `openSection` and `closeSection`, frozen, and nothing of the list above. */
+function onlySectionCalls(handed: object): void {
+  expect(Object.isFrozen(handed)).toBe(true);
+  expect(Reflect.ownKeys(handed).map(String).sort()).toEqual(['closeSection', 'openSection']);
+  for (const name of NOT_THE_MODULES) expect(Reflect.get(handed, name)).toBeUndefined();
+  // A module that adds a call, or puts another in the place of one, changes nothing.
+  expect(Reflect.set(handed, 'acceptConfirmation', () => undefined)).toBe(false);
+  expect(Reflect.set(handed, 'openSection', () => undefined)).toBe(false);
+  expect(Reflect.get(handed, 'acceptConfirmation')).toBeUndefined();
+}
+
 function visibility(state: 'visible' | 'hidden'): void {
   Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
   Object.defineProperty(document, 'hidden', { value: state === 'hidden', configurable: true });
@@ -441,6 +470,31 @@ describe('the 3D view inside the picker', () => {
     expect(next.contains(fake.view.element)).toBe(true);
     expect(fake.view.active).toBe(true);
     expect([fake.mounts, fake.disposes]).toEqual([1, 0]);
+  });
+
+  it('the 3D module is handed only openSection and closeSection, in a frozen object: nothing that holds, gives up or answers a question for the buyer', async () => {
+    drawable();
+    const fake = fakeModule();
+    const gate = vi.fn<(request: AccessibleRequest) => Promise<boolean>>(() => Promise.resolve(true));
+    const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d', confirmAccessibleRequest: gate });
+    await p.advance();
+    expect(fake.mounts).toBe(1);
+    onlySectionCalls(fake.view.store);
+    // A tap on a wheelchair space asks the buyer, and only the buyer's yes in the foot goes on to the host.
+    fake.view.tap('S1-A-1', 'mouse', 60);
+    expect(p.picker.getState().confirmation).toEqual({ kind: 'wheelchair', seatId: 'S1-A-1' });
+    await p.advance(1000);
+    expect(p.picker.getState().confirmation).toEqual({ kind: 'wheelchair', seatId: 'S1-A-1' });
+    expect(gate).not.toHaveBeenCalled();
+    expect(writes(p.service)).toEqual([]);
+    // The same object in a host's panel, and after the view moves back into the frame: one view, one object.
+    const handed = fake.view.store;
+    p.picker.setVenuePanel(panelOf());
+    p.picker.showView('map');
+    p.picker.showView('venue3d');
+    await p.advance();
+    expect(fake.mounts).toBe(1);
+    expect(fake.view.store).toBe(handed);
   });
 
   it("the 3D view's section closes go through the one shared factory: a section it closes stays open in the store while the map has it", async () => {
@@ -740,8 +794,10 @@ describe('the 3D view inside the picker', () => {
     await q.advance(100);
     expect(q.picker.getState().sections[opened]).toBeDefined();
     // The store started again: the section is asked for again.
-    again.view.store.stop();
-    again.view.store.start();
+    const started = last(stores);
+    if (started === undefined) throw new Error('no store');
+    started.stop();
+    started.start();
     await q.advance(100);
     expect(ids(q.picker.getHold())).toEqual([best]);
     expect(q.picker.getState().sections[opened]).toBeDefined();

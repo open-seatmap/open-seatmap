@@ -709,6 +709,42 @@ describe('three views on one store', () => {
     expect(pressed(opened.container)).toEqual(['false', 'true', 'false']);
   });
 
+  it("a registered view's hooks.sections holds only openSection and closeSection, frozen, and counts its own opens in the picker's one count", async () => {
+    drawable();
+    const fake = fakeView();
+    const handed: Parameters<ViewMaker['mount']>[3][] = [];
+    registered.push(
+      registerViewMaker('venue3d', {
+        name: fake.maker.name,
+        mount: (host, store, options, hooks) => {
+          handed.push(hooks);
+          return fake.maker.mount(host, store, options, hooks);
+        },
+      }),
+    );
+    const p = await page({}, { split: true });
+    const hooks = handed[0];
+    if (hooks === undefined) throw new Error('the view was not mounted');
+    const sections: object = hooks.sections;
+    expect(Object.isFrozen(sections)).toBe(true);
+    expect(Reflect.ownKeys(sections).map(String).sort()).toEqual(['closeSection', 'openSection']);
+    for (const name of ['getState', 'subscribe', 'start', 'stop', 'settle', 'toggleSeat', 'acceptConfirmation', 'declineConfirmation', 'requestBestAvailable', 'requestPlaces', 'releaseHold', 'releaseOtherHold', 'setLevel', 'focusSeat', 'setHighlight', 'setBestAvailableOpen', 'setVisible']) {
+      expect(Reflect.get(sections, name), name).toBeUndefined();
+    }
+    expect(Reflect.set(sections, 'acceptConfirmation', () => undefined)).toBe(false);
+    expect(Reflect.get(sections, 'acceptConfirmation')).toBeUndefined();
+    // What it holds reaches the store: a section of a split chart is read once it opens it, and closed once it closes it.
+    expect(p.picker.getState().sections.S1).toBeUndefined();
+    hooks.sections.openSection('S1');
+    await p.advance(100);
+    expect(p.picker.getState().sections.S1).toBeDefined();
+    // A close of a section it never opened does nothing; its own close closes it.
+    hooks.sections.closeSection('S2');
+    hooks.sections.closeSection('S1');
+    await p.advance(100);
+    expect(p.picker.getState().sections.S1).toBeUndefined();
+  });
+
   it('with cart "host" no view draws .sp-cart or the hold summary, and the status region still says a seat became yours and each time mark', async () => {
     drawable();
     const p = await page({ cart: 'host' });

@@ -5,6 +5,7 @@
 import { describe, expectTypeOf, test } from 'vitest';
 import type { SeatFlag } from '../format/index';
 import type { SeatPickerHandle } from '../react/index';
+import type { mountVenueView } from '../venue3d/index';
 import type { AccessibleRequest, CartOffers, Picker, PickerOptions, PickerState, PickerStore, PickerView, Venue3dModule, VenueFailureCode, VenueStatus, VenueTier, cartOffers, probeVenueTier } from './index';
 
 describe('the handle of a picker', () => {
@@ -73,5 +74,15 @@ describe('the handle of a picker', () => {
     // @ts-expect-error a picker without setVenuePanel is not a Picker
     const partial: Picker = { ...({} as Omit<Picker, 'setVenuePanel'>) };
     void partial;
+  });
+
+  test('the 3D module is handed only the two calls of the store it makes, in the picker and in its own entry', () => {
+    expectTypeOf<Parameters<Venue3dModule['mountVenueView']>[1]>().toEqualTypeOf<Pick<PickerStore, 'openSection' | 'closeSection'>>();
+    expectTypeOf<Parameters<typeof mountVenueView>[1]>().toEqualTypeOf<Pick<PickerStore, 'openSection' | 'closeSection'>>();
+    const handed = {} as Parameters<Venue3dModule['mountVenueView']>[1];
+    // @ts-expect-error what the module is handed has no call that answers the buyer's question
+    handed.acceptConfirmation();
+    // @ts-expect-error nor one that holds a seat
+    handed.toggleSeat('S1-A-1');
   });
 });

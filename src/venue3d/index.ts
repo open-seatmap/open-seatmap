@@ -10,10 +10,11 @@ import { createVenueView } from './view';
  * Mounts the 3D view of the venue that `store` shows in `element`, and
  * answers it. It returns at once: the venue is built in short slices from the
  * first state `view.update` hands over, and `options.onReady()` follows its
- * first frame. The store is used only to open and close the sections the view
+ * first frame. Of the store it needs only `openSection` and `closeSection`,
+ * which are all a picker hands it, to open and close the sections the view
  * shows; the state comes through `view.update`. `view.dispose()` frees
  * everything, the renderer's context too.
  */
-export function mountVenueView(element: HTMLElement, store: PickerStore, options: VenueViewOptions): VenueView {
+export function mountVenueView(element: HTMLElement, store: Pick<PickerStore, 'openSection' | 'closeSection'>, options: VenueViewOptions): VenueView {
   return createVenueView(element, store, options);
 }

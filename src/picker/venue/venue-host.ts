@@ -58,10 +58,30 @@ export interface ViewHooks {
   /** The view can no longer be shown: the picker takes its button away, and shows the map where it was shown. */
   gone: () => void;
   /**
-   * The store again, with a count of open sections of its own in the picker's one count: a section opened through it
-   * stays open while the view closes the same section through the store it was handed, and the other way round.
+   * The store's `openSection` and `closeSection` again, and nothing else of it, with a count of open sections of its
+   * own in the picker's one count: a section opened through it stays open while the view closes the same section
+   * through the store it was handed, and the other way round.
    */
-  sections: PickerStore;
+  sections: SectionCalls;
+}
+
+/** The two calls of the store a 3D view's module makes: it opens and closes the sections it shows. */
+export type SectionCalls = Pick<PickerStore, 'openSection' | 'closeSection'>;
+
+/**
+ * The store's `openSection` and `closeSection`, in a frozen object that holds nothing else: what a 3D view's module is
+ * handed, so that it can neither hold nor give up a seat, nor answer a question for the buyer, nor add a call of its
+ * own to the object. Each call is handed on with the section's id alone, and gives nothing back.
+ */
+export function sectionCalls(store: SectionCalls): SectionCalls {
+  return Object.freeze({
+    openSection: (sectionId: string): void => {
+      store.openSection(sectionId);
+    },
+    closeSection: (sectionId: string): void => {
+      store.closeSection(sectionId);
+    },
+  });
 }
 
 /**
@@ -100,6 +120,8 @@ export const venueMaker = {
 
 function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () => Promise<Venue3dModule>, tier: 'full' | 'lite', hooks: ViewHooks): { places: Places; setPanel: (element: HTMLElement | null) => void; note: string } {
   const { doc, store, options } = ctx;
+  // What the module is handed of the store: its opens and closes of sections, counted as the view's, and no more.
+  const moduleSections = sectionCalls(store);
   const win = doc.defaultView;
   const matches = (media: string): boolean => typeof win?.matchMedia === 'function' && win.matchMedia(media).matches;
   // Read once: a finger's tap on a seat focuses it, for the host to show, rather than choosing it; and whether the key
@@ -343,7 +365,7 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
   function mount(module: Venue3dModule): void {
     waiting = undefined;
     try {
-      view = module.mountVenueView(box, store, {
+      view = module.mountVenueView(box, moduleSections, {
         tier,
         colours: coloursNow(),
         words,
