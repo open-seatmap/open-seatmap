@@ -52,6 +52,8 @@ const pressed = (container: HTMLElement): (string | null)[] => switchOf(containe
 const said = (container: HTMLElement): string[] => [...container.querySelectorAll('[role="status"] .sp-said > *')].map((line) => line.textContent ?? '');
 const message = (container: HTMLElement): string => container.querySelector('[role="status"] .sp-message')?.textContent ?? '';
 const creates = (service: MockService): unknown[] => service.calls.filter((call) => call.method === 'createHold');
+/** The calls that write a hold, from the call numbered `from` on. */
+const holdWrites = (service: MockService, from = 0): MockService['calls'] => service.calls.slice(from).filter((call) => call.method === 'createHold' || call.method === 'changeHold' || call.method === 'releaseHold');
 
 /** A view a test registers: a box with a bar and a slot, which records whether it is shown and whether it was unmounted. */
 function fakeView(): { maker: ViewMaker; shown: boolean[]; unmounted: number[]; parts: { element?: HTMLElement; bar?: HTMLElement; slot?: HTMLElement } } {
@@ -646,6 +648,36 @@ describe('three views on one store', () => {
     expect(later).toEqual(['map']);
   });
 
+  it("showView puts the focus on the shown view's button where it was in the view that went, or in the host's element that left the page; a focus outside the picker stays where it is", async () => {
+    drawable();
+    const p = await page({ initialView: 'list' });
+    await p.open('Stalls');
+    const [map, list] = switchOf(p.container);
+    if (map === undefined || list === undefined) throw new Error('no switch');
+    p.seat('S1-B-3').focus();
+    expect(document.activeElement).toBe(p.seat('S1-B-3'));
+    p.picker.showView('map');
+    expect(document.activeElement).toBe(map);
+    // A button of the host's element under the map's bar: the element leaves the page as the list is shown.
+    const mine = document.createElement('div');
+    const chip = document.createElement('button');
+    mine.append(chip);
+    p.picker.setOverlay(mine);
+    chip.focus();
+    expect(document.activeElement).toBe(chip);
+    p.picker.showView('list');
+    expect(mine.isConnected).toBe(false);
+    expect(document.activeElement).toBe(list);
+    // A focus outside the picker is the host's: it stays, both ways.
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    outside.focus();
+    p.picker.showView('map');
+    expect(document.activeElement).toBe(outside);
+    p.picker.showView('list');
+    expect(document.activeElement).toBe(outside);
+  });
+
   it('a third view registered with registerViewMaker sits between Map and List and is shown by showView', async () => {
     drawable();
     const fake = fakeView();
@@ -730,6 +762,17 @@ describe('three views on one store', () => {
     const free = p.seat('S1-B-5').getAttribute('aria-label') ?? '';
     expect(free.endsWith(text('seat.free'))).toBe(true);
     expect(said(p.container)).toEqual([free]);
+    p.picker.destroy();
+    // On the map too: a first hold, which a hold appearing by itself would not say, is said in the map's status region
+    // as a tap on the map says its seat.
+    drawable();
+    const map = await page({ cart: 'host' });
+    expect(map.picker.getView()).toBe('map');
+    map.picker.toggleSeat('S1-B-3');
+    await map.advance();
+    expect(ids(map.picker.getHold())).toEqual(['S1-B-3']);
+    expect(map.container.querySelector('.sp-map-view [role="status"]')).not.toBeNull();
+    expect(said(map.container)).toEqual([join(text('section.name', { name: 'Stalls' }), text('row.name', { name: 'B' }), text('seat.name', { name: '3' }), text('seat.yours'))]);
   });
 
   it('toggleSeat("S1-A-1") asks the wheelchair question, then confirmAccessibleRequest, and sends nothing before an exact true', async () => {
@@ -813,6 +856,72 @@ describe('three views on one store', () => {
     expect(p.service.calls.filter((call) => call.method === 'releaseHold')).toHaveLength(1);
     expect(p.picker.getHold()).toBeNull();
     expect(said(p.container)).toEqual([text('cart.empty')]);
+  });
+
+  it('removeSeat of a seat the hold does not have sends nothing and holds nothing', async () => {
+    const gate = vi.fn<(request: AccessibleRequest) => Promise<boolean>>(() => Promise.resolve(true));
+    const p = await page({ cart: 'host', holdPollSeconds: 5, confirmAccessibleRequest: gate });
+    await p.open('Stalls');
+    const before = said(p.container);
+    // No hold: a Remove of a free seat of an open section asks for nothing, nor does one of a wheelchair space.
+    p.picker.removeSeat('S1-B-3');
+    p.picker.removeSeat('S1-A-1');
+    expect(p.picker.getState().confirmation).toBeNull();
+    await p.advance(1000);
+    expect(holdWrites(p.service)).toEqual([]);
+    expect(gate).not.toHaveBeenCalled();
+    expect(p.picker.getHold()).toBeNull();
+    expect(said(p.container)).toEqual(before);
+    // A host's cart drawn a moment late: the hold ended in another window, a poll read it, and the Remove of its old
+    // seat comes after.
+    p.picker.toggleSeat('S1-B-3');
+    await p.advance();
+    const holdId = p.picker.getHold()?.holdId;
+    if (holdId === undefined) throw new Error('no hold');
+    await p.service.adapter('buyer-1').releaseHold(holdId, fresh());
+    await p.advance(6000);
+    expect(p.picker.getHold()).toBeNull();
+    const sent = p.service.calls.length;
+    p.picker.removeSeat('S1-B-3');
+    await p.advance(1000);
+    expect(holdWrites(p.service, sent)).toEqual([]);
+    expect(p.picker.getHold()).toBeNull();
+  });
+
+  it("a second removeSeat, or a second press of the cart's Remove, while the first is on its way sends nothing more; a seat on its way in is taken back", async () => {
+    for (const via of ['handle', 'cart'] as const) {
+      const p = await page(via === 'handle' ? { cart: 'host' } : {}, { latencyMs: 200 });
+      await p.open('Stalls');
+      await p.advance(500);
+      p.seat('S1-B-3').click();
+      await p.advance(500);
+      p.seat('S1-B-4').click();
+      await p.advance(500);
+      expect(ids(p.picker.getHold()), via).toEqual(['S1-B-3', 'S1-B-4']);
+      const sent = p.service.calls.length;
+      const remove = (): void => {
+        if (via === 'handle') p.picker.removeSeat('S1-B-3');
+        else p.container.querySelector<HTMLButtonElement>('.sp-cart .sp-remove')?.click();
+      };
+      remove();
+      expect(p.picker.getState().pending.remove, via).toEqual(['S1-B-3']);
+      remove();
+      await p.advance(1000);
+      expect(holdWrites(p.service, sent).map((call) => call.method), via).toEqual(['changeHold']);
+      expect(holdWrites(p.service, sent)[0]?.args[1], via).toMatchObject({ remove: { seats: ['S1-B-3'] } });
+      expect(ids(p.picker.getHold()), via).toEqual(['S1-B-4']);
+      p.picker.destroy();
+    }
+    // A seat on its way in: its Remove takes it back, and the hold that came with it is given up.
+    const q = await page({ cart: 'host' }, { latencyMs: 200 });
+    await q.open('Stalls');
+    await q.advance(500);
+    q.picker.toggleSeat('S1-B-5');
+    expect(q.picker.getState().pending.add).toEqual(['S1-B-5']);
+    q.picker.removeSeat('S1-B-5');
+    await q.advance(2000);
+    expect(holdWrites(q.service).map((call) => call.method)).toEqual(['createHold', 'releaseHold']);
+    expect(q.picker.getHold()).toBeNull();
   });
 
   it('with cart "host", answering the wheelchair question never leaves the focus on body: it lands on the foot group, named status.messages', async () => {

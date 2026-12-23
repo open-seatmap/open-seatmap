@@ -33,6 +33,10 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 - The map's line of words is in its foot, above the key, and names the seat under a mouse too.
 - The view switch reads Map, then List.
 
+### Fixed
+
+- A second press of a seat's Remove in the cart, while its removal is on its way, no longer takes the removal back.
+
 ### New string keys
 
 - `map.stage`

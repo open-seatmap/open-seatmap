@@ -88,7 +88,10 @@ export interface Picker {
    * seat (the wheelchair question in the view's foot, then the host's own).
    */
   toggleSeat(seatId: string): void;
-  /** Removes a seat of the hold as the cart's Remove does: of a split chart, by opening its section first. */
+  /**
+   * Removes a seat of the hold as the cart's Remove does: of a split chart, by opening its section first. A seat the
+   * hold does not have, or one already being given up, sends nothing.
+   */
   removeSeat(seatId: string): void;
   /** Gives up the whole hold as the cart's Give up all seats does, and says the outcome. */
   giveUpHold(): void;
@@ -96,7 +99,10 @@ export interface Picker {
   focusSeat(seatId: string | null): void;
   /** The store's `setHighlight`: the category drawn above the others, or none. */
   setHighlight(categoryId: string | null): void;
-  /** Shows a view of the picker's; a view it does not have is ignored. */
+  /**
+   * Shows a view of the picker's; a view it does not have is ignored. A focus in the view that goes, or in the host's
+   * element as it leaves the document, goes to the button of the view shown.
+   */
   showView(view: PickerView): void;
   /** The view shown. */
   getView(): PickerView;
@@ -275,11 +281,14 @@ function mountViews(container: HTMLElement, store: PickerStore, options: PickerO
   /**
    * Shows a view: its box in the container and the others out of it, the switch first in its bar, and the host's
    * element in its slot. A browser drops the focus of an element taken out of the document: where it was on a button
-   * of the switch, or in the host's element, it is put back once they are in their new place.
+   * of the switch, or in the host's element, it is put back once they are in their new place. Where it was anywhere
+   * else in the picker (the view that goes), or in the host's element that leaves the document with it, it goes to the
+   * button of the view shown, never to the page. A focus outside the picker is the host's, and stays where it is.
    */
   function show(next: (typeof views)[number]): void {
     const active = doc.activeElement;
-    const carried = active instanceof HTMLElement && (switcher.contains(active) || (overlay?.contains(active) ?? false)) ? active : undefined;
+    const within = active instanceof HTMLElement && (container.contains(active) || (overlay?.contains(active) ?? false)) ? active : undefined;
+    const carried = within !== undefined && (switcher.contains(within) || (overlay?.contains(within) ?? false));
     shown = next;
     for (const view of views) {
       view.button.setAttribute('aria-pressed', view === next ? 'true' : 'false');
@@ -289,7 +298,10 @@ function mountViews(container: HTMLElement, store: PickerStore, options: PickerO
     if (next.mounted.bar === undefined) switcher.remove();
     else next.mounted.bar.prepend(switcher);
     placeOverlay();
-    if (carried !== undefined && carried.isConnected && doc.activeElement !== carried) carried.focus({ preventScroll: true });
+    if (within !== undefined && (doc.activeElement !== within || !within.isConnected)) {
+      if (carried && within.isConnected) within.focus({ preventScroll: true });
+      else if (next.button.isConnected) next.button.focus();
+    }
     // What the view said while it was not shown is not said now: its status region comes back with nothing in it.
     next.host.querySelector('.sp-said')?.replaceChildren();
     for (const view of views) view.mounted.setShown(view === next);
