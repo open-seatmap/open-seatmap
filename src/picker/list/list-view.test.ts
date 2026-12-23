@@ -1314,6 +1314,20 @@ describe('the headers of the places, the seats and the top of the list', () => {
     expect(drawn(mixed.seat('S1-2-8').querySelector('.sp-seat-glyph'))).toEqual(drawn(markSvg(document, { state: 'free', flags: ['restricted_view'], colours: own }, 16)));
   });
 
+  it('a seat on its way into the hold keeps the ARIA 0.2.0 gave it: pressed, named with the word of a seat on its way, and not busy', async () => {
+    const r = await listRig();
+    await r.open('Stalls');
+    r.seat('S1-B-3').click();
+    expect(r.state().pending.add).toEqual(['S1-B-3']);
+    const button = r.seat('S1-B-3');
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(button.hasAttribute('aria-busy')).toBe(false);
+    expect(accessibleName(button)).toBe(`Stalls, Row B, Seat 3, ${text('seat.pending')}`);
+    await r.settle();
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(accessibleName(button)).toBe(`Stalls, Row B, Seat 3, ${text('seat.yours')}`);
+  });
+
   it("a seat whose category differs from its section's shows its price on a second line; no other seat shows a price", async () => {
     const r = await listRig({ chart: MIXED, picker: { categoryText: { A: { price: '10.00' }, B: { price: '20.00' }, P: { price: '30.00' }, R: { price: '5.00' } } } });
     await r.open('Front rows');
@@ -1411,6 +1425,31 @@ describe('the headers of the places, the seats and the top of the list', () => {
     await lost.settle();
     expect(lostRow?.hidden).toBe(false);
     expect(lostRow?.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it("on a split chart the key keeps the room of each flag's entry, unseen, until a section read has a seat of the flag, so that its height changes with no press of a seat", async () => {
+    const r = await listRig({ mock: { split: true } });
+    const items = [...(r.container.querySelector('.sp-list > .sp-legend')?.children ?? [])] as HTMLElement[];
+    const seen = (): string[] => items.filter((item) => !item.hidden && item.style.getPropertyValue('visibility') !== 'hidden').map((item) => item.textContent ?? '');
+    const laidOut = (): string[] => items.filter((item) => !item.hidden).map((item) => item.textContent ?? '');
+    const every = [text('seat.yours'), text('seat.taken'), text('seat.pending'), text('seat.wheelchair'), text('seat.companion'), text('seat.restrictedView')];
+    // No section read yet: no flag is known, and each flag's entry keeps its room, as a taken seat's does.
+    expect(r.state().sections).toEqual({});
+    expect(seen()).toEqual([text('seat.yours')]);
+    expect(laidOut()).toEqual(every);
+    // The stalls read, with their wheelchair space and companion seat: those entries show, in the room they had.
+    await r.open('Stalls');
+    expect(r.state().sections.S1).toBeDefined();
+    expect(seen()).toEqual([text('seat.yours'), text('seat.wheelchair'), text('seat.companion')]);
+    expect(laidOut()).toEqual(every);
+    // Every section read: a restricted view's entry, which no seat has, keeps its room still.
+    await r.open('Circle');
+    expect(Object.keys(r.state().sections).sort()).toEqual(['S1', 'S2']);
+    expect(laidOut()).toEqual(every);
+    // A chart that came whole knows its flags with its index: an entry no seat has is left out.
+    const whole = await listRig();
+    const wholeItems = [...(whole.container.querySelector('.sp-list > .sp-legend')?.children ?? [])] as HTMLElement[];
+    expect(wholeItems.filter((item) => !item.hidden).map((item) => item.textContent ?? '')).toEqual(every.slice(0, 5));
   });
 
   it('a standing area is a card with its summary line, the stepper and Reserve places; a table is a card of its seats', async () => {

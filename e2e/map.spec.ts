@@ -1111,6 +1111,33 @@ test("the popover of Best available seats closes when a style of the host's hide
   await expect(heading).toBeFocused();
 });
 
+test("a host's own button that takes the focus and calls openBestAvailable, as the docs write it, gets the focus back from the popover after a click of the mouse, in WebKit too, which gives a clicked button no focus", async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await page.goto('/demo/?chart=theatre-50');
+  await ready(page);
+  await settledReads(page);
+  await page.addStyleTag({ content: '#picker .sp-best-open { display: none; }' });
+  await page.evaluate(() => {
+    const own = document.createElement('button');
+    own.type = 'button';
+    own.id = 'host-best';
+    own.textContent = 'Best seats';
+    own.addEventListener('click', () => {
+      own.focus();
+      window.demo?.pickers[0]?.openBestAvailable();
+    });
+    document.querySelector('#picker')?.before(own);
+  });
+  const own = page.locator('#host-best');
+  const pop = page.locator('#picker .sp-best-pop');
+  await own.click();
+  await expect(pop.locator('.sp-best')).toBeVisible();
+  await expect(pop.locator('select')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(pop).toBeHidden();
+  await expect(own).toBeFocused();
+});
+
 test("on a busy page, where the browser drops the focus of the hidden Best available seats before the observer tells of its box, the focus goes to the heading of the cart all the same", async ({ page }) => {
   // The observers of the page speak only while the test lets them: as a busy page's observer speaks late, after the
   // browser has dropped the focus of an element a style takes off the page, in a task of its own.

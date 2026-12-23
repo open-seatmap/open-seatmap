@@ -287,6 +287,11 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
   let lastStatus: PickerState['status'] | undefined;
   let heldOf: { hold: Hold | null; seats: ReadonlySet<string> } = { hold: null, seats: new Set() };
   let locatorOf: { from: unknown[]; seats: Map<string, string>; flags: number } = { from: [], seats: new Map(), flags: 0 };
+  /**
+   * Whether the chart of this index came split, which is told once, as its index comes: a section of the index that
+   * is not read with it. The flags a split chart shows grow as its sections are read; a whole chart's never change.
+   */
+  let splitOf: { index: PickerState['index']; split: boolean } = { index: null, split: false };
 
   /**
    * Why a press changed nothing: the store's message, or that seats cannot be chosen. A press on a seat that changed
@@ -346,16 +351,22 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
 
   /**
    * The list's key: each mark of `KEY_MARKS` the list shows, the buyer's always; a flag's where a seat the store has
-   * read has it, and else left out; a taken seat's where a place the store reads has one, and a seat's on its way while
-   * one is, each kept laid out and unseen otherwise, so that the key's height changes with no press of a seat.
+   * read has it; a taken seat's where a place the store reads has one, and a seat's on its way while one is. An entry
+   * not shown is kept laid out and unseen, so that the key's height changes with no press of a seat: a flag's too on a
+   * split chart, whose next section read may bring the flag. A whole chart's flags are known with its index, and a
+   * flag's entry no seat of it has is left out.
    */
   function drawKey(state: PickerState): void {
+    if (state.index !== splitOf.index) {
+      splitOf = { index: state.index, split: (state.index?.levels ?? []).some((level) => (level.sections ?? []).some((section) => state.sections[section.id] === undefined)) };
+    }
     const has = { taken: Object.values(state.taken).some((seats) => seats.size > 0), pending: state.pending.add.length > 0, flags: locatorOf.flags };
     KEY_MARKS.forEach((mark, index) => {
       const item = keyItems[index];
       if (item === undefined) return;
-      if (mark.flags.length > 0) show(item, mark.when(has));
-      else if (mark.when(has)) item.style.removeProperty('visibility');
+      const shown = mark.when(has);
+      show(item, shown || mark.flags.length === 0 || splitOf.split);
+      if (shown) item.style.removeProperty('visibility');
       else item.style.setProperty('visibility', 'hidden');
     });
   }

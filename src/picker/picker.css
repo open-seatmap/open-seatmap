@@ -713,15 +713,21 @@
   clip: rect(0 0 0 0);
 }
 
-/* The key: each mark of the canvas the shown level has, drawn as the canvas draws it, then each category. */
+/*
+ * The key: each mark of the canvas the shown level has, drawn as the canvas draws it, then each category. The map's
+ * sits in the row of its foot, with no margin of its own; the list's keeps the margin of the list's parts (above).
+ */
 .sp-list .sp-legend {
   display: flex;
   flex: 1 1 12rem;
   flex-wrap: wrap;
   gap: 0.25rem 1rem;
-  margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.sp-list .sp-map-foot .sp-legend {
+  margin: 0;
 }
 
 .sp-list .sp-legend-item {
@@ -778,7 +784,28 @@
     border-color: Highlight;
   }
 
-  /* The marks of the key keep their colours: the map draws them in the system's colours here, as it draws the canvas. */
+  /*
+   * The mark before a seat's number is drawn in the button's text colour, which the system's is here, its figure cut
+   * out in `background`: the button's ground here, so that the figure still shows.
+   */
+  .sp-list .sp-seat {
+    --sp-background: ButtonFace;
+  }
+
+  /*
+   * The marks of the keys keep the colours they are given, which are the system's here: the map gives its key the
+   * colours it draws the canvas in, and the list's key takes the same from these properties.
+   */
+  .sp-list > .sp-legend {
+    --sp-background: Canvas;
+    --sp-text: CanvasText;
+    --sp-seat-free: CanvasText;
+    --sp-seat-taken: GrayText;
+    --sp-seat-taken-fill: Canvas;
+    --sp-seat-yours: Highlight;
+    --sp-seat-pending: Highlight;
+  }
+
   .sp-list .sp-legend-item > svg {
     forced-color-adjust: none;
   }
