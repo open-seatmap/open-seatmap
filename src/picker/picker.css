@@ -862,6 +862,65 @@
 }
 
 /*
+ * The labels over the 3D view, which the view places and shows (`.sp-venue-label`, each also `.sp-venue-label-<kind>`):
+ * a place's caption and the stage's name in a pill of the venue's dark, the name first; a row's letter alone; the pin
+ * over the buyer's seat in the buyer's colour; the words of the seat under a mouse in a white pill. Each part is a line.
+ */
+.sp-list .sp-venue-label {
+  max-width: 240px;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  font-size: 0.75rem;
+  line-height: 1.3;
+  pointer-events: none;
+}
+
+.sp-list .sp-venue-label > span {
+  display: block;
+}
+
+.sp-list .sp-venue-label-caption,
+.sp-list .sp-venue-label-stage {
+  padding: 4px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: #18181B;
+  color: #A1A1AA;
+  font-weight: 500;
+}
+
+.sp-list .sp-venue-label-caption > span:first-child,
+.sp-list .sp-venue-label-stage > span:first-child {
+  color: #FAFAFA;
+  font-size: 0.8125rem;
+  font-weight: 650;
+}
+
+.sp-list .sp-venue-label-row {
+  color: #A1A1AA;
+  font-weight: 600;
+}
+
+.sp-list .sp-venue-label-yours {
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: var(--sp-seat-yours, #1A7F37);
+  color: #FFFFFF;
+  font-size: 0.8125rem;
+  font-weight: 650;
+}
+
+.sp-list .sp-venue-label-tooltip {
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: #FFFFFF;
+  color: #09090B;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+}
+
+/*
  * The box of the React component, the `div` the list is drawn in: it fills
  * its container, as tall as a container that has a height, the list
  * scrolling inside. Of no weight (`:where`), so that a class of the host's on

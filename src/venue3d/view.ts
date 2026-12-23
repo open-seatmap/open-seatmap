@@ -182,6 +182,17 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
   const renderer = new WebGLRenderer({ canvas, antialias: tier === 'full' });
   const pixels = (): void => renderer.setPixelRatio(Math.min(win.devicePixelRatio || 1, tier === 'full' ? 2 : 1.5));
   pixels();
+  // Each frame draws its shadow maps inside the same render, before its picture: what they draw is counted apart, so
+  // that `inspect` says what the picture draws, the triangles the eye sees.
+  const shadowsDrew = { calls: 0, triangles: 0 };
+  const shadowMap = renderer.shadowMap;
+  const drawShadows = shadowMap.render;
+  shadowMap.render = (...args: Parameters<typeof drawShadows>): void => {
+    const { calls, triangles } = renderer.info.render;
+    drawShadows.apply(shadowMap, args);
+    shadowsDrew.calls = renderer.info.render.calls - calls;
+    shadowsDrew.triangles = renderer.info.render.triangles - triangles;
+  };
   const camera = new PerspectiveCamera();
   const labels = createLabels(layer);
   const listen = new AbortController();
@@ -385,6 +396,9 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
     clearTimeout(settleTimer);
     if (scene === null || cam === null || trip !== null) return;
     place(poseOf(cam));
+    // The scene is handed the camera's view before its chairs are sorted for it: the view from a seat sorts them by
+    // what the eye sees, and a flight that is a cut, where motion is reduced, lands before a frame has handed it over.
+    paint();
     scene.rebucket(camera);
     sync();
     request();
@@ -816,7 +830,7 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
       const look = cam?.mode === 'seat' ? cam.look : null;
       const orbit = cam?.mode === 'overview' ? cam.orbit : null;
       const info = renderer.info.render;
-      return { mode: cam?.mode ?? 'overview', fovDeg: look?.fov ?? orbit?.fov ?? camera.fov, yaw: look?.yaw ?? orbit?.az ?? 0, pitch: look?.pitch ?? orbit?.polar ?? 0, frames, drawCalls: info.calls, triangles: info.triangles, tier };
+      return { mode: cam?.mode ?? 'overview', fovDeg: look?.fov ?? orbit?.fov ?? camera.fov, yaw: look?.yaw ?? orbit?.az ?? 0, pitch: look?.pitch ?? orbit?.polar ?? 0, frames, drawCalls: info.calls - shadowsDrew.calls, triangles: info.triangles - shadowsDrew.triangles, tier };
     },
     setActive(next) {
       active = next;

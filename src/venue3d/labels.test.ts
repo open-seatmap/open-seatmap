@@ -58,6 +58,15 @@ function rowEndsApart(m: Mounted, width: number, height: number): number {
 }
 
 describe('the labels', () => {
+  it("each label is `.sp-venue-label` and `.sp-venue-label-<kind>`, no class of the host's frame or of its caption (`.sp-venue-stage`, `.sp-venue-caption`)", () => {
+    sized(80, 20);
+    const layer = document.createElement('div');
+    createLabels(layer).draw(
+      (['yours', 'tooltip', 'stage', 'caption', 'row'] as const).map((kind, k) => ({ key: `${kind}:${k}`, kind, parts: [kind], x: 100 + k * 200, y: 100 })),
+    );
+    expect([...layer.children].map((label) => label.className)).toEqual(['yours', 'tooltip', 'stage', 'caption', 'row'].map((kind) => `sp-venue-label sp-venue-label-${kind}`));
+  });
+
   it('the Yours pin wins over a caption it overlaps; at most 60 labels; row letters from an 18 px row spacing; no label at all in the seat view', async () => {
     sized(80, 20);
     const layer = document.createElement('div');
@@ -239,7 +248,7 @@ describe('the labels', () => {
       const map = overlay === undefined ? null : ({ state: 'on_sale', chartHash: '', chartPath: '/chart.json', categories: {}, rules: { holdSeconds: 600, maxSeatsPerOrder: 10 }, overlay: { sections: overlay } } as const);
       m.update({ ...m.state(), map, highlight } as PickerState, ['S1-1-1']);
       await m.advance(50);
-      return Object.fromEntries(shownLabels(m.view).filter((label) => !label.classList.contains('sp-venue-row')).map((label) => [label.textContent ?? '', label.style.getPropertyValue('opacity')]));
+      return Object.fromEntries(shownLabels(m.view).filter((label) => !label.classList.contains('sp-venue-label-row')).map((label) => [label.textContent ?? '', label.style.getPropertyValue('opacity')]));
     };
     const S1 = 'Place S1Band · $25.00';
     const GA1 = 'Place GA1Band · $25.00Free: 3';

@@ -9,7 +9,7 @@ import type { PickerState } from '../picker/index';
 import { rig, sample } from '../picker/rig.test';
 import { generateArena } from '../samples/arena';
 import { orbitPose } from './camera';
-import { lastRenderer } from './gl-rig.test';
+import { PICTURE_DRAWS, lastRenderer } from './gl-rig.test';
 import { mountVenueView } from './index';
 import { COLOURS, house, instanceSeats, named, stateOf } from './scene-rig.test';
 import { resolveHeights } from './heights';
@@ -910,5 +910,28 @@ describe('the view', () => {
     expect(fresh.length).toBeGreaterThan(0);
     const now = drawnChairs();
     expect(fresh.filter((id) => !now.includes(id))).toEqual([]);
+  });
+
+  it('inspect() counts the draw calls and triangles of the last frame\'s picture, and leaves out what the frame drew into its shadow maps', async () => {
+    const m = await mounted(THEATRE, { tier: 'full' });
+    ended.push(() => m.view.dispose());
+    expect(m.gl.drawn.length).toBeGreaterThan(0);
+    expect([m.view.inspect().drawCalls, m.view.inspect().triangles]).toEqual([PICTURE_DRAWS.calls, PICTURE_DRAWS.triangles]);
+  });
+
+  it('where motion is reduced, the cut to the view from a seat on the full tier draws the chairs by what the eye sees from its first frame: none behind the eye', async () => {
+    const chart = house(20, 10, 20, 50, 85);
+    const state = stateOf(chart);
+    const geometry = geometryOf(state);
+    const m = await mounted(chart, { preset: 'desktop', tier: 'full', state, reduced: true });
+    ended.push(() => m.view.dispose());
+    m.view.show('seat', 'C-15-10');
+    await m.advance(50);
+    expect(m.view.inspect().mode).toBe('seat');
+    const drawnChairs = (): string[] => named(m.scene(), 'chairs:').flatMap((mesh) => instanceSeats(mesh, geometry).map((seat) => seat.id));
+    expect(drawnChairs()).toContain('C-14-10');
+    expect(drawnChairs()).not.toContain('C-16-10');
+    await m.advance(1000);
+    expect(drawnChairs()).not.toContain('C-16-10');
   });
 });

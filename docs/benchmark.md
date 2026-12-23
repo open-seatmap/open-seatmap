@@ -1,6 +1,6 @@
 # The benchmark
 
-How fast the picker's map is on the largest chart the format allows, measured the same way every time and held to a budget, and how large the built package is, held to a budget of its own. This is for whoever changes the map, the store or the build: a change that takes either over its budget fails a check. A change that makes the map slower and stays within the budget passes; the numbers recorded beside the budget show it ("What the frame rules can see", below).
+How fast the picker's map is on the largest chart the format allows, measured the same way every time and held to a budget, and how large the built package is, held to a budget of its own; and, at the end, what the 3D view draws and how long the largest chart takes it to build, which its browser tests hold. This is for whoever changes the map, the store or the build: a change that takes either over its budget fails a check. A change that makes the map slower and stays within the budget passes; the numbers recorded beside the budget show it ("What the frame rules can see", below).
 
 ## Running it
 
@@ -215,7 +215,7 @@ Separate from the benchmark, and checked by `npm test` (`scripts/sizes.test.mjs`
 
 0.3.0 draws the map anew (plates, captions, seat numbers, a named stage, a mark for every state), shows three views on one store, lets a host draw its own cart and frames a 3D view, and the list draws the map's marks, with the map's own code, on the seats that have one and in a key; 0.2.0's 64 KiB left 3,099 bytes. The picker's entry and the list-only host were first given 80 KiB and 40 KiB, before the list's marks and key were drawn: with them, the picker's entry came to 80,207 bytes gzipped and the list-only host to 41,109, which is 149 bytes over 40 KiB. 88 KiB and 44 KiB hold both, with room for the 3D view's host in the picker.
 
-The 3D view's entry is measured as `dist/picker.js` is: the file as it is, unminified. It was first given 25 KiB, an estimate made before its cameras, flights, picking and labels were written. With them, and with the view from a seat's sorting of its chairs by what the eye sees, at the time of writing, the file is 35,775 bytes gzipped by that measure, and 27,469 bytes gzipped once minified (esbuild's `--minify`), which is what a buyer downloads through a host's build that minifies. 40 KiB holds it with room to spare.
+The 3D view's entry is measured as `dist/picker.js` is: the file as it is, unminified. It was first given 25 KiB, an estimate made before its cameras, flights, picking and labels were written. With them, and with the view from a seat's sorting of its chairs by what the eye sees, at the time of writing, the file is 35,891 bytes gzipped by that measure, and 27,553 bytes gzipped once minified (esbuild's `--minify`), which is what a buyer downloads through a host's build that minifies. 40 KiB holds it with room to spare.
 
 How they are measured:
 - **Gzipped** means Node's `zlib.gzipSync` at its default level, as a server sends a script.
@@ -224,6 +224,27 @@ How they are measured:
 - **Once minified** means the file as esbuild's `--minify` writes it from its standard input (`esbuild --minify < dist/picker.js`), gzipped as above.
 - **The sizes of the build as it is** that this section gives for the picker's entry (in bytes and gzipped) and for the 3D view's entry (gzipped), each as the file is, unminified, are held to the build by the same test: a change of one, made by the sources or by a new version of tsup, which builds both, fails `npm test` until it is written here anew. The list-only host's sizes are not checked, whether Vite minifies it, Vite builds it unminified or esbuild bundles it, because a new version of the bundler makes other bytes from the same sources; nor are the two entries' sizes once minified.
 
-At the time of writing, with the 3D view's host in it, `dist/picker.js` is 353,604 bytes, 87,364 gzipped by the rule's measure, unminified, and 66,522 gzipped once minified (esbuild's `--minify`), which is what a buyer downloads through a host's build that minifies. The list-only host, which Vite minifies as it builds it, is 154,834 bytes, 41,501 gzipped; built by Vite unminified, it is 57,744 gzipped. Other bundlers make other sizes of the same host: esbuild's minified bundle of it is about 2 KB larger gzipped (43,864). The 3D view's host is left out of the list-only host: the picker registers it with nothing a bundler must keep for a host that makes no picker.
+At the time of writing, with the 3D view's host in it, `dist/picker.js` is 353,604 bytes, 87,364 gzipped by the rule's measure, unminified, and 66,522 gzipped once minified (esbuild's `--minify`), which is what a buyer downloads through a host's build that minifies. Beside it, `dist/venue3d/index.js` is 125,909 bytes, 35,891 gzipped by the same measure and 27,553 once minified. The list-only host, which Vite minifies as it builds it, is 154,834 bytes, 41,501 gzipped; built by Vite unminified, it is 57,744 gzipped. Other bundlers make other sizes of the same host: esbuild's minified bundle of it is about 2 KB larger gzipped (43,864). The 3D view's host is left out of the list-only host: the picker registers it with nothing a bundler must keep for a host that makes no picker.
 
 The first rule holds the entry file alone. A host that uses the picker also loads the chunks the entry imports, and code that moves from the entry into a chunk makes this number smaller without making what a host loads smaller. The list-only rule bundles everything on its path and still sees such code. `npm run bench` records the size of every entry of the package beside these, alone and with the chunks it imports, and holds them to nothing.
+
+## The 3D view in a browser
+
+The browser tests of the 3D view (`e2e/venue3d.spec.ts`, the Playwright project `chromium-webgl`: Chromium drawing WebGL with SwiftShader, a renderer in software that draws the same pixels on every machine) open the site's page `/venue3d/` and hold what the view draws, and how the largest chart builds, to the 3D view's own budget. Each run writes what it measured in its output and in the test's annotations:
+
+```sh
+npm run build && npm run site:build && npx playwright test --project chromium-webgl
+```
+
+What the view draws is what `inspect()` gives: the draw calls and the triangles of its last frame's picture, over the whole venue at its fitted pose in the page's frame, and in the view from a seat. What a frame draws into the full tier's shadow maps is not among them.
+
+| Chart and view | Tier | Draw calls | Triangles | Budget |
+|---|---|---|---|---|
+| `theatre-50`, the whole venue | lite and full | 22 | 4,100 | 40 calls; 0.6 M triangles on lite, 1.5 M on full |
+| `balcony-heights`, the whole venue | lite and full | 22 | 2,240 | 40 calls; as above |
+| The arena of 30,000 seats, the whole venue | lite and full | 14 | 594,130 | 80 calls; as above |
+| A house of 3,200 seats 48 cm apart, rows 80 cm apart, from seat C-20-20 | full | 19 | 601,090 | 80 calls; 1.5 M triangles |
+
+The arena's whole venue on the lite tier comes within 1% of the lite tier's 0.6 M. In the view from a seat on the full tier, only the chairs in the picture and 10° round it are drawn, the 1,200 nearest the eye in full detail (`docs/picker.md`, "For open-seatmap/venue3d"); by distance alone, the same seat drew about 1.6 M triangles. The full tier draws the chairs it shows twice more, into the house light's shadow map and the stage key's: with those passes, that seat's frame drew 1,957,830 triangles in all.
+
+The arena's build, in a window narrower than 1,024 px, where the page gives no panel, once the map has drawn the arena, on the lite tier: from the mount of the view to its first frame, 191 to 305 ms in seven runs, against a target of 1.5 s, and no task of the build itself, its end included, longer than 50 ms. Two tasks beside the build may be longer, and the test records them and holds them to nothing: the mount, which makes the renderer and its WebGL context and returns before the build begins, took 12 to 83 ms, in a task of up to 86 ms; and the first frame was one task of 64 to 85 ms, most of it the compiling of the scene's shaders, which a renderer in software does on the processor. Both are the same for a chart of 50 seats. Measured on the computer of "The numbers" above, at the time of writing, the longest while the other browser tests ran beside it.

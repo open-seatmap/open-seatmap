@@ -36,6 +36,10 @@ export interface FakeGl {
   calls: string[];
 }
 
+/** What each frame of a stand-in renderer counts as drawn: into its shadow maps, and in its picture. */
+export const SHADOW_DRAWS = { calls: 2, triangles: 1000 } as const;
+export const PICTURE_DRAWS = { calls: 3, triangles: 300 } as const;
+
 const page = globalThis as { venueRenderers?: FakeGl[] };
 /** Every stand-in renderer made in this page, the newest last. */
 export const renderers: FakeGl[] = (page.venueRenderers ??= []);
@@ -52,16 +56,26 @@ export function fakeRenderers(three: typeof Three): typeof Three.WebGLRenderer {
   function FakeWebGLRenderer(params: { canvas?: HTMLCanvasElement; antialias?: boolean } = {}): object {
     const record: FakeGl = { params, pixelRatio: 1, width: 300, height: 150, drawn: [], calls: [] };
     renderers.push(record);
+    // What a frame draws, as three counts it: its shadow maps first, inside the same render, then its picture.
+    const info = { render: { calls: 0, triangles: 0 }, memory: { geometries: 0, textures: 0 } };
+    const shadowMap = {
+      enabled: false,
+      type: three.BasicShadowMap,
+      render: () => {
+        info.render.calls += SHADOW_DRAWS.calls;
+        info.render.triangles += SHADOW_DRAWS.triangles;
+      },
+    };
     return {
       domElement: params.canvas,
       toneMapping: three.NoToneMapping,
       toneMappingExposure: 0,
       outputColorSpace: three.LinearSRGBColorSpace,
       autoClear: true,
-      shadowMap: { enabled: false, type: three.BasicShadowMap },
+      shadowMap,
       xr: { enabled: false },
       state: { buffers: { depth: { getReversed: () => false } } },
-      info: { render: { calls: 0, triangles: 0 }, memory: { geometries: 0, textures: 0 } },
+      info,
       setPixelRatio: (ratio: number) => {
         record.pixelRatio = ratio;
       },
@@ -79,6 +93,11 @@ export function fakeRenderers(three: typeof Three): typeof Three.WebGLRenderer {
       clearDepth: () => undefined,
       compile: () => undefined,
       render: (scene: Three.Scene, camera: Three.PerspectiveCamera) => {
+        info.render.calls = 0;
+        info.render.triangles = 0;
+        shadowMap.render();
+        info.render.calls += PICTURE_DRAWS.calls;
+        info.render.triangles += PICTURE_DRAWS.triangles;
         record.drawn.push({ scene, camera, eye: camera.position.clone(), fov: camera.fov, at: performance.now() });
       },
       dispose: () => {

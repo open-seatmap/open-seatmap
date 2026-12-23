@@ -4,10 +4,10 @@ A format for seating plans, and a seat picker for the web that talks to any seat
 
 <p>
   <img src="docs/screenshots/map.png" width="360" alt="The picker's map of a sample arena of 30,000 seats: two rings of sections around a standing floor, with zoom buttons and a legend of the categories and of the marks of seats." />
-  <img src="docs/screenshots/list.png" width="360" alt="The picker's list of the same arena: the best-seats form, then section 101 open, its rows A to D of seats 1 to 20, each a button." />
+  <img src="docs/screenshots/list.png" width="360" alt="The picker's list of the same arena: the best-seats form and a key of the marks, then section 101 open under a header of its category and what is free in it, its rows A to D of seats 1 to 20, each a button." />
 </p>
 
-The picker draws a chart as a map a buyer drags, pinches and taps, and as a list that does the whole purchase with a keyboard and a screen reader. It holds seats; it never pays. A [demonstration site](https://open-seatmap.github.io/open-seatmap/) runs every part in the browser, against the mock.
+The picker draws a chart as a map a buyer drags, pinches and taps, as a lit 3D view of the venue where three is there to draw it, flying to each seat held, and as a list that does the whole purchase with a keyboard and a screen reader. It holds seats; it never pays. A [demonstration site](https://open-seatmap.github.io/open-seatmap/) runs every part in the browser, against the mock.
 
 ## What is here
 
@@ -17,6 +17,7 @@ The picker draws a chart as a map a buyer drags, pinches and taps, and as a list
 | `open-seatmap/format` | the types of a chart, the reference validator (`parseChart`, `validateChart`) and the split of a chart into an index and one document for each section |
 | `open-seatmap/build` | builders of rows, tables, labels and ranks, which refuse what the format would refuse |
 | `open-seatmap/picker` | `createPicker`, the picker on a page; its store, its list and its map for a host that draws itself; the countdown of a hold the host reads itself (`startHoldCountdown`); the adapter interface and the table of codes. Styles: `open-seatmap/picker.css` |
+| `open-seatmap/venue3d` | `mountVenueView`, the 3D view of the venue a picker loads as its third view (`venue3d`), built from the chart: real chairs, lights and shadows, each seat's state, the whole venue and the view from a seat. three is a peer dependency of this entry alone |
 | `open-seatmap/react` | `SeatPicker`, the picker as a React component, and `useSeatPickerState`, which follows the state of the picker a handle of it holds |
 | `open-seatmap/mock` | `createMockService`, a seating service kept in memory behind the adapter interface |
 | `open-seatmap/editor` | the model of a chart editor, which needs no library |

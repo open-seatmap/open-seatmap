@@ -141,7 +141,7 @@ export function createLabels(layer: HTMLElement): { draw(spots: readonly LabelSp
         let label = made.get(spot.key);
         if (label === undefined) {
           label = { element: doc.createElement('div'), text: '' };
-          label.element.className = `sp-venue-label sp-venue-${spot.kind}`;
+          label.element.className = `sp-venue-label sp-venue-label-${spot.kind}`;
           for (const [name, value] of [
             ['position', 'absolute'],
             ['left', '0'],

@@ -234,7 +234,7 @@ export function labelAt(label: HTMLElement): [number, number] {
 
 /** The labels shown, of a kind or all. */
 export const shownLabels = (view: VenueView, kind = ''): HTMLElement[] =>
-  [...view.element.querySelectorAll<HTMLElement>(`.sp-venue-label${kind === '' ? '' : `.sp-venue-${kind}`}`)].filter((label) => label.style.getPropertyValue('visibility') === 'visible');
+  [...view.element.querySelectorAll<HTMLElement>(`.sp-venue-label${kind === '' ? '' : `.sp-venue-label-${kind}`}`)].filter((label) => label.style.getPropertyValue('visibility') === 'visible');
 
 // Only when this file is the one being run: a file that imports the rig does not get this test with it.
 if (expect.getState().testPath?.endsWith('view-rig.test.ts') === true) {

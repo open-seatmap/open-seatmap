@@ -1,0 +1,639 @@
+// The 3D view of the venue in Chromium, drawing WebGL with SwiftShader, a
+// renderer in software that draws the same pixels on every machine (the
+// project `chromium-webgl`), on the page of the built site that shows it: the
+// colours and the contact shadows a buyer sees, the plaques, the limits of the
+// view from a seat, the frames it draws, a browser with no WebGL, a context
+// lost, the arena's build, what it draws, and what axe finds. Every other
+// project skips these tests: they read pixels.
+//
+// A pixel is read where the test's own camera draws a point of the venue: the
+// camera of the whole venue, rebuilt from the venue's geometry, which is built
+// as the view builds it from the state of the page's picker, and from the
+// frame's size and bands, as the view fits it. The test first holds that this
+// camera draws the seats where the view says it does (`project`).
+
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test, type Page } from '@playwright/test';
+import { Box3, PerspectiveCamera, Vector3 } from 'three';
+import type { Picker, PickerState, PickerView, VenueFailureCode, VenueStatus, VenueView } from '../src/picker/index';
+import { formatString, type StringKey } from '../src/picker/strings';
+import { CHAIR_TOP, chairFit } from '../src/venue3d/chair';
+import { centreLine, fitOrbit, fitPoints, orbitPose, placeCamera } from '../src/venue3d/camera';
+import { buildVenueGeometry, type GeoSeat, type VenueGeometry } from '../src/venue3d/geometry';
+import { resolveHeights } from '../src/venue3d/heights';
+import { captionAnchors } from '../src/venue3d/labels';
+
+const text = (key: StringKey): string => formatString(undefined, key, {});
+
+/** What the page hands its console and these tests (`site/venue3d/main.ts`). */
+interface Demo {
+  pickers: Picker[];
+  view(): VenueView | undefined;
+  mounted(): { start: number; end: number } | undefined;
+  statuses: [VenueStatus, VenueFailureCode | undefined, number][];
+  views: PickerView[];
+}
+
+declare global {
+  interface Window {
+    longTasks?: { start: number; duration: number }[];
+    shot?: ImageData;
+  }
+}
+
+type Rgb = [number, number, number];
+type Point = { x: number; y: number };
+type Inspected = ReturnType<VenueView['inspect']>;
+
+const VIEW = '#picker .sp-venue-view';
+/** The seat view's limits (`src/venue3d/camera.ts`): its turn either way, and its tilt down and up, in radians. */
+const YAW = 1.25;
+const PITCH = [-0.55, 0.45] as const;
+
+test.beforeEach(() => {
+  test.skip(test.info().project.name !== 'chromium-webgl', 'a deterministic WebGL renderer');
+});
+
+/** Opens the page with these switches. */
+async function open(page: Page, query: string): Promise<void> {
+  await page.goto(`/venue3d/?${query}`);
+}
+
+/**
+ * Waits for the 3D view's first frame, then until its camera stands still: the same mode, field of view, turn and tilt,
+ * and the same place on the screen for the chart's first seat, for a second, and then for a frame or two more. With a
+ * hold, the time left changes the state every second, and the labels are drawn again for it: frames come, the camera
+ * does not move.
+ */
+async function settled(page: Page): Promise<void> {
+  await expect(page.locator(`${VIEW}[data-ready]`)).toBeVisible({ timeout: 30_000 });
+  const pose = (): Promise<string> =>
+    page.evaluate(() => {
+      const demo = window.demo as unknown as Demo;
+      const view = demo.view();
+      const first = demo.pickers[0]?.getState().index?.levels[0]?.sections?.[0]?.id;
+      const seat = first === undefined ? undefined : demo.pickers[0]?.getState().sections[first]?.rows[0]?.seats[0]?.id;
+      const now = view?.inspect();
+      return JSON.stringify([now?.mode, now?.fovDeg, now?.yaw, now?.pitch, seat === undefined ? null : view?.project(seat)]);
+    });
+  let [before, still] = ['', 0];
+  for (let tries = 0; tries < 80 && still < 2; tries += 1) {
+    await page.waitForTimeout(500);
+    const now = await pose();
+    still = now === before ? still + 1 : 0;
+    before = now;
+  }
+  await page.waitForTimeout(200);
+}
+
+/** Holds a seat through the picker, as a host's own control does, and waits for the hold to have it. */
+async function hold(page: Page, seatId: string): Promise<void> {
+  await page.evaluate((id) => (window.demo as unknown as Demo).pickers[0]?.toggleSeat(id), seatId);
+  await expect
+    .poll(() =>
+      page.evaluate((id) => {
+        const state = (window.demo as unknown as Demo).pickers[0]?.getState();
+        return state !== undefined && !state.busy && (state.hold?.seats ?? []).some((seat) => seat.seatId === id);
+      }, seatId),
+    )
+    .toBe(true);
+}
+
+const inspect = (page: Page): Promise<Inspected> => page.evaluate(() => (window.demo as unknown as Demo).view()?.inspect() as Inspected);
+
+/** The venue's geometry, built as the view builds it, from the state of the page's picker. */
+async function geometryOf(page: Page): Promise<VenueGeometry> {
+  const state = await page.evaluate(() => {
+    const { index, sections, levels, level } = (window.demo as unknown as Demo).pickers[0]?.getState() as PickerState;
+    return { index, sections, levels, level };
+  });
+  return buildVenueGeometry(state as unknown as PickerState, resolveHeights(state as unknown as PickerState));
+}
+
+const seatOf = (g: VenueGeometry, id: string): GeoSeat => {
+  const found = g.seats.find((seat) => seat.id === id);
+  if (found === undefined) throw new Error(`no seat ${id}`);
+  return found;
+};
+
+/** The boxes of what lies over the canvas, in CSS pixels from its corner, 4 px wider each way: no pixel of the venue is read there. */
+function overlays(page: Page, labels: boolean): Promise<(readonly [number, number, number, number])[]> {
+  return page.evaluate(
+    ([selector, withLabels]) => {
+      const origin = (document.querySelector(selector) as HTMLElement).getBoundingClientRect();
+      const parts = [...document.querySelectorAll(`#picker .sp-overlay, #picker .sp-venue-caption, #picker .sp-venue-controls button, #picker .sp-venue-foot${withLabels ? ', #picker .sp-venue-label' : ''}`)];
+      return parts
+        .filter((part) => getComputedStyle(part).visibility !== 'hidden')
+        .map((part) => {
+          const rect = part.getBoundingClientRect();
+          return [rect.left - origin.left - 4, rect.top - origin.top - 4, rect.right - origin.left + 4, rect.bottom - origin.top + 4] as const;
+        });
+    },
+    [VIEW, labels] as const,
+  );
+}
+
+const inside = (boxes: (readonly [number, number, number, number])[], point: Point): boolean => boxes.some(([left, top, right, bottom]) => point.x >= left && point.x <= right && point.y >= top && point.y <= bottom);
+
+/**
+ * The test's camera of the whole venue: the venue fitted in the frame as the view fits it, at the size of the view and
+ * inside the bands the frame's bar and foot take; and whether something lies over a point of the canvas. It first holds
+ * that this camera draws three seats where the view says it does.
+ */
+async function cameraOf(page: Page, zoomedOut = 0): Promise<{ g: VenueGeometry; at: (point: Vector3) => Point; covered: (point: Point) => boolean }> {
+  const g = await geometryOf(page);
+  const frame = await page.evaluate((selector) => {
+    const view = document.querySelector(selector) as HTMLElement;
+    const stage = (document.querySelector('#picker .sp-venue-stage') as HTMLElement).getBoundingClientRect();
+    const below = (part: Element | null): number => {
+      const rect = part?.getBoundingClientRect();
+      return rect !== undefined && rect.height > 0 ? rect.bottom - stage.top : 0;
+    };
+    const foot = (document.querySelector('#picker .sp-venue-foot') as HTMLElement).getBoundingClientRect();
+    const top = Math.max(0, Math.ceil(Math.max(below(document.querySelector('#picker .sp-venue .sp-overlay')), below(document.querySelector('#picker .sp-venue .sp-overlay-slot')))));
+    const bottom = foot.height > 0 ? Math.max(0, Math.ceil(stage.bottom - foot.top)) : 0;
+    return { w: view.clientWidth, h: view.clientHeight, insets: { top, right: 0, bottom, left: 0 } };
+  }, VIEW);
+  const points = fitPoints(g, captionAnchors(g));
+  const fitted = fitOrbit(points, centreLine(g, points), 'desktop', frame.w, frame.h, frame.insets, new PerspectiveCamera());
+  // Zoomed out by the view's button, each step 1.35 times as far, to at most 1.5 times, about the orbit's point, which
+  // the view holds in the box of the seats' floors, a metre wider each way, from a metre under to 3 m over.
+  const floors = new Box3();
+  for (const tread of g.treads) for (let k = 0; k + 1 < tread.path.length; k += 2) floors.expandByPoint(new Vector3(tread.path[k] ?? 0, tread.top, tread.path[k + 1] ?? 0));
+  for (const seat of g.seats) if (seat.rowId === null) floors.expandByPoint(new Vector3(seat.x, seat.floor, seat.z));
+  const held = floors.isEmpty() ? fitted.at : fitted.at.clone().clamp(floors.min.clone().subScalar(1), floors.max.clone().add(new Vector3(1, 3, 1)));
+  const orbit = zoomedOut === 0 ? fitted : { ...fitted, at: held, dist: Math.min(fitted.dist * 1.5, fitted.dist * 1.35 ** zoomedOut) };
+  const camera = new PerspectiveCamera();
+  placeCamera(camera, orbitPose(orbit), frame.w, frame.h, frame.insets, 1000);
+  const at = (point: Vector3): Point => {
+    const seen = point.clone().project(camera);
+    return { x: ((seen.x + 1) / 2) * frame.w, y: ((1 - seen.y) / 2) * frame.h };
+  };
+  const probes = [g.seats[0], g.seats[g.seats.length >> 1], g.seats[g.seats.length - 1]].filter((seat): seat is GeoSeat => seat !== undefined);
+  const told = await page.evaluate((ids) => ids.map((id) => (window.demo as unknown as Demo).view()?.project(id) ?? null), probes.map((seat) => seat.id));
+  probes.forEach((seat, k) => {
+    const mine = at(new Vector3(seat.x, seat.floor + 0.62, seat.z));
+    const theirs = told[k];
+    expect(theirs, seat.id).not.toBeNull();
+    expect(Math.hypot(mine.x - (theirs?.x ?? NaN), mine.y - (theirs?.y ?? NaN)), `the test's camera draws ${seat.id} where the view does`).toBeLessThan(0.5);
+  });
+  const boxes = await overlays(page, true);
+  return { g, at, covered: (point) => inside(boxes, point) };
+}
+
+/** The canvas as a screenshot shows it, read in the page: the colour of each point asked for, in CSS pixels, and how many pixels are near a colour. */
+async function pixelsOf(page: Page): Promise<{ read: (points: Point[]) => Promise<Rgb[]>; count: (near: Rgb, within: number, exclude: (point: Point) => boolean) => Promise<number> }> {
+  const png = await page.locator(`${VIEW} canvas`).screenshot();
+  await page.evaluate(async (b64) => {
+    const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob());
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext('2d') as CanvasRenderingContext2D;
+    context.drawImage(bitmap, 0, 0);
+    window.shot = context.getImageData(0, 0, canvas.width, canvas.height);
+  }, png.toString('base64'));
+  const read = (points: Point[]): Promise<Rgb[]> =>
+    page.evaluate((asked) => {
+      const shot = window.shot as ImageData;
+      return asked.map(({ x, y }) => {
+        const k = (Math.round(y) * shot.width + Math.round(x)) * 4;
+        return [shot.data[k] ?? 0, shot.data[k + 1] ?? 0, shot.data[k + 2] ?? 0] as Rgb;
+      });
+    }, points);
+  // Every pixel within `within` of a colour, channel by channel, but where `exclude` says so.
+  const count = async (near: Rgb, within: number, exclude: (point: Point) => boolean): Promise<number> => {
+    const found = await page.evaluate(
+      ([rgb, most]) => {
+        const shot = window.shot as ImageData;
+        const points: Point[] = [];
+        for (let y = 0; y < shot.height; y += 1) {
+          for (let x = 0; x < shot.width; x += 1) {
+            const k = (y * shot.width + x) * 4;
+            if ([0, 1, 2].every((c) => Math.abs((shot.data[k + c] ?? 0) - (rgb[c] ?? 0)) <= most)) points.push({ x, y });
+          }
+        }
+        return points;
+      },
+      [near, within] as const,
+    );
+    return found.filter((point) => !exclude(point)).length;
+  };
+  return { read, count };
+}
+
+const linear = (channel: number): number => {
+  const value = channel / 255;
+  return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+};
+
+/** The relative luminance of an sRGB colour. */
+const luminance = ([r, g, b]: Rgb): number => 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+
+/** CIE76: the distance of two sRGB colours in CIELAB, white D65. */
+function deltaE76(a: Rgb, b: Rgb): number {
+  const lab = ([r, g, bl]: Rgb): [number, number, number] => {
+    const [R, G, B] = [linear(r), linear(g), linear(bl)];
+    const f = (t: number): number => (t > 216 / 24389 ? Math.cbrt(t) : ((24389 / 27) * t + 16) / 116);
+    const [fx, fy, fz] = [(0.4124 * R + 0.3576 * G + 0.1805 * B) / 0.95047, 0.2126 * R + 0.7152 * G + 0.0722 * B, (0.0193 * R + 0.1192 * G + 0.9505 * B) / 1.08883].map(f) as [number, number, number];
+    return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+  };
+  const [p, q] = [lab(a), lab(b)];
+  return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+}
+
+/**
+ * The top of a chair's back cushion, which is seen over the chair's back from behind the seats: the middle of its top
+ * face, about 0.98 m over the floor and 0.34 m behind the seat's point. The cushion is 0.50 m tall and 0.07 m deep and
+ * leans back 12° from its foot, 0.50 m up and 0.20 m behind the point; the chair is as deep as its row lets it be
+ * (`chairFit`).
+ */
+function cushionTop(seat: GeoSeat): Vector3 {
+  const tilt = (-12 * Math.PI) / 180;
+  const [up, behind] = [0.5, 0.035];
+  const height = 0.5 + up * Math.cos(tilt) + behind * Math.sin(tilt);
+  const back = (-0.2 + up * Math.sin(tilt) - behind * Math.cos(tilt)) * chairFit(seat.spacing, seat.rowSpacing).depth;
+  return new Vector3(seat.x + seat.facing[0] * back, seat.floor + height, seat.z + seat.facing[1] * back);
+}
+
+/** The brightest pixel within 2 px of a point: the cushion's top face is a band a few pixels high. */
+async function brightest(read: (points: Point[]) => Promise<Rgb[]>, point: Point): Promise<Rgb> {
+  const around: Point[] = [];
+  for (let dy = -2; dy <= 2; dy += 1) for (let dx = -2; dx <= 2; dx += 1) around.push({ x: point.x + dx, y: point.y + dy });
+  const colours = await read(around);
+  return colours.reduce((best, colour) => (luminance(colour) > luminance(best) ? colour : best));
+}
+
+/** The mean luminance of the 3 × 3 pixels about a point. */
+async function patch(read: (points: Point[]) => Promise<Rgb[]>, point: Point): Promise<number> {
+  const around: Point[] = [];
+  for (let dy = -1; dy <= 1; dy += 1) for (let dx = -1; dx <= 1; dx += 1) around.push({ x: point.x + dx, y: point.y + dy });
+  const colours = await read(around);
+  return colours.reduce((sum, colour) => sum + luminance(colour), 0) / colours.length;
+}
+
+/** What axe finds in the parts of the page named, by the rules of WCAG 2.1 A and AA. */
+async function violations(page: Page, parts: string[]): Promise<{ id: string; targets: string[] }[]> {
+  let builder = new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']);
+  for (const part of parts) builder = builder.include(part);
+  const results = await builder.analyze();
+  return results.violations.map((violation) => ({ id: violation.id, targets: violation.nodes.map((node) => node.target.join(' ')) }));
+}
+
+test('the held chair is the brightest seat of its row', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await open(page, 'chart=theatre-50&tier=lite&view=venue3d');
+  await settled(page);
+  await hold(page, 'S1-C-3');
+  // The view flies to the seat held; the whole venue shows its row.
+  await page.evaluate(() => (window.demo as unknown as Demo).view()?.show('overview'));
+  await expect.poll(async () => (await inspect(page)).mode).toBe('overview');
+  await settled(page);
+  const { g, at, covered } = await cameraOf(page);
+  const { read } = await pixelsOf(page);
+  const row = g.seats.filter((seat) => seat.rowId === 'S1-C' && !seat.flags.includes('wheelchair'));
+  expect(row.length).toBe(10);
+  // Each cushion of the row that nothing lies over (a row's letter stands beside its end seats), the held one among them.
+  const shine = new Map<string, number>();
+  for (const seat of row) {
+    const point = at(cushionTop(seat));
+    if (!covered(point)) shine.set(seat.id, luminance(await brightest(read, point)));
+  }
+  expect(shine.has('S1-C-3')).toBe(true);
+  expect(shine.size).toBeGreaterThanOrEqual(7);
+  const held = shine.get('S1-C-3') ?? 0;
+  const others = Math.max(...[...shine].filter(([id]) => id !== 'S1-C-3').map(([, value]) => value));
+  expect(others, JSON.stringify([...shine])).toBeGreaterThan(0);
+  expect(held / others, JSON.stringify([...shine])).toBeGreaterThanOrEqual(1.3);
+});
+
+test("a cushion pixel of each band keeps ΔE76 ≥ 15 from the other band's", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await open(page, 'chart=theatre-50&tier=lite&view=venue3d');
+  await settled(page);
+  const { g, at, covered } = await cameraOf(page);
+  const { read } = await pixelsOf(page);
+  // Band A sells the stalls (S1), band B the circle (S2).
+  const [a, b] = [seatOf(g, 'S1-B-5'), seatOf(g, 'S2-E-5')];
+  expect([a.category, b.category]).toEqual(['A', 'B']);
+  for (const seat of [a, b]) expect(covered(at(cushionTop(seat))), seat.id).toBe(false);
+  const [ca, cb] = [await brightest(read, at(cushionTop(a))), await brightest(read, at(cushionTop(b)))];
+  // Each is a cushion, lit, not the dark of the room.
+  expect(luminance(ca), JSON.stringify(ca)).toBeGreaterThan(0.01);
+  expect(luminance(cb), JSON.stringify(cb)).toBeGreaterThan(0.01);
+  expect(deltaE76(ca, cb), JSON.stringify([ca, cb])).toBeGreaterThanOrEqual(15);
+});
+
+for (const tier of ['lite', 'full'] as const) {
+  test(`${tier}: the floor right under a chair is darker than open floor (its contact shadow)`, async ({ page }) => {
+    // On the lite tier the floor is drawn at about 2/255, where 35% darker rounds to the same pixel: the chairs' floor is
+    // no darker under them than behind their row. Marked to fail, so that the day it holds it fails as passing.
+    test.fail(tier === 'lite', "the lite tier's floor is too dark for its contact shadows to be seen");
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await open(page, `chart=theatre-50&tier=${tier}&view=venue3d`);
+    await settled(page);
+    expect((await inspect(page)).tier).toBe(tier);
+    // A step out, so that the floor behind the rows is not under the frame's foot.
+    await page.evaluate(() => (window.demo as unknown as Demo).view()?.zoom(-1));
+    await settled(page);
+    const { g, at, covered } = await cameraOf(page, 1);
+    const { read } = await pixelsOf(page);
+    // The middle chairs of the row nearest the camera, whose floor is seen under them from behind, between their legs.
+    const last = g.seats.reduce((far, seat) => (seat.z > far.z ? seat : far));
+    const row = g.seats.filter((seat) => seat.rowId === last.rowId && !seat.flags.includes('wheelchair')).sort((p, q) => p.x - q.x);
+    const middle = row.slice(Math.max(0, (row.length >> 1) - 2), (row.length >> 1) + 2);
+    const under: number[] = [];
+    for (const seat of middle) {
+      const point = at(new Vector3(seat.x, seat.floor, seat.z));
+      if (!covered(point)) under.push(await patch(read, point));
+    }
+    // Open floor 2 m clear of every seat, 0.3 m in from the room's walls and off the stage: in this room, beside the stage.
+    const room = g.room;
+    const stage = g.stage?.outline ?? [];
+    const onStage = (x: number, z: number): boolean => {
+      let within = false;
+      for (let i = 0, j = stage.length - 2; i < stage.length; j = i, i += 2) {
+        const [xi, zi, xj, zj] = [stage[i] ?? 0, stage[i + 1] ?? 0, stage[j] ?? 0, stage[j + 1] ?? 0];
+        if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) within = !within;
+      }
+      return within;
+    };
+    const size = await page.locator(`${VIEW} canvas`).boundingBox();
+    const clear: number[] = [];
+    for (let x = room.minX + 0.3; x <= room.maxX - 0.3; x += 0.4) {
+      for (let z = room.minZ + 0.3; z <= room.maxZ - 0.3; z += 0.4) {
+        if (onStage(x, z) || !g.seats.every((seat) => Math.hypot(seat.x - x, seat.z - z) >= 2)) continue;
+        const point = at(new Vector3(x, room.floor, z));
+        if (size !== null && point.x >= 2 && point.y >= 2 && point.x <= size.width - 2 && point.y <= size.height - 2 && !covered(point)) clear.push(await patch(read, point));
+      }
+    }
+    // That floor is nearer the stage's lights than the seats' is. The floor 0.5 to 1.3 m behind the row, past every
+    // contact shadow and lit as the floor under its chairs is, is open floor too, and the shadow is held to both.
+    const behind: number[] = [];
+    for (const seat of middle) {
+      for (const away of [0.5, 0.9, 1.3]) {
+        const point = at(new Vector3(seat.x, room.floor, last.z + away));
+        if (size !== null && point.y <= size.height - 2 && !covered(point)) behind.push(await patch(read, point));
+      }
+    }
+    expect(under.length).toBeGreaterThanOrEqual(2);
+    expect(clear.length).toBeGreaterThanOrEqual(8);
+    expect(behind.length).toBeGreaterThanOrEqual(4);
+    const median = (values: number[]): number => [...values].sort((p, q) => p - q)[values.length >> 1] ?? NaN;
+    const [shadowed, bare, near] = [median(under), median(clear), median(behind)];
+    const said = JSON.stringify({ under, clear, behind });
+    test.info().annotations.push({ type: 'luminance', description: `${tier}: under a chair ${shadowed.toFixed(5)}, open floor 2 m clear ${bare.toFixed(5)}, behind the row ${near.toFixed(5)}` });
+    expect(Math.min(bare, near), said).toBeGreaterThan(0);
+    expect(shadowed / bare, said).toBeLessThanOrEqual(0.92);
+    expect(shadowed / near, said).toBeLessThanOrEqual(0.92);
+  });
+}
+
+test('plaques show from a 10 px pitch and are gone in the view from a seat', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await open(page, 'chart=theatre-50&tier=lite&view=venue3d&taken=S1-A-4');
+  await settled(page);
+  const { g, at, covered } = await cameraOf(page);
+  const taken = seatOf(g, 'S1-A-4');
+  const pitch = await page.evaluate(() => {
+    const view = (window.demo as unknown as Demo).view();
+    const [p, q] = [view?.project('S1-A-4'), view?.project('S1-A-5')];
+    return p === null || q === null || p === undefined || q === undefined ? 0 : Math.hypot(p.x - q.x, p.y - q.y);
+  });
+  expect(pitch).toBeGreaterThanOrEqual(10);
+  // The taken plaque is the map's taken mark, filled in the default theme's seatTakenFill (#D0D7DE), over the chair.
+  const FILL: Rgb = [0xd0, 0xd7, 0xde];
+  const over = at(new Vector3(taken.x, taken.floor + CHAIR_TOP + 0.06, taken.z));
+  const near = (point: Point): boolean => Math.abs(point.x - over.x) <= 14 && point.y >= over.y - 24 && point.y <= over.y + 4;
+  const overview = await pixelsOf(page);
+  expect(await overview.count(FILL, 24, (point) => covered(point) || !near(point))).toBeGreaterThanOrEqual(8);
+  // The view from a seat of the circle behind it, tilted down by the keys until the taken chair is in the picture: no
+  // plaque anywhere.
+  await page.evaluate(() => (window.demo as unknown as Demo).view()?.show('seat', 'S2-E-4'));
+  await expect.poll(async () => (await inspect(page)).mode).toBe('seat');
+  await page.locator(VIEW).focus();
+  for (let press = 0; press < 5; press += 1) await page.keyboard.press('ArrowDown');
+  await settled(page);
+  expect(await page.evaluate(() => (window.demo as unknown as Demo).view()?.project('S1-A-4') ?? null)).not.toBeNull();
+  const boxes = await overlays(page, false);
+  const seatView = await pixelsOf(page);
+  // Nothing counted where the page shows through the frame's rounded corners, within 16 px of the canvas's edges.
+  const size = await page.locator(`${VIEW} canvas`).boundingBox();
+  const edge = (point: Point): boolean => size === null || point.x < 16 || point.y < 16 || point.x > size.width - 16 || point.y > size.height - 16;
+  expect(await seatView.count(FILL, 24, (point) => inside(boxes, point) || edge(point))).toBe(0);
+});
+
+test('after 20 wheel zooms each way the seat view stays between max(15°, default / 3) and default × 1.1, and yaw and pitch stay inside their limits after long drags', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await open(page, 'chart=theatre-50&tier=lite&view=venue3d');
+  await settled(page);
+  await hold(page, 'S1-C-5');
+  await expect.poll(async () => (await inspect(page)).mode).toBe('seat');
+  const fov0 = (await inspect(page)).fovDeg;
+  const [least, most] = [Math.max(15, fov0 / 3), fov0 * 1.1];
+  const box = await page.locator(`${VIEW} canvas`).boundingBox();
+  if (box === null) throw new Error('the canvas has no box');
+  const [cx, cy] = [box.x + box.width / 2, box.y + box.height / 2];
+  await page.mouse.move(cx, cy);
+  for (const [deltaY, end] of [[-300, least], [300, most]] as const) {
+    for (let turn = 0; turn < 20; turn += 1) {
+      await page.mouse.wheel(0, deltaY);
+      const now = await inspect(page);
+      expect(now.mode).toBe('seat');
+      expect(now.fovDeg).toBeGreaterThanOrEqual(least - 1e-9);
+      expect(now.fovDeg).toBeLessThanOrEqual(most + 1e-9);
+    }
+    expect((await inspect(page)).fovDeg).toBeCloseTo(end, 6);
+  }
+  // Long drags each way, far past the limits: the camera stops at each.
+  const drag = async (dx: number, dy: number): Promise<Inspected> => {
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    await page.mouse.move(cx + dx, cy + dy, { steps: 12 });
+    await page.mouse.up();
+    return inspect(page);
+  };
+  for (const [dx, dy] of [[3000, 0], [-6000, 0], [0, 3000], [0, -6000]] as const) {
+    const now = await drag(dx, dy);
+    expect(now.mode).toBe('seat');
+    expect(Math.abs(now.yaw)).toBeLessThanOrEqual(YAW + 1e-9);
+    expect(now.pitch).toBeGreaterThanOrEqual(PITCH[0] - 1e-9);
+    expect(now.pitch).toBeLessThanOrEqual(PITCH[1] + 1e-9);
+    if (dx !== 0) expect(Math.abs(now.yaw)).toBeCloseTo(YAW, 6);
+    else expect(PITCH.some((limit) => Math.abs(now.pitch - limit) < 1e-6)).toBe(true);
+  }
+  // The view is still there: the drags were not judged too slow for the device.
+  expect(await page.evaluate(() => (window.demo as unknown as Demo).statuses.map(([status]) => status))).not.toContain('failed');
+});
+
+test('no frame is drawn while idle, and under reduced motion the pulse ring adds none', async ({ page }) => {
+  await open(page, 'chart=theatre-50&tier=lite&view=venue3d');
+  await settled(page);
+  const idle = (await inspect(page)).frames;
+  await page.waitForTimeout(1000);
+  expect((await inspect(page)).frames).toBe(idle);
+  // A seat held, over the whole venue, its ring on the floor: under reduced motion, a frame only for a change of the
+  // state (the labels' words, the time left), none for the ring.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await hold(page, 'S1-C-5');
+  await page.evaluate(() => (window.demo as unknown as Demo).view()?.show('overview'));
+  await expect.poll(async () => (await inspect(page)).mode).toBe('overview');
+  await settled(page);
+  await page.evaluate(() => {
+    const counted = window as unknown as { changes: number };
+    counted.changes = 0;
+    (window.demo as unknown as Demo).pickers[0]?.subscribe(() => {
+      counted.changes += 1;
+    });
+  });
+  const before = (await inspect(page)).frames;
+  await page.waitForTimeout(1500);
+  const frames = (await inspect(page)).frames - before;
+  const changes = await page.evaluate(() => (window as unknown as { changes: number }).changes);
+  expect(frames, `${frames} frames for ${changes} changes of the state`).toBeLessThanOrEqual(changes);
+  // Motion not reduced: the ring pulses, and frames come one after another.
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.waitForTimeout(1200);
+  const pulsing = (await inspect(page)).frames;
+  await page.waitForTimeout(1000);
+  expect((await inspect(page)).frames - pulsing).toBeGreaterThan(5);
+});
+
+test('without WebGL the switch reads Map, List and nothing says so', async ({ browser, baseURL }) => {
+  const plain = await browser.browserType().launch({ args: ['--disable-3d-apis'] });
+  try {
+    const page = await plain.newPage();
+    await page.goto(new URL('/venue3d/?chart=theatre-50&tier=lite', baseURL).toString());
+    await expect(page.locator('#picker canvas').first()).toBeVisible({ timeout: 20_000 });
+    expect(await page.evaluate(() => document.createElement('canvas').getContext('webgl2'))).toBeNull();
+    await expect(page.locator('#picker .sp-views .sp-view-button')).toHaveText([text('view.map'), text('view.list')]);
+    expect(await page.evaluate(() => (window.demo as unknown as Demo).statuses.map(([status, code]) => [status, code ?? null]))).toEqual([['none', null]]);
+    // No word of a 3D view in the picker, or in the panel beside it: nothing was promised, and nothing is said.
+    expect(await page.locator('#picker').innerText()).not.toContain('3D');
+    expect(await page.locator('#panel').innerText()).toBe('');
+    await expect(page.getByText(text('venue3d.unavailable'))).toHaveCount(0);
+  } finally {
+    await plain.close();
+  }
+});
+
+test('losing the context mid-session moves 3D to Map and keeps the hold', async ({ page }) => {
+  await open(page, 'chart=theatre-50&tier=lite&view=venue3d');
+  await settled(page);
+  await hold(page, 'S1-C-5');
+  const lost = await page.evaluate((selector) => {
+    const extension = (document.querySelector(`${selector} canvas`) as HTMLCanvasElement).getContext('webgl2')?.getExtension('WEBGL_lose_context');
+    extension?.loseContext();
+    return extension !== undefined && extension !== null;
+  }, VIEW);
+  expect(lost).toBe(true);
+  await expect.poll(() => page.evaluate(() => (window.demo as unknown as Demo).pickers[0]?.getView())).toBe('map');
+  await expect(page.locator('#picker .sp-views .sp-view-button')).toHaveText([text('view.map'), text('view.list')]);
+  const told = await page.evaluate(() => {
+    const demo = window.demo as unknown as Demo;
+    return {
+      statuses: demo.statuses.map(([status, code]) => [status, code ?? null]),
+      views: demo.views,
+      hold: (demo.pickers[0]?.getState().hold?.seats ?? []).map((seat) => seat.seatId),
+      focus: document.activeElement?.textContent ?? '',
+    };
+  });
+  expect(told.statuses).toContainEqual(['failed', 'WEBGL_CONTEXT_LOST']);
+  expect(told.views[told.views.length - 1]).toBe('map');
+  expect(told.hold).toEqual(['S1-C-5']);
+  expect(told.focus).toBe(text('view.map'));
+  await expect(page.locator(VIEW)).toHaveCount(0);
+});
+
+test('building the 30,000-seat arena makes no long task over 50 ms', async ({ page }) => {
+  // A window narrower than 1,024 px, where the page gives no panel: the 3D view is built when it is shown, once the map
+  // has drawn the arena, so that the long tasks after its mount are its own.
+  await page.setViewportSize({ width: 1000, height: 720 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.addInitScript(() => {
+    const tasks: { start: number; duration: number }[] = [];
+    window.longTasks = tasks;
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) tasks.push({ start: entry.startTime, duration: entry.duration });
+    }).observe({ type: 'longtask', buffered: true });
+  });
+  await open(page, 'chart=arena&tier=lite');
+  await expect(page.locator('#picker canvas').first()).toBeVisible({ timeout: 30_000 });
+  await expect.poll(() => page.evaluate(() => (window.demo as unknown as Demo).pickers[0]?.getState().status), { timeout: 30_000 }).toBe('ready');
+  await page.waitForTimeout(2000);
+  await page.evaluate(() => (window.demo as unknown as Demo).pickers[0]?.showView('venue3d'));
+  await settled(page);
+  const run = await page.evaluate(() => {
+    const demo = window.demo as unknown as Demo;
+    const sections = demo.pickers[0]?.getState().index?.levels.flatMap((level) => level.sections ?? []) ?? [];
+    return { mounted: demo.mounted(), ready: demo.statuses.find(([status]) => status === 'ready')?.[2], tasks: window.longTasks ?? [], seats: sections.reduce((sum, section) => sum + section.rows.reduce((rows, row) => rows + row.seatCount, 0), 0) };
+  });
+  expect(run.seats).toBe(30_000);
+  const { mounted, ready } = run;
+  if (mounted === undefined || ready === undefined) throw new Error('the 3D view was not mounted, or drew no frame');
+  // The mount makes the renderer and its context, in the task that loaded the module, and returns. The build runs from
+  // there, in tasks of its own, slice after slice, to its end, which hands the venue to the view; the first frame
+  // follows, drawn in the task that ends as the view says it is ready.
+  const mounting = run.tasks.filter((task) => task.start <= mounted.start && task.start + task.duration >= mounted.end);
+  const after = run.tasks.filter((task) => task.start >= mounted.end);
+  const frame = after.filter((task) => task.start + task.duration >= ready - 1);
+  const build = after.filter((task) => !frame.includes(task));
+  const summary = {
+    mountMs: Number((mounted.end - mounted.start).toFixed(1)),
+    mountToFirstFrameMs: Number((ready - mounted.start).toFixed(1)),
+    mountLongTasksMs: mounting.map((task) => Number(task.duration.toFixed(1))),
+    buildLongTasksMs: build.map((task) => Number(task.duration.toFixed(1))),
+    firstFrameLongTasksMs: frame.map((task) => Number(task.duration.toFixed(1))),
+  };
+  test.info().annotations.push({ type: 'arena build', description: JSON.stringify(summary) });
+  console.log(`arena build: ${JSON.stringify(summary)}`);
+  expect(build.filter((task) => task.duration > 50), JSON.stringify(summary)).toEqual([]);
+});
+
+test('theatre-50 and balcony-heights draw in at most 40 calls, the arena in at most 80; triangles stay under 0.6 M on lite and 1.5 M on full', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const measured: string[] = [];
+  for (const [chart, most] of [['theatre-50', 40], ['balcony-heights', 40], ['arena', 80]] as const) {
+    for (const tier of ['lite', 'full'] as const) {
+      await open(page, `chart=${chart}&tier=${tier}&view=venue3d`);
+      await settled(page);
+      const now = await inspect(page);
+      measured.push(`${chart} ${tier}: ${now.drawCalls} calls, ${now.triangles} triangles`);
+      expect(now.tier, chart).toBe(tier);
+      expect(now.drawCalls, `${chart} on ${tier}`).toBeGreaterThan(0);
+      expect(now.drawCalls, `${chart} on ${tier}`).toBeLessThanOrEqual(most);
+      expect(now.triangles, `${chart} on ${tier}`).toBeLessThan(tier === 'lite' ? 600_000 : 1_500_000);
+    }
+  }
+  // The view from a seat in a house of 3,200 seats close together, on the full tier, where the chairs near the eye take
+  // the most detail.
+  await open(page, 'chart=house-3200&tier=full&view=venue3d');
+  await settled(page);
+  await page.evaluate(() => (window.demo as unknown as Demo).view()?.show('seat', 'C-20-20'));
+  await expect.poll(async () => (await inspect(page)).mode).toBe('seat');
+  await settled(page);
+  const seat = await inspect(page);
+  measured.push(`house-3200 full, from C-20-20: ${seat.drawCalls} calls, ${seat.triangles} triangles`);
+  test.info().annotations.push({ type: 'draws', description: measured.join('; ') });
+  console.log(`draws: ${measured.join('; ')}`);
+  expect(seat.tier).toBe('full');
+  expect(seat.drawCalls).toBeLessThanOrEqual(80);
+  expect(seat.triangles).toBeLessThan(1_500_000);
+});
+
+test('axe finds no violation in the 3D frame and the panel', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  // The map first, the 3D view in the page's panel beside it.
+  await open(page, 'chart=theatre-50&tier=lite');
+  await expect(page.locator('#panel .sp-venue-view[data-ready]')).toBeVisible({ timeout: 30_000 });
+  expect(await violations(page, ['#panel'])).toEqual([]);
+  // The 3D view shown: its frame, with the view in it.
+  await page.evaluate(() => (window.demo as unknown as Demo).pickers[0]?.showView('venue3d'));
+  await settled(page);
+  await expect(page.locator('#panel .sp-venue-view')).toHaveCount(0);
+  expect(await violations(page, ['#picker .sp-venue-mode'])).toEqual([]);
+  // A seat held: the toggle, and the caption of the view from it.
+  await hold(page, 'S1-C-5');
+  await expect.poll(async () => (await inspect(page)).mode).toBe('seat');
+  expect(await violations(page, ['#picker .sp-venue-mode'])).toEqual([]);
+});

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>open-seatmap: the venue in 3D</title>
+    <link rel="stylesheet" href="../picker.css" />
+    <link rel="stylesheet" href="../site.css" />
+    <style>
+      /* The picker, and on a wide window the panel of the 3D view beside it: the venue's dark ground until it draws. */
+      .venue-page {
+        display: grid;
+        gap: 1rem;
+      }
+
+      .venue-panel {
+        display: none;
+      }
+
+      @media (min-width: 1024px) {
+        .venue-page {
+          grid-template-columns: minmax(0, 1fr) 24rem;
+          align-items: start;
+        }
+
+        .venue-panel {
+          display: block;
+          position: sticky;
+          top: 1rem;
+          height: 22rem;
+          overflow: hidden;
+          border-radius: 16px;
+          background: #18181b;
+        }
+      }
+    </style>
+    <script type="module" src="./main.ts"></script>
+  </head>
+  <body>
+    <main class="wide">
+      <h1>The venue in 3D</h1>
+      <p class="lead">The seat picker with its 3D view of the venue, on the mock seating service, which runs in this page. On a wide window the 3D view stands beside the map and flies to each seat you hold; as a view of its own, its seats can be chosen too.</p>
+      <p class="switches" id="charts"></p>
+      <p class="note" id="note"></p>
+      <div class="venue-page">
+        <div id="picker"></div>
+        <div class="venue-panel" id="panel"></div>
+      </div>
+      <p class="crumbs"><a href="../">All the pages of open-seatmap</a></p>
+    </main>
+  </body>
+</html>
