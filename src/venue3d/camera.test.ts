@@ -304,3 +304,30 @@ it('the fit is found in steps of 8 halvings, and is the orbit found at once', ()
   expect(yields).toBe(48 / 8);
   expect(found.value).toEqual(fitOrbit(points, centreLine(g, points), 'panel', 400, 300, INSETS.panel, new PerspectiveCamera()));
 });
+
+// A resize at rest.
+it('a resize or a new placement fits the whole venue again where the buyer has not moved it, and keeps the pose the buyer moved it to', async () => {
+  const state = stateOf(THEATRE);
+  const m = await mounted(THEATRE, { preset: 'panel', state });
+  ended.push(() => m.view.dispose());
+  const resized = (width: number, height: number): void => {
+    Object.defineProperty(m.view.element, 'clientWidth', { configurable: true, get: () => width });
+    Object.defineProperty(m.view.element, 'clientHeight', { configurable: true, get: () => height });
+  };
+  resized(480, 360);
+  m.view.resize();
+  await m.advance(50);
+  expectAt(m.eye(), orbitPose(fittedOf(state, 'panel', [480, 360])).eye);
+  resized(1280, 800);
+  m.view.setPlacement({ preset: 'desktop', picking: true, insets: INSETS.desktop });
+  await m.advance(50);
+  expectAt(m.eye(), orbitPose(fittedOf(state, 'desktop')).eye);
+  drag(m.canvas, 40, 0);
+  await m.advance(50);
+  const moved = m.view.inspect();
+  resized(1000, 700);
+  m.view.resize();
+  await m.advance(50);
+  expect([m.view.inspect().yaw, m.view.inspect().pitch]).toEqual([moved.yaw, moved.pitch]);
+  expect(m.heard.cameras[m.heard.cameras.length - 1]).toEqual({ mode: 'overview', moved: true });
+});
