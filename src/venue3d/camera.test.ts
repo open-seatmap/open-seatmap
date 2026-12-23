@@ -12,7 +12,7 @@ import { CHAIR_TOP } from './chair';
 import { captionAnchors } from './labels';
 import { sample } from '../picker/rig.test';
 import { seatOf, stateOf } from './scene-rig.test';
-import { INSETS, SIZES, drag, drawnAt, expectAt, fittedOf, geometryOf, labelAt, mounted, pointer, wheel } from './view-rig.test';
+import { INSETS, SIZES, drag, drawnAt, expectAt, fittedOf, geometryOf, labelAt, mounted, pointer, shownLabels, wheel } from './view-rig.test';
 
 vi.mock('three', async (importOriginal) => {
   const three = await importOriginal<typeof import('three')>();
@@ -233,7 +233,8 @@ describe('the cameras', () => {
         const stage = g.stage;
         if (stage !== null) points.push(new Vector3(stage.front[0], stage.top, stage.front[1]), new Vector3(stage.front[2], stage.top, stage.front[3]));
         const drawn = points.map((point) => drawnAt(m.camera(), point, w, h));
-        const captions = [...m.view.element.querySelectorAll<HTMLElement>('.sp-venue-caption, .sp-venue-stage')].map(labelAt);
+        // The labels shown in the last frame: each caption's and the stage's, every one in the picture.
+        const captions = [...shownLabels(m.view, 'caption'), ...shownLabels(m.view, 'stage')].map(labelAt);
         expect(captions).toHaveLength(captionAnchors(g).length + (g.stage === null ? 0 : 1));
         for (const [x, y] of [...drawn, ...captions]) {
           expect(x).toBeGreaterThanOrEqual(inset.left - 1e-6);
