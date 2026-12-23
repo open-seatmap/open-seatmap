@@ -2342,6 +2342,33 @@ describe('the touch rule, the focus and the highlight', () => {
     }
   });
 
+  it("the most zoom passes 64 px at the level's pitch only where 64 px would draw a place's seats less than 44 px apart, then only as far as draws them 44 px apart, and never past 192 px", async () => {
+    // On a level whose pitch is 50: seats 40 apart are drawn 51.2 px apart at 64 px, and the zoom stops at 64 px. Seats
+    // 25 apart are drawn 32 px apart there: the zoom goes on until they are 44 px apart, the level's pitch 88 px. Seats
+    // 0.5 apart would need a pitch of 4,400 px: the zoom stops at three times 64 px, and those seats are drawn 1.92 px
+    // apart.
+    for (const [spacing, levelPx, placePx] of [
+      [40, 64, 51.2],
+      [25, 88, 44],
+      [0.5, 192, 1.92],
+    ] as const) {
+      const chart = structuredClone(THEATRE);
+      for (const section of chart.levels[0]?.sections ?? []) {
+        if (section.id !== 'S2') continue;
+        for (const row of section.rows) row.seats.forEach((seat, index) => (seat.x = 150 + index * spacing));
+      }
+      const r = await mapRig({ chart });
+      const { level } = r.last();
+      expect(level.pitch).toBe(50);
+      expect(placeOf(level, 'S2').pitch).toBe(spacing);
+      for (let turns = 0; turns < 60; turns += 1) r.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -200, clientX: 206, clientY: 400, bubbles: true, cancelable: true }));
+      await r.frames(1);
+      const { scale } = r.last().viewport;
+      expect(level.pitch * scale, `level at spacing ${spacing}`).toBeCloseTo(levelPx, 9);
+      expect(spacing * scale, `S2 at spacing ${spacing}`).toBeCloseTo(placePx, 9);
+    }
+  });
+
   it('from one category to another, the highlight takes the first out over 80 ms and brings the next in over 80 ms, and at once under reduced motion', async () => {
     const r = await mapRig({ reduced: false });
     r.store.setHighlight('A');

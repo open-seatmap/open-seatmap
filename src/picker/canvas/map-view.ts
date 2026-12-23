@@ -80,8 +80,18 @@ import { draw, type Caption, type DrawContext, type DrawState } from './renderer
 import { sectionAt, seatAt } from './seat-index';
 import { FIT_PADDING, fit, usable, viewRect, type Viewport } from './viewport';
 
-/** The most the map zooms in: a seat pitch of this many CSS pixels. */
+/**
+ * The most the map zooms in: a seat pitch of this many CSS pixels, at the level's pitch. Where that would draw a
+ * place's seats less than `TOUCH_SEAT_PX` apart, the map zooms further, as far as draws the closest of them that far
+ * apart, and at most `MAX_RAISE` times as far (`limitsOf`).
+ */
 export const MAX_PITCH_PX = 64;
+/**
+ * The most a place whose seats stand close raises the most zoom, as a multiple of `MAX_PITCH_PX`: a place drawn with
+ * seats nearly on top of each other does not take the whole level that far in. Its seats are chosen with a mouse or
+ * in the list.
+ */
+const MAX_RAISE = 3;
 /** The seat pitch a click of a mouse below it zooms in to, in CSS pixels (`touch.ts`). */
 export { TAP_ZOOM_PITCH_PX };
 /** How much a zoom button zooms. */
@@ -415,16 +425,18 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
   };
 
   /**
-   * How far a level zooms: out to half its fit, in to a seat pitch of `MAX_PITCH_PX`, and further where a place's
-   * seats stand closer than the level's: as far as draws them `TOUCH_SEAT_PX` apart, where a finger chooses them. The
-   * fit here is of the whole canvas, without the bands of the line and the foot: what lies over the canvas comes and
-   * goes, and the least zoom does not move with it.
+   * How far a level zooms: out to half its fit, in to a seat pitch of `MAX_PITCH_PX` at the level's pitch, and further
+   * where that would draw a place's seats less than `TOUCH_SEAT_PX` apart: as far as draws the closest of them
+   * `TOUCH_SEAT_PX` apart, where a finger chooses them, and no further, nor past `MAX_RAISE` times `MAX_PITCH_PX`.
+   * The fit here is of the whole canvas, without the bands of the line and the foot: what lies over the canvas comes
+   * and goes, and the least zoom does not move with it.
    */
   function limitsOf(level: ModelLevel): { min: number; max: number } {
     const min = fit(level, size.width, size.height).scale / 2;
     let closest = level.pitch;
     for (const place of level.places) closest = Math.min(closest, place.pitch);
-    return { min, max: Math.max(min, MAX_PITCH_PX / level.pitch, scaleFor(TOUCH_SEAT_PX, closest)) };
+    const most = MAX_PITCH_PX / level.pitch;
+    return { min, max: Math.max(min, most, Math.min(scaleFor(TOUCH_SEAT_PX, closest), MAX_RAISE * most)) };
   }
 
   /**
