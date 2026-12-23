@@ -1095,6 +1095,54 @@ test("the popover of Best available seats closes when a style of the host's hide
   await expect(heading).toBeFocused();
 });
 
+test("on a busy page, where the browser drops the focus of the hidden Best available seats before the observer tells of its box, the focus goes to the heading of the cart all the same", async ({ page }) => {
+  // The observers of the page speak only while the test lets them: as a busy page's observer speaks late, after the
+  // browser has dropped the focus of an element a style takes off the page, in a task of its own.
+  await page.addInitScript(() => {
+    const Real = window.ResizeObserver;
+    const held = { value: false };
+    (window as unknown as { observersHeld: typeof held }).observersHeld = held;
+    window.ResizeObserver = class extends Real {
+      constructor(callback: ResizeObserverCallback) {
+        super((entries, observer) => {
+          if (!held.value) callback(entries, observer);
+        });
+      }
+    };
+  });
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await page.goto('/demo/?chart=theatre-50');
+  await ready(page);
+  await settledReads(page);
+  const opener = page.locator('#picker .sp-best-open');
+  const pop = page.locator('#picker .sp-best-pop');
+  const heading = page.locator('#picker .sp-map-view .sp-cart .sp-heading');
+  const held = (value: boolean): Promise<void> =>
+    page.evaluate((now) => {
+      (window as unknown as { observersHeld: { value: boolean } }).observersHeld.value = now;
+    }, value);
+  // Closed, the focus on the button.
+  await opener.focus();
+  await held(true);
+  await page.addStyleTag({ content: '#picker .sp-best-open { display: none; }' });
+  await expect(opener).toBeHidden();
+  await expect(heading).toBeFocused();
+  // Open, the focus on the button: the popover closes too.
+  await held(false);
+  await page.evaluate(() => {
+    for (const element of [...document.querySelectorAll('style')].filter((style) => (style.textContent ?? '').includes('.sp-best-open { display: none; }'))) element.parentNode?.removeChild(element);
+  });
+  await expect(opener).toBeVisible();
+  await opener.click();
+  await expect(pop.locator('.sp-best')).toBeVisible();
+  await opener.focus();
+  await held(true);
+  await page.addStyleTag({ content: '#picker .sp-best-open { display: none; }' });
+  await expect(heading).toBeFocused();
+  await expect(pop).toBeHidden();
+  await expect(opener).toHaveAttribute('aria-expanded', 'false');
+});
+
 for (const direction of ['ltr', 'rtl'] as const) {
   test.describe(`with a finger, 390 CSS pixels wide, on a page written ${direction === 'rtl' ? 'right to left' : 'left to right'}`, () => {
     test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });

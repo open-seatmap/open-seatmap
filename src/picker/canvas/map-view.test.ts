@@ -536,6 +536,27 @@ describe('the frame', () => {
     expect(pop.hidden).toBe(true);
     expect(open.getAttribute('aria-expanded')).toBe('false');
     expect(document.activeElement).toBe(r.container.querySelector('.sp-cart h2'));
+    // A browser drops the focus of a button a style takes off the page on the page itself, in a task of its own that
+    // can come before the observer's word: a blur with no element after it, the button with no box. The focus goes to
+    // the heading of the cart then, and the popover closes.
+    r.observer().sizeOf(open, 180, 20);
+    open.click();
+    expect(pop.hidden).toBe(false);
+    open.focus();
+    expect(open.getClientRects()).toHaveLength(0);
+    open.blur();
+    expect(pop.hidden).toBe(true);
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(r.container.querySelector('.sp-cart h2'));
+    // The same blur of a button still on the page (the window loses the focus, a press on the page's ground) moves
+    // nothing, and leaves the popover open.
+    open.getClientRects = () => [{ x: 0, y: 0, top: 0, left: 0, right: 180, bottom: 20, width: 180, height: 20 }] as unknown as DOMRectList;
+    open.click();
+    expect(pop.hidden).toBe(false);
+    open.focus();
+    open.blur();
+    expect(pop.hidden).toBe(false);
+    expect(document.activeElement).toBe(document.body);
   });
 
   it("the stops of Tab around the open popover: with a mouse the foot's zoom buttons come between Best available seats and the form; with a finger at the fit the two are next to each other, and once zoomed Show the whole map comes between them", async () => {

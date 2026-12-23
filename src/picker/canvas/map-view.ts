@@ -346,6 +346,17 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     },
     { signal: ctx.signal },
   );
+  // A browser drops the focus of a button that a style takes off the page on the page itself, in a task of its own that
+  // can come before the observer's word of its box (`keepOpener`): a blur with no element after it, the button with no
+  // box. The focus goes home then too. The same blur of a button still on the page (the window loses the focus, a press
+  // on the page's ground) moves nothing.
+  bestOpen.addEventListener(
+    'blur',
+    (event) => {
+      if (event.relatedTarget === null && bestOpen.getClientRects().length === 0) openerGone(true);
+    },
+    { signal: ctx.signal },
+  );
   // A request the form in the open popover sends: the seats held as it goes, before the form asks the store; and once
   // the form has asked, nothing on its way (a request refused at once, or none sent) is no request to wait for.
   pop.addEventListener(
@@ -809,13 +820,18 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
    * a button of its own, or the map's box hidden), the popover closes, and the focus that was in it, or on the button,
    * open or closed, goes where the view puts the focus of a control that goes. A host's style sets no `hidden` the view
    * could find when it next draws, so the focus is put there at once. Asked when the observer says the button's box
-   * changed; a box with no size is the box of an element that is not laid out.
+   * changed; a box with no size is the box of an element that is not laid out. Where the browser has dropped the
+   * button's focus before that word, the button's blur has sent it home already.
    */
   function keepOpener(box: { width: number; height: number }): void {
     if (box.width > 0 || box.height > 0) return;
-    const had = pop.contains(doc.activeElement) || bestOpen.contains(doc.activeElement);
+    openerGone(pop.contains(doc.activeElement) || bestOpen.contains(doc.activeElement));
+  }
+
+  /** Best available seats has left the page: the popover closes, and the focus that was in it or on it goes home. */
+  function openerGone(hadFocus: boolean): void {
     setPopOpen(false, false);
-    if (had) ctx.focusHome();
+    if (hadFocus) ctx.focusHome();
   }
 
   /**
