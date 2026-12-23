@@ -236,6 +236,8 @@ The browser tests of the 3D view (`e2e/venue3d.spec.ts`, the Playwright project 
 npm run build && npm run site:build && npx playwright test --project chromium-webgl
 ```
 
+The project runs its tests one at a time, and after the other projects' tests are handed out (`playwright.config.ts`): SwiftShader draws on the processor, and two of its browsers at once share the processor's cores and make each other's tasks longer. On a machine of four cores, the build of the 3D view beside another of the project's tests made tasks of 56 to 79 ms.
+
 What the view draws is what `inspect()` gives: the draw calls and the triangles of its last frame's picture, over the whole venue at its fitted pose in the page's frame, and in the view from a seat. What a frame draws into the full tier's shadow maps is not among them.
 
 | Chart and view | Tier | Draw calls | Triangles | Budget |
