@@ -531,13 +531,19 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
       const orbit = yield* fitSteps(madePoints, centreLine(geometry, madePoints), asked.placement.preset, asked.w, asked.h, asked.placement.insets, new PerspectiveCamera());
       return { geometry, made, boxes: madeBoxes, anchors: madeAnchors, categories: madeCategories, ...seen, points: madePoints, fit: { ...asked, orbit } };
     })();
+    let made: Built | null = null;
     const slice = (): void => {
       if (gone) return;
       const end = now() + SLICE_MS;
       try {
+        // The build's end, which hands the venue to the view, has a turn of its own.
+        if (made !== null) return done(from, made);
         for (;;) {
           const step = steps.next();
-          if (step.done === true) return done(from, step.value);
+          if (step.done === true) {
+            made = step.value;
+            break;
+          }
           if (now() >= end) break;
         }
       } catch {
