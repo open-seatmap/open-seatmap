@@ -333,7 +333,7 @@ it('a resize or a new placement fits the whole venue again where the buyer has n
 });
 
 // The wheel's rate.
-it("a wheel zooms by exp(deltaY × 0.0015): the whole venue dollies by it about the floor under the pointer, and the view from a seat narrows by it; a line of a wheel is 16 px; a trackpad's pinch, a wheel with Ctrl, keeps the gestures' rate", async () => {
+it("a wheel zooms by exp(deltaY × 0.0015), at most twice a turn: the whole venue dollies by it about the floor under the pointer, and the view from a seat narrows by it; a line of a wheel is 16 px and a page the picture's height; a trackpad's pinch, a wheel with Ctrl, keeps the gestures' rate", async () => {
   const state = stateOf(THEATRE);
   const m = await mounted(THEATRE, { preset: 'panel', state });
   ended.push(() => m.view.dispose());
@@ -362,6 +362,9 @@ it("a wheel zooms by exp(deltaY × 0.0015): the whole venue dollies by it about 
   pointer(m.canvas, 'pointerup', 2, 300, 150);
   await m.advance(50);
   expect(distance() / before).toBeCloseTo(1 / 1.5, 6);
+  // A page of a wheel is the picture's height; one turn zooms at most twice.
+  expect(await turn({ deltaY: 1, deltaMode: 2 })).toBeCloseTo(Math.exp(300 * 0.0015), 6);
+  expect(await turn({ deltaY: -1000 })).toBeCloseTo(1 / 2, 6);
   m.view.show('seat', 'S1-C-5');
   await m.advance(1600);
   const fov = m.camera().fov;

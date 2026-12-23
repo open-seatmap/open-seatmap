@@ -621,7 +621,7 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
   canvas.addEventListener(
     'wheel',
     (event) => {
-      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvas.clientHeight || 800 : 1;
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? h : 1;
       wheelTurn = event.ctrlKey ? null : MathUtils.clamp(Math.exp(-event.deltaY * unit * WHEEL_RATE), 0.5, 2);
     },
     on,
