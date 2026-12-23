@@ -98,6 +98,30 @@ describe('the materials', () => {
     lite.scene.dispose();
   });
 
+  it("on the lite tier, which has no environment, the floor's carpet glows by 0.8 of its own colour, for the light the environment gives it on the full tier, where it does not glow; a change of tier moves it", () => {
+    const full = lit('full');
+    const lite = lit('lite');
+    /** The floor and the rows' treads, each as its carpet glows: its colour, and by how much. */
+    const glows = (r: Built): [string, number][] =>
+      ['floor', 'treads'].flatMap((name) => {
+        const found: Mesh[] = [];
+        r.scene.scene.traverse((object) => {
+          if ((object as Mesh).isMesh === true && object.name === name) found.push(object as Mesh);
+        });
+        return found.map((mesh) => {
+          const material = mesh.material as MeshStandardMaterial;
+          return [`#${material.emissive.getHexString()}`, material.emissiveIntensity] as [string, number];
+        });
+      });
+    expect(glows(lite).length).toBeGreaterThanOrEqual(2);
+    expect(new Set(glows(lite).map(String))).toEqual(new Set(['#1c1c21,0.8']));
+    expect(new Set(glows(full).map(([, by]) => by))).toEqual(new Set([0]));
+    full.scene.setTier('lite');
+    expect(new Set(glows(full).map(String))).toEqual(new Set(['#1c1c21,0.8']));
+    full.scene.dispose();
+    lite.scene.dispose();
+  });
+
   it('the curtain is drawn in folds from #2a2420 to #4a403a, warm dark grey-brown, never red', () => {
     const r = lit('full');
     const curtain = r.scene.scene.getObjectByName('curtain') as Mesh | undefined;

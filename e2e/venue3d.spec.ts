@@ -326,9 +326,6 @@ test("a cushion pixel of each band keeps ΔE76 ≥ 15 from the other band's", as
 
 for (const tier of ['lite', 'full'] as const) {
   test(`${tier}: the floor right under a chair is darker than open floor (its contact shadow)`, async ({ page }) => {
-    // On the lite tier the floor is drawn at about 2/255, where 35% darker rounds to the same pixel: the chairs' floor is
-    // no darker under them than behind their row. Marked to fail, so that the day it holds it fails as passing.
-    test.fail(tier === 'lite', "the lite tier's floor is too dark for its contact shadows to be seen");
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await open(page, `chart=theatre-50&tier=${tier}&view=venue3d`);
     await settled(page);

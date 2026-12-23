@@ -8,7 +8,11 @@
 //                colour 20% toward white. A chair may glow by a share of its
 //                own colour (its `glow`), which the house lights dim
 //   frame        #26262b, roughness 0.55, metalness 0.1
-//   carpet       #1c1c21, roughness 0.95, over a fine noise, tiled
+//   carpet       #1c1c21, roughness 0.95, over a fine noise, tiled; on the
+//                lite tier, which has no environment, glowing by 0.8 of its
+//                own colour, for the light the environment gives the floor on
+//                the full tier: the floor reads dark grey on both, and the
+//                chairs' contact shadows show on it
 //   riser        #141417, roughness 0.9, its nosing #2a2a2f
 //   walls        #1a1a1e, roughness 0.9, pilasters #202025
 //   stage deck   planks over #5a432e, roughness 0.55; its fascia, the
@@ -190,7 +194,7 @@ export function* venueMaterials(): Generator<
   const textures = [carpetMap, deckMap, radial];
   const made = {
     frame: standard(VENUE.frame, 0.55, 0.1),
-    carpet: new MeshStandardMaterial({ color: VENUE.carpet, roughness: 0.95, map: carpetMap }),
+    carpet: new MeshStandardMaterial({ color: VENUE.carpet, roughness: 0.95, map: carpetMap, emissive: VENUE.carpet, emissiveIntensity: 0 }),
     decor: new MeshStandardMaterial({ color: new Color(VENUE.carpet).lerp(new Color(VENUE.white), 0.08), roughness: 0.95, map: carpetMap }),
     riser: standard(VENUE.riser, 0.9),
     nosing: standard(VENUE.nosing, 0.9),
