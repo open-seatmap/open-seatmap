@@ -145,6 +145,7 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
     join: (parts) => parts.join(text('text.separator')),
     clock: (seconds) => text('countdown.time', clockValues(seconds)),
     looseFocus: () => doc.activeElement === null || doc.activeElement === doc.body || doc.activeElement === cart.heading,
+    focusHome: () => cart.heading.focus(),
   };
 
   const restoreTheme = keepTheme(container);

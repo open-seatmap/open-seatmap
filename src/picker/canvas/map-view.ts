@@ -30,10 +30,11 @@
 // host's own element, and a foot inside its bottom edge: the line of words,
 // the key, and with a fine pointer the zoom buttons. The popover is never
 // open without its button: it closes when the button leaves the page and
-// when the map is hidden. A fit and a zoom to a place keep the map between
-// the band the bar and the slot take at the top and the one the foot takes
-// at the bottom, as they measure, and the map's element carries the two
-// (`data-band-top`, `data-band-bottom`).
+// when the map is hidden. While there is no map to choose from, the button
+// is `aria-disabled` and opens nothing. A fit and a zoom to a place keep the
+// map between the band the bar and the slot take at the top and the one the
+// foot takes at the bottom, as they measure, and the map's element carries
+// the two (`data-band-top`, `data-band-bottom`).
 //
 // Words, not only pixels: the canvas is hidden from a screen reader, and
 // what the map tells by its marks is told in words too. A tapped seat's
@@ -300,8 +301,12 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
   else levelSlot.append(levels);
   const popId = ctx.id();
   // Best available seats, with every pointer: the best-available form in a popover. With a coarse pointer the fit button
-  // comes after it, once the map is zoomed.
-  const bestOpen = button(ctx, 'sp-best-open', ctx.text('best.heading'), () => setPopOpen(pop.hidden !== false));
+  // comes after it, once the map is zoomed. While there is no map to choose from it is `aria-disabled` (`showControls`),
+  // and a press on it says why, as a press on any control that cannot act now does.
+  const bestOpen = button(ctx, 'sp-best-open', ctx.text('best.heading'), () => {
+    if (bestUsable()) setPopOpen(pop.hidden !== false);
+    else ctx.act(() => undefined);
+  });
   bestOpen.setAttribute('aria-expanded', 'false');
   bestOpen.setAttribute('aria-controls', popId);
   const barFit = button(ctx, 'sp-fit', ctx.text('map.fit'), () => fitLevel());
@@ -758,7 +763,9 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
    * The buttons of the pointer there is. With a fine one, the zoom buttons in the foot. With a coarse one, where a tap
    * zooms and a pinch works, none there: the bar's own fit button, after Best available seats, once the shown level is
    * not at its fit. Best available seats is in the bar with either. A control that had the focus and goes hands it to
-   * the view, which puts it where it puts the focus of any control that goes.
+   * the view, which puts it where it puts the focus of any control that goes. While there is no map to choose from
+   * (the map unavailable, or read again), Best available seats is `aria-disabled`, as the form in the popover is
+   * hidden then, and a popover open then closes, the focus that was in it back on the button.
    */
   function showControls(): void {
     const fine = finePointer();
@@ -767,7 +774,15 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     const hadFocus = [zoom, barFit].some((control) => control.contains(doc.activeElement));
     show(zoom, fine);
     show(barFit, !fine && zoomed);
+    const usable = bestUsable();
+    setAttribute(bestOpen, 'aria-disabled', usable ? null : 'true');
+    if (!usable) setPopOpen(false);
     if (hadFocus && doc.activeElement !== null && doc.activeElement.closest('[hidden]') !== null) ctx.redraw();
+  }
+
+  /** Whether the best-available form can be shown: the store is ready, with a map (`forms.ts`, `createBestForm`). */
+  function bestUsable(): boolean {
+    return state !== undefined && state.status === 'ready' && state.map !== null;
   }
 
   /**
@@ -791,15 +806,16 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
 
   /**
    * The popover is never open without its button: where Best available seats leaves the page (a host that hides it for
-   * a button of its own, or the map's box hidden), the popover closes, and the focus that was in it goes where the view
-   * puts the focus of a control that goes. Asked when the observer says the button's box changed; a box with no size is
-   * the box of an element that is not laid out.
+   * a button of its own, or the map's box hidden), the popover closes, and the focus that was in it, or on the button,
+   * open or closed, goes where the view puts the focus of a control that goes. A host's style sets no `hidden` the view
+   * could find when it next draws, so the focus is put there at once. Asked when the observer says the button's box
+   * changed; a box with no size is the box of an element that is not laid out.
    */
   function keepOpener(box: { width: number; height: number }): void {
-    if (pop.hidden !== false || box.width > 0 || box.height > 0) return;
-    const inside = pop.contains(doc.activeElement);
+    if (box.width > 0 || box.height > 0) return;
+    const had = pop.contains(doc.activeElement) || bestOpen.contains(doc.activeElement);
     setPopOpen(false, false);
-    if (inside) ctx.redraw();
+    if (had) ctx.focusHome();
   }
 
   /**
@@ -1078,15 +1094,16 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
    * The line takes at most half of the map and scrolls inside itself (`picker.css`). While it holds more than it shows
    * (a long name at a large size of text), it is a stop of Tab, a group named by `map.line`, which the keyboard
    * scrolls; it stops being one, and loses the name, once it shows all it holds. Where it had the focus then, the focus
-   * goes to Show the whole map: the zoom group's with a fine pointer, else the bar's where it is shown. Asked when its
-   * words change, and when the observer says that its size changed (the canvas's height, the width, the size of text).
+   * goes to Show the whole map: the zoom group's with a fine pointer, else the bar's where it is shown; else (a coarse
+   * pointer at the fit) to Best available seats. Asked when its words change, and when the observer says that its size
+   * changed (the canvas's height, the width, the size of text).
    */
   function keepLineReachable(): void {
     const more = line.scrollHeight > line.clientHeight + 1;
     setAttribute(line, 'tabindex', more ? '0' : null);
     setAttribute(line, 'role', more ? 'group' : null);
     setAttribute(line, 'aria-label', more ? ctx.text('map.line') : null);
-    if (!more && doc.activeElement === line) [fitButton, barFit].find((control) => control.closest('[hidden]') === null)?.focus();
+    if (!more && doc.activeElement === line) [fitButton, barFit, bestOpen].find((control) => control.closest('[hidden]') === null)?.focus();
   }
 
   /** Says what a tap found, in the status region, and shows it on the line. */

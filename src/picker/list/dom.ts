@@ -40,6 +40,11 @@ export interface ListContext {
   clock: (seconds: number) => string;
   /** Whether the focus is nowhere the buyer put it: on the page, or where the list put it when a control went away. */
   looseFocus: () => boolean;
+  /**
+   * Puts the focus where the list puts it when the control that had it goes away: the heading of the cart. For a
+   * control that a host's style takes off the page, which sets no `hidden` the list could find when it next draws.
+   */
+  focusHome: () => void;
 }
 
 /** An element with a class and attributes. */

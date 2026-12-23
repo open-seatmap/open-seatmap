@@ -515,6 +515,93 @@ describe('the frame', () => {
     r.observer().sizeOf(open, 0, 0);
     expect(pop.hidden).toBe(true);
     expect(document.activeElement).toBe(hosts);
+    // Hidden with the focus on the button itself, the popover closed (the Escape key gives the focus back to it): the
+    // focus goes to the heading of the cart too. A style of the host's sets no `hidden` the view could find.
+    r.observer().sizeOf(open, 180, 20);
+    open.click();
+    expect(pop.hidden).toBe(false);
+    pop.querySelector('select')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(pop.hidden).toBe(true);
+    expect(document.activeElement).toBe(open);
+    r.observer().sizeOf(open, 0, 0);
+    expect(open.closest('[hidden]')).toBeNull();
+    expect(document.activeElement).toBe(r.container.querySelector('.sp-cart h2'));
+    // And with the popover open and the focus on the button (Shift+Tab from the form's first control, with a finger at
+    // the fit): the popover closes, and the focus goes to the heading of the cart.
+    r.observer().sizeOf(open, 180, 20);
+    open.click();
+    expect(pop.hidden).toBe(false);
+    open.focus();
+    r.observer().sizeOf(open, 0, 0);
+    expect(pop.hidden).toBe(true);
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(r.container.querySelector('.sp-cart h2'));
+  });
+
+  it("the stops of Tab around the open popover: with a mouse the foot's zoom buttons come between Best available seats and the form; with a finger at the fit the two are next to each other, and once zoomed Show the whole map comes between them", async () => {
+    const r = await mapRig();
+    const open = r.container.querySelector<HTMLButtonElement>('.sp-overlay-end .sp-best-open');
+    const pop = r.container.querySelector<HTMLElement>('.sp-map > .sp-best-pop');
+    const select = pop?.querySelector('select');
+    if (open === null || pop === null || select === null || select === undefined) throw new Error('no popover');
+    // The stops of Tab in the order of the document, as a browser takes them: the controls that are shown, and an
+    // element with a tabindex of 0. The line holds what it shows here, so it is no stop.
+    const stops = (): Element[] => [...r.container.querySelectorAll('button, select, input, [tabindex]')].filter((made) => made.closest('[hidden]') === null && made.getAttribute('tabindex') !== '-1');
+    const around = (): [string, string] => {
+      const all = stops();
+      const nameOf = (made: Element | undefined): string => (made === undefined ? '' : made === select ? 'select' : (made.textContent ?? ''));
+      return [nameOf(all[all.indexOf(open) + 1]), nameOf(all[all.indexOf(select) - 1])];
+    };
+    open.click();
+    expect(pop.hidden).toBe(false);
+    expect(r.container.querySelector('.sp-map-line')?.hasAttribute('tabindex')).toBe(false);
+    // A finger, at the fit: after the button the form's first control, and before that control the button.
+    expect(around()).toEqual(['select', text('best.heading')]);
+    // A mouse: the zoom buttons in the foot come between them.
+    setMedia(FINE, true);
+    expect(around()).toEqual([text('map.zoomIn'), text('map.fit')]);
+    // A finger, once the map is zoomed: the bar's Show the whole map comes between them.
+    setMedia(FINE, false);
+    await r.pinch(206, 400, 1.6);
+    open.click();
+    expect(pop.hidden).toBe(false);
+    expect(around()).toEqual([text('map.fit'), text('map.fit')]);
+  });
+
+  it('while the map is unavailable, Best available seats is aria-disabled: a popover open then closes, the focus back on the button, and a press opens nothing and says why', async () => {
+    const r = await mapRig();
+    const open = r.container.querySelector<HTMLButtonElement>('.sp-overlay-end .sp-best-open');
+    const pop = r.container.querySelector<HTMLElement>('.sp-map > .sp-best-pop');
+    if (open === null || pop === null) throw new Error('no popover');
+    expect(open.hasAttribute('aria-disabled')).toBe(false);
+    open.click();
+    expect(pop.hidden).toBe(false);
+    expect(pop.contains(document.activeElement)).toBe(true);
+    // The map answers NOT_FOUND at a poll (it is read at every third, at 6 s): there is no map to choose from, and the
+    // form in the popover is hidden. The map stays drawn, and so does the button; the popover does not stay open empty.
+    r.service.failNext('readMap', { ok: false, code: 'NOT_FOUND' });
+    await r.advance(6000);
+    await r.frames(1);
+    expect(r.state().status).toBe('unavailable');
+    expect(r.container.querySelector('.sp-map')?.closest('[hidden]')).toBeNull();
+    expect(open.closest('[hidden]')).toBeNull();
+    expect(open.getAttribute('aria-disabled')).toBe('true');
+    expect(pop.hidden).toBe(true);
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(open);
+    // A press opens nothing, and says why, as a press on any control that cannot act now does.
+    open.click();
+    expect(pop.hidden).toBe(true);
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    expect(r.said()).toContain(text('code.NOT_FOUND'));
+    // The map read again, five seconds after: the button opens the form again.
+    await r.advance(5000);
+    await r.frames(1);
+    expect(r.state().status).toBe('ready');
+    expect(open.hasAttribute('aria-disabled')).toBe(false);
+    open.click();
+    expect(pop.hidden).toBe(false);
+    expect(pop.querySelector('form.sp-best')?.closest('[hidden]')).toBeNull();
   });
 
   it('the fit keeps the level inside the top band the bar and the slot measure and the bottom band the foot measures', async () => {
@@ -2387,10 +2474,18 @@ describe('the line, where it holds more than it shows', () => {
     fineHolds = 30;
     fine.observer().size(1200, 400);
     expect(document.activeElement).toBe(fine.container.querySelector('.sp-zoom .sp-zoom-fit'));
-    // The page's pointer is a finger's again, for the first map.
+    // The page's pointer is a finger's again, for the first map. At its fit, with no zoom group and no bar's fit button
+    // shown, the focus goes to Best available seats in the bar.
     setMedia(FINE, false);
+    expect(line.closest('[hidden]')).toBeNull();
+    line.focus();
+    expect(document.activeElement).toBe(line);
     holds = 30;
     observer.size(1200, 400);
+    expect(stop()).toEqual([null, null, null]);
+    expect(r.container.querySelector('.sp-overlay-end .sp-fit')?.closest('[hidden]')).not.toBeNull();
+    expect(r.container.querySelector('.sp-zoom')?.closest('[hidden]')).not.toBeNull();
+    expect(document.activeElement).toBe(r.container.querySelector('.sp-overlay-end .sp-best-open'));
     // New words are asked about at once, with no word from the observer.
     holds = 600;
     tapNow(r, ...r.screen(...middleOf(placeOf(r.last().level, 'S101'))));

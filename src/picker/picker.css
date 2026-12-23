@@ -453,7 +453,9 @@
   min-width: 0;
 }
 
+/* Its buttons stay at the bar's end where they take two rows (a narrow bar, once the fit button has come). */
 .sp-list .sp-overlay-end {
+  justify-content: flex-end;
   margin-inline-start: auto;
 }
 

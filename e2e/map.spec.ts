@@ -1048,27 +1048,98 @@ for (const direction of ['ltr', 'rtl'] as const) {
   });
 }
 
-test("the popover of Best available seats closes when a style of the host's hides its button, the focus going to the heading of the cart", async ({ page }) => {
+test("the popover of Best available seats closes when a style of the host's hides its button, the focus in it or on the button going to the heading of the cart", async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 900 });
   await page.goto('/demo/?chart=theatre-50');
   await ready(page);
   await settledReads(page);
   const opener = page.locator('#picker .sp-best-open');
   const pop = page.locator('#picker .sp-best-pop');
+  const heading = page.locator('#picker .sp-map-view .sp-cart .sp-heading');
+  const hide = (): Promise<unknown> => page.addStyleTag({ content: '#picker .sp-best-open { display: none; }' });
+  const unhide = (): Promise<void> =>
+    page.evaluate(() => {
+      for (const element of [...document.querySelectorAll('style')].filter((style) => (style.textContent ?? '').includes('.sp-best-open { display: none; }'))) element.parentNode?.removeChild(element);
+    });
   await opener.click();
   await expect(pop.locator('.sp-best')).toBeVisible();
   await expect(pop.locator('select')).toBeFocused();
   // A host's layout with a button of its own for the form hides the bar's: the popover goes with it.
-  const style = await page.addStyleTag({ content: '#picker .sp-best-open { display: none; }' });
+  await hide();
   await expect(pop).toBeHidden();
   await expect(opener).toHaveAttribute('aria-expanded', 'false');
-  await expect(page.locator('#picker .sp-map-view .sp-cart .sp-heading')).toBeFocused();
+  await expect(heading).toBeFocused();
   // The button back: the popover stays closed until it is pressed.
-  await style.evaluate((element) => {
-    element.parentNode?.removeChild(element);
-  });
+  await unhide();
   await expect(opener).toBeVisible();
   await expect(pop).toBeHidden();
   await opener.click();
   await expect(pop.locator('.sp-best')).toBeVisible();
+  // Closed by the Escape key, which gives the focus back to the button: hidden then, the button hands the focus to the
+  // heading of the cart, not to the page.
+  await page.keyboard.press('Escape');
+  await expect(pop).toBeHidden();
+  await expect(opener).toBeFocused();
+  await hide();
+  await expect(opener).toBeHidden();
+  await expect(heading).toBeFocused();
+  await unhide();
+  // Open, with the focus on the button: the popover closes, and the focus goes to the heading of the cart.
+  await opener.click();
+  await expect(pop.locator('.sp-best')).toBeVisible();
+  await opener.focus();
+  await expect(opener).toBeFocused();
+  await hide();
+  await expect(pop).toBeHidden();
+  await expect(opener).toHaveAttribute('aria-expanded', 'false');
+  await expect(heading).toBeFocused();
 });
+
+for (const direction of ['ltr', 'rtl'] as const) {
+  test.describe(`with a finger, 390 CSS pixels wide, on a page written ${direction === 'rtl' ? 'right to left' : 'left to right'}`, () => {
+    test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+    test("once a tap zooms the map, Best available seats and Show the whole map take two rows of the bar, both at its end", async ({ page }) => {
+      await page.addInitScript((dir) => {
+        const set = (): boolean => {
+          if (document.documentElement === null) return false;
+          document.documentElement.dir = dir;
+          return true;
+        };
+        if (!set()) new MutationObserver((_, observer) => set() && observer.disconnect()).observe(document, { childList: true });
+      }, direction);
+      await page.goto('/demo/?chart=theatre-50');
+      await ready(page);
+      await settledReads(page);
+      expect(await page.evaluate(() => matchMedia('(pointer: fine)').matches), 'a coarse pointer').toBe(false);
+      const fit = page.locator('#picker .sp-overlay-end .sp-fit');
+      // The bar's end, and each button's: the right in a page of left to right, the left in one of right to left.
+      const end = direction === 'rtl' ? 'left' : 'right';
+      const edges = async (): Promise<{ bar: number; best: number; fit: number; bestTop: number; fitTop: number }> => {
+        const [bar, best, button] = await page.evaluate(() =>
+          ['#picker .sp-overlay', '#picker .sp-overlay-end .sp-best-open', '#picker .sp-overlay-end .sp-fit'].map((selector) => {
+            const box = document.querySelector(selector)?.getBoundingClientRect();
+            return box === undefined ? undefined : { left: box.left, right: box.right, top: box.top };
+          }),
+        );
+        if (bar === undefined || best === undefined || button === undefined) throw new Error('no bar');
+        return { bar: bar[end], best: best[end], fit: button[end], bestTop: best.top, fitTop: button.top };
+      };
+      // At the fit, Best available seats alone, at the bar's end.
+      await expect(fit).toBeHidden();
+      const fitted = await edges();
+      expect(Math.abs(fitted.best - fitted.bar), `Best available seats at the ${end} of the bar, at the fit`).toBeLessThanOrEqual(1);
+      // One finger's tap on the stalls zooms the map: Show the whole map comes, on a row of its own, as both do not fit
+      // on one at this width; each sits at the bar's end.
+      const stalls = await find(page, STALLS, { x: 180, y: 300 });
+      const box = await canvasOf(page).boundingBox();
+      if (box === null) throw new Error('the canvas has no box');
+      await page.touchscreen.tap(box.x + stalls.x, box.y + stalls.y);
+      await expect(fit).toBeVisible();
+      const zoomed = await edges();
+      expect(zoomed.fitTop, 'two rows').toBeGreaterThan(zoomed.bestTop);
+      expect(Math.abs(zoomed.best - zoomed.bar), `Best available seats at the ${end} of the bar, zoomed`).toBeLessThanOrEqual(1);
+      expect(Math.abs(zoomed.fit - zoomed.bar), `Show the whole map at the ${end} of the bar, zoomed`).toBeLessThanOrEqual(1);
+    });
+  });
+}

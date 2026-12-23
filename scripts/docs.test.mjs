@@ -166,3 +166,12 @@ it('docs/accessibility.md: the eight steps of the pass by hand, and its record, 
   for (const words of ['section `101`', 'best 2 in `UPPER`', '`?others=on`', 'Give up all seats']) expect(pass.replace(/\n/g, ' ')).toContain(words);
   expect(pass).toMatch(/\n\| Not yet run \| \| \| \| \| \|\n/);
 });
+
+it("docs/accessibility.md: the limit of the popover of Best available seats says the order of Tab with a mouse and with a finger, which the map's tests hold", () => {
+  const limits = section(read('docs/accessibility.md'), '## Known limits');
+  const limit = limits.split('\n').find((line) => line.startsWith('- **The popover of Best available seats'));
+  expect(limit).toBeDefined();
+  // With a mouse the foot's zoom buttons come between the button and the form; with a finger at the fit nothing does.
+  expect(limit).toContain('With a mouse, from Best available seats, Tab goes on to the line and the zoom buttons in the foot');
+  expect(limit).toContain("With a finger the foot has no zoom buttons: at the fit, Tab from Best available seats goes straight into the popover's form, and Shift+Tab from the form comes back to the button");
+});
