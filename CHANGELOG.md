@@ -18,6 +18,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 - Theme fields `textMuted`, `seatTakenFill`, `stageFill`, `stageText`, `seatRadius`, `plateAlpha` and `venueColors`.
 - `drawMark` and `markSvg`, the marks the map draws, for a host's own key or swatch.
 - A focused seat and a highlighted category in the state, the option `touchPreview`, and taps on a touch screen that zoom to a 44 px seat pitch before they choose, and only zoom where the map does not zoom that far.
+- With `touchPreview`, a second tap of a finger or a pen on the seat with the focus takes the focus away, on the map and in the 3D view, so that a host's preview of the seat closes; it chooses nothing.
 - The option `legendCategories`: `false` leaves the categories out of the map's key, for a host that draws its own.
 - The options `cart` and `onViewChange`, the view `venue3d` in `initialView`, and `cartOffers`, which tells a host that draws its own cart when to offer to start again or give up, and when its seats cannot be removed.
 - `open-seatmap/venue3d`, a 3D view of the venue (three is an optional peer dependency of this entry only).

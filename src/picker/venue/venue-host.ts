@@ -446,7 +446,8 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
     if (!shown || failed) return;
     const action = touchAction({ pointerType, pitchPx, onSeat: true, touchPreview });
     if (action === 'toggle') tap(seatId);
-    else if (action === 'focus') store.focusSeat(seatId);
+    // A second tap on the seat with the focus takes it away, and the host's preview of it closes.
+    else if (action === 'focus') store.focusSeat(seatId === store.getState().focused ? null : seatId);
     else if (action === 'zoom') view?.zoomToPitch(seatId, ZOOM_PITCH_PX);
   }
 

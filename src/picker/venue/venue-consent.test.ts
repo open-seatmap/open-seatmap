@@ -456,6 +456,34 @@ describe('the questions before an accessible seat, through the real 3D view in a
     await p.advance(100);
     expect(holdsOf(p, 'S1-A-1')).toHaveLength(1);
   });
+
+  it("with touchPreview, a finger's tap on a wheelchair space in the 3D view focuses it and a second tap on it takes the focus away: neither question is asked and nothing is held", async () => {
+    const p = await page({ touchPreview: true });
+    await p.pick('S1-A-1', 'touch');
+    expect(p.picker.getState().focused).toBe('S1-A-1');
+    const told = p.got.taps.length;
+    await p.pick('S1-A-1', 'touch');
+    // The second tap was the view's, on the same seat, at a pitch where a finger chooses.
+    expect(p.got.taps.length).toBe(told + 1);
+    expect(p.got.taps[told]?.[0]).toBe('S1-A-1');
+    expect(p.got.taps[told]?.[2]).toBeGreaterThanOrEqual(44);
+    expect(p.picker.getState().focused).toBeNull();
+    await p.advance(1000);
+    expect(p.picker.getState().confirmation).toBeNull();
+    expect(p.picker.getState().awaitingHost).toBeNull();
+    expect(p.gate).not.toHaveBeenCalled();
+    expect(p.log.filter((line) => line.startsWith('question') || line.startsWith('host-question'))).toEqual([]);
+    expect(p.holds()).toEqual([]);
+    expect(p.picker.getHold()).toBeNull();
+    expect(shown(yesIn(p.container, 'venue'))).toBe(false);
+    // A tap on its companion seat after it focuses the companion.
+    await p.pick('S1-A-1', 'touch');
+    expect(p.picker.getState().focused).toBe('S1-A-1');
+    await p.pick('S1-A-2', 'touch');
+    expect(p.picker.getState().focused).toBe('S1-A-2');
+    expect(p.holds()).toEqual([]);
+    expect(p.gate).not.toHaveBeenCalled();
+  });
 });
 
 // A write is tried with `Reflect.set`, which answers whether it was taken: an assignment in strict code throws where

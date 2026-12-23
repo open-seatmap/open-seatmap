@@ -3442,6 +3442,101 @@ describe('the touch rule, the focus and the highlight', () => {
     expect(r.holdCalls().filter((call) => ['createHold', 'changeHold'].includes(call.method))).toEqual([]);
   });
 
+  it('with touchPreview, a second coarse tap on the focused seat takes the focus away and holds nothing; a tap on another seat focuses that one', async () => {
+    const r = await mapRig({ picker: { touchPreview: true } });
+    const seat = seatOf(THEATRE, 'S1-B-3');
+    const other = seatOf(THEATRE, 'S1-B-6');
+    // One tap of a finger takes the map to 44 px.
+    await r.tap(...r.screen(seat.x, seat.y), 'touch');
+    await r.advance(400);
+    await r.frames(1);
+    const toggle = vi.spyOn(r.store, 'toggleSeat');
+    r.forget();
+    await r.tap(...r.screen(seat.x, seat.y), 'touch');
+    expect(r.state().focused).toBe('S1-B-3');
+    expect(r.last().state.focused).toBe('S1-B-3');
+    // The same seat again: the focus goes, once, and nothing else is published for the tap.
+    const fired: (string | null | undefined)[] = [];
+    const stop = r.store.subscribe(() => fired.push(r.store.getState().focused));
+    await r.tap(...r.screen(seat.x, seat.y), 'touch');
+    stop();
+    expect(fired).toEqual([null]);
+    expect(r.state().focused).toBeNull();
+    expect(r.last().state.focused ?? null).toBeNull();
+    expect(toggle).not.toHaveBeenCalled();
+    expect(r.holdCalls()).toEqual([]);
+    expect(r.state().hold).toBeNull();
+    expect(r.state().confirmation).toBeNull();
+    // A third tap focuses it again, and a pen, a coarse pointer too, takes it away again.
+    await r.tap(...r.screen(seat.x, seat.y), 'touch');
+    expect(r.state().focused).toBe('S1-B-3');
+    await r.tap(...r.screen(seat.x, seat.y), 'pen');
+    expect(r.state().focused).toBeNull();
+    // A tap on another seat after the first focuses the other, and a second tap on it takes the focus away.
+    await r.tap(...r.screen(seat.x, seat.y), 'touch');
+    expect(r.state().focused).toBe('S1-B-3');
+    await r.tap(...r.screen(other.x, other.y), 'touch');
+    expect(r.state().focused).toBe('S1-B-6');
+    await r.tap(...r.screen(other.x, other.y), 'touch');
+    expect(r.state().focused).toBeNull();
+    expect(toggle).not.toHaveBeenCalled();
+    expect(r.holdCalls()).toEqual([]);
+    expect(r.state().hold).toBeNull();
+  });
+
+  it('a click of a mouse on the focused seat still chooses it; without touchPreview a coarse tap on the focused seat still chooses it', async () => {
+    const r = await mapRig({ picker: { touchPreview: true } });
+    const seat = seatOf(THEATRE, 'S1-B-3');
+    await r.tap(...r.screen(seat.x, seat.y), 'touch');
+    await r.advance(400);
+    await r.frames(1);
+    await r.tap(...r.screen(seat.x, seat.y), 'touch');
+    expect(r.state().focused).toBe('S1-B-3');
+    const toggle = vi.spyOn(r.store, 'toggleSeat');
+    await r.tap(...r.screen(seat.x, seat.y), 'mouse');
+    expect(toggle.mock.calls).toEqual([['S1-B-3']]);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    // The focus goes as the seat joins the hold, as before.
+    expect(r.state().focused).toBeNull();
+    // Without touchPreview, a finger at 44 px on the seat the host focused chooses it, as before.
+    const plain = await mapRig();
+    await plain.tap(...plain.screen(seat.x, seat.y), 'touch');
+    await plain.advance(400);
+    await plain.frames(1);
+    plain.store.focusSeat('S1-B-3');
+    expect(plain.state().focused).toBe('S1-B-3');
+    const plainToggle = vi.spyOn(plain.store, 'toggleSeat');
+    await plain.tap(...plain.screen(seat.x, seat.y), 'touch');
+    expect(plainToggle.mock.calls).toEqual([['S1-B-3']]);
+    expect(ids(plain.state().hold)).toEqual(['S1-B-3']);
+    expect(plain.state().focused).toBeNull();
+  });
+
+  it('a second coarse tap on a focused wheelchair space takes the focus away and asks neither the buyer nor the host', async () => {
+    const gate = vi.fn<() => Promise<boolean>>(() => Promise.resolve(true));
+    const r = await mapRig({ picker: { touchPreview: true, confirmAccessibleRequest: gate } });
+    const space = seatOf(THEATRE, 'S1-A-1');
+    await r.tap(...r.screen(space.x, space.y), 'touch');
+    await r.advance(400);
+    await r.frames(1);
+    const toggle = vi.spyOn(r.store, 'toggleSeat');
+    r.forget();
+    await r.tap(...r.screen(space.x, space.y), 'touch');
+    expect(r.state().focused).toBe('S1-A-1');
+    await r.tap(...r.screen(space.x, space.y), 'touch');
+    expect(r.state().focused).toBeNull();
+    expect(r.state().confirmation).toBeNull();
+    expect(r.state().awaitingHost).toBeNull();
+    expect(gate).not.toHaveBeenCalled();
+    expect(toggle).not.toHaveBeenCalled();
+    expect(r.holdCalls()).toEqual([]);
+    expect(r.state().hold).toBeNull();
+    // The buyer's question was never shown.
+    const question = r.container.querySelector<HTMLElement>('.sp-question');
+    expect(question).not.toBeNull();
+    expect(question?.hidden).toBe(true);
+  });
+
   it("the highlight's change runs 160 ms, and at once under reduced motion", async () => {
     const r = await mapRig({ reduced: false });
     expect(r.last().state.highlight ?? null).toBeNull();

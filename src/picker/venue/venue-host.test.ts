@@ -553,6 +553,80 @@ describe('the 3D view inside the picker', () => {
     expect(ids(q.picker.getHold())).toEqual(['S1-C-2']);
   });
 
+  it('with touchPreview, a second coarse tap on the focused chair takes the focus away and holds nothing; a tap on another chair focuses that one; below 44 px it still zooms', async () => {
+    drawable();
+    const fake = fakeModule();
+    const gate = vi.fn<(request: AccessibleRequest) => Promise<boolean>>(() => Promise.resolve(true));
+    const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d', touchPreview: true, confirmAccessibleRequest: gate });
+    await p.advance();
+    fake.view.tap('S1-B-5', 'touch', 50);
+    await p.advance();
+    expect(p.picker.getState().focused).toBe('S1-B-5');
+    // The same chair again: the focus goes, once, and nothing else is published for the tap.
+    const fired: (string | null | undefined)[] = [];
+    const stop = p.picker.subscribe(() => fired.push(p.picker.getState().focused));
+    fake.view.tap('S1-B-5', 'touch', 50);
+    await p.advance();
+    stop();
+    expect(fired).toEqual([null]);
+    expect(p.picker.getState().focused).toBeNull();
+    // A third tap focuses it again, and a pen, a coarse pointer too, takes it away again.
+    fake.view.tap('S1-B-5', 'touch', 50);
+    expect(p.picker.getState().focused).toBe('S1-B-5');
+    fake.view.tap('S1-B-5', 'pen', 44);
+    expect(p.picker.getState().focused).toBeNull();
+    // Another chair after the first: the other is focused, and a second tap on it takes the focus away.
+    fake.view.tap('S1-B-5', 'touch', 50);
+    fake.view.tap('S1-B-6', 'touch', 50);
+    expect(p.picker.getState().focused).toBe('S1-B-6');
+    fake.view.tap('S1-B-6', 'touch', 50);
+    expect(p.picker.getState().focused).toBeNull();
+    // Below 44 px a tap on the focused chair zooms, as before, and the focus stays.
+    fake.view.tap('S1-B-6', 'touch', 50);
+    fake.view.tap('S1-B-6', 'touch', 43.9);
+    expect(fake.view.zooms).toEqual([['S1-B-6', 48]]);
+    expect(p.picker.getState().focused).toBe('S1-B-6');
+    // A wheelchair space: focused by one tap, its focus gone by the second, and neither question asked.
+    fake.view.tap('S1-A-1', 'touch', 50);
+    expect(p.picker.getState().focused).toBe('S1-A-1');
+    fake.view.tap('S1-A-1', 'touch', 50);
+    await p.advance(1000);
+    expect(p.picker.getState().focused).toBeNull();
+    expect(p.picker.getState().confirmation).toBeNull();
+    expect(p.picker.getState().awaitingHost).toBeNull();
+    expect(gate).not.toHaveBeenCalled();
+    // Nothing was chosen or sent by any of these taps.
+    expect(p.picker.getState().pending).toEqual({ add: [], remove: [] });
+    expect(writes(p.service)).toEqual([]);
+    expect(p.picker.getHold()).toBeNull();
+  });
+
+  it('a click of a mouse on the focused chair still chooses it; without touchPreview a coarse tap on the focused chair still chooses it', async () => {
+    drawable();
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d', touchPreview: true });
+    await p.advance();
+    fake.view.tap('S1-B-3', 'touch', 50);
+    await p.advance();
+    expect(p.picker.getState().focused).toBe('S1-B-3');
+    fake.view.tap('S1-B-3', 'mouse', 50);
+    await p.advance();
+    expect(ids(p.picker.getHold())).toEqual(['S1-B-3']);
+    // The focus goes as the seat joins the hold, as before.
+    expect(p.picker.getState().focused).toBeNull();
+    p.picker.destroy();
+    // Without touchPreview, a finger at 44 px or more on the chair the host focused chooses it, as before.
+    const plain = fakeModule();
+    const q = await page({ venue3d: { load: plain.load }, initialView: 'venue3d' });
+    await q.advance();
+    q.picker.focusSeat('S1-C-2');
+    expect(q.picker.getState().focused).toBe('S1-C-2');
+    plain.view.tap('S1-C-2', 'touch', 60);
+    await q.advance();
+    expect(ids(q.picker.getHold())).toEqual(['S1-C-2']);
+    expect(q.picker.getState().focused).toBeNull();
+  });
+
   it("a 3D tap on S1-A-1 asks the wheelchair question in the 3D view's foot, then confirmAccessibleRequest, and sends nothing before an exact true", async () => {
     drawable();
     // An answer that is not exactly true sends nothing.

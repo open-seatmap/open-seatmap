@@ -17,9 +17,10 @@
 //                 `toggleSeat`; a finger or a pen zooms in about the tap to a
 //                 pitch of 44 below that, and never chooses a seat there; from
 //                 44 a tap on a seat focuses it (`focusSeat`) where the host
-//                 asked for `touchPreview`, and else chooses it, and a tap off
-//                 every seat takes the focus away. The ground is taken at the
-//                 level's pitch
+//                 asked for `touchPreview`, or takes the focus away where the
+//                 seat has it, and else chooses it, and a tap off every seat
+//                 takes the focus away. The ground is taken at the level's
+//                 pitch
 //   standing area its name and what is free are said, and the list's form for
 //                 a number of its places is shown under the map
 //
@@ -1243,6 +1244,8 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
       flyTo(level, zoomAbout(viewport, scale / viewport.scale, x, y, limitsOf(level)));
     } else if (action === 'clear') store.focusSeat(null);
     else if (seatId !== null && action === 'focus') {
+      // A second tap on the seat with the focus takes it away, and the host's preview of it closes.
+      if (seatId === store.getState().focused) return store.focusSeat(null);
       // Shown, for the host to offer, and said: in the status region and on the line.
       store.focusSeat(seatId);
       tell({ kind: 'seat', id: seatId });
