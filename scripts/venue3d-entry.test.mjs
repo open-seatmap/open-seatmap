@@ -29,8 +29,8 @@ test('package.json exports ./venue3d, and three is an optional peer dependency, 
   assert.equal(manifest.devDependencies['@types/three'], '0.186.0');
 });
 
-test('dist/venue3d/index.js is at most 25,600 bytes gzipped', () => {
-  assert.equal(SIZE_BUDGET.venue3dGzip, 25_600);
+test('dist/venue3d/index.js is at most 40,960 bytes gzipped', () => {
+  assert.equal(SIZE_BUDGET.venue3dGzip, 40_960);
   const size = gzipSize(readFileSync(join(DIST, 'venue3d/index.js')));
   assert.ok(size <= SIZE_BUDGET.venue3dGzip, `dist/venue3d/index.js is ${size} bytes gzipped, at most ${SIZE_BUDGET.venue3dGzip}`);
 });

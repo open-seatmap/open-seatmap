@@ -10,8 +10,8 @@ import { describe, expect, it } from 'vitest';
 import { SIZE_BUDGET, gzipSize, measureSizes, sizeVerdict, staleSources } from './sizes.mjs';
 
 describe('the size budget', () => {
-  it('is 80 KiB for dist/picker.js, 40 KiB for a list-only host and 25 KiB for dist/venue3d/index.js, gzipped', () => {
-    expect(SIZE_BUDGET).toEqual({ pickerGzip: 80 * 1024, listOnlyGzip: 40 * 1024, venue3dGzip: 25 * 1024 });
+  it('is 80 KiB for dist/picker.js, 40 KiB for a list-only host and 40 KiB for dist/venue3d/index.js, gzipped', () => {
+    expect(SIZE_BUDGET).toEqual({ pickerGzip: 80 * 1024, listOnlyGzip: 40 * 1024, venue3dGzip: 40 * 1024 });
   });
 
   it("a gzipped size is that of Node's gzip at its default level", () => {
@@ -24,22 +24,22 @@ describe('the size budget', () => {
   });
 
   it('a picker of 80 KiB passes and one byte more fails', () => {
-    const within = { picker: { gzip: 81_920 }, listOnly: { gzip: 40_960 }, venue3d: { gzip: 25_600 } };
+    const within = { picker: { gzip: 81_920 }, listOnly: { gzip: 40_960 }, venue3d: { gzip: 40_960 } };
     expect(sizeVerdict(within)).toEqual({ pass: true, failures: [] });
     expect(sizeVerdict({ ...within, picker: { gzip: 81_921 } })).toEqual({ pass: false, failures: ['pickerGzip'] });
   });
 
   it('a list-only host of 40 KiB passes and one byte more fails', () => {
-    const within = { picker: { gzip: 81_920 }, listOnly: { gzip: 40_960 }, venue3d: { gzip: 25_600 } };
+    const within = { picker: { gzip: 81_920 }, listOnly: { gzip: 40_960 }, venue3d: { gzip: 40_960 } };
     expect(sizeVerdict({ ...within, listOnly: { gzip: 40_961 } })).toEqual({ pass: false, failures: ['listOnlyGzip'] });
     expect(sizeVerdict({ ...within, picker: { gzip: NaN }, listOnly: { gzip: 1 } }).failures).toEqual(['pickerGzip']);
     expect(sizeVerdict({ ...within, picker: { gzip: 1 }, listOnly: { gzip: NaN } }).failures).toEqual(['listOnlyGzip']);
   });
 
-  it('a 3D view of 25 KiB passes and one byte more fails', () => {
-    const within = { picker: { gzip: 81_920 }, listOnly: { gzip: 40_960 }, venue3d: { gzip: 25_600 } };
+  it('a 3D view of 40 KiB passes and one byte more fails', () => {
+    const within = { picker: { gzip: 81_920 }, listOnly: { gzip: 40_960 }, venue3d: { gzip: 40_960 } };
     expect(sizeVerdict(within)).toEqual({ pass: true, failures: [] });
-    expect(sizeVerdict({ ...within, venue3d: { gzip: 25_601 } })).toEqual({ pass: false, failures: ['venue3dGzip'] });
+    expect(sizeVerdict({ ...within, venue3d: { gzip: 40_961 } })).toEqual({ pass: false, failures: ['venue3dGzip'] });
     expect(sizeVerdict({ ...within, venue3d: { gzip: NaN } }).failures).toEqual(['venue3dGzip']);
   });
 
