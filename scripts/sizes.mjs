@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
 /** The most each may be, gzipped, in bytes. */
-export const SIZE_BUDGET = Object.freeze({ pickerGzip: 80 * 1024, listOnlyGzip: 40 * 1024 });
+export const SIZE_BUDGET = Object.freeze({ pickerGzip: 88 * 1024, listOnlyGzip: 44 * 1024 });
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const DIST = join(ROOT, 'dist');

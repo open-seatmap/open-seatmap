@@ -209,16 +209,16 @@ Separate from the benchmark, and checked by `npm test` (`scripts/sizes.test.mjs`
 
 | What | At most, gzipped |
 |---|---|
-| `dist/picker.js`, the picker's entry, as the file is | 80 KiB (81,920 bytes) |
-| A list-only host: the bundle of a host that imports `createPickerStore` and `mountListView` from `dist/picker.js`, and nothing else | 40 KiB (40,960 bytes) |
+| `dist/picker.js`, the picker's entry, as the file is | 88 KiB (90,112 bytes) |
+| A list-only host: the bundle of a host that imports `createPickerStore` and `mountListView` from `dist/picker.js`, and nothing else | 44 KiB (45,056 bytes) |
 
-0.3.0 draws the map anew (plates, captions, seat numbers, a named stage, a mark for every state), shows three views on one store and frames a 3D view; 0.2.0's 64 KiB left 3,099 bytes.
+0.3.0 draws the map anew (plates, captions, seat numbers, a named stage, a mark for every state), shows three views on one store, lets a host draw its own cart and frames a 3D view, and the list draws the map's marks, with the map's own code, on the seats that have one and in a key; 0.2.0's 64 KiB left 3,099 bytes. The two were first given 80 KiB and 40 KiB, before the list's marks and key were drawn: with them, the picker's entry came to 80,207 bytes gzipped and the list-only host to 41,109, which is 149 bytes over 40 KiB. 88 KiB and 44 KiB hold both, with room for the 3D view's host in the picker.
 
 How they are measured:
 - **Gzipped** means Node's `zlib.gzipSync` at its default level, as a server sends a script.
 - **The list-only host** is built by Vite, the site's bundler, as an application's build is: minified and tree-shaken. What the host does not import is left out by the bundler's own reading of the code: the size is the same whatever `package.json`'s `sideEffects` says. The test also checks that the map's code is not in it.
 - **A `dist/` older than a source it was built from** (any file under `src/` but the tests, or `tsup.config.ts`) is refused, so that a size is never read from a build the sources have left behind.
 
-At the time of writing, `dist/picker.js` is 252,912 bytes, 60,673 gzipped, and the list-only host 141,277 bytes, 36,475 gzipped. Other bundlers make other sizes of the same host: esbuild's minified bundle of it is about 2 KB larger gzipped (38,618).
+At the time of writing, `dist/picker.js` is 329,285 bytes, 80,479 gzipped by the rule's measure, unminified, and 61,342 gzipped once minified (esbuild's `--minify`), which is what a buyer downloads through a host's build that minifies. The list-only host, which Vite minifies as it builds it, is 153,884 bytes, 41,114 gzipped; built by Vite unminified, it is 57,292 gzipped. Other bundlers make other sizes of the same host: esbuild's minified bundle of it is about 2 KB larger gzipped (43,452).
 
 The first rule holds the entry file alone. A host that uses the picker also loads the chunks the entry imports, and code that moves from the entry into a chunk makes this number smaller without making what a host loads smaller. The list-only rule bundles everything on its path and still sees such code. `npm run bench` records the size of every entry of the package beside these, alone and with the chunks it imports, and holds them to nothing.

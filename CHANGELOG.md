@@ -32,7 +32,11 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 - The map's controls sit in one bar inside its top edge, the zoom buttons and the key in its foot; the key draws each mark as the map does and lists only the marks the shown level has, then the categories; best available seats opens from the bar.
 - The map's line of words is in its foot, above the key, and names the seat under a mouse too.
 - The view switch reads Map, then List.
+- The view switch is no longer a row of its own before the views (`.sp-list.sp-views`): it is `.sp-views`, in the bar of the view shown, at the start of the map's bar (`.sp-overlay-start`, before the level switch) or in the list's own bar (`.sp-list-bar`). The box that held the map's level switch beside it (`.sp-views-levels`) is gone: the level switch is in the map's bar.
 - The list's sections open from a header that states the category, price and free count; seats show a mark for wheelchair spaces, companion seats and restricted views, and a price only where it differs from the section's.
+- The list's classes: a section's header is `button.sp-section-head`, which holds `.sp-section-name` and, for each category, a `.sp-section-line` that begins with its `.sp-section-dot`; `.sp-toggle`, `.sp-place-name`, `.sp-free-item` and `.sp-free-word` are gone. A row's label has `.sp-row-name` beside `.sp-row-label`. A seat's button holds `.sp-seat-label`, which is now the box of an optional `.sp-seat-glyph` and the `.sp-seat-number`, then its flag words (`.sp-seat-flag`) and, where its price differs from its section's, `.sp-seat-price`.
+- The list's top holds a row of Best available seats (`.sp-best-row`, a button that shows and hides the form under it) and a key of the marks the list shows (`.sp-legend`, hidden from a screen reader), before the places.
+- A seat's flag words in the list (`.sp-seat-flag`) are hidden from the eye, which sees the seat's mark instead; a screen reader still hears them in the seat's name.
 
 ### Fixed
 
