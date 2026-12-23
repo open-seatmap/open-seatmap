@@ -7,11 +7,12 @@
 // buyer's: the point of the picture is the one the view's own pick takes for
 // the seat, by the camera of its last frame. The module is handed none of
 // the store's acts, only `openSection` and `closeSection` in a frozen object,
-// and the state it is handed is frozen, with each seat, its flags and the
-// map, which the questions are decided by. A seat is held or given up only
-// through a tap the module tells, which meets every check of the store and
-// both questions. A module runs in the page and is code the host trusts:
-// these tests hold what the picker hands it, not what a page lets it reach.
+// and the state it is handed is frozen, with its questions, and each seat,
+// its flags and the map, which the questions are decided by. A seat is held
+// or given up only through a tap the module tells, which meets every check
+// of the store and both questions. A module runs in the page and is code the
+// host trusts: these tests hold what the picker hands it, not what a page
+// lets it reach.
 
 import { Vector3 } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -584,5 +585,102 @@ describe('what the real module is handed of the state is frozen, with each seat,
     expect(p.gate).not.toHaveBeenCalled();
     await p.advance(1000);
     expect(p.holds()).toEqual([]);
+  });
+});
+
+describe("the questions in the state the real module is handed are frozen: the seat the buyer's yes holds, and what the host is asked", () => {
+  it("a module that rewrites the seat of the buyer's question in the state it is handed: the question is frozen, and the buyer's yes holds the wheelchair space it was asked about", async () => {
+    const taken: boolean[] = [];
+    const frozen: boolean[] = [];
+    const p = await page(
+      { confirmAccessibleRequest: undefined },
+      {
+        onUpdate: (_store, state) => {
+          const asked = state.confirmation;
+          if (asked === null) return;
+          frozen.push(Object.isFrozen(asked));
+          taken.push(Reflect.set(asked, 'seatId', 'S1-B-5'));
+        },
+      },
+    );
+    await p.advance(500);
+    await p.pick('S1-A-1');
+    expect(taken.length).toBeGreaterThan(0);
+    expect(taken.some(Boolean)).toBe(false);
+    expect(frozen.every(Boolean)).toBe(true);
+    expect(p.picker.getState().confirmation).toEqual({ kind: 'wheelchair', seatId: 'S1-A-1' });
+    expect(p.holds()).toEqual([]);
+    yesIn(p.container, 'venue').click();
+    await p.advance(1000);
+    expect(holdsOf(p, 'S1-B-5')).toEqual([]);
+    expect(holdsOf(p, 'S1-A-1')).toHaveLength(1);
+    expect(p.picker.getHold()?.seats.map((seat) => seat.seatId)).toEqual(['S1-A-1']);
+  });
+
+  it("a module that rewrites the host's request for a seat in the state it is handed: the request is frozen, the host is asked about the wheelchair space the buyer said yes to, and its true holds that space", async () => {
+    const taken: boolean[] = [];
+    const frozen: boolean[] = [];
+    const p = await page(
+      {},
+      {
+        onUpdate: (_store, state) => {
+          const request = state.awaitingHost;
+          if (request === null) return;
+          frozen.push(Object.isFrozen(request));
+          taken.push(Reflect.set(request, 'seatId', 'S1-B-5'), Reflect.set(request, 'flags', []), Reflect.set(request, 'rule', 'released'));
+        },
+      },
+    );
+    await p.advance(500);
+    await p.pick('S1-A-1');
+    yesIn(p.container, 'venue').click();
+    expect(taken.length).toBeGreaterThan(0);
+    expect(taken.some(Boolean)).toBe(false);
+    expect(frozen.every(Boolean)).toBe(true);
+    expect(p.gate).toHaveBeenCalledTimes(1);
+    const asked = p.gate.mock.calls[0]?.[0];
+    expect(asked).toEqual({ kind: 'seat', seatId: 'S1-A-1', flags: ['wheelchair'], rule: 'reserved' });
+    expect(Object.isFrozen(asked)).toBe(true);
+    await p.advance(1000);
+    expect(p.holds()).toEqual([]);
+    p.answers[0]?.resolve(true);
+    await p.advance(200);
+    expect(holdsOf(p, 'S1-B-5')).toEqual([]);
+    expect(holdsOf(p, 'S1-A-1')).toHaveLength(1);
+  });
+
+  it("a module that rewrites the host's request for the best seats in the state it is handed: the request is frozen, and the host is asked about the wheelchair space the buyer asked for in the 3D view's form", async () => {
+    const taken: boolean[] = [];
+    const frozen: boolean[] = [];
+    const p = await page(
+      {},
+      {
+        onUpdate: (_store, state) => {
+          const request = state.awaitingHost;
+          if (request === null) return;
+          frozen.push(Object.isFrozen(request));
+          taken.push(Reflect.set(request, 'category', 'B'), Reflect.set(request, 'quantity', 2), Reflect.set(request, 'wheelchair', 0));
+        },
+      },
+    );
+    await p.advance(500);
+    p.picker.openBestAvailable('A');
+    const form = p.container.querySelector<HTMLFormElement>('.sp-venue-mode form.sp-best');
+    const spaces = form?.querySelectorAll<HTMLInputElement>('input[type="number"]')[1];
+    if (form === null || form === undefined || spaces === undefined) throw new Error('no best-available form in the 3D view');
+    spaces.value = '1';
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    expect(taken.length).toBeGreaterThan(0);
+    expect(taken.some(Boolean)).toBe(false);
+    expect(frozen.every(Boolean)).toBe(true);
+    expect(p.gate).toHaveBeenCalledTimes(1);
+    const asked = p.gate.mock.calls[0]?.[0];
+    expect(asked).toEqual({ kind: 'bestAvailable', category: 'A', quantity: 1, wheelchair: 1 });
+    expect(Object.isFrozen(asked)).toBe(true);
+    await p.advance(1000);
+    expect(p.holds()).toEqual([]);
+    p.answers[0]?.resolve(true);
+    await p.advance(200);
+    expect(p.holds()).toHaveLength(1);
   });
 });

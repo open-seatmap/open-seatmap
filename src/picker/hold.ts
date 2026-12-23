@@ -251,8 +251,10 @@ export function holdPart(core: Core): Pick<Core, 'locate' | 'dropHold' | 'takeHo
           else step();
           return;
         }
+        // The flags are frozen as the store freezes a seat it reads: the state hands them to every view and to the host,
+        // and an adapter may answer this same document when the section is read, whose seat then has these flags.
         for (const row of answer.section.rows) {
-          for (const seat of row.seats) if (core.held.has(seat.id)) heldInfo.set(seat.id, { sectionId: next, levelId, flags: seat.flags });
+          for (const seat of row.seats) if (core.held.has(seat.id)) heldInfo.set(seat.id, { sectionId: next, levelId, flags: Object.freeze(seat.flags) });
         }
         step();
       });

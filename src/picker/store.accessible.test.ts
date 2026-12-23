@@ -6,10 +6,10 @@
 // in `store.codes.test.ts`; the rules themselves in `accessible.test.ts`.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { validateChart, type Chart } from '../format/index';
-import type { Hold, SeatingAdapter } from './adapter';
-import { wheelchairSpacesFor } from './index';
-import { HALL, MIXED, THEATRE, flagged, fresh, ids, noting, ok, rig, tampering, type Rig } from './rig.test';
+import { validateChart, type Chart, type SectionDocument } from '../format/index';
+import type { AdapterResult, Hold, SeatingAdapter } from './adapter';
+import { wheelchairSpacesFor, type AccessibleRequest } from './index';
+import { HALL, MIXED, THEATRE, copy, flagged, fresh, ids, noting, ok, rig, tampering, type Rig } from './rig.test';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -36,6 +36,28 @@ const methods = (calls: { method: string }[]): string[] => calls.map((call) => c
 const changes = (r: Rig): unknown[] => changed(r).map((body) => ({ ...(body as object), version: undefined }));
 const add = (...seats: string[]): unknown => ({ add: { seats }, version: undefined });
 const remove = (...seats: string[]): unknown => ({ remove: { seats }, version: undefined });
+
+/**
+ * An adapter that keeps each section document it read, as JSON makes it, and answers that same document whenever the
+ * section is asked for again: one it does not change afterwards, which the store may freeze.
+ */
+function answeringSame(inner: SeatingAdapter): SeatingAdapter {
+  const read = inner.readChartSection;
+  if (read === undefined) throw new Error('the adapter reads no section');
+  const answered = new Map<string, AdapterResult<SectionDocument>>();
+  return {
+    ...inner,
+    readChartSection: async (map, sectionId) => {
+      const before = answered.get(sectionId);
+      if (before !== undefined) return before;
+      const result = await read.call(inner, map, sectionId);
+      if (!result.ok) return result;
+      const answer: AdapterResult<SectionDocument> = { ok: true, value: copy(result.value) };
+      answered.set(sectionId, answer);
+      return answer;
+    },
+  };
+}
 
 /** Taps a wheelchair space and says yes to the question. */
 function take(r: Rig, seatId: string): void {
@@ -84,6 +106,45 @@ describe('the rule of the event in the state', () => {
     r.store.toggleSeat('S1-A-1');
     expect(Object.isFrozen(r.state())).toBe(true);
     expect(r.state().confirmation).toEqual(asks('S1-A-1'));
+  });
+
+  it("freezes the flags of a held seat it looks for in a section not read yet: a write to them in the state is refused, and once the section is read, from an adapter that answers the same document again, the seat given up and tapped again meets the buyer's question with nothing sent", async () => {
+    const gate = vi.fn<(request: AccessibleRequest) => Promise<boolean>>(() => Promise.resolve(false));
+    const r = await rig({
+      start: false,
+      mock: { split: true },
+      picker: { confirmAccessibleRequest: gate },
+      setup: async (service) => ({ resumeHoldId: ok(await service.adapter('buyer-1').createHold({ seats: ['S1-A-1'] }, fresh())).holdId }),
+      wrap: answeringSame,
+    });
+    r.store.start();
+    await r.settle();
+    await r.settle();
+    // The hold is read before its section is: the store looked the seat up, and keeps its flags in the state.
+    expect(ids(r.state().hold)).toEqual(['S1-A-1']);
+    expect(r.state().sections.S1).toBeUndefined();
+    const flags = r.state().holdFlags['S1-A-1'];
+    if (flags === undefined) throw new Error('no flags of the held seat in the state');
+    expect(flags).toEqual(['wheelchair']);
+    expect(Object.isFrozen(flags)).toBe(true);
+    expect(Reflect.set(flags, 'length', 0)).toBe(false);
+    expect(r.state().holdFlags['S1-A-1']).toEqual(['wheelchair']);
+    // The section is read, the adapter answering the document it answered the lookup with.
+    r.store.openSection('S1');
+    await r.settle();
+    const seat = r.state().sections.S1?.rows.flatMap((row) => row.seats).find((one) => one.id === 'S1-A-1');
+    expect(seat?.flags).toEqual(['wheelchair']);
+    r.store.toggleSeat('S1-A-1');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual([]);
+    const writes = (): number => r.calls('createHold').length + r.calls('changeHold').length;
+    const before = writes();
+    r.store.toggleSeat('S1-A-1');
+    expect(r.state().confirmation).toEqual(asks('S1-A-1'));
+    await r.settle();
+    expect(gate).not.toHaveBeenCalled();
+    expect(writes()).toBe(before);
+    expect(ids(r.state().hold)).toEqual([]);
   });
 
   it('is released for a map that says exactly that', async () => {

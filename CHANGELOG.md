@@ -11,6 +11,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 - `PickerTheme` has six new fields, `textMuted`, `seatTakenFill`, `stageFill`, `stageText`, `seatRadius` and `plateAlpha`: an object of the host's typed as a `PickerTheme` adds them. A host that passes a theme of some fields, as the `theme` option takes it, changes nothing.
 - `PickerStore` has two new members, `focusSeat(seatId)` and `setHighlight(categoryId)`: an object of the host's typed as a `PickerStore` adds them.
 - `Picker` and `SeatPickerHandle` have new members, `toggleSeat`, `removeSeat`, `giveUpHold`, `focusSeat`, `setHighlight`, `showView`, `getView`, `openBestAvailable`, `setOverlay` and `setVenuePanel`: an object of the host's typed as one adds them.
+- The picker freezes what it hands out and what it reads: the state a store answers, with its questions, `confirmation` and `awaitingHost`, which is also the request `confirmAccessibleRequest` is handed; and the map and each seat of a chart or a section, with its flags, which are the adapter's own objects, frozen as the store reads them. A host writes nothing into what `getState()` answers or into that request, and an adapter hands on a document it does not change afterwards (`docs/adapter.md`, rule 4), such as one just read from JSON: in strict code a write to any of them throws a `TypeError`, so an adapter that changes a document after answering it, as one of 0.2.0 could, now throws as it does so, and the picker takes each such read as one that failed. No view, 3D view's module or host can write the rule, the flags or the questions the store asks before an accessible seat.
 
 ### Added
 
@@ -47,7 +48,6 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 - The list's top holds a row of Best available seats (`.sp-best-row`, a button that shows and hides the form under it) and a key of the marks the list shows (`.sp-legend`, hidden from a screen reader), before the places.
 - A seat's flag words in the list (`.sp-seat-flag`) are hidden from the eye, which sees the seat's mark instead; a screen reader still hears them in the seat's name.
 - The 3D view's module is given only the calls it needs: a picker hands `mountVenueView` only its store's `openSection` and `closeSection`, in a frozen object, and `Venue3dModule.mountVenueView` and `open-seatmap/venue3d`'s `mountVenueView` take `Pick<PickerStore, 'openSection' | 'closeSection'>`.
-- The state a store answers is frozen, and so are the map and each seat of the chart, with its flags, which the store freezes where it reads them, the adapter's objects as they were answered: a view, a 3D view's module or a host can no longer write the rule or the flags the questions before an accessible seat are asked by.
 
 ### Fixed
 

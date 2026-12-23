@@ -100,7 +100,9 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'acceptConfirmat
    * is so then: the map may have gone off sale meanwhile, or the hold into
    * payment. Any other answer is a no, and so is a throw or a rejection,
    * which is reported. An answer counts only while its request is still the
-   * one that is open: whatever the buyer did since has taken its place.
+   * one that is open: whatever the buyer did since has taken its place. The
+   * request is frozen: the state hands the same object to every view before
+   * the host is asked about it.
    */
   function askHost(request: AccessibleRequest, again: () => void): void {
     core.gating = request;
@@ -201,9 +203,10 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'acceptConfirmat
         return;
       }
       // A wheelchair space is asked about before it is sent, until the buyer has said once what it is for. Last of
-      // the checks: a question is asked only about a tap that would be sent.
+      // the checks: a question is asked only about a tap that would be sent. Frozen, as the state that hands it to every
+      // view and to the host is: the buyer's yes holds the seat it names.
       if (reserved && isWheelchair(ref.seat) && !core.wheelchairConfirmed) {
-        core.asking = { kind: 'wheelchair', seatId };
+        core.asking = Object.freeze({ kind: 'wheelchair', seatId });
         core.publish();
         return;
       }
@@ -211,7 +214,7 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'acceptConfirmat
       // go the seat is on sale to everyone, and a tap on it says nothing about the buyer.
       if (reserved && (isWheelchair(ref.seat) || isCompanion(ref.seat)) && hostAsks()) {
         // As for the buyer's yes, the host's is not taken for a tap that gives the seat up.
-        askHost({ kind: 'seat', seatId, flags: ref.seat.flags, rule: core.state.accessibleSeats }, () => {
+        askHost(Object.freeze({ kind: 'seat', seatId, flags: ref.seat.flags, rule: core.state.accessibleSeats }), () => {
           if (!queue.wants(seatId, core.held)) tap(seatId);
         });
         return;
@@ -258,7 +261,7 @@ export function actsPart(core: Core): Pick<Core, 'toggleSeat' | 'acceptConfirmat
     // under both.
     if (isWhole(spaces, 1) && hostAsks()) {
       // Made again with the number the host was asked about: the caller may have changed its own object since.
-      askHost({ kind: 'bestAvailable', category, quantity, wheelchair: spaces }, () => requestBestAvailable(category, quantity, { wheelchair: spaces }));
+      askHost(Object.freeze({ kind: 'bestAvailable', category, quantity, wheelchair: spaces }), () => requestBestAvailable(category, quantity, { wheelchair: spaces }));
       return;
     }
     queue.askBest(category, quantity, isWhole(spaces, 1) ? spaces : undefined);
