@@ -2,7 +2,7 @@
 // in `dist/`: build first. The picker's entry, the bundle of a host that uses
 // the list and the store alone, and the 3D view's entry, each gzipped.
 
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -99,6 +99,17 @@ describe('the build', () => {
     const sizes = await measureSizes();
     const said = `dist/picker.js ${sizes.picker.gzip} bytes gzipped (at most ${SIZE_BUDGET.pickerGzip}); a list-only host ${sizes.listOnly.gzip} (at most ${SIZE_BUDGET.listOnlyGzip}); dist/venue3d/index.js ${sizes.venue3d.gzip} (at most ${SIZE_BUDGET.venue3dGzip})`;
     expect(sizeVerdict(sizes), said).toEqual({ pass: true, failures: [] });
+  });
+
+  it("the sizes docs/benchmark.md gives for the build as it is are the ones measured: a change of a size fails here until the docs give the new one", async () => {
+    const { picker, listOnly, venue3d } = await measureSizes();
+    const docs = readFileSync(new URL('../docs/benchmark.md', import.meta.url), 'utf8');
+    const section = docs.slice(docs.indexOf('## The size budget'));
+    // A number as the docs write it: 80,940.
+    const written = (value) => String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    expect(section).toContain(`the file is ${written(venue3d.gzip)} bytes gzipped by that measure`);
+    expect(section).toContain(`\`dist/picker.js\` is ${written(picker.bytes)} bytes, ${written(picker.gzip)} gzipped by the rule's measure`);
+    expect(section).toContain(`The list-only host, which Vite minifies as it builds it, is ${written(listOnly.bytes)} bytes, ${written(listOnly.gzip)} gzipped`);
   });
 
   it('the list-only host is the list and the store without the map', async () => {
