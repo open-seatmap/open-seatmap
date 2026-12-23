@@ -82,14 +82,19 @@ describe('the flights', () => {
     await expectFlight(m, () => m.view.show('seat', 'S2-E-5'), seatEye('S2-E-5'), 900, 0.6);
     await expectFlight(m, () => m.view.show('overview'), orbitPose(fittedOf(state, 'panel')).eye, 1100, 1.2);
 
-    // Pointers while the camera flies: a drag turns nothing and a tap picks nothing.
+    // Pointers while the camera flies: a drag turns nothing, a wheel zooms nothing, a tap picks nothing, and the camera
+    // is not taken as moved by the buyer.
     m.view.show('seat', 'S1-C-5');
     await m.advance(300);
     drag(m.canvas, 200, 80);
+    drag(m.canvas, 0, 60, { shiftKey: true });
+    m.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -300, clientX: 200, clientY: 150, bubbles: true, cancelable: true }));
     tap(m.canvas, 200, 150, 'mouse');
     await m.advance(1200);
     expectAt(m.eye(), seatEye('S1-C-5'));
     expect([m.view.inspect().yaw, m.heard.taps]).toEqual([0, []]);
+    expect(m.camera().fov).toBeCloseTo(46.83, 2);
+    expect(m.heard.cameras[m.heard.cameras.length - 1]).toEqual({ mode: 'seat', moved: false });
 
     // The Escape key lands a flight at once, where it was going; then, in the view from a seat, leaves it. Both times
     // the key is taken.

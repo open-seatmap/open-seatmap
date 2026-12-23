@@ -6,9 +6,9 @@
 import { Vector3 } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sample } from '../picker/rig.test';
-import { LABELS_MOST, ROW_LETTERS_PX, createLabels, type LabelSpot } from './labels';
+import { LABELS_MOST, ROW_LETTERS_PX, captionAnchors, createLabels, stagePoint, type LabelSpot } from './labels';
 import { stateOf } from './scene-rig.test';
-import { drawnAt, geometryOf, mounted, shownLabels, wheel, type Mounted } from './view-rig.test';
+import { drag, drawnAt, geometryOf, mounted, shownLabels, wheel, type Mounted } from './view-rig.test';
 
 vi.mock('three', async (importOriginal) => {
   const three = await importOriginal<typeof import('three')>();
@@ -100,8 +100,22 @@ describe('the labels', () => {
     const far = rowEndsApart(panel, 400, 300);
     expect(far).toBeLessThan(near);
     expect(shownLabels(panel.view, 'row')).toHaveLength(far);
-    m.view.show('seat', 'S1-C-5');
+    // From the back of the circle, looking down at the stalls, the stalls' caption stands in the picture, and is not
+    // shown; nor is any other.
+    m.view.show('seat', 'S2-E-5');
     await m.advance(1600);
+    drag(m.canvas, 0, -800);
+    await m.advance(50);
+    const g = geometryOf(m.state());
+    const stage = g.stage;
+    if (stage === null) throw new Error('no stage');
+    const front = captionAnchors(g).find((anchor) => anchor.id === 'S1');
+    if (front === undefined) throw new Error('no caption of the stalls');
+    const inPicture = [stagePoint(stage), front.point].filter((point) => {
+      const [x, y] = drawnAt(m.camera(), point, 1280, 800);
+      return x > 0 && x < 1280 && y > 0 && y < 800;
+    });
+    expect(inPicture.length).toBeGreaterThan(0);
     expect(shownLabels(m.view)).toEqual([]);
   });
 });

@@ -46,7 +46,7 @@ import { pickSeat, pitchOf, screenOf, seatBoxes, seatPoint } from './picking';
 import { sceneSteps, type VenueScene } from './scene';
 import { createFrameWatch } from './tier';
 
-/** Whether the opening dolly has been flown in this page: once, at the first build of the first view, unless a seat is held then or motion is reduced. */
+/** Whether the opening dolly has been flown in this page: once, at the first build of the first view, unless a seat is held then; where motion is reduced it is a cut to the fit. */
 let introduced = false;
 
 /** The most work of one slice of the build, in milliseconds; how long the camera is still before it settles. */
@@ -165,7 +165,7 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
   }
 
   function fail(code: 'WEBGL_CONTEXT_LOST' | 'TOO_SLOW' | 'BUILD_FAILED'): void {
-    if (failed || gone) return;
+    if (failed) return;
     failed = true;
     options.onFailure(code);
   }
@@ -468,7 +468,8 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
         house = HOUSE_DOWN;
         made.setHouseLights(house);
         wanted = null;
-      } else if (first && held.size === 0 && !options.reducedMotion()) {
+      } else if (first && held.size === 0) {
+        // Where motion is reduced it is a cut, as every flight is: the first frame is the fit.
         cam = { mode: 'overview', orbit: { ...fitted, dist: fitted.dist * 1.15, az: fitted.az + 0.15 } };
         fly({ mode: 'overview', orbit: fitted }, FLIGHT_MS.intro, easeOut);
       }

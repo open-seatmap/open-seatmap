@@ -3,7 +3,7 @@
 // sections it opens and closes through the store on split and whole charts,
 // its disposal, its build in slices, its renderer and its failures.
 
-import { MathUtils, type HemisphereLight, type Material, type Object3D, type Texture } from 'three';
+import { MathUtils, Vector3, type HemisphereLight, type Material, type Object3D, type PerspectiveCamera, type Texture } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PickerState } from '../picker/index';
 import { rig, sample } from '../picker/rig.test';
@@ -12,7 +12,8 @@ import { orbitPose } from './camera';
 import { lastRenderer } from './gl-rig.test';
 import { mountVenueView } from './index';
 import { COLOURS, stateOf } from './scene-rig.test';
-import { T0, WORDS, expectAt, fittedOf, instancesOf, key, mounted } from './view-rig.test';
+import { resolveHeights } from './heights';
+import { T0, WORDS, drag, expectAt, fittedOf, geometryOf, instancesOf, key, mounted, type Mounted } from './view-rig.test';
 
 vi.mock('three', async (importOriginal) => {
   const three = await importOriginal<typeof import('three')>();
@@ -45,6 +46,39 @@ function split(chart: Parameters<typeof stateOf>[0], read: readonly string[] = [
 }
 
 const sorted = (ids: readonly string[]): string[] => [...ids].sort();
+
+/** The places a view has open now: opened more often than closed. */
+const openNow = (m: Mounted): string[] => [...new Set(m.opened)].filter((id) => m.opened.filter((one) => one === id).length > m.closed.filter((one) => one === id).length);
+
+/**
+ * For each section of a state, how far into a camera's picture its rows come, as the largest of a point's distances
+ * across and up from the middle, a half of the picture being 1, counting only the points (each row's first, middle
+ * and last seat and its ends) where its seats are drawn `least` px apart or more. Its seats' distance apart is its
+ * rows' length over their gaps, from the chart's index.
+ */
+function reach(state: PickerState, camera: PerspectiveCamera, height: number, least: number): Map<string, number> {
+  const g = geometryOf(state);
+  const metres = resolveHeights(state).metresPerUnit;
+  const apart = new Map<string, number>();
+  for (const level of state.index?.levels ?? []) {
+    for (const section of level.sections ?? []) {
+      const length = section.rows.reduce((sum, row) => sum + Math.hypot(row.span[4] - row.span[0], row.span[5] - row.span[1]), 0);
+      const gaps = section.rows.reduce((sum, row) => sum + Math.max(0, row.seatCount - 1), 0);
+      apart.set(section.id, (length / gaps) * metres);
+    }
+  }
+  const lens = height / 2 / Math.tan(MathUtils.degToRad(camera.fov) / 2);
+  const found = new Map<string, number>();
+  for (const tread of g.treads) {
+    for (let k = 0; k + 1 < tread.path.length; k += 2) {
+      const at = new Vector3(tread.path[k], tread.top, tread.path[k + 1]).applyMatrix4(camera.matrixWorldInverse);
+      if (((apart.get(tread.placeId) ?? 0) * lens) / -at.z < least) continue;
+      at.applyMatrix4(camera.projectionMatrix);
+      found.set(tread.placeId, Math.min(found.get(tread.placeId) ?? Infinity, Math.max(Math.abs(at.x), Math.abs(at.y))));
+    }
+  }
+  return found;
+}
 
 describe('the view', () => {
   it('keyboard: arrows turn 5° (pitch 4°), + and − zoom one step, Home flies to the whole venue, Escape leaves the seat view and prevents the default', async () => {
@@ -154,8 +188,9 @@ describe('the view', () => {
     expect(m.opened.filter((id) => id === 'S2')).toHaveLength(2);
     const open = ['S1', 'S2'].filter((id) => m.opened.filter((one) => one === id).length > m.closed.filter((one) => one === id).length);
     expect(open).toContain('S2');
+    const closedBefore = m.closed.length;
     m.view.setActive(false);
-    expect(sorted(m.closed.slice(-open.length))).toEqual(open);
+    expect(sorted(m.closed.slice(closedBefore))).toEqual(open);
 
     // Two levels, split: the balcony's sections open only while its level is shown, and close when it is hidden.
     const b = await mounted(BALCONY, { preset: 'desktop', state: split(BALCONY, [], 'stalls') });
@@ -168,16 +203,25 @@ describe('the view', () => {
     await b.advance(400);
     expect(sorted(b.closed)).toEqual(['BL', 'BR']);
 
-    // The arena from afar: a section opens only where its seats are drawn 4 px apart or more.
+    // The arena from afar: a section opens only where its seats are drawn 4 px apart or more, in the picture; one
+    // that was open stays open while some row of it is near the picture, within half its size again, and drawn
+    // 3.6 px apart or more.
     const arena = await mounted(ARENA, { preset: 'panel', state: split(ARENA), run: 3000 });
     ended.push(() => arena.view.dispose());
-    const sections = (ARENA.levels[0]?.sections ?? []).length;
-    const before = arena.opened.length;
-    expect(before).toBeLessThan(sections);
-    // Nearer the seats at the picture's foot, more of them are drawn 4 px apart.
+    expect(arena.opened).toEqual([]);
     for (let k = 0; k < 4; k += 1) arena.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -300, clientX: 200, clientY: 230, bubbles: true, cancelable: true }));
     await arena.advance(400);
-    expect(arena.opened.length).toBeGreaterThan(before);
+    const inPicture = (least: number, within: number): string[] => [...reach(arena.state(), arena.camera(), 300, least)].filter(([, off]) => off <= within).map(([id]) => id);
+    const wanted = inPicture(4, 1);
+    expect(wanted.length).toBeGreaterThan(0);
+    expect(sorted(openNow(arena))).toEqual(sorted(wanted));
+    // Looked at from a little to the side: the sections still near the picture stay open.
+    drag(arena.canvas, 60, 0, { shiftKey: true });
+    await arena.advance(400);
+    const near = inPicture(3.6, 1.5);
+    const kept = wanted.filter((id) => near.includes(id) && !inPicture(4, 1).includes(id));
+    expect(kept.length).toBeGreaterThan(0);
+    expect(sorted(openNow(arena))).toEqual(sorted([...new Set([...inPicture(4, 1), ...kept])]));
   });
 
   it('on a whole chart with the 3D view shown alone, the sections it sees get taken entries and are drawn as chairs, not plates', async () => {

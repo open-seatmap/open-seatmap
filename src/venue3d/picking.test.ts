@@ -9,7 +9,7 @@ import { sample } from '../picker/rig.test';
 import { orbitPose } from './camera';
 import { pickSeat, pitchOf, seatBoxes, seatPoint } from './picking';
 import { seatOf, stateOf } from './scene-rig.test';
-import { drawnAt, fittedOf, geometryOf, mounted, tap } from './view-rig.test';
+import { drag, drawnAt, fittedOf, geometryOf, mounted, tap } from './view-rig.test';
 
 vi.mock('three', async (importOriginal) => {
   const three = await importOriginal<typeof import('three')>();
@@ -60,11 +60,19 @@ describe('picking', () => {
     // Far from every seat: nothing.
     tap(m.canvas, 5, 795, 'mouse');
     expect(m.heard.taps).toHaveLength(2);
-    // In the view from a seat a tap picks nothing; nor over the whole venue with picking off.
-    m.view.show('seat', 'S1-C-5');
+    // In the view from a seat a tap picks nothing, on the seats drawn in it either; nor over the whole venue with
+    // picking off.
+    m.view.show('seat', 'S2-E-5');
     await m.advance(1600);
-    tap(m.canvas, 640, 400, 'mouse');
-    tap(m.canvas, 640, 400, 'touch');
+    // Looking down at the rows before it.
+    drag(m.canvas, 0, -800);
+    await m.advance(50);
+    const inView = g.seats.map((one) => drawnAt(m.camera(), seatPoint(one), 1280, 800)).filter(([x, y]) => x > 0 && x < 1280 && y > 0 && y < 800);
+    expect(inView.length).toBeGreaterThan(5);
+    for (const [x, y] of inView) {
+      tap(m.canvas, x, y, 'mouse');
+      tap(m.canvas, x, y, 'touch');
+    }
     m.view.show('overview');
     await m.advance(1300);
     m.view.setPlacement({ preset: 'desktop', picking: false, insets: { top: 128, right: 24, bottom: 64, left: 24 } });

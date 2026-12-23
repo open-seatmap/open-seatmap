@@ -211,7 +211,10 @@ describe('the cameras', () => {
   });
 
   it("the fit keeps every seat, the stage's front and the captions inside each preset's safe rectangle", async () => {
-    for (const chart of [THEATRE, BALCONY]) {
+    // And a hall with no stage, whose captions stand before its front rows with nothing beyond them.
+    const bare = structuredClone(sample('hall-50'));
+    for (const level of bare.levels) level.shapes = (level.shapes ?? []).filter((shape) => shape.kind !== 'stage');
+    for (const chart of [THEATRE, BALCONY, bare]) {
       for (const preset of ['desktop', 'panel', 'phone'] as CameraPreset[]) {
         const state = stateOf(chart, {});
         // The highest level, so that every level is drawn and captioned.
@@ -227,13 +230,18 @@ describe('the cameras', () => {
         if (stage !== null) points.push(new Vector3(stage.front[0], stage.top, stage.front[1]), new Vector3(stage.front[2], stage.top, stage.front[3]));
         const drawn = points.map((point) => drawnAt(m.camera(), point, w, h));
         const captions = [...m.view.element.querySelectorAll<HTMLElement>('.sp-venue-caption, .sp-venue-stage')].map(labelAt);
-        expect(captions).toHaveLength(captionAnchors(g).length + 1);
+        expect(captions).toHaveLength(captionAnchors(g).length + (g.stage === null ? 0 : 1));
         for (const [x, y] of [...drawn, ...captions]) {
           expect(x).toBeGreaterThanOrEqual(inset.left - 1e-6);
           expect(x).toBeLessThanOrEqual(w - inset.right + 1e-6);
           expect(y).toBeGreaterThanOrEqual(inset.top - 1e-6);
           expect(y).toBeLessThanOrEqual(h - inset.bottom + 1e-6);
         }
+        // The orbit's point is drawn in the middle of the rectangle, not of the picture: the host's controls cover none
+        // of the house.
+        const middle = drawnAt(m.camera(), fittedOf(shown, preset).at, w, h);
+        expect(middle[0]).toBeCloseTo(inset.left + (w - inset.left - inset.right) / 2, 6);
+        expect(middle[1]).toBeCloseTo(inset.top + (h - inset.top - inset.bottom) / 2, 6);
         // And it is fitted, not merely inside: what the fit holds reaches within 3% of an edge of the rectangle.
         const [hw, hh] = [(w - inset.left - inset.right) / 2, (h - inset.top - inset.bottom) / 2];
         const reach = fitPoints(g, captionAnchors(g)).map((point) => {
