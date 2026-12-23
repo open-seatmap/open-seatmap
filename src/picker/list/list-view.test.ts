@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { validateChart, type Chart } from '../../format/index';
 import type { AdapterResult, Hold, SeatingAdapter } from '../adapter';
 import type { MockService } from '../../mock/index';
+import { markSvg, type MarkColours } from '../canvas/marks';
 import type { PickerState, PickerStore } from '../store';
 import { formatString, type StringKey } from '../strings';
 import { BALCONY, HALL, MIXED, T0S, THEATRE, failing, flagged, fresh, ids, ok, override, rig, sample } from '../rig.test';
@@ -32,7 +33,7 @@ const levelHeadings = (r: ListRig, starts: string): HTMLElement[] =>
 
 /** The heading buttons of the sections and tables inside an element, by the first part of their names. */
 const placesIn = (element: HTMLElement): string[] =>
-  [...element.querySelectorAll('button[aria-expanded]')].map((button) => (button.getAttribute('aria-label') ?? '').split(', ')[0] ?? '');
+  [...element.querySelectorAll('button[data-place]')].map((button) => (button.getAttribute('aria-label') ?? '').split(', ')[0] ?? '');
 
 /** The part of the list that a heading heads. */
 const under = (heading: HTMLElement): HTMLElement => {
@@ -1095,7 +1096,7 @@ describe('the status region and the countdown', () => {
       },
     };
     const unmount = mountListView(container, store, { adapter: r.window });
-    container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click();
+    container.querySelector<HTMLButtonElement>('button[data-place]')?.click();
     await r.settle();
     const before = container.querySelector<HTMLButtonElement>('button[data-seat="S1-B-3"]');
     before?.focus();
@@ -1152,7 +1153,7 @@ describe('mounting and unmounting', () => {
     document.body.append(opener, container);
     opener.focus();
     const unmount = mountListView(container, r.store, { adapter: r.window });
-    container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click();
+    container.querySelector<HTMLButtonElement>('button[data-place]')?.click();
     await r.settle();
     container.querySelector<HTMLButtonElement>('button[data-seat]')?.focus();
     expect(container.contains(document.activeElement)).toBe(true);
@@ -1198,7 +1199,7 @@ describe('mounting and unmounting', () => {
     spy.mockRestore();
     expect(live).toBe(1);
     expect(added.length).toBeGreaterThan(0);
-    const toggle = container.querySelector<HTMLButtonElement>('button[aria-expanded]');
+    const toggle = container.querySelector<HTMLButtonElement>('button[data-place]');
     toggle?.click();
     await r.settle();
     const seat = container.querySelector<HTMLButtonElement>('button[data-seat]');
@@ -1217,5 +1218,220 @@ describe('mounting and unmounting', () => {
     await r.settle();
     expect(container.childNodes).toHaveLength(0);
     r.store.stop();
+  });
+});
+
+describe('the headers of the places, the seats and the top of the list', () => {
+  /** The names 0.2.0's list gave these seats, free, in the default texts. */
+  const NAME_AT_V0_2_0: Record<string, string> = {
+    'S1-A-1': 'Stalls, Row A, Seat 1, Wheelchair space, Free',
+    'S1-A-2': 'Stalls, Row A, Seat 2, Companion seat, Free',
+    'S1-B-3': 'Stalls, Row B, Seat 3, Free',
+  };
+
+  /** The accessible name of a button of the document, as the queries of testing-library compute it. */
+  function accessibleName(element: HTMLElement): string {
+    let name: string | undefined;
+    within(document.body).getByRole('button', {
+      name: (computed, found) => {
+        if (found === element) name = computed;
+        return found === element;
+      },
+    });
+    if (name === undefined) throw new Error('no name');
+    return name;
+  }
+
+  /** What an SVG draws, element by element: its name, its attributes and the colours set through its style. */
+  const drawn = (svg: Element | null): unknown[] =>
+    [...(svg?.children ?? [])].map((child) => ({
+      tag: child.tagName,
+      attributes: Object.fromEntries([...child.attributes].map((attribute) => [attribute.name, attribute.value])),
+    }));
+
+  it('a section header is one button with aria-expanded, holding the name and "Band A · $25.00 · Free: 22"', async () => {
+    const r = await listRig({ picker: { strings: { 'section.free': 'Free: {count}' }, categoryText: { A: { price: '$25.00' } } } });
+    r.service.takeAsOther(Array.from({ length: 8 }, (_, index) => `S1-C-${index + 3}`));
+    // The next read of availability.
+    await r.advance(2 * SECOND);
+    const head = r.toggle('Stalls');
+    const heading = head.parentElement;
+    expect(heading?.tagName).toBe('H2');
+    expect(heading?.querySelectorAll('button')).toHaveLength(1);
+    expect(head.className).toBe('sp-section-head');
+    expect(head.getAttribute('aria-expanded')).toBe('false');
+    // The name, then the band's dot and its line; nothing of it is a control of its own.
+    expect([...head.children].map((child) => child.getAttribute('class'))).toEqual(['sp-section-name', 'sp-section-line']);
+    expect(head.querySelector('.sp-section-name')?.textContent).toBe('Stalls');
+    const line = head.querySelector('.sp-section-line');
+    expect(line?.textContent).toBe('Band A · $25.00 · Free: 22');
+    const dot = line?.firstElementChild;
+    expect(dot?.getAttribute('class')).toBe('sp-section-dot');
+    expect(dot?.tagName.toLowerCase()).toBe('svg');
+    expect(dot?.getAttribute('aria-hidden')).toBe('true');
+    // The dot is a free seat's mark in the band's colour, the chart's for band A.
+    expect(drawn(dot ?? null)).toEqual(drawn(markSvg(document, { state: 'free', flags: [], colours: { fill: '#1F6FEB' } as MarkColours }, 13)));
+    // Its name is what 0.2.0 named it: the name and the words of each category, the line adding nothing to hear.
+    expect(head.getAttribute('aria-label')).toBe('Stalls, Band A, $25.00, Free: 22');
+    expect(accessibleName(head)).toBe('Stalls, Band A, $25.00, Free: 22');
+    // A band the host gives no price is its name alone.
+    expect(r.toggle('Circle').querySelector('.sp-section-line')?.textContent).toBe('Band B · Free: 20');
+    // Without the colours of categories, the dot is a free seat's of the theme.
+    const plain = await listRig({ picker: { theme: { noCategoryColors: true } } });
+    expect(drawn(plain.toggle('Stalls').querySelector('.sp-section-dot'))).toEqual(drawn(markSvg(document, { state: 'free', flags: [], colours: { fill: 'var(--sp-seat-free, #57606A)' } as MarkColours }, 13)));
+    await r.open('Stalls');
+    expect(head.getAttribute('aria-expanded')).toBe('true');
+    expect(document.getElementById(head.getAttribute('aria-controls') ?? '')?.contains(r.seat('S1-B-3'))).toBe(true);
+  });
+
+  it("a wheelchair space's button carries the wheelchair glyph before its number, hidden from assistive technology, and its accessible name is as before", async () => {
+    const r = await listRig();
+    await r.open('Stalls');
+    const seatButton = (seatId: string): HTMLButtonElement => r.seat(seatId);
+    const button = seatButton('S1-A-1');
+    expect(button.querySelector('.sp-seat-glyph')!.getAttribute('aria-hidden')).toBe('true');
+    expect(accessibleName(button)).toBe(NAME_AT_V0_2_0['S1-A-1']);
+    // The glyph, then the number: the map's mark of a free wheelchair space, in the button's own colour, its figure
+    // cut out in the background's.
+    const glyph = button.querySelector('.sp-seat-glyph');
+    const number = button.querySelector('.sp-seat-number');
+    expect(number?.textContent).toBe('1');
+    expect(glyph!.compareDocumentPosition(number!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const own = { fill: 'currentColor', text: 'currentColor', background: 'var(--sp-background, #FFFFFF)' } as MarkColours;
+    expect(drawn(glyph)).toEqual(drawn(markSvg(document, { state: 'free', flags: ['wheelchair'], colours: own }, 16)));
+    // A companion seat has the map's diamond; a seat with no flag has no glyph. Each is named as before.
+    expect(drawn(seatButton('S1-A-2').querySelector('.sp-seat-glyph'))).toEqual(drawn(markSvg(document, { state: 'free', flags: ['companion'], colours: own }, 16)));
+    expect(seatButton('S1-B-3').querySelector('.sp-seat-glyph')).toBeNull();
+    for (const seatId of ['S1-A-2', 'S1-B-3']) expect(accessibleName(seatButton(seatId))).toBe(NAME_AT_V0_2_0[seatId]);
+    // Taken, held and on its way, the glyph stays and the name ends as before.
+    r.service.takeAsOther(['S1-A-2']);
+    await r.advance(2 * SECOND);
+    expect(seatButton('S1-A-2').querySelector('.sp-seat-glyph')).not.toBeNull();
+    expect(accessibleName(seatButton('S1-A-2'))).toBe('Stalls, Row A, Seat 2, Companion seat, Taken');
+    // A restricted view has the map's bar over its mark.
+    const mixed = await listRig({ chart: MIXED });
+    await mixed.open('Front rows');
+    expect(drawn(mixed.seat('S1-2-8').querySelector('.sp-seat-glyph'))).toEqual(drawn(markSvg(document, { state: 'free', flags: ['restricted_view'], colours: own }, 16)));
+  });
+
+  it("a seat whose category differs from its section's shows its price on a second line; no other seat shows a price", async () => {
+    const r = await listRig({ chart: MIXED, picker: { categoryText: { A: { price: '10.00' }, B: { price: '20.00' }, P: { price: '30.00' }, R: { price: '5.00' } } } });
+    await r.open('Front rows');
+    await r.open('Table 1');
+    // Row 1 is of P in a section of A, but its seat 8, which is of A; row 2's seat 8 is of R; T1-1 is of P at a table of B.
+    const priced = (seatId: string): string | null => r.seat(seatId).querySelector('.sp-seat-price')?.textContent ?? null;
+    const expected: Record<string, string> = { 'S1-1-1': '30.00', 'S1-1-2': '30.00', 'S1-1-3': '30.00', 'S1-1-4': '30.00', 'S1-1-5': '30.00', 'S1-1-6': '30.00', 'S1-1-7': '30.00', 'S1-2-8': '5.00', 'T1-1': '30.00' };
+    const seats = [...r.container.querySelectorAll<HTMLButtonElement>('button[data-seat]')].map((seat) => seat.getAttribute('data-seat') ?? '');
+    expect(seats).toHaveLength(22);
+    for (const seatId of seats) expect(priced(seatId), seatId).toBe(expected[seatId] ?? null);
+    // The second line, after the number and its words; the name holds the price as before.
+    const button = r.seat('S1-1-3');
+    expect(button.lastElementChild?.className).toBe('sp-seat-price');
+    expect(button.getAttribute('aria-label')).toBe('Front rows, Row Row 1, Seat 3, 30.00, Free');
+    // With no price for the category, there is no line.
+    const plain = await listRig({ chart: MIXED });
+    await plain.open('Front rows');
+    expect(plain.container.querySelector('.sp-seat-price')).toBeNull();
+    // The rows a place keeps while its taken seats are not read have the same prices, so that their coming moves nothing.
+    let fail = true;
+    const waiting = await listRig({ chart: MIXED, picker: { categoryText: { P: { price: '30.00' }, R: { price: '5.00' } } }, wrap: failing('readSectionTaken', 'NETWORK', () => fail) });
+    await waiting.open('Front rows');
+    await waiting.advance(3 * SECOND);
+    const prices = (): (string | null)[][] =>
+      [...waiting.container.querySelectorAll('.sp-row')].map((row) => [...row.querySelectorAll('.sp-seat')].map((seat) => seat.querySelector('.sp-seat-price')?.textContent ?? null));
+    expect(waiting.container.querySelector('.sp-row--reserve')).not.toBeNull();
+    const kept = prices();
+    expect(kept.flat().filter((price) => price !== null)).toEqual([...Array.from({ length: 7 }, () => '30.00'), '5.00']);
+    fail = false;
+    await waiting.advance(10 * SECOND);
+    expect(waiting.container.querySelector('.sp-row--reserve')).toBeNull();
+    expect(prices()).toEqual(kept);
+  });
+
+  it('Best available seats is a disclosure row with aria-expanded that opens the form inline, then the key, at the top of the list', async () => {
+    const r = await listRig();
+    const root = r.container.querySelector<HTMLElement>('.sp-list');
+    if (root === null) throw new Error('no list');
+    expect([...root.children].map((child) => child.className.split(' ')[0])).toEqual(['sp-best-row', 'sp-best', 'sp-legend', 'sp-places', 'sp-cart', 'sp-foot']);
+    const row = root.querySelector<HTMLButtonElement>(':scope > button.sp-best-row');
+    const form = root.querySelector<HTMLFormElement>(':scope > form.sp-best');
+    if (row === null || form === null) throw new Error('no row');
+    expect(row.getAttribute('type')).toBe('button');
+    expect(accessibleName(row)).toBe(text('best.heading'));
+    expect(row.getAttribute('aria-controls')).toBe(form.id);
+    expect(row.nextElementSibling).toBe(form);
+    // Open at first, so that the form is a few presses of Tab from the top; a press closes it, and another opens it.
+    expect(row.getAttribute('aria-expanded')).toBe('true');
+    expect(within(r.container).getByRole('form', { name: text('best.heading') })).toBe(form);
+    await r.user.click(row);
+    expect(row.getAttribute('aria-expanded')).toBe('false');
+    expect(within(r.container).queryByRole('form', { name: text('best.heading') })).toBeNull();
+    expect(document.activeElement).toBe(row);
+    await r.user.click(row);
+    expect(row.getAttribute('aria-expanded')).toBe('true');
+    expect(form.hidden).toBe(false);
+    // The key: the marks the list shows, never the categories, each drawn as the map draws it. The buyer's always; a
+    // wheelchair space and a companion seat, which theatre-50 has; taken and on its way keep their room and show only
+    // while a seat is so.
+    const key = root.querySelector('.sp-legend');
+    const items = [...(key?.children ?? [])] as HTMLElement[];
+    const words = items.map((item) => item.textContent);
+    expect(words).toEqual([text('seat.yours'), text('seat.taken'), text('seat.pending'), text('seat.wheelchair'), text('seat.companion'), text('seat.restrictedView')]);
+    const seen = (): string[] => items.filter((item) => !item.hidden && item.style.getPropertyValue('visibility') !== 'hidden').map((item) => item.textContent ?? '');
+    const laidOut = (): string[] => items.filter((item) => !item.hidden).map((item) => item.textContent ?? '');
+    expect(seen()).toEqual([text('seat.yours'), text('seat.wheelchair'), text('seat.companion')]);
+    expect(laidOut()).toEqual([text('seat.yours'), text('seat.taken'), text('seat.pending'), text('seat.wheelchair'), text('seat.companion')]);
+    expect(key?.textContent).not.toContain('Band');
+    // The eye's, as the marks are: each seat's name says its flags and its state in words, and nothing of the key is heard.
+    expect(key?.getAttribute('aria-hidden')).toBe('true');
+    expect(drawn(items[0]?.querySelector('svg') ?? null)).toEqual(
+      drawn(markSvg(document, { state: 'yours', flags: [], colours: { fill: 'var(--sp-seat-free, #57606A)', text: 'var(--sp-text, #1F2328)', background: 'var(--sp-background, #FFFFFF)', seatYours: 'var(--sp-seat-yours, #1A7F37)', seatPending: 'var(--sp-seat-pending, #9A6700)', seatTaken: 'var(--sp-seat-taken, #818B98)', seatTakenFill: 'var(--sp-seat-taken-fill, #D0D7DE)' } }, 16)),
+    );
+    // A taken seat shown, and a seat on its way: their entries show, and the key keeps its height.
+    r.service.takeAsOther(['S1-C-9']);
+    await r.open('Stalls');
+    expect(seen()).toEqual([text('seat.yours'), text('seat.taken'), text('seat.wheelchair'), text('seat.companion')]);
+    r.seat('S1-B-3').click();
+    expect(r.state().pending.add).toEqual(['S1-B-3']);
+    expect(seen()).toEqual([text('seat.yours'), text('seat.taken'), text('seat.pending'), text('seat.wheelchair'), text('seat.companion')]);
+    expect(laidOut()).toEqual([text('seat.yours'), text('seat.taken'), text('seat.pending'), text('seat.wheelchair'), text('seat.companion')]);
+    await r.settle();
+    expect(seen()).toEqual([text('seat.yours'), text('seat.taken'), text('seat.wheelchair'), text('seat.companion')]);
+    // Where nothing can be asked for, the row goes with the form, and comes back with it.
+    const lost = await listRig({
+      setup: (service: MockService) => {
+        service.failNext('readMap', { ok: false, code: 'BAD_REQUEST' });
+        return {};
+      },
+    });
+    const lostRow = lost.container.querySelector<HTMLElement>('.sp-best-row');
+    expect(lost.state().status).toBe('unavailable');
+    expect(lostRow?.hidden).toBe(true);
+    await lost.user.click(within(lost.container).getByRole('button', { name: text('status.retry') }));
+    await lost.settle();
+    expect(lostRow?.hidden).toBe(false);
+    expect(lostRow?.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('a standing area is a card with its summary line, the stepper and Reserve places; a table is a card of its seats', async () => {
+    const r = await listRig({ chart: sample('club-12'), picker: { strings: { 'section.free': 'Free: {count}', 'area.submit': 'Reserve places' }, categoryText: { B: { price: 'CA$15.00' } } } });
+    const area = r.container.querySelector<HTMLElement>('[data-area="GA1"]');
+    if (area === null) throw new Error('no area');
+    expect(area.className).toBe('sp-place sp-area');
+    expect(within(area).getByRole('heading', { name: 'Floor' })).toBeTruthy();
+    const line = area.querySelector('.sp-section-line');
+    expect(line?.textContent).toBe('Standing · CA$15.00 · Free: 2');
+    expect(line?.firstElementChild?.getAttribute('class')).toBe('sp-section-dot');
+    expect(within(area).getByRole('spinbutton', { name: `Floor ${text('area.quantity')}` })).toBeTruthy();
+    const submit = within(area).getByRole('button', { name: 'Reserve places' });
+    expect(submit.getAttribute('type')).toBe('submit');
+    // A table: a card with its header, and its seats in it once it is open.
+    const head = r.toggle('Table 1');
+    expect(head.className).toBe('sp-section-head');
+    const card = head.closest('.sp-place');
+    expect(card?.tagName).toBe('SECTION');
+    await r.open('Table 1');
+    expect([...(card?.querySelectorAll('button[data-seat]') ?? [])].map((seat) => seat.getAttribute('data-seat'))).toEqual(['T1-1', 'T1-2']);
+    expect(within(card as HTMLElement).getByRole('group', { name: 'Table 1' })).toBeTruthy();
   });
 });

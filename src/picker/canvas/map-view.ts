@@ -46,7 +46,7 @@
 // a screen reader, which hears nothing of the captions the canvas draws over
 // the plates there. The words are `words.ts`'s, and so are the captions the
 // draw is handed: the canvas writes no word of its own. The key draws each
-// mark the shown level has as the canvas draws it (`markSvg`), with its
+// mark the shown level has as the canvas draws it (`../list/key.ts`), with its
 // words, and then each category with its colour, name and price.
 //
 // The store's focused seat is drawn with the focused mark, and the seat under
@@ -83,18 +83,18 @@ import type { SeatFlag, Section } from '../../format/index';
 import type { PickerOptions, PickerState, PickerStore } from '../api';
 import { button, label, make, setAttribute, setText, show, type ListContext } from '../list/dom';
 import { createAreaForm, type AreaForm } from '../list/forms';
+import { KEY_MARKS, keyItem, type KeyFacts } from '../list/key';
 import { mountView, type MountedView } from '../list/list-view';
 import { knownStatus, type Places } from '../list/section';
-import type { StringKey } from '../strings';
 import { defaultTheme, type PickerTheme } from '../theme';
 import { captionOf, freeWords, placeWords, seatName as seatWords, type SeatInfo, type Words } from '../words';
 import { TAP_MS, createGestures, zoomAbout } from './gestures';
 import { TAP_ZOOM_PITCH_PX, TOUCH_SEAT_PX, isCoarse, touchAction } from './touch';
 import { DOTS_FROM_PX, LOD_HYSTERESIS, detailOf, lodFor, numbersAt, type Lod } from './lod';
-import { markSvg, type MarkColours, type MarkState } from './marks';
+import type { MarkState } from './marks';
 import { addSection, buildModel, type CanvasModel, type ModelArea, type ModelLevel, type ModelSection } from './model';
 import { draw, type Caption, type DrawContext, type DrawState } from './renderer';
-import { COMPANION, RESTRICTED_VIEW, WHEELCHAIR, sectionAt, seatAt } from './seat-index';
+import { sectionAt, seatAt } from './seat-index';
 import { FIT_PADDING, MAP_LEAST, bandsWithin, fit, fitBelowLine, usable, viewRect, type Viewport } from './viewport';
 
 /**
@@ -149,9 +149,6 @@ const POP_GAP_PX = 8;
  */
 const FOOT_LEAST_PX = 44;
 
-/** The side of a swatch of the key, in CSS pixels: drawn as the map draws a seat at this pitch (`markSvg`). */
-export const KEY_SWATCH_PX = 16;
-
 /** The colours of the theme, which the page resolves before a draw. */
 const COLOUR_FIELDS = ['background', 'text', 'seatFree', 'seatTaken', 'seatYours', 'seatPending', 'sectionStroke', 'focusRing', 'textMuted', 'seatTakenFill', 'stageFill', 'stageText'] as const;
 /** The theme under forced colours: the system's colours, which tell every state by shape. */
@@ -174,27 +171,6 @@ const SEAT_RADIUS_RANGE = [0.2, 0.45] as const;
 const PLATE_ALPHA_RANGE = [0, 0.3] as const;
 /** A number of the theme: the one given, held to its range, or the default where what is given is no finite number. */
 const numberIn = (value: unknown, fallback: number, [least, most]: readonly [number, number]): number => (typeof value === 'number' && Number.isFinite(value) ? Math.min(most, Math.max(least, value)) : fallback);
-/**
- * The marks of the key, in its order, with the texts of the list for them: the mark the canvas draws, and when the key
- * lists it. The buyer's seat always, so that a buyer knows the mark before choosing; a taken seat where a place of the
- * shown level has one; a seat on its way while one is; each flag where a seat of the shown level has it.
- */
-const KEY_MARKS: readonly { state: MarkState; flags: readonly SeatFlag[]; key: StringKey; when: (has: KeyFacts) => boolean }[] = [
-  { state: 'yours', flags: [], key: 'seat.yours', when: () => true },
-  { state: 'taken', flags: [], key: 'seat.taken', when: (has) => has.taken },
-  { state: 'pending', flags: [], key: 'seat.pending', when: (has) => has.pending },
-  { state: 'free', flags: ['wheelchair'], key: 'seat.wheelchair', when: (has) => (has.flags & WHEELCHAIR) !== 0 },
-  { state: 'free', flags: ['companion'], key: 'seat.companion', when: (has) => (has.flags & COMPANION) !== 0 },
-  { state: 'free', flags: ['restricted_view'], key: 'seat.restrictedView', when: (has) => (has.flags & RESTRICTED_VIEW) !== 0 },
-];
-
-/** What the key is drawn from of the shown level: whether a place of it has a taken seat, whether a seat is on its way, and its seats' flags. */
-interface KeyFacts {
-  taken: boolean;
-  pending: boolean;
-  flags: number;
-}
-
 const FORCED_COLOURS = '(forced-colors: active)';
 const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
 /** A window narrower than 768 CSS pixels, a phone's: the map is drawn at a phone's size there, its stage's label smaller. */
@@ -1324,12 +1300,9 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
     for (const [id, made] of levelButtons) setAttribute(made, 'aria-pressed', id === current ? 'true' : 'false');
   }
 
-  /** An item of the key: the mark the canvas draws, of the theme's colours with `fill` for a free seat's, and its words. */
-  function keyItem(mark: MarkState, flags: readonly SeatFlag[], words: string, theme: PickerTheme, fill: string): HTMLElement {
-    const item = make(doc, 'li', 'sp-legend-item');
-    const colours: MarkColours = { fill, text: theme.text, background: theme.background, seatYours: theme.seatYours, seatPending: theme.seatPending, seatTaken: theme.seatTaken, seatTakenFill: theme.seatTakenFill };
-    item.append(markSvg(doc, { state: mark, flags, colours }, KEY_SWATCH_PX), label(doc, 'span', 'sp-legend-text', words));
-    return item;
+  /** An item of the key (`keyItem`): the mark the canvas draws, of the theme's colours with `fill` for a free seat's, and its words. */
+  function keyItemOf(mark: MarkState, flags: readonly SeatFlag[], words: string, theme: PickerTheme, fill: string): HTMLElement {
+    return keyItem(doc, mark, flags, words, { fill, text: theme.text, background: theme.background, seatYours: theme.seatYours, seatPending: theme.seatPending, seatTaken: theme.seatTaken, seatTakenFill: theme.seatTakenFill });
   }
 
   /** The flags of the seats of a level that the model has: of a split chart, those of the sections read. */
@@ -1366,11 +1339,11 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
     legendFrom = from;
     keyPending = undefined;
     const items = KEY_MARKS.filter((mark) => mark.when(has)).map((mark) => {
-      const item = keyItem(mark.state, mark.flags, ctx.text(mark.key), theme, theme.seatFree);
+      const item = keyItemOf(mark.state, mark.flags, ctx.text(mark.key), theme, theme.seatFree);
       if (mark.state === 'pending') keyPending = item;
       return item;
     });
-    if (legendCategories && plain) items.push(keyItem('free', [], ctx.text('seat.free'), theme, theme.seatFree));
+    if (legendCategories && plain) items.push(keyItemOf('free', [], ctx.text('seat.free'), theme, theme.seatFree));
     else if (legendCategories) {
       const themed = theme.categoryColors;
       for (const id of Object.keys(state.map?.categories ?? {})) {
@@ -1378,7 +1351,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
         if (known?.name === undefined) continue;
         // The colour the canvas fills the category's seats with: the theme's for it, else the store's, else the chart's.
         const fill = (themed !== undefined && own(themed, id) ? themed[id] : undefined) ?? (own(colours, id) ? colours[id] : undefined) ?? (level !== undefined && own(level.chartColors, id) ? level.chartColors[id] : undefined) ?? theme.seatFree;
-        items.push(keyItem('free', [], ctx.join(known.price === undefined ? [known.name] : [known.name, known.price]), theme, fill));
+        items.push(keyItemOf('free', [], ctx.join(known.price === undefined ? [known.name] : [known.name, known.price]), theme, fill));
       }
     }
     legend.replaceChildren(...items);

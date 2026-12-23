@@ -4,9 +4,11 @@
 // `strings.ts`, the host's where it gave one, or a name of the chart, a price
 // of the host, a printed name of the hold, each shown as given.
 //
-// From the top: in a picker, the bar that holds the switch of its views; the
-// best-available form (`forms.ts`); the places of the chart (`section.ts`);
-// the cart (`cart.ts`); and, at the foot, what the store's answers bring and
+// From the top: in a picker, the bar that holds the switch of its views;
+// Best available seats, a row that shows and hides the best-available form
+// (`forms.ts`) under it, shown at first; the key of the marks the list shows
+// (`key.ts`); the places of the chart (`section.ts`); the cart (`cart.ts`);
+// and, at the foot, what the store's answers bring and
 // take away: what is shown while the map loads, is unavailable, or cannot be
 // chosen from; the question about a wheelchair space (`forms.ts`); the
 // buyer's other hold in payment (`cart.ts`); the status region
@@ -16,8 +18,10 @@
 // and the hold model beneath them stays (`cart.ts`): what the hold gained and
 // lost is said all the same, and a removal that waits for a section is made.
 // Nothing above the places changes its height when the store answers (the
-// form does not, and the cart, which grows with a hold, is below them), so
-// that a seat does not move under the buyer's finger between two presses. The
+// form does not; the key keeps the room of a taken seat's entry and of one on
+// its way while it does not show them; and the cart, which grows with a hold,
+// is below them), so that a seat does not move under the buyer's finger
+// between two presses. The
 // foot stays in sight at the bottom of the view and takes at most 40% of its
 // height, scrolling inside itself beyond that (`picker.css`); a question that
 // opens is scrolled to its top. The controls keep a scroll margin of its
@@ -33,14 +37,17 @@
 // empty after the hold ended; and, for a press that changed nothing, the
 // reason again.
 
+import type { SeatFlag } from '../../format/index';
 import type { Hold } from '../adapter';
 import type { PickerOptions, PickerState, PickerStore } from '../api';
+import { flagBits } from '../canvas/seat-index';
 import { formatString } from '../strings';
 import { createAnnouncer } from './announce';
 import { applyTheme, keepTheme } from './apply-theme';
 import { createCart, createCartModel, createHoldSummary, createOtherHold } from './cart';
-import { button, clockValues, holdsFocus, label, make, setAttribute, setText, show, type ListContext } from './dom';
+import { button, clockValues, holdsFocus, label, listColours, make, setAttribute, setText, show, type ListContext } from './dom';
 import { createBestForm, createQuestion } from './forms';
+import { KEY_MARKS, keyItem } from './key';
 import { removeSeat } from './remove-seat';
 import { createPlaces, type Places } from './section';
 
@@ -130,8 +137,9 @@ export function mountListView(container: HTMLElement, store: PickerStore, option
 /**
  * A view of a store: the list's status region, its notices, the question
  * about a wheelchair space, the other hold, the cart and the best-available
- * form, with the places `makePlaces` draws: in the list the form first, then
- * the places; in the map the places first, then the form; then the cart, and
+ * form, with the places `makePlaces` draws: in the list the row of Best
+ * available seats with the form under it, and the key, first, then the
+ * places; in the map the places first, then the form; then the cart, and
  * the notices, the question, the other hold, the status region and a line of
  * the hold at the foot. The root is `.sp-list`, and `.sp-list.sp-map-view` for
  * the map. `bar`: where the places have no bar of their own, the view makes
@@ -205,6 +213,25 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
   const model = createCartModel(ctx, (placeId) => places.open(placeId));
   const cart = hostCart ? undefined : createCart(ctx, model, (seatId) => removeSeat(ctx, model, seatId));
   const best = createBestForm(ctx);
+  // The list's top: Best available seats, a row that shows and hides the form under it, open at first; then the key of
+  // the marks the list shows (`drawKey`). The key is the eye's, as the marks are: a screen reader hears each seat's
+  // flags and state in its name, and nothing of the key.
+  let bestOpen = true;
+  let bestRow: HTMLButtonElement | undefined;
+  const top: HTMLElement[] = [];
+  const keyItems: HTMLElement[] = [];
+  if (kind === 'list') {
+    bestRow = button(ctx, 'sp-best-row', text('best.heading'), () => {
+      bestOpen = !bestOpen;
+      render();
+    });
+    bestRow.setAttribute('aria-controls', (best.element.id = ctx.id()));
+    const legend = make(doc, 'ul', 'sp-legend', { 'aria-hidden': 'true' });
+    const colours = listColours();
+    for (const mark of KEY_MARKS) keyItems.push(keyItem(doc, mark.state, mark.flags, text(mark.key), colours));
+    legend.append(...keyItems);
+    top.push(bestRow, best.element, legend);
+  }
   const summary = cart === undefined ? undefined : createHoldSummary(ctx, () => cart.heading.focus());
   // The best-seats form, whose height no answer of the store changes: first in the list, a few presses of Tab from the
   // top and not behind every place; after the map in the map's view, so that a phone's first screen shows the whole
@@ -226,7 +253,7 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
   const ownBar = places.barHome === undefined && bar ? make(doc, 'div', 'sp-list-bar') : undefined;
   root.append(
     ...(ownBar === undefined ? [] : [ownBar]),
-    ...(places.bestHome !== undefined ? [places.element] : kind === 'map' ? [places.element, best.element] : [best.element, places.element]),
+    ...(places.bestHome !== undefined ? [places.element] : kind === 'map' ? [places.element, best.element] : [...top, places.element]),
     ...(cart === undefined ? [] : [cart.element]),
     foot,
   );
@@ -259,7 +286,7 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
 
   let lastStatus: PickerState['status'] | undefined;
   let heldOf: { hold: Hold | null; seats: ReadonlySet<string> } = { hold: null, seats: new Set() };
-  let locatorOf: { from: unknown[]; seats: Map<string, string> } = { from: [], seats: new Map() };
+  let locatorOf: { from: unknown[]; seats: Map<string, string>; flags: number } = { from: [], seats: new Map(), flags: 0 };
 
   /**
    * Why a press changed nothing: the store's message, or that seats cannot be chosen. A press on a seat that changed
@@ -299,17 +326,38 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
     render();
   }
 
-  /** Where each seat of the loaded chart is: the sections that are loaded, and the tables. */
+  /** Where each seat of the loaded chart is: the sections that are loaded, and the tables; and the bits of the flags of their seats (`flagBits`). */
   function locator(state: PickerState): (seatId: string) => string | undefined {
     const from = [state.sections, state.index];
     if (!from.every((value, index) => value === locatorOf.from[index])) {
       const seats = new Map<string, string>();
-      for (const [id, section] of Object.entries(state.sections)) for (const row of section?.rows ?? []) for (const seat of row.seats) seats.set(seat.id, id);
-      for (const level of state.index?.levels ?? []) for (const table of level.tables ?? []) for (const seat of table.seats) seats.set(seat.id, table.id);
-      locatorOf = { from, seats };
+      let flags = 0;
+      const add = (seat: { id: string; flags: readonly SeatFlag[] }, placeId: string): void => {
+        seats.set(seat.id, placeId);
+        flags |= flagBits(seat.flags);
+      };
+      for (const [id, section] of Object.entries(state.sections)) for (const row of section?.rows ?? []) for (const seat of row.seats) add(seat, id);
+      for (const level of state.index?.levels ?? []) for (const table of level.tables ?? []) for (const seat of table.seats) add(seat, table.id);
+      locatorOf = { from, seats, flags };
     }
     const { seats } = locatorOf;
     return (seatId) => seats.get(seatId);
+  }
+
+  /**
+   * The list's key: each mark of `KEY_MARKS` the list shows, the buyer's always; a flag's where a seat the store has
+   * read has it, and else left out; a taken seat's where a place the store reads has one, and a seat's on its way while
+   * one is, each kept laid out and unseen otherwise, so that the key's height changes with no press of a seat.
+   */
+  function drawKey(state: PickerState): void {
+    const has = { taken: Object.values(state.taken).some((seats) => seats.size > 0), pending: state.pending.add.length > 0, flags: locatorOf.flags };
+    KEY_MARKS.forEach((mark, index) => {
+      const item = keyItems[index];
+      if (item === undefined) return;
+      if (mark.flags.length > 0) show(item, mark.when(has));
+      else if (mark.when(has)) item.style.removeProperty('visibility');
+      else item.style.setProperty('visibility', 'hidden');
+    });
   }
 
   function drawNotice(state: PickerState): void {
@@ -339,8 +387,15 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
     drawNotice(state);
     other.update(state);
     best.update(state);
+    if (bestRow !== undefined) {
+      // The row goes with the form, where nothing can be asked for; closed, it keeps the form hidden.
+      show(bestRow, !best.element.hidden);
+      setAttribute(bestRow, 'aria-expanded', String(bestOpen));
+      if (!bestOpen) show(best.element, false);
+    }
     places.update(state, heldOf.seats);
     const change = model.update(state, locator(state));
+    drawKey(state);
     cart?.update(state);
     // What the places have to say of themselves: that a place's seats are on their way, once.
     lines.push(...(places.takeSaid?.() ?? []));
@@ -460,7 +515,14 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
     openBest: (category) => {
       best.choose(category);
       if (places.openBest !== undefined) places.openBest();
-      else if (best.element.closest('[hidden]') === null) best.first.focus();
+      else {
+        // The list's row, closed by the buyer, opens first.
+        if (!bestOpen) {
+          bestOpen = true;
+          render();
+        }
+        if (best.element.closest('[hidden]') === null) best.first.focus();
+      }
     },
     setShown: (shown) => places.setShown?.(shown),
     unmount: () => {

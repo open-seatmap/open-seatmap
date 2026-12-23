@@ -7,7 +7,7 @@
 
 import type { Area } from '../../format/index';
 import type { PickerState } from '../api';
-import { button, label, make, setAttribute, setText, show, spaced, type ListContext } from './dom';
+import { button, freeLines, label, make, setAttribute, setText, show, spaced, type ListContext } from './dom';
 
 /** A number input with a label of its own: `<label for>` beside it, so that the label holds its text and nothing else. */
 function numberField(ctx: ListContext, text: string, attributes: Record<string, string>): { field: HTMLElement; input: HTMLInputElement; labelId: string } {
@@ -34,7 +34,10 @@ export interface AreaForm {
   update: (state: PickerState) => void;
 }
 
-/** A standing area: its name, its free places, how many places the buyer wants in all, and a button that asks for them. */
+/**
+ * A standing area, a card as a section is: its name, a line for each category with what is free of it, as a section's
+ * heading shows it (`freeLines`), how many places the buyer wants in all, and a button that asks for them.
+ */
 export function createAreaForm(ctx: ListContext, area: Area, heading: 'h2' | 'h3'): AreaForm {
   const { doc } = ctx;
   const nameId = ctx.id();
@@ -67,18 +70,7 @@ export function createAreaForm(ctx: ListContext, area: Area, heading: 'h2' | 'h3
     const from = [state.free[area.id], state.categories, state.map];
     if (!from.every((value, index) => value === freeFrom[index])) {
       freeFrom = from;
-      const counts = state.free[area.id] ?? {};
-      free.replaceChildren(
-        ...spaced(
-          Object.keys(counts).map((category) => {
-            const known = state.categories[category];
-            const words = [known?.name, known?.price, ctx.text('section.free', { count: counts[category] ?? 0 })].filter((word): word is string => word !== undefined);
-            const item = make(doc, 'span', 'sp-free-item');
-            item.append(...spaced(words.map((word) => label(doc, 'span', 'sp-free-word', word))));
-            return item;
-          }),
-        ),
-      );
+      free.replaceChildren(...spaced(freeLines(ctx, state, state.free[area.id]).lines));
     }
     setAttribute(input, 'max', String(Math.max(0, state.maxSeats)));
     // Nothing can be asked for while seats cannot be chosen: the button says so, and a press on it says why.

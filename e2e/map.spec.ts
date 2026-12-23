@@ -970,10 +970,11 @@ for (const font of FONTS) {
     await holdNear(page, LOWER, { x: first.width / 2, y: first.height / 2 });
     await expect(cartItems(page)).toHaveCount(1);
     expect(await topOf(canvas), 'a hold').toBe(top);
-    // The list of the same picker keeps its form first: a refusal and a hold move none of its rows.
+    // The list of the same picker keeps Best available seats, its form and the key first: a refusal and a hold move
+    // none of its rows.
     await page.getByRole('button', { name: text('view.list'), exact: true }).click();
     const list = page.locator('#picker .sp-list:not(.sp-map-view)');
-    expect(await list.evaluate((root) => [...root.children].map((child) => child.className.split(' ')[0]))).toEqual(['sp-list-bar', 'sp-best', 'sp-places', 'sp-cart', 'sp-foot']);
+    expect(await list.evaluate((root) => [...root.children].map((child) => child.className.split(' ')[0]))).toEqual(['sp-list-bar', 'sp-best-row', 'sp-best', 'sp-legend', 'sp-places', 'sp-cart', 'sp-foot']);
     const stalls = list.locator('button[data-place="S1"]');
     if ((await stalls.getAttribute('aria-expanded')) !== 'true') await stalls.click();
     await expect(list.locator('button[data-seat="S1-B-5"]')).toBeVisible();

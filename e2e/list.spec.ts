@@ -454,7 +454,7 @@ test('at 320 CSS pixels the list has no horizontal scroll with the Persian sampl
     for (const button of await list.locator('button[data-place]').all()) await button.click();
     await expect(list.locator('.sp-loading')).toHaveCount(0);
     await hold(list, 'S1-B-1');
-    for (const name of names) await expect(list.locator('.sp-place-name', { hasText: name })).toHaveCount(1);
+    for (const name of names) await expect(list.locator('.sp-section-name', { hasText: name })).toHaveCount(1);
     const widths = await page.evaluate(() => {
       const root = document.scrollingElement as Element;
       return { scroll: root.scrollWidth, client: root.clientWidth };
@@ -831,7 +831,7 @@ test("at a phone's width a hold moves none of the list's rows of seats", async (
 });
 
 for (const font of FONTS) {
-  test(`a section's seats coming once its taken seats are read move nothing below it: to the pixel for a whole chart, and for a split chart within the line of the flags its index does not give${font.name}`, async ({ page }) => {
+  test(`a section's seats coming once its taken seats are read move nothing below it: to the pixel for a whole chart, and for a split chart within the line of the prices its index does not give${font.name}`, async ({ page }) => {
     await inFont(page, font.family);
     for (const split of [false, true]) {
       const list = await visit(page, `/demo/?chart=theatre-50${split ? '&split=on' : ''}`);
@@ -860,10 +860,10 @@ for (const font of FONTS) {
       expect(last, `split ${split}`).toMatchObject({ loading: false, seats: 30 });
       expect(frames.every((frame) => frame.unseen), `split ${split}`).toBe(true);
       // A whole chart: the rows it keeps are its own, and nothing moves. A split chart: the rows its index gives are
-      // as tall as its own but by the line of a flag's words (0.75rem at a line height of 1.4: 7.2 px of a seat's 44
-      // at this size of text), in each row with a flagged seat.
-      const flagged = split ? await list.locator('[data-place="S1"]').locator('xpath=ancestor::section[1]').locator('.sp-row:has(.sp-seat-flag)').count() : 0;
-      const most = flagged * 7.2 + (split ? 0.5 : 0);
+      // as tall as its own, the mark of a flag standing on the line of its seat's number, but by the line of a price
+      // (0.75rem at a line height of 1.4: 16.8 px at this size of text), in each row with a seat that shows one.
+      const priced = split ? await list.locator('[data-place="S1"]').locator('xpath=ancestor::section[1]').locator('.sp-row:has(.sp-seat-price)').count() : 0;
+      const most = priced * 16.8 + (split ? 0.5 : 0);
       for (const frame of frames) expect(Math.abs(frame.top - first.top), `split ${split}: ${JSON.stringify(frame)}`).toBeLessThanOrEqual(most);
     }
   });

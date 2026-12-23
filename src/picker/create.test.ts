@@ -1025,6 +1025,23 @@ describe('three views on one store', () => {
     expect(own.value).toBe('A');
   });
 
+  it("openBestAvailable opens the list's row of Best available seats where the buyer closed it, and puts the focus in its form", async () => {
+    drawable();
+    const p = await page();
+    p.picker.showView('list');
+    const row = p.container.querySelector<HTMLButtonElement>('.sp-list > button.sp-best-row');
+    const select = p.container.querySelector<HTMLSelectElement>('.sp-list > form.sp-best select');
+    if (row === null || select === null) throw new Error('no row');
+    row.click();
+    expect(row.getAttribute('aria-expanded')).toBe('false');
+    expect(select.closest('[hidden]')).not.toBeNull();
+    p.picker.openBestAvailable('B');
+    expect(row.getAttribute('aria-expanded')).toBe('true');
+    expect(select.closest('[hidden]')).toBeNull();
+    expect(select.value).toBe('B');
+    expect(document.activeElement).toBe(select);
+  });
+
   it("setOverlay puts the host's element under the map's bar, inside the top band, follows the map and the 3D view, is absent from the list, and null gives it back untouched", async () => {
     drawable();
     const fake = fakeView();

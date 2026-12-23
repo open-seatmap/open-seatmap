@@ -44,7 +44,7 @@ function mock(): MockService {
 
 /** Opens the first section with a click on its heading button, and presses a seat of it. */
 async function hold(container: HTMLElement, seatId: string): Promise<void> {
-  container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click();
+  container.querySelector<HTMLButtonElement>('button[data-place]')?.click();
   await advance();
   const seat = container.querySelector<HTMLButtonElement>(`button[data-seat="${seatId}"]`);
   if (seat === null) throw new Error(`no button for the seat ${seatId}`);
@@ -63,7 +63,7 @@ describe('SeatPicker', () => {
     // which a page's content security policy refuses where a server wrote it.
     expect(box?.classList.contains('sp-picker')).toBe(true);
     expect(box?.getAttribute('style')).toBeNull();
-    expect([...(box?.querySelectorAll('button[aria-expanded]') ?? [])].map((button) => button.getAttribute('aria-label')?.split(', ')[0])).toEqual(['Stalls', 'Circle']);
+    expect([...(box?.querySelectorAll('button[data-place]') ?? [])].map((button) => button.getAttribute('aria-label')?.split(', ')[0])).toEqual(['Stalls', 'Circle']);
   });
 
   it('under StrictMode no timer is left after unmount', async () => {
@@ -141,7 +141,7 @@ describe('SeatPicker, the options that change', () => {
     const created = service.calls.find((call) => call.method === 'createHold');
     expect((created?.args[1] as { idempotencyKey?: string } | undefined)?.idempotencyKey).toMatch(/^host-key-/);
     // A seat of the circle, another category: not sent, and said why.
-    const circle = [...view.container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]')][1];
+    const circle = [...view.container.querySelectorAll<HTMLButtonElement>('button[data-place]')][1];
     circle?.click();
     await advance();
     view.container.querySelector<HTMLButtonElement>('button[data-seat="S2-D-1"]')?.click();
@@ -500,7 +500,7 @@ describe('the state through the handle', () => {
     const view = render(<SeatPicker adapter={adapter} />);
     await advance();
     view.rerender(<SeatPicker adapter={adapter} confirmAccessibleRequest={gate} />);
-    view.container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click();
+    view.container.querySelector<HTMLButtonElement>('button[data-place]')?.click();
     await advance();
     view.container.querySelector<HTMLButtonElement>('button[data-seat="S1-A-1"]')?.click();
     await advance();
@@ -570,7 +570,7 @@ describe('the state through the handle', () => {
       </StrictMode>,
     );
     await advance();
-    view.container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click();
+    view.container.querySelector<HTMLButtonElement>('button[data-place]')?.click();
     await advance();
     act(() => ref.current?.toggleSeat('S1-B-3'));
     await advance();

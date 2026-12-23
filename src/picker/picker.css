@@ -10,8 +10,9 @@
  *
  * A seat's state is never told by its colour alone: a taken seat is struck
  * through and dashed, a seat of the buyer's has a double border and bold
- * text, a seat on its way has a dotted border, and a seat's flags are words.
- * The key of the map draws each mark as the canvas draws it. Every
+ * text, a seat on its way has a dotted border, and a seat's flags are the
+ * map's marks beside its number, and words in its name. The keys of the map
+ * and of the list draw each mark as the canvas draws it. Every
  * label wraps anywhere, so that a long name never makes the list scroll
  * sideways, and takes its direction from its own text. A button that is
  * pressed (a view, a level) has a thicker border and bold text.
@@ -174,8 +175,58 @@
 .sp-list .sp-other,
 .sp-list .sp-cart,
 .sp-list .sp-best,
-.sp-list .sp-place {
+.sp-list .sp-place,
+.sp-list > .sp-legend {
   margin: 0.75rem 0;
+}
+
+/*
+ * The top of the list: Best available seats, a row that shows and hides the form under it, whose own heading says
+ * what the row says and is left to a screen reader there; then the key of the marks.
+ */
+.sp-list .sp-best-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  width: 100%;
+  min-height: 52px;
+  margin-top: 0.75rem;
+  font-weight: 600;
+}
+
+.sp-list .sp-best-row + .sp-best .sp-heading {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* A row or a heading that opens what is under it ends with a chevron, which turns while it is open. */
+.sp-list .sp-best-row::after,
+.sp-list .sp-section-head::after {
+  content: "";
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-25%) rotate(45deg);
+}
+
+.sp-list .sp-best-row[aria-expanded="true"]::after,
+.sp-list .sp-section-head[aria-expanded="true"]::after {
+  transform: translateY(25%) rotate(-135deg);
+}
+
+/* Each section, table and standing area of the list is a card. */
+.sp-list .sp-places .sp-place {
+  padding: 0.75rem;
+  border: 1px solid var(--sp-section-stroke, #8C959F);
+  border-radius: 16px;
 }
 
 .sp-list .sp-question,
@@ -202,31 +253,55 @@
   margin: 1rem 0;
 }
 
-.sp-list .sp-toggle {
+/*
+ * A place's heading button: its name, and under it a line for each category with its dot, its words and what is free
+ * of it; the chevron at its end.
+ */
+.sp-list .sp-section-head {
+  position: relative;
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem 0.75rem;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0.125rem;
   width: 100%;
-  font-weight: 600;
+  min-height: 56px;
+  padding-inline-end: 2.5rem;
   border-color: var(--sp-section-stroke, #8C959F);
 }
 
-.sp-list .sp-toggle[aria-expanded="true"] {
+.sp-list .sp-section-head[aria-expanded="true"] {
   border-width: 2px;
+}
+
+.sp-list .sp-section-head::after {
+  position: absolute;
+  inset-inline-end: 1rem;
+  top: calc(50% - 0.25rem);
+}
+
+.sp-list .sp-section-name {
+  font-weight: 600;
+}
+
+.sp-list .sp-section-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+  font-weight: 400;
+  color: var(--sp-text-muted, #57606A);
+}
+
+.sp-list .sp-section-dot {
+  flex: none;
 }
 
 .sp-list .sp-free {
   display: flex;
   flex-wrap: wrap;
   gap: 0.25rem 0.75rem;
-  font-weight: 400;
-  min-width: 0;
-}
-
-.sp-list .sp-free-item {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 0 0.4rem;
+  margin: 0 0 0.5rem;
   min-width: 0;
 }
 
@@ -260,23 +335,57 @@
   margin-bottom: 0.25rem;
 }
 
+/*
+ * The seats of a row, as many to a line as fit at least 56px wide, each at least 48px square: the mark of its flags,
+ * then its number; its flags in words for a screen reader alone, which hears them in its name; and the price of a seat
+ * sold as another category than its place on a second line.
+ */
 .sp-list .sp-seats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.375rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(56px, 1fr));
+  gap: 0.5rem;
 }
 
 .sp-list .sp-seat {
+  position: relative;
   display: inline-flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  min-width: 44px;
+  min-width: 48px;
+  min-height: 48px;
+  padding: 0.25rem;
+  text-align: center;
   border: 2px solid var(--sp-seat-free, #57606A);
 }
 
+.sp-list .sp-seat-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.sp-list .sp-seat-glyph {
+  flex: none;
+}
+
+.sp-list .sp-seat-number {
+  font-variant-numeric: tabular-nums;
+}
+
 .sp-list .sp-seat-flag {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.sp-list .sp-seat-price {
   font-size: 0.75rem;
+  color: var(--sp-text-muted, #57606A);
 }
 
 .sp-list .sp-seat--taken {

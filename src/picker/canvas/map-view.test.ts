@@ -2154,8 +2154,9 @@ describe('the picker on a page', () => {
     // The map's form is in the popover that Best available seats in its bar opens.
     expect(container.querySelector('.sp-map-view .sp-map > .sp-best-pop > .sp-best')).not.toBeNull();
     viewButton(container, 'view.list').click();
-    // The list's own bar first, which holds the switch of the views while the list is shown.
-    expect(order()).toEqual(['sp-list-bar', 'sp-best', 'sp-places', 'sp-cart', 'sp-foot']);
+    // The list's own bar first, which holds the switch of the views while the list is shown; then the row of Best
+    // available seats with the form under it, and the key.
+    expect(order()).toEqual(['sp-list-bar', 'sp-best-row', 'sp-best', 'sp-legend', 'sp-places', 'sp-cart', 'sp-foot']);
     const foot = container.querySelector('.sp-foot');
     expect([...(foot?.children ?? [])].map((child) => child.className.split(' ')[0])).toEqual(['sp-notice', 'sp-question', 'sp-other', 'sp-status', 'sp-summary']);
   });

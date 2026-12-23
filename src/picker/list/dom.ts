@@ -3,8 +3,11 @@
 // anywhere in the list, and every text is put in as a text node: nothing a
 // host, a chart or a service hands over is read as anything but text.
 
-import type { PickerOptions, PickerStore } from '../api';
+import type { PickerOptions, PickerState, PickerStore } from '../api';
+import { markShapeSvg, type MarkColours } from '../canvas/marks';
 import type { StringKey } from '../strings';
+import { defaultTheme } from '../theme';
+import { propertyOf } from './apply-theme';
 
 /** What a part of the list is drawn with. */
 export interface ListContext {
@@ -113,3 +116,39 @@ export function clockValues(seconds: number): { minutes: number; seconds: string
 
 /** Whether the focus is on this element or inside it. */
 export const holdsFocus = (element: Element, doc: Document): boolean => doc.activeElement !== null && element.contains(doc.activeElement);
+
+/** The side of the SVG of a band's dot, in CSS pixels: a free seat's mark drawn at this pitch is a disc 9.9 pixels across. */
+const DOT_PX = 13;
+
+/**
+ * The colours of the list's marks: the theme's, as its styles read them, each its custom property with the default
+ * theme's value where the host set none; `fill`, where given, for a free seat's.
+ */
+export function listColours(fill?: string): MarkColours {
+  const themed = (field: 'seatFree' | 'text' | 'background' | 'seatYours' | 'seatPending' | 'seatTaken' | 'seatTakenFill'): string => `var(${propertyOf(field)}, ${defaultTheme[field]})`;
+  return { fill: fill ?? themed('seatFree'), text: themed('text'), background: themed('background'), seatYours: themed('seatYours'), seatPending: themed('seatPending'), seatTaken: themed('seatTaken'), seatTakenFill: themed('seatTakenFill') };
+}
+
+/**
+ * What is free in a place, a line for each of its categories, in the order of the map's: the category's dot, in its
+ * colour (`seatFree` where it has none, or under `noCategoryColors`), and `section.summary` of its words (its name and
+ * price, joined by `section.category`, or either alone) and `section.free`; the free count alone where neither is
+ * known. `words` are the same parts one by one, for the place's name, in the same order.
+ */
+export function freeLines(ctx: ListContext, state: PickerState, counts: Record<string, number> | undefined): { lines: HTMLElement[]; words: string[] } {
+  const lines: HTMLElement[] = [];
+  const words: string[] = [];
+  for (const id of new Set([...Object.keys(state.map?.categories ?? {}), ...Object.keys(counts ?? {})])) {
+    if (counts === undefined || !Object.prototype.hasOwnProperty.call(counts, id)) continue;
+    const { name, price, color } = state.categories[id] ?? {};
+    const free = ctx.text('section.free', { count: counts[id] ?? 0 });
+    const category = name !== undefined && price !== undefined ? ctx.text('section.category', { name, price }) : (name ?? price);
+    words.push(...[name, price, free].filter((word): word is string => word !== undefined));
+    const line = label(ctx.doc, 'span', 'sp-section-line', category === undefined ? free : ctx.text('section.summary', { category, free }));
+    const dot = markShapeSvg(ctx.doc, { state: 'free', flags: [], colours: listColours(ctx.options.theme?.noCategoryColors === true ? undefined : color) }, DOT_PX);
+    dot.setAttribute('class', 'sp-section-dot');
+    line.prepend(dot);
+    lines.push(line);
+  }
+  return { lines, words };
+}

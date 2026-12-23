@@ -3,7 +3,9 @@
 // canvas, which gathers the seats of a kind into one path (`renderer.ts`,
 // through `markPaints`), `drawMark`, which draws one mark onto any 2D context,
 // and `markSvg`, which draws the same commands as an SVG, for a key or a
-// swatch of a host's own, so that neither can drift from the map.
+// swatch of a host's own, so that neither can drift from the map; and
+// `markShapeSvg`, the same SVG without a seat's number, for the list's key
+// and glyphs, which needs none of the code that chooses the number's ink.
 //
 // `r` is a mark's radius: the share of the pitch the theme's `seatRadius`
 // gives, times the pitch. Every size below is a share of it, and some have a
@@ -293,8 +295,11 @@ export function numberFits(width: number, shape: MarkShape, r: number): boolean 
   return false;
 }
 
+/** The part of a 2D context a mark's shapes are painted with: `drawMark`'s, without what its number takes. */
+type MarkPen = PathContext & Pick<DrawContext, 'fillStyle' | 'strokeStyle' | 'globalAlpha' | 'lineWidth' | 'lineCap' | 'lineJoin' | 'setLineDash' | 'beginPath' | 'fill' | 'stroke'>;
+
 /** Paints one path of a mark about (x, y), setting every value it is painted with. */
-function paintOne(ctx: DrawContext, paint: MarkPaint, x: number, y: number): void {
+function paintOne(ctx: MarkPen, paint: MarkPaint, x: number, y: number): void {
   if (paint.fill) ctx.fillStyle = paint.colour;
   else {
     ctx.strokeStyle = paint.colour;
@@ -309,6 +314,17 @@ function paintOne(ctx: DrawContext, paint: MarkPaint, x: number, y: number): voi
   else ctx.stroke();
 }
 
+/** The paths of a mark about (x, y), as `drawMark` paints them, and its shape; nothing, and no shape, where `drawMark` draws nothing. */
+function drawShapes(ctx: MarkPen, x: number, y: number, r: number, mark: MarkSpec): MarkShape | undefined {
+  if (!(r > 0) || !Number.isFinite(r) || !Number.isFinite(x) || !Number.isFinite(y)) return undefined;
+  const bits = flagBits(Array.isArray(mark.flags) ? mark.flags : []);
+  const shape = shapeOf(bits);
+  ctx.globalAlpha = 1;
+  for (const paint of markPaints(mark.state, shape, r, mark.colours)) paintOne(ctx, paint, x, y);
+  if ((bits & RESTRICTED_VIEW) !== 0) paintOne(ctx, barPaint(mark.state, shape, r, mark.colours), x, y);
+  return shape;
+}
+
 /**
  * Draws the mark of one seat about (x, y) onto a 2D context, r its radius in
  * the context's units: the mark the map draws for a seat of that state and
@@ -318,13 +334,8 @@ function paintOne(ctx: DrawContext, paint: MarkPaint, x: number, y: number): voi
  * zero draws nothing.
  */
 export function drawMark(ctx: DrawContext, x: number, y: number, r: number, mark: MarkSpec): void {
-  if (!(r > 0) || !Number.isFinite(r) || !Number.isFinite(x) || !Number.isFinite(y)) return;
-  const bits = flagBits(Array.isArray(mark.flags) ? mark.flags : []);
-  const shape = shapeOf(bits);
-  ctx.globalAlpha = 1;
-  for (const paint of markPaints(mark.state, shape, r, mark.colours)) paintOne(ctx, paint, x, y);
-  if ((bits & RESTRICTED_VIEW) !== 0) paintOne(ctx, barPaint(mark.state, shape, r, mark.colours), x, y);
-  if (typeof mark.label !== 'string' || mark.label === '' || !numbered(mark.state, shape)) return;
+  const shape = drawShapes(ctx, x, y, r, mark);
+  if (shape === undefined || typeof mark.label !== 'string' || mark.label === '' || !numbered(mark.state, shape)) return;
   const rgb = parseColour(mark.colours.fill);
   ctx.fillStyle = inkOn({ ground: rgb === undefined || rgb[3] < 1 ? undefined : [rgb[0], rgb[1], rgb[2]], fill: undefined }, mark.colours);
   ctx.font = `600 ${numberSize(r)}px ${defaultTheme.font}`;
@@ -356,60 +367,29 @@ interface PenState {
 }
 
 /**
- * A 2D context that draws into an SVG element: each path filled or stroked
+ * The paths of a mark drawn into an SVG element: each path filled or stroked
  * becomes a `path` whose `d` the canvas's commands are written into, an arc
- * and a rounded corner as the SVG arc that draws them, and each text a
- * `text`. Colours are set through the element's style, so that a `var()` of
- * the page is read; nothing is written into a `style` attribute as text. A
- * mark sets no transform and clips nothing: those calls are taken and do
- * nothing, and a text is measured as no width.
+ * and a rounded corner as the SVG arc that draws them. Colours are set
+ * through the element's style, so that a `var()` of the page is read; nothing
+ * is written into a `style` attribute as text. What a mark's number takes
+ * besides is `SvgPathContext`'s.
  */
-export class SvgPathContext implements DrawContext {
+class SvgPen implements MarkPen {
   fillStyle: string | CanvasGradient | CanvasPattern = '#000000';
   strokeStyle: string | CanvasGradient | CanvasPattern = '#000000';
   globalAlpha = 1;
   lineWidth = 1;
   lineCap: CanvasLineCap = 'butt';
   lineJoin: CanvasLineJoin = 'miter';
-  font = '10px sans-serif';
-  textAlign: CanvasTextAlign = 'start';
-  textBaseline: CanvasTextBaseline = 'alphabetic';
-  direction: CanvasDirection = 'inherit';
-  private dash: number[] = [];
-  private d = '';
+  protected dash: number[] = [];
+  protected d = '';
   /** The current point of the path, and the start of its subpath, where it has one. */
-  private at: [number, number] | undefined;
-  private start: [number, number] | undefined;
-  private readonly saved: PenState[] = [];
-  private readonly svg: SVGSVGElement;
+  protected at: [number, number] | undefined;
+  protected start: [number, number] | undefined;
+  protected readonly svg: SVGSVGElement;
 
   constructor(svg: SVGSVGElement) {
     this.svg = svg;
-  }
-
-  save(): void {
-    const { fillStyle, strokeStyle, globalAlpha, lineWidth, lineCap, lineJoin, font, textAlign, textBaseline, direction } = this;
-    this.saved.push({ fillStyle, strokeStyle, globalAlpha, lineWidth, lineCap, lineJoin, font, textAlign, textBaseline, direction, dash: [...this.dash] });
-  }
-
-  restore(): void {
-    const back = this.saved.pop();
-    if (back === undefined) return;
-    const { dash, ...values } = back;
-    Object.assign(this, values);
-    this.dash = dash;
-  }
-
-  setTransform(): void {
-    // A mark is drawn in the SVG's own units.
-  }
-
-  clip(): void {
-    // A mark clips nothing.
-  }
-
-  measureText(): TextMetrics {
-    return { width: 0 } as TextMetrics;
   }
 
   setLineDash(segments: Iterable<number>): void {
@@ -491,6 +471,69 @@ export class SvgPathContext implements DrawContext {
     this.at = t2;
   }
 
+  fill(): void {
+    this.paint(this.d, true);
+  }
+
+  stroke(): void {
+    this.paint(this.d, false);
+  }
+
+  protected paint(d: string, filled: boolean): void {
+    if (d === '') return;
+    const element = this.svg.ownerDocument.createElementNS(SVG, 'path');
+    element.setAttribute('d', d);
+    if (this.globalAlpha !== 1) element.setAttribute('opacity', num(this.globalAlpha));
+    if (filled) element.style.setProperty('fill', String(this.fillStyle));
+    else {
+      element.style.setProperty('fill', 'none');
+      element.style.setProperty('stroke', String(this.strokeStyle));
+      element.setAttribute('stroke-width', num(this.lineWidth));
+      if (this.dash.length > 0) element.setAttribute('stroke-dasharray', this.dash.map(num).join(' '));
+      if (this.lineCap !== 'butt') element.setAttribute('stroke-linecap', this.lineCap);
+      if (this.lineJoin !== 'miter') element.setAttribute('stroke-linejoin', this.lineJoin);
+    }
+    this.svg.appendChild(element);
+  }
+}
+
+/**
+ * A 2D context that draws into an SVG element: the paths of `SvgPen`, and
+ * each text a `text`. A mark sets no transform and clips nothing: those calls
+ * are taken and do nothing, and a text is measured as no width.
+ */
+export class SvgPathContext extends SvgPen implements DrawContext {
+  font = '10px sans-serif';
+  textAlign: CanvasTextAlign = 'start';
+  textBaseline: CanvasTextBaseline = 'alphabetic';
+  direction: CanvasDirection = 'inherit';
+  private readonly saved: PenState[] = [];
+
+  save(): void {
+    const { fillStyle, strokeStyle, globalAlpha, lineWidth, lineCap, lineJoin, font, textAlign, textBaseline, direction } = this;
+    this.saved.push({ fillStyle, strokeStyle, globalAlpha, lineWidth, lineCap, lineJoin, font, textAlign, textBaseline, direction, dash: [...this.dash] });
+  }
+
+  restore(): void {
+    const back = this.saved.pop();
+    if (back === undefined) return;
+    const { dash, ...values } = back;
+    Object.assign(this, values);
+    this.dash = dash;
+  }
+
+  setTransform(): void {
+    // A mark is drawn in the SVG's own units.
+  }
+
+  clip(): void {
+    // A mark clips nothing.
+  }
+
+  measureText(): TextMetrics {
+    return { width: 0 } as TextMetrics;
+  }
+
   quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void {
     if (this.at === undefined) this.moveTo(cpx, cpy);
     this.d += `Q${num(cpx)} ${num(cpy)} ${num(x)} ${num(y)}`;
@@ -501,14 +544,6 @@ export class SvgPathContext implements DrawContext {
     this.moveTo(x, y);
     this.d += `L${num(x + w)} ${num(y)}L${num(x + w)} ${num(y + h)}L${num(x)} ${num(y + h)}Z`;
     this.at = this.start = [x, y];
-  }
-
-  fill(): void {
-    this.paint(this.d, true);
-  }
-
-  stroke(): void {
-    this.paint(this.d, false);
   }
 
   fillRect(x: number, y: number, w: number, h: number): void {
@@ -529,23 +564,6 @@ export class SvgPathContext implements DrawContext {
     element.textContent = text;
     this.svg.appendChild(element);
   }
-
-  private paint(d: string, filled: boolean): void {
-    if (d === '') return;
-    const element = this.svg.ownerDocument.createElementNS(SVG, 'path');
-    element.setAttribute('d', d);
-    if (this.globalAlpha !== 1) element.setAttribute('opacity', num(this.globalAlpha));
-    if (filled) element.style.setProperty('fill', String(this.fillStyle));
-    else {
-      element.style.setProperty('fill', 'none');
-      element.style.setProperty('stroke', String(this.strokeStyle));
-      element.setAttribute('stroke-width', num(this.lineWidth));
-      if (this.dash.length > 0) element.setAttribute('stroke-dasharray', this.dash.map(num).join(' '));
-      if (this.lineCap !== 'butt') element.setAttribute('stroke-linecap', this.lineCap);
-      if (this.lineJoin !== 'miter') element.setAttribute('stroke-linejoin', this.lineJoin);
-    }
-    this.svg.appendChild(element);
-  }
 }
 
 /**
@@ -557,6 +575,25 @@ export class SvgPathContext implements DrawContext {
  * screen reader: its words are the host's, beside it.
  */
 export function markSvg(doc: Document, mark: MarkSpec, sizePx: number): SVGSVGElement {
+  const svg = svgBox(doc, sizePx);
+  drawMark(new SvgPathContext(svg), sizePx / 2, sizePx / 2, sizePx * SEAT_RADIUS, mark);
+  return svg;
+}
+
+/**
+ * `markSvg` without the seat's number, whatever `mark.label` says: for the
+ * list's key and the glyph beside a seat's number, where the number is text
+ * of its own. For a mark without a number it is `markSvg`'s SVG, path for
+ * path.
+ */
+export function markShapeSvg(doc: Document, mark: MarkSpec, sizePx: number): SVGSVGElement {
+  const svg = svgBox(doc, sizePx);
+  drawShapes(new SvgPen(svg), sizePx / 2, sizePx / 2, sizePx * SEAT_RADIUS, mark);
+  return svg;
+}
+
+/** An empty SVG `sizePx` CSS pixels square, hidden from a screen reader, which shows what reaches past its box. */
+function svgBox(doc: Document, sizePx: number): SVGSVGElement {
   const svg = doc.createElementNS(SVG, 'svg');
   const side = num(sizePx);
   svg.setAttribute('width', side);
@@ -565,6 +602,5 @@ export function markSvg(doc: Document, mark: MarkSpec, sizePx: number): SVGSVGEl
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('focusable', 'false');
   svg.style.setProperty('overflow', 'visible');
-  drawMark(new SvgPathContext(svg), sizePx / 2, sizePx / 2, sizePx * SEAT_RADIUS, mark);
   return svg;
 }

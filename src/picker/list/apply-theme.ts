@@ -16,7 +16,7 @@ import type { PickerTheme } from '../theme';
 const FIELDS = ['font', 'background', 'text', 'seatFree', 'seatTaken', 'seatYours', 'seatPending', 'sectionStroke', 'focusRing', 'textMuted', 'seatTakenFill', 'stageFill', 'stageText'] as const satisfies readonly (keyof PickerTheme)[];
 
 /** The custom property of a field: `--sp-` and the field's name in lower case, its words joined by hyphens: `seatFree` is `--sp-seat-free`. */
-const propertyOf = (field: string): string => `--sp-${field.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
+export const propertyOf = (field: string): string => `--sp-${field.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
 
 /**
  * Sets one CSS custom property on the container for each field of the theme

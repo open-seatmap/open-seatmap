@@ -32,6 +32,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 - The map's controls sit in one bar inside its top edge, the zoom buttons and the key in its foot; the key draws each mark as the map does and lists only the marks the shown level has, then the categories; best available seats opens from the bar.
 - The map's line of words is in its foot, above the key, and names the seat under a mouse too.
 - The view switch reads Map, then List.
+- The list's sections open from a header that states the category, price and free count; seats show a mark for wheelchair spaces, companion seats and restricted views, and a price only where it differs from the section's.
 
 ### Fixed
 

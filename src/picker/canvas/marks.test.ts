@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SeatFlag } from '../../format/index';
 import { defaultTheme } from '../theme';
-import { SvgPathContext, drawMark, markSvg, type MarkColours, type MarkSpec, type MarkState } from './marks';
+import { SvgPathContext, drawMark, markShapeSvg, markSvg, type MarkColours, type MarkSpec, type MarkState } from './marks';
 import { RecordingContext, type Recorded } from './recording-context';
 import type { DrawContext } from './renderer';
 
@@ -395,6 +395,15 @@ describe('the marks of a seat', () => {
 describe('the swatch of a mark', () => {
   it('markSvg draws exactly the commands drawMark records', () => {
     for (const spec of everyStateAndFlag()) expect(svgCommandsOf(markSvg(document, spec, 16))).toEqual(commandsOf(record((ctx) => drawMark(ctx, 8, 8, 16 * 0.38, spec))));
+  });
+
+  it("markShapeSvg is markSvg's SVG for every mark without a number, and leaves out the number of one that has it", () => {
+    for (const spec of everyStateAndFlag()) {
+      const { label, ...shape } = spec;
+      const made = markShapeSvg(document, spec, 16);
+      expect(made.outerHTML, `${spec.state} ${spec.flags.join(' ')} ${String(label)}`).toBe(markSvg(document, shape, 16).outerHTML);
+      expect(made.querySelector('text')).toBeNull();
+    }
   });
 
   it('markSvg is an SVG of the size asked for, hidden from a screen reader, with its colours set through the style and no style written as text', () => {

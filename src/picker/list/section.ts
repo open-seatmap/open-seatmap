@@ -1,7 +1,15 @@
 // The places of the chart, as the list shows them: grouped by level where
-// the chart has more than one, each section and table with a heading button
-// that opens it, and each standing area with a number of places to ask for.
-// An open section shows its rows, each a group of seat buttons.
+// the chart has more than one, each section and table a card whose heading
+// is a button that opens it, and each standing area a card with a number of
+// places to ask for. The heading button holds the place's name and a line for
+// each category with what is free of it (`freeLines`), with a chevron that
+// `picker.css` draws; its name is the place's name and the parts of those
+// lines, as 0.2.0 named it.
+// An open section shows its rows, each a group of seat buttons. A seat's
+// button shows its number, after the mark of its flags (the map's, from
+// `markShapeSvg`, hidden from a screen reader, whose name has the flags in
+// words), and, where the seat is sold as another category than its place,
+// that category's price on a second line.
 //
 // The keys among the seats: one seat of each open section is in the tab
 // order; Left and Right move along the row, Up and Down to the same position
@@ -22,7 +30,8 @@ import { seatCategory, type Area, type ChartIndex, type IndexSection, type Row, 
 import { isCompanion, isWheelchair } from '../accessible';
 import type { PickerState } from '../api';
 import { overlayCategory } from '../documents';
-import { label, make, setAttribute, show, spaced, type ListContext } from './dom';
+import { markShapeSvg } from '../canvas/marks';
+import { freeLines, label, listColours, make, setAttribute, show, spaced, type ListContext } from './dom';
 import { createAreaForm, type AreaForm } from './forms';
 
 /** A seat as the list shows it. `pending`: chosen, and on its way to the service. */
@@ -86,6 +95,8 @@ interface SeatView {
   button: HTMLButtonElement;
   rowIndex: number;
   index: number;
+  /** The price its button shows on a second line, as last drawn. */
+  price?: string | undefined;
 }
 
 interface PlaceView {
@@ -96,7 +107,6 @@ interface PlaceView {
   table: Table | undefined;
   element: HTMLElement;
   toggle: HTMLButtonElement;
-  free: HTMLElement;
   body: HTMLElement;
   /** What the rows were drawn from, while the place is open. */
   drawnFrom: Section | Table | undefined;
@@ -144,7 +154,6 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
   /** The places that are open, by id: kept when the chart is drawn again. */
   const opened = new Set<string>();
   let builtFrom: ChartIndex | null = null;
-  let state: PickerState | undefined;
   let held: ReadonlySet<string> = new Set();
   /** The seat that had the focus when the chart was drawn again, to have it again once it is drawn. */
   let returnTo: string | undefined;
@@ -185,14 +194,12 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
     const bodyId = ctx.id();
     const element = make(doc, 'section', 'sp-place');
     const title = make(doc, heading, 'sp-place-heading');
-    const toggle = make(doc, 'button', 'sp-toggle', { type: 'button', 'aria-expanded': 'false', 'aria-controls': bodyId, 'data-place': id });
-    const free = make(doc, 'span', 'sp-free');
-    toggle.append(...spaced([label(doc, 'span', 'sp-place-name', name), free]));
+    const toggle = make(doc, 'button', 'sp-section-head', { type: 'button', 'aria-expanded': 'false', 'aria-controls': bodyId, 'data-place': id });
     title.append(toggle);
     const body = make(doc, 'div', 'sp-body', { id: bodyId });
     body.hidden = true;
     element.append(title, body);
-    const view: PlaceView = { id, kind, name, table, element, toggle, free, body, drawnFrom: undefined, reservedFrom: undefined, rows: [], active: undefined, drawn: [], freeFrom: [] };
+    const view: PlaceView = { id, kind, name, table, element, toggle, body, drawnFrom: undefined, reservedFrom: undefined, rows: [], active: undefined, drawn: [], freeFrom: [] };
     views.set(id, view);
     return view;
   }
@@ -203,35 +210,15 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
     return form.element;
   }
 
-  /** The free places of each category, in words: the category's name and price where the host or the chart gives them. */
-  function freeParts(counts: Record<string, number> | undefined): string[][] {
-    if (state === undefined || counts === undefined) return [];
-    const order = [...Object.keys(state.map?.categories ?? {}), ...Object.keys(counts)];
-    const parts: string[][] = [];
-    for (const category of new Set(order)) {
-      if (!Object.prototype.hasOwnProperty.call(counts, category)) continue;
-      const known = state.categories[category];
-      const words: string[] = [];
-      if (known?.name !== undefined) words.push(known.name);
-      if (known?.price !== undefined) words.push(known.price);
-      words.push(ctx.text('section.free', { count: counts[category] ?? 0 }));
-      parts.push(words);
-    }
-    return parts;
-  }
-
+  /** The heading button of a place: its name and a line for each category with what is free of it; and its name, the same words. */
   function drawFree(view: PlaceView, current: PickerState): void {
     const counts = current.free[view.id];
     const from = [counts, current.categories, current.map];
     if (from.every((value, index) => value === view.freeFrom[index])) return;
     view.freeFrom = from;
-    const parts = freeParts(counts);
-    view.free.replaceChildren(...spaced(parts.map((words) => {
-      const item = make(doc, 'span', 'sp-free-item');
-      item.append(...spaced(words.map((word) => label(doc, 'span', 'sp-free-word', word))));
-      return item;
-    })));
-    setAttribute(view.toggle, 'aria-label', ctx.join([view.name, ...parts.flat()]));
+    const { lines, words } = freeLines(ctx, current, counts);
+    view.toggle.replaceChildren(...spaced([label(doc, 'span', 'sp-section-name', view.name), ...lines]));
+    setAttribute(view.toggle, 'aria-label', ctx.join([view.name, ...words]));
   }
 
   /** A section's entry in a chart's index, where the index has one. */
@@ -266,7 +253,7 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
         seats.set(seat.id, { view, seat: made });
         return made;
       });
-      group.append(label(doc, 'span', 'sp-row-label', line.name, { id: labelId }), buttons);
+      group.append(label(doc, 'span', 'sp-row-label sp-row-name', line.name, { id: labelId }), buttons);
       view.body.append(group);
       view.rows.push(drawn);
     });
@@ -274,9 +261,31 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
     if (focused !== null) seats.get(focused)?.seat.button.focus();
   }
 
-  /** A seat's button with its words: its label, and its flags in words. */
-  function seatFace(button: HTMLElement, seatLabel: string, flags: readonly SeatFlag[]): void {
-    button.append(...spaced([label(doc, 'span', 'sp-seat-label', seatLabel), ...flagWords(ctx, flags).map((word) => label(doc, 'span', 'sp-seat-flag', word))]));
+  /**
+   * A seat's button with what it shows: its label, after the mark of its flags (`.sp-seat-glyph`, the map's mark of a
+   * free seat of those flags, in the button's colour, its figure cut out in `background`); its flags in words, which
+   * `picker.css` shows to a screen reader alone; and a price on a second line, where it is given.
+   */
+  function seatFace(button: HTMLElement, seatLabel: string, flags: readonly SeatFlag[], price?: string): void {
+    const face = make(doc, 'span', 'sp-seat-label');
+    const words = flagWords(ctx, flags);
+    if (words.length > 0) {
+      const glyph = markShapeSvg(doc, { state: 'free', flags, colours: { ...listColours('currentColor'), text: 'currentColor' } }, 16);
+      glyph.setAttribute('class', 'sp-seat-glyph');
+      face.append(glyph);
+    }
+    face.append(label(doc, 'span', 'sp-seat-number', seatLabel));
+    button.append(...spaced([face, ...words.map((word) => label(doc, 'span', 'sp-seat-flag', word)), ...(price === undefined ? [] : [label(doc, 'span', 'sp-seat-price', price)])]));
+  }
+
+  /**
+   * The price a seat's button shows on a second line: that of the category the seat is sold as (the map's overlay for
+   * it, else the chart's), where that is not the category its place is sold as; none where it is, or the host gives it
+   * no price.
+   */
+  function otherPrice(current: PickerState, placeId: string, place: Section | Table, seat: Seat, row: Row | undefined): string | undefined {
+    const category = overlayCategory(current.map, placeId, seat.id) ?? seatCategory(seat, row, place);
+    return category === (overlayCategory(current.map, placeId) ?? place.defaultCategory) ? undefined : current.categories[category]?.price;
   }
 
   /**
@@ -285,18 +294,23 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
    * it is known already (the buyer's, or on its way) and else that of a free seat, which a taken one is as large as;
    * unseen, out of reach of the keys and the pointer (`inert`), out of what a screen reader reads, and no seat's
    * (no `data-seat`). The loading line lies over them. A place of a split chart whose document is not read yet is
-   * drawn from its entry in the index: each row's name and number of seats, the seats numbered from 1, with no flags.
-   * That is the height to the pixel for rows of seats numbered so and with no flag; a row with a flagged seat is
-   * taller, by the line of the flag's words (`.sp-seat-flag`, 0.75rem at a line height of 1.4: 7.2 px of a seat's
-   * 44 at the default size), and more where the flags' words make the row take one more line of seats.
+   * drawn from its entry in the index: each row's name and number of seats, the seats numbered from 1, with no flags
+   * and no price. That is the height to the pixel for rows of seats numbered so, whose marks sit on the line of their
+   * numbers; a row with a seat that shows a price is taller, by the price's line (`.sp-seat-price`).
    */
   function drawReserve(view: PlaceView, from: Section | Table | IndexSection, current: PickerState): void {
-    const lines: { name: string; seats: { label: string; flags: readonly SeatFlag[]; status: SeatStatus }[] }[] =
+    const own = (place: Section | Table, seat: Seat, row?: Row): { label: string; flags: readonly SeatFlag[]; status: SeatStatus; price: string | undefined } => ({
+      label: seat.label,
+      flags: seat.flags ?? [],
+      status: knownStatus(current, held, seat.id, view.id) ?? 'free',
+      price: otherPrice(current, view.id, place, seat, row),
+    });
+    const lines: { name: string; seats: { label: string; flags: readonly SeatFlag[]; status: SeatStatus; price?: string | undefined }[] }[] =
       'seats' in from
-        ? [{ name: view.name, seats: from.seats.map((seat) => ({ label: seat.label, flags: seat.flags ?? [], status: knownStatus(current, held, seat.id, view.id) ?? 'free' })) }]
+        ? [{ name: view.name, seats: from.seats.map((seat) => own(from, seat)) }]
         : 'seatCount' in from
           ? from.rows.map((row) => ({ name: ctx.text('row.name', { name: row.label }), seats: Array.from({ length: row.seatCount }, (_, index) => ({ label: String(index + 1), flags: [], status: 'free' as const })) }))
-          : from.rows.map((row) => ({ name: ctx.text('row.name', { name: row.label }), seats: row.seats.map((seat) => ({ label: seat.label, flags: seat.flags ?? [], status: knownStatus(current, held, seat.id, view.id) ?? 'free' })) }));
+          : from.rows.map((row) => ({ name: ctx.text('row.name', { name: row.label }), seats: row.seats.map((seat) => own(from, seat, row)) }));
     view.reservedFrom = from;
     view.body.replaceChildren(
       label(doc, 'p', 'sp-loading', ctx.text('status.loading')),
@@ -305,10 +319,10 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
         const buttons = make(doc, 'div', 'sp-seats');
         for (const seat of line.seats) {
           const button = make(doc, 'button', `sp-seat sp-seat--${seat.status}`, { type: 'button', tabindex: '-1' });
-          seatFace(button, seat.label, seat.flags);
+          seatFace(button, seat.label, seat.flags, seat.price);
           buttons.append(button);
         }
-        group.append(label(doc, 'span', 'sp-row-label', line.name), buttons);
+        group.append(label(doc, 'span', 'sp-row-label sp-row-name', line.name), buttons);
         return group;
       }),
     );
@@ -329,7 +343,7 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
     return ctx.join(parts);
   }
 
-  function drawSeats(view: PlaceView, current: PickerState): void {
+  function drawSeats(view: PlaceView, current: PickerState, place: Section | Table): void {
     const from = [current.hold, current.pending, current.taken[view.id], current.selectable, current.categories, current.map, view.active, held, current.awaitingHost];
     if (from.every((value, index) => value === view.drawn[index])) return;
     view.drawn = from;
@@ -337,6 +351,12 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
       for (const seat of row) {
         const status = seatStatus(current, held, seat.seat.id, view.id);
         const { button } = seat;
+        const price = otherPrice(current, view.id, place, seat.seat, seat.row);
+        if (price !== seat.price) {
+          seat.price = price;
+          button.replaceChildren();
+          seatFace(button, seat.seat.label, seat.seat.flags, price);
+        }
         setAttribute(button, 'aria-label', seatNameOf(view, seat, current, askedOfHost(current, seat.seat.id) ? undefined : status));
         setAttribute(button, 'aria-pressed', status === 'yours' || status === 'pending' ? 'true' : 'false');
         setAttribute(button, 'aria-disabled', status === 'taken' || !current.selectable ? 'true' : null);
@@ -385,11 +405,10 @@ export function createPlaces(ctx: ListContext, tap: (seatId: string) => void): P
       return;
     }
     if (from !== view.drawnFrom) drawRows(view, from);
-    drawSeats(view, current);
+    drawSeats(view, current, from);
   }
 
   function update(current: PickerState, heldNow: ReadonlySet<string>): void {
-    state = current;
     held = heldNow;
     if (current.index !== builtFrom) {
       // The chart is drawn again, after the store was started again: the seat that had the focus has it again once
