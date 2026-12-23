@@ -38,7 +38,7 @@ export interface FakeGl {
    * What was readied and drawn, in order: each tree `compileAsync` was handed and the render target then, when it
    * settled, each material whose program was used, and each frame drawn, by its scene.
    */
-  events: ({ kind: 'compile'; root: Three.Object3D; target: unknown } | { kind: 'compiled'; root: Three.Object3D } | { kind: 'use'; material: Three.Material } | { kind: 'draw'; scene: Three.Scene } | { kind: 'fence' } | { kind: 'poll'; signalled: boolean; at: number })[];
+  events: ({ kind: 'compile'; root: Three.Object3D; target: unknown } | { kind: 'compiled'; root: Three.Object3D } | { kind: 'use'; material: Three.Material } | { kind: 'draw'; scene: Three.Scene } | { kind: 'size' } | { kind: 'fence' } | { kind: 'poll'; signalled: boolean; at: number })[];
 }
 
 /**
@@ -115,6 +115,7 @@ export function fakeRenderers(three: typeof Three): typeof Three.WebGLRenderer {
       setSize: (width: number, height: number) => {
         record.width = width;
         record.height = height;
+        record.events.push({ kind: 'size' });
       },
       getSize: (target: Three.Vector2) => target.set(record.width, record.height),
       getRenderTarget: () => target,

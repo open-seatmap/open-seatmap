@@ -978,13 +978,13 @@ describe('the view', () => {
   });
 
   it('a build asks the GPU nothing until the GPU has done what it was handed before: it waits on a fence, asked once on each later turn, and goes on after a second where the fence never signals', async () => {
-    const quiet = (events: { kind: string }[]): string[] => events.flatMap((event) => (event.kind === 'fence' || event.kind === 'poll' ? [] : [event.kind]));
+    const quiet = (events: { kind: string }[]): string[] => events.flatMap((event) => (event.kind === 'fence' || event.kind === 'poll' || event.kind === 'size' ? [] : [event.kind]));
     for (const tier of ['lite', 'full'] as const) {
       gpu.polls = 5;
       const m = await mounted(THEATRE, { tier });
       ended.push(() => m.view.dispose());
       const { events } = m.gl;
-      expect(events[0]?.kind, tier).toBe('fence');
+      expect(events.find((event) => event.kind !== 'size')?.kind, tier).toBe('fence');
       const polls = events.flatMap((event) => (event.kind === 'poll' ? [event] : []));
       expect(polls.map((poll) => poll.signalled), tier).toEqual([false, false, false, false, false, true]);
       // Each on a turn of its own, of the timers' clock.
@@ -996,6 +996,13 @@ describe('the view', () => {
       if (tier === 'full') expect(events.slice(signalled).some((event) => event.kind === 'use' && event.material.type === 'MeshStandardMaterial'), tier).toBe(true);
       expect(m.gl.drawn.length, tier).toBeGreaterThan(0);
     }
+    // The fence comes after all the task that asked for the build handed the GPU: a host that hands the view its state
+    // before its placement, which sizes the drawing buffer, as the picker's does.
+    const hosted = await mounted(THEATRE, { first: (view) => view.update(stateOf(THEATRE), new Set()) });
+    ended.push(() => hosted.view.dispose());
+    const kinds = hosted.gl.events.map((event) => event.kind);
+    expect(kinds.indexOf('size')).toBeGreaterThanOrEqual(0);
+    expect(kinds.indexOf('fence')).toBeGreaterThan(kinds.indexOf('size'));
     // A fence that never signals: the build waits a second, then goes on.
     gpu.never = true;
     const m = await mounted(THEATRE, { run: 900 });
