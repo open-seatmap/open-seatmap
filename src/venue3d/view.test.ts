@@ -3,7 +3,7 @@
 // sections it opens and closes through the store on split and whole charts,
 // its disposal, its build in slices, its renderer and its failures.
 
-import { MathUtils, Vector3, type HemisphereLight, type Material, type Object3D, type PerspectiveCamera, type Texture } from 'three';
+import { MathUtils, PerspectiveCamera, Vector3, type HemisphereLight, type Material, type Object3D, type Texture } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PickerState } from '../picker/index';
 import { rig, sample } from '../picker/rig.test';
@@ -532,41 +532,67 @@ describe('the view', () => {
     expect(points).toBe(g.treads.reduce((sum, tread) => sum + tread.path.length / 2, 0) + g.seats.filter((seat) => seat.rowId === null).length);
   });
 
-  it('a size and a placement that change while the venue is built are fitted at the end of the build', async () => {
+  it('a size and a placement that change while the venue is built are fitted at the end of the build, and one that did not change is not fitted again', async () => {
     vi.useFakeTimers({ now: T0 });
     // The work clock: every reading of it is a millisecond of work since the last, so that the build takes turns.
     let work = 0;
     vi.spyOn(performance, 'now').mockImplementation(() => (work += 1));
     const state = stateOf(THEATRE);
-    const host = document.createElement('div');
-    document.body.append(host);
     const store = { openSection: () => undefined, closeSection: () => undefined } as unknown as Parameters<typeof mountVenueView>[1];
-    const view = mountVenueView(host, store, {
-      tier: 'lite',
-      colours: COLOURS,
-      words: WORDS,
-      reducedMotion: () => true,
-      onSeatTap: () => undefined,
-      onSeatHover: () => undefined,
-      onAreaTap: () => undefined,
-      onCamera: () => undefined,
-      onFailure: () => undefined,
-      onReady: () => undefined,
+    // Each camera a pose is set for, as the fit's trials and the view's frames set them, with a hook into the first.
+    const placed: PerspectiveCamera[] = [];
+    let onFirst: (() => void) | null = null;
+    const offset = PerspectiveCamera.prototype.setViewOffset;
+    vi.spyOn(PerspectiveCamera.prototype, 'setViewOffset').mockImplementation(function (this: PerspectiveCamera, ...args: Parameters<typeof offset>) {
+      placed.push(this);
+      const hook = onFirst;
+      onFirst = null;
+      hook?.();
+      return offset.apply(this, args);
     });
-    ended.push(() => view.dispose());
-    const gl = lastRenderer();
-    let size = [1280, 800];
-    Object.defineProperty(view.element, 'clientWidth', { configurable: true, get: () => size[0] });
-    Object.defineProperty(view.element, 'clientHeight', { configurable: true, get: () => size[1] });
-    view.setPlacement({ preset: 'desktop', picking: true, insets: INSETS.desktop });
-    view.update(state, new Set());
-    await vi.advanceTimersToNextTimerAsync();
-    await vi.advanceTimersToNextTimerAsync();
-    expect(gl.drawn).toEqual([]);
-    size = [400, 300];
-    view.setPlacement({ preset: 'panel', picking: true, insets: INSETS.panel });
-    for (let k = 0; gl.drawn.length === 0 && k < 1000; k += 1) await vi.advanceTimersToNextTimerAsync();
-    expectAt(gl.drawn[0]?.eye ?? new Vector3(), orbitPose(fittedOf(state, 'panel')).eye);
+    const build = async (change: 'never' | 'after two turns' | 'while fitting'): Promise<{ eye: Vector3; own: number }> => {
+      const host = document.createElement('div');
+      document.body.append(host);
+      const view = mountVenueView(host, store, {
+        tier: 'lite',
+        colours: COLOURS,
+        words: WORDS,
+        reducedMotion: () => true,
+        onSeatTap: () => undefined,
+        onSeatHover: () => undefined,
+        onAreaTap: () => undefined,
+        onCamera: () => undefined,
+        onFailure: () => undefined,
+        onReady: () => undefined,
+      });
+      ended.push(() => view.dispose());
+      const gl = lastRenderer();
+      let size = [1280, 800];
+      Object.defineProperty(view.element, 'clientWidth', { configurable: true, get: () => size[0] });
+      Object.defineProperty(view.element, 'clientHeight', { configurable: true, get: () => size[1] });
+      const panel = (): void => {
+        size = [400, 300];
+        view.setPlacement({ preset: 'panel', picking: true, insets: INSETS.panel });
+      };
+      view.setPlacement({ preset: 'desktop', picking: true, insets: INSETS.desktop });
+      placed.length = 0;
+      // While fitting: as the build's fit sets its first trial pose, the only pose set before the venue is built.
+      if (change === 'while fitting') onFirst = panel;
+      view.update(state, new Set());
+      await vi.advanceTimersToNextTimerAsync();
+      await vi.advanceTimersToNextTimerAsync();
+      expect(gl.drawn).toEqual([]);
+      if (change === 'after two turns') panel();
+      for (let k = 0; gl.drawn.length === 0 && k < 1000; k += 1) await vi.advanceTimersToNextTimerAsync();
+      const first = gl.drawn[0];
+      if (first === undefined) throw new Error('no frame');
+      return { eye: first.eye, own: placed.filter((camera) => camera === first.camera).length };
+    };
+    const still = await build('never');
+    expectAt(still.eye, orbitPose(fittedOf(state, 'desktop')).eye);
+    // The view's own camera is placed for the build's end and its first frame, and not for a fit again.
+    expect(still.own).toBeLessThanOrEqual(3);
+    for (const change of ['after two turns', 'while fitting'] as const) expectAt((await build(change)).eye, orbitPose(fittedOf(state, 'panel')).eye);
   });
 
   it('the renderer: antialias on full, the pixel ratio held to 2 on full and 1.5 on lite; a lost context fails once and is not brought back; a build that throws fails, and nothing is thrown at the host', async () => {
