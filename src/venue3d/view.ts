@@ -1,10 +1,9 @@
 // The venue's 3D view: a canvas and its layer of labels in an element of its
 // own, which the host puts where it shows the view.
 //
-// - The venue is built from the state the store had when the view was
-//   mounted, or the first the host handed over with an index: its geometry,
-//   then its scene, in slices of at most 8 ms with a turn of the event loop
-//   between them, so that the page never waits long. It is built again,
+// - The venue is built from the first state the host hands over with a
+//   chart: its geometry, then its scene, in slices of at most 8 ms with a
+//   turn of the event loop between them, so that the page never waits long. It is built again,
 //   the same way, when the state has a section the built venue does not, as
 //   a split chart's does once a section is read; the old scene is drawn until
 //   the new one is done. Nothing is thrown at the host: a build that fails is
@@ -36,7 +35,7 @@
 //   and a slower one to `onFailure('TOO_SLOW')`.
 
 import { Box3, MathUtils, PerspectiveCamera, Plane, Raycaster, Vector2, Vector3, WebGLRenderer, type InstancedMesh, type Material } from 'three';
-import { DOTS_FROM_PX, createGestures, seatStates, type CameraPreset, type PickerState, type PickerStore, type VenueInsets, type VenueView, type VenueViewOptions } from '../picker/index';
+import { DOTS_FROM_PX, createGestures, seatStates, type CameraPreset, type PickerState, type PickerStore, type SeatDrawState, type VenueInsets, type VenueView, type VenueViewOptions } from '../picker/index';
 import { NEAREST_M, centreLine, dollyRange, fitOrbit, fitPoints, heldLook, heldOrbit, lookPose, orbitPose, placeCamera, seatFov, seatLook, type Look, type Orbit, type Pose } from './camera';
 import { FLIGHT_MS, RAISE, easeInOut, easeOut, flight } from './flight';
 import { geometrySteps, type GeoSeat, type VenueGeometry } from './geometry';
@@ -99,9 +98,10 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
   const listen = new AbortController();
   const now = (): number => performance.now();
 
-  let state = store.getState();
+  // Until the host hands over a state, one with no chart: nothing is built, and the store is never read.
+  let state = { index: null, levels: [], level: null, sections: {} } as unknown as PickerState;
   let held: ReadonlySet<string> = new Set();
-  let states = seatStates(state, held);
+  let states: (seatId: string) => SeatDrawState = () => 'unknown';
   let g: VenueGeometry | null = null;
   let scene: VenueScene | null = null;
   let boxes: InstancedMesh | null = null;
@@ -596,7 +596,6 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
   }) : null;
   observer?.observe(root);
 
-  if (state.index !== null) build();
 
   return {
     element: root,

@@ -321,7 +321,15 @@ describe('the view', () => {
     const ready: number[] = [];
     const host = document.createElement('div');
     document.body.append(host);
-    const store = { getState: () => state, openSection: () => undefined, closeSection: () => undefined } as unknown as Parameters<typeof mountVenueView>[1];
+    let reads = 0;
+    const store = {
+      getState: () => {
+        reads += 1;
+        return state;
+      },
+      openSection: () => undefined,
+      closeSection: () => undefined,
+    } as unknown as Parameters<typeof mountVenueView>[1];
     const view = mountVenueView(host, store, {
       tier: 'lite',
       colours: COLOURS,
@@ -336,13 +344,15 @@ describe('the view', () => {
     });
     ended.push(() => view.dispose());
     const gl = lastRenderer();
-    // At once: nothing built, nothing drawn, no work done.
-    expect([gl.drawn.length, ready.length, readings.length]).toEqual([0, 0, 0]);
+    view.setPlacement({ preset: 'desktop', picking: true, insets: { top: 128, right: 24, bottom: 64, left: 24 } });
+    view.update(state, new Set());
+    // At once: nothing built, nothing drawn, no work done; and the store is never read.
+    expect([gl.drawn.length, ready.length, readings.length, reads]).toEqual([0, 0, 0, 0]);
     while (ready.length === 0 && turn < 20_000) {
       turn += 1;
       await vi.advanceTimersToNextTimerAsync();
     }
-    expect(ready).toEqual([1]);
+    expect([ready, reads]).toEqual([[1], 0]);
     const turns = new Map<number, number[]>();
     for (const [at, value] of readings) turns.set(at, [...(turns.get(at) ?? []), value]);
     const building = [...turns.entries()].filter(([at]) => at < turn);
