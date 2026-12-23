@@ -6,6 +6,15 @@
 // the buyer's other hold that is in payment, with its own time left and a
 // button that gives it up.
 //
+// Two parts. The hold model (`createCartModel`) has no DOM: it works out at
+// each drawing what the hold gained and lost, which the view says in its
+// status region, and runs the removals that wait for a section. The cart
+// (`createCart`) is the DOM drawn over it. A view whose host draws its own
+// cart (`cart: 'host'`) makes the model and not the cart, so it says what it
+// says, and removes what it removes, as a view with the cart does. What the
+// cart offers is one rule for the toolkit's cart and a host's
+// (`cartOffers`).
+//
 // A hold that is locked is shown as it is, and nothing is sent for it; its
 // remove buttons, like every remove button while seats cannot be chosen, are
 // `aria-disabled`, and a press on one says why. Where a hold that was to be
@@ -20,9 +29,9 @@
 // in that moment would land on something else.
 //
 // A seat of the hold in a section the buyer has not opened is removed by
-// opening that section, which loads its seats, and then removing it. Which
-// section is the store's to say (`holdSections`); the name the hold prints is
-// only shown, and never looked up.
+// opening that section, which loads its seats, and then removing it
+// (`remove-seat.ts`). Which section is the store's to say (`holdSections`);
+// the name the hold prints is only shown, and never looked up.
 
 import type { HeldSeat } from '../adapter';
 import type { PickerState } from '../api';
@@ -48,20 +57,155 @@ export interface CartChange {
   appeared: boolean;
 }
 
+/** An item of the hold: a seat, or the places of a standing area; its key, its text, and what it is. */
+export interface CartEntry {
+  key: string;
+  text: string;
+  seatId?: string;
+  areaId?: string;
+}
+
+/**
+ * What a host that draws its own cart offers, by the rules the toolkit's cart
+ * draws by: each is what that cart shows for the state.
+ */
+export interface CartOffers {
+  /** Start again: no hold, the store busy with no seat on its way, and its message a code's (a hold to resume that cannot be read). It releases by the id the store was given. */
+  startAgain: boolean;
+  /** Give up all seats: a hold, or a busy store. */
+  giveUp: boolean;
+  /** The hold is in payment (`locked`): the note `code.HOLD_LOCKED` shows. */
+  locked: boolean;
+  /** Seats can be chosen and the hold is not locked: else every Remove is `aria-disabled`, and a press on one says why. */
+  removable: boolean;
+}
+
+/** What the cart offers for a state: the toolkit's cart shows exactly this, and a host's cart reads it. */
+export function cartOffers(state: PickerState): CartOffers {
+  const { hold, message } = state;
+  const locked = hold?.state === 'locked';
+  return {
+    startAgain: hold === null && state.busy && state.pending.add.length === 0 && message !== null && message.key.startsWith('code.'),
+    giveUp: hold !== null || state.busy,
+    locked,
+    removable: state.selectable && !locked,
+  };
+}
+
+/** The hold model of a view: what the hold gained and lost at each drawing, and the removals that wait for a section. */
+export interface CartModel {
+  /** Works out the hold's items for a state, and what changed since the last drawing; runs the removals whose section is loaded. */
+  update: (state: PickerState, locate: Locator) => CartChange;
+  /** The hold's items, in the hold's order, as the last drawing worked them out. */
+  entries: () => readonly CartEntry[];
+  /** The state and the locator of the last drawing; no state before the first. */
+  last: () => { state: PickerState | undefined; locate: Locator };
+  /** Removes a seat once its section is loaded: the seat waits for it, and the section is opened. */
+  wait: (seatId: string, sectionId: string) => void;
+}
+
+/** The hold model. `open` opens a section of the view, where a seat of the hold is to be removed from a section not loaded. */
+export function createCartModel(ctx: ListContext, open: (placeId: string) => void): CartModel {
+  /** The items of the hold at the last drawing, by key, in the order each first came, with how many places as last worked out. */
+  const known = new Map<string, { entry: CartEntry; quantity?: number }>();
+  let current: CartEntry[] = [];
+  /** Seats to remove once their section is loaded, with that section. */
+  const removals = new Map<string, string>();
+  let state: PickerState | undefined;
+  let locate: Locator = () => undefined;
+  /** Whether a hold was worked out at the last drawing; `undefined` before the first. */
+  let hadHold: boolean | undefined;
+
+  /** What an item of the cart says of a seat: as the hold prints it, with its flags, its category and its price. */
+  function seatText(now: PickerState, seat: HeldSeat): string {
+    // A seat at a table has no row, and its section is the table's name, which `section.name` is not for.
+    const parts: string[] = [seat.row === undefined ? seat.section : ctx.text('section.name', { name: seat.section })];
+    if (seat.row !== undefined) parts.push(ctx.text('row.name', { name: seat.row }));
+    parts.push(ctx.text('seat.name', { name: seat.seat }));
+    parts.push(...flagWords(ctx, now.holdFlags[seat.seatId] ?? []));
+    const known = now.categories[seat.category];
+    if (known?.name !== undefined) parts.push(known.name);
+    if (known?.price !== undefined) parts.push(known.price);
+    return ctx.join(parts);
+  }
+
+  function update(now: PickerState, locator: Locator): CartChange {
+    state = now;
+    locate = locator;
+    const hold = now.hold;
+    const added: Outcome[] = [];
+    const removed: Outcome[] = [];
+    const entries: CartEntry[] = [];
+    for (const seat of hold?.seats ?? []) {
+      const entry: CartEntry = { key: `seat ${seat.seatId}`, text: seatText(now, seat), seatId: seat.seatId };
+      if (!known.has(entry.key)) added.push({ seatId: seat.seatId, text: entry.text });
+      known.set(entry.key, { entry });
+      entries.push(entry);
+    }
+    for (const place of hold?.places ?? []) {
+      const category = now.categories[place.category];
+      const words = [place.area, ctx.text('cart.places', { count: place.quantity }), category?.name, category?.price].filter((word): word is string => word !== undefined);
+      const entry: CartEntry = { key: `places ${place.areaId}`, text: ctx.join(words), areaId: place.areaId };
+      // More or fewer places of an area that was held: what is held now is what is said.
+      const before = known.get(entry.key);
+      if (before === undefined || before.quantity !== place.quantity) added.push({ text: entry.text });
+      known.set(entry.key, { entry, quantity: place.quantity });
+      entries.push(entry);
+    }
+    // Items that went, each with its text as it was last worked out.
+    const kept = new Set(entries.map((entry) => entry.key));
+    for (const [key, { entry }] of [...known]) {
+      if (kept.has(key)) continue;
+      known.delete(key);
+      const gone: Outcome = { text: entry.text };
+      if (entry.seatId !== undefined) gone.seatId = entry.seatId;
+      removed.push(gone);
+    }
+    current = entries;
+
+    // A removal that waited for its section.
+    for (const [seatId, sectionId] of [...removals]) {
+      if (hold === null || !hold.seats.some((seat) => seat.seatId === seatId)) removals.delete(seatId);
+      else if (locator(seatId) !== undefined) {
+        removals.delete(seatId);
+        ctx.later(() => ctx.store.toggleSeat(seatId));
+      } else if (now.sections[sectionId] !== undefined) {
+        // Loaded, and it does not have the seat: the store will not find it there either.
+        removals.delete(seatId);
+        ctx.later(() => ctx.say([ctx.text('cart.notFound')]));
+      }
+    }
+
+    const first = hadHold === undefined;
+    const changed = !first && (added.length > 0 || removed.length > 0 || hadHold !== (hold !== null));
+    const appeared = hadHold === false && hold !== null;
+    hadHold = hold !== null;
+    return first ? { added: [], removed: [], changed: false, appeared: false } : { added, removed, changed, appeared };
+  }
+
+  return {
+    update,
+    entries: () => current,
+    last: () => ({ state, locate }),
+    wait: (seatId, sectionId) => {
+      removals.set(seatId, sectionId);
+      open(sectionId);
+    },
+  };
+}
+
 interface Item {
   element: HTMLLIElement;
   text: HTMLElement;
   remove: HTMLButtonElement;
-  seatId?: string;
-  /** For places: how many, as last drawn. */
-  quantity?: number;
 }
 
 export interface Cart {
   element: HTMLElement;
   /** The cart's heading, which takes the focus where the control that had it went away. */
   heading: HTMLElement;
-  update: (state: PickerState, locate: Locator) => CartChange;
+  /** Draws the cart from a state, and the hold's items as the model worked them out for it. */
+  update: (state: PickerState) => void;
 }
 
 /** A countdown that is seen and not read out: a timer, which is not live, named by `countdown.label`. */
@@ -73,8 +217,11 @@ function countdown(ctx: ListContext): { element: HTMLElement; timer: HTMLElement
   return { element, timer };
 }
 
-/** The cart. `open` opens a section of the list, where a seat of the hold is to be removed from a section not loaded. */
-export function createCart(ctx: ListContext, open: (placeId: string) => void): Cart {
+/**
+ * The toolkit's cart, drawn over the hold model, its offers by `cartOffers`. `remove` is the cart's Remove of a seat
+ * (`remove-seat.ts`); a Remove of places asks for none of them.
+ */
+export function createCart(ctx: ListContext, model: CartModel, remove: (seatId: string) => void): Cart {
   const { doc } = ctx;
   const headingId = ctx.id();
   const element = make(doc, 'div', 'sp-cart');
@@ -87,95 +234,35 @@ export function createCart(ctx: ListContext, open: (placeId: string) => void): C
   const release = button(ctx, 'sp-release', ctx.text('cart.release'), () => ctx.act(() => void ctx.store.releaseHold()));
   element.append(heading, locked, time.element, empty, list, startAgain, release);
   const items = new Map<string, Item>();
-  /** Seats to remove once their section is loaded, with that section. */
-  const removals = new Map<string, string>();
-  let state: PickerState | undefined;
-  let locate: Locator = () => undefined;
-  /** Whether a hold was drawn at the last drawing; `undefined` before the first. */
-  let hadHold: boolean | undefined;
 
-  function removeSeat(seatId: string): void {
-    const current = state;
-    if (current === undefined || locate(seatId) !== undefined) {
-      ctx.act(() => ctx.store.toggleSeat(seatId), undefined, true);
-      return;
-    }
-    const sectionId = current.holdSections[seatId];
-    if (sectionId === undefined) {
-      // The store found the seat in no section of the chart: it cannot be removed on its own, and the buyer is told.
-      ctx.say([ctx.text('cart.notFound')]);
-      return;
-    }
-    // A seat of a section that is not loaded, of a split chart: its section is opened, and the seat is removed once
-    // its seats are there. A press while seats cannot be chosen is answered at once, with the reason.
-    if (!current.selectable || current.hold?.state === 'locked') {
-      ctx.act(() => ctx.store.toggleSeat(seatId), undefined, true);
-      return;
-    }
-    // The press says that it waits for the section, and why where the store said why: each press asks for the section
-    // again, at once.
-    removals.set(seatId, sectionId);
-    const why = current.message !== null && current.message.key.startsWith('code.') ? [ctx.text(current.message.key, current.message.vars)] : [];
-    ctx.say([...why, ctx.text('status.loading')]);
-    open(sectionId);
-  }
-
-  /** What an item of the cart says of a seat: as the hold prints it, with its flags, its category and its price. */
-  function seatText(current: PickerState, seat: HeldSeat): string {
-    // A seat at a table has no row, and its section is the table's name, which `section.name` is not for.
-    const parts: string[] = [seat.row === undefined ? seat.section : ctx.text('section.name', { name: seat.section })];
-    if (seat.row !== undefined) parts.push(ctx.text('row.name', { name: seat.row }));
-    parts.push(ctx.text('seat.name', { name: seat.seat }));
-    parts.push(...flagWords(ctx, current.holdFlags[seat.seatId] ?? []));
-    const known = current.categories[seat.category];
-    if (known?.name !== undefined) parts.push(known.name);
-    if (known?.price !== undefined) parts.push(known.price);
-    return ctx.join(parts);
-  }
-
-  function item(key: string, act: () => void, seatId?: string): { made: Item; fresh: boolean } {
-    const found = items.get(key);
-    if (found !== undefined) return { made: found, fresh: false };
+  function item(entry: CartEntry): Item {
+    const found = items.get(entry.key);
+    if (found !== undefined) return found;
     const textId = ctx.id();
     const removeId = ctx.id();
     const li = make(doc, 'li', 'sp-item');
     const text = label(doc, 'span', 'sp-item-text', '', { id: textId, 'data-text': '' });
-    const remove = make(doc, 'button', 'sp-remove', { type: 'button', 'aria-labelledby': `${removeId} ${textId}` });
-    remove.append(label(doc, 'span', 'sp-button-text', ctx.text('cart.remove'), { id: removeId }));
-    remove.addEventListener('click', act, { signal: ctx.signal });
-    li.append(text, ' ', remove);
-    const made: Item = { element: li, text, remove };
-    if (seatId !== undefined) made.seatId = seatId;
-    items.set(key, made);
-    return { made, fresh: true };
+    const removeButton = make(doc, 'button', 'sp-remove', { type: 'button', 'aria-labelledby': `${removeId} ${textId}` });
+    removeButton.append(label(doc, 'span', 'sp-button-text', ctx.text('cart.remove'), { id: removeId }));
+    const { seatId, areaId } = entry;
+    if (seatId !== undefined) removeButton.addEventListener('click', () => remove(seatId), { signal: ctx.signal });
+    else if (areaId !== undefined) removeButton.addEventListener('click', () => ctx.act(() => ctx.store.requestPlaces(areaId, 0)), { signal: ctx.signal });
+    li.append(text, ' ', removeButton);
+    const made: Item = { element: li, text, remove: removeButton };
+    items.set(entry.key, made);
+    return made;
   }
 
-  function update(current: PickerState, locator: Locator): CartChange {
-    state = current;
-    locate = locator;
+  function update(current: PickerState): void {
     const hold = current.hold;
-    const added: Outcome[] = [];
-    const removed: Outcome[] = [];
-    const wanted: Item[] = [];
-    for (const seat of hold?.seats ?? []) {
-      const { made, fresh } = item(`seat ${seat.seatId}`, () => removeSeat(seat.seatId), seat.seatId);
-      setText(made.text, seatText(current, seat));
-      if (fresh) added.push({ seatId: seat.seatId, text: made.text.textContent ?? '' });
-      wanted.push(made);
-    }
-    for (const entry of hold?.places ?? []) {
-      const { made, fresh } = item(`places ${entry.areaId}`, () => ctx.act(() => ctx.store.requestPlaces(entry.areaId, 0)));
-      const known = current.categories[entry.category];
-      const words = [entry.area, ctx.text('cart.places', { count: entry.quantity }), known?.name, known?.price].filter((word): word is string => word !== undefined);
-      setText(made.text, ctx.join(words));
-      // More or fewer places of an area that was held: what is held now is what is said.
-      if (fresh || made.quantity !== entry.quantity) added.push({ text: made.text.textContent ?? '' });
-      made.quantity = entry.quantity;
-      wanted.push(made);
-    }
-    const inPayment = hold?.state === 'locked';
+    const offers = cartOffers(current);
+    const wanted = model.entries().map((entry) => {
+      const made = item(entry);
+      setText(made.text, entry.text);
+      return made;
+    });
     // Nothing can be given up seat by seat while the hold is in payment or seats cannot be chosen: the store says why.
-    for (const made of wanted) setAttribute(made.remove, 'aria-disabled', inPayment || !current.selectable ? 'true' : null);
+    for (const made of wanted) setAttribute(made.remove, 'aria-disabled', offers.removable ? null : 'true');
     // Items that went: where one of them had the focus, it goes to the item after it, or before it, or to the button
     // that gives up the hold.
     const kept = new Set(wanted);
@@ -184,9 +271,6 @@ export function createCart(ctx: ListContext, open: (placeId: string) => void): C
     for (const [key, made] of [...items]) {
       if (kept.has(made)) continue;
       items.delete(key);
-      const gone: Outcome = { text: made.text.textContent ?? '' };
-      if (made.seatId !== undefined) gone.seatId = made.seatId;
-      removed.push(gone);
       if (made.element.contains(doc.activeElement)) {
         const at = order.indexOf(made.element);
         const after = order.slice(at + 1).find((li) => [...kept].some((other) => other.element === li));
@@ -200,20 +284,7 @@ export function createCart(ctx: ListContext, open: (placeId: string) => void): C
     });
     refocus?.focus();
 
-    // A removal that waited for its section.
-    for (const [seatId, sectionId] of [...removals]) {
-      if (hold === null || !hold.seats.some((seat) => seat.seatId === seatId)) removals.delete(seatId);
-      else if (locator(seatId) !== undefined) {
-        removals.delete(seatId);
-        ctx.later(() => ctx.store.toggleSeat(seatId));
-      } else if (current.sections[sectionId] !== undefined) {
-        // Loaded, and it does not have the seat: the store will not find it there either.
-        removals.delete(seatId);
-        ctx.later(() => ctx.say([ctx.text('cart.notFound')]));
-      }
-    }
-
-    show(locked, inPayment);
+    show(locked, offers.locked);
     show(time.element, current.remainingSeconds !== null);
     setText(time.timer, current.remainingSeconds === null ? '' : ctx.clock(current.remainingSeconds));
     // Empty only where the store is done: not between a release and a new hold, not while a hold is being read. While
@@ -223,16 +294,9 @@ export function createCart(ctx: ListContext, open: (placeId: string) => void): C
     show(empty, hold === null);
     setAttribute(empty, 'data-waiting', waiting ? '' : null);
     setAttribute(empty, 'aria-hidden', waiting ? 'true' : null);
-    const message = current.message;
-    const offer = hold === null && current.busy && current.pending.add.length === 0 && message !== null && message.key.startsWith('code.');
-    if (!offer && startAgain === doc.activeElement) heading.focus();
-    show(startAgain, offer);
-    setAttribute(release, 'aria-disabled', hold === null && !current.busy ? 'true' : null);
-    const first = hadHold === undefined;
-    const changed = !first && (added.length > 0 || removed.length > 0 || hadHold !== (hold !== null));
-    const appeared = hadHold === false && hold !== null;
-    hadHold = hold !== null;
-    return first ? { added: [], removed: [], changed: false, appeared: false } : { added, removed, changed, appeared };
+    if (!offers.startAgain && startAgain === doc.activeElement) heading.focus();
+    show(startAgain, offers.startAgain);
+    setAttribute(release, 'aria-disabled', offers.giveUp ? null : 'true');
   }
 
   return { element, heading, update };

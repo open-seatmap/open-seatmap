@@ -124,6 +124,14 @@ export interface Places {
   takeSaid?: () => string[];
   /** Where the view puts its best-available form, where the places have such a place (the map's popover); else the view's own order. */
   bestHome?: HTMLElement;
+  /** Shows the form where the places keep it (`bestHome`), and puts the focus in it. */
+  openBest?: () => void;
+  /** The start of the places' own bar, where a picker puts the switch of its views; else the view makes a bar of its own. */
+  barHome?: HTMLElement;
+  /** Under the bar, the slot for an element of the host's (`setOverlay`), where the places have one. */
+  slot?: HTMLElement;
+  /** Whether the view is shown: a picker hides the views it does not show. */
+  setShown?: (shown: boolean) => void;
 }
 
 /** The places of the chart. `tap` is a press of a seat's button. */

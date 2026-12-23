@@ -10,6 +10,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 
 - `PickerTheme` has six new fields, `textMuted`, `seatTakenFill`, `stageFill`, `stageText`, `seatRadius` and `plateAlpha`: an object of the host's typed as a `PickerTheme` adds them. A host that passes a theme of some fields, as the `theme` option takes it, changes nothing.
 - `PickerStore` has two new members, `focusSeat(seatId)` and `setHighlight(categoryId)`: an object of the host's typed as a `PickerStore` adds them.
+- `Picker` and `SeatPickerHandle` have new members, `toggleSeat`, `removeSeat`, `giveUpHold`, `focusSeat`, `setHighlight`, `showView`, `getView`, `openBestAvailable` and `setOverlay`: an object of the host's typed as one adds them.
 
 ### Added
 
@@ -17,6 +18,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 - `drawMark` and `markSvg`, the marks the map draws, for a host's own key or swatch.
 - A focused seat and a highlighted category in the state, the option `touchPreview`, and taps on a touch screen that zoom to a 44 px seat pitch before they choose, and only zoom where the map does not zoom that far.
 - The option `legendCategories`: `false` leaves the categories out of the map's key, for a host that draws its own.
+- The options `cart` and `onViewChange`, the view `venue3d` in `initialView`, and `cartOffers`, which tells a host that draws its own cart when to offer to start again or give up, and when its seats cannot be removed.
 
 ### Changed
 
@@ -29,6 +31,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 - Where a seat pitch of 64 px at the level's pitch would draw a place's seats less than 44 px apart, the map zooms in further, as far as draws the closest of them 44 px apart, and at most to a seat pitch of 192 px at the level's pitch. Where even that draws a place's seats less than 20 px apart, a click or a tap there only zooms, and the list chooses them; a finger or a pen chooses none drawn less than 44 px apart.
 - The map's controls sit in one bar inside its top edge, the zoom buttons and the key in its foot; the key draws each mark as the map does and lists only the marks the shown level has, then the categories; best available seats opens from the bar.
 - The map's line of words is in its foot, above the key, and names the seat under a mouse too.
+- The view switch reads Map, then List.
 
 ### New string keys
 

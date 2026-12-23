@@ -1,21 +1,31 @@
-// The picker on a page: a store and its two views mounted in a container of
-// the host's, with one handle that ends them all. It is what a host calls
-// when it wants a picker and not the parts of one: `createPickerStore`,
+// The picker on a page: a store and its views mounted in a container of the
+// host's, with one handle that ends them all. It is what a host calls when it
+// wants a picker and not the parts of one: `createPickerStore`,
 // `mountListView` and `mountMapView` stay exported for a host that draws a
 // store itself.
 //
-// Where the page has a 2D context, the picker shows two buttons first, the
-// list and the map, and one of the two views under them: the map, unless
-// `initialView` says the list. The other is kept as it was, out of the
-// document, so that what it shows (its open sections, the map's viewports) is
-// there again when the buyer comes back to it. Each view opens and closes the
-// sections it shows; the store reads a section while either view has it open.
+// Where the page has a 2D context, the picker has its views in a list: the
+// map, then any view registered (`registerViewMaker`: the 3D view of the
+// venue), then the list. It shows one of them, the map unless `initialView`
+// names another it has, and one switch of a button for each view, which goes
+// first in the bar of the view shown: the start of the map's bar, or a bar at
+// the top of the list. The others are kept as they were, out of the document,
+// so that what each shows (its open sections, the map's viewports) is there
+// again when the buyer comes back to it. Each view opens and closes the
+// sections it shows; the store reads a section while any view has it open.
 // Where the page has no 2D context, the picker is the list alone.
 //
-// The store and the list are handed one object of options of the picker's
+// The handle's acts run on the view shown, as a press in it does: a seat
+// toggled through the handle is said as a tap is, through every check of the
+// store and its questions, the wheelchair question in the view's foot and the
+// host's own after it. A host's element given with `setOverlay` lies in the
+// slot under the bar of the view shown, where it has one (the map, the 3D
+// view), and out of the document while the list is shown.
+//
+// The store and the views are handed one object of options of the picker's
 // own. What they read once is copied into it from the host's options when the
 // picker is made. What `setOptions` may change is read through it to the last
-// value the host gave: the two callbacks, the maker of idempotency keys,
+// value the host gave: the callbacks, the maker of idempotency keys,
 // `oneCategoryPerHold`, which the store reads at each tap, and the host's
 // own question before an accessible seat, which it reads at each request
 // that may be asked about. Nothing else can change in a picker that runs, so
@@ -23,11 +33,12 @@
 // options need a new picker.
 
 import type { Hold } from './adapter';
-import type { PickerOptions, PickerState, PickerStore } from './api';
+import type { PickerOptions, PickerState, PickerStore, PickerView } from './api';
 import { mountMap } from './canvas/map-view';
 import { newIdempotencyKey } from './ids';
 import { applyTheme, keepTheme } from './list/apply-theme';
-import { mountListView } from './list/list-view';
+import { mountView, type MountedView } from './list/list-view';
+import { createPlaces } from './list/section';
 import { createPickerStore } from './store';
 import { formatString } from './strings';
 
@@ -64,13 +75,39 @@ export interface Picker {
   settle(): Promise<Hold | null>;
   /**
    * Changes the options that can change while the picker runs: `onHoldChange`,
-   * `onError`, `newIdempotencyKey`, `oneCategoryPerHold` and
-   * `confirmAccessibleRequest`. A key that is there with `undefined` takes
-   * the option away; a key that is not there leaves it as it is. Every other
-   * option is read once, when the picker is made, and is left as it was:
-   * neither a view nor the store is made again.
+   * `onError`, `newIdempotencyKey`, `oneCategoryPerHold`,
+   * `confirmAccessibleRequest` and `onViewChange`. A key that is there with
+   * `undefined` takes the option away; a key that is not there leaves it as
+   * it is. Every other option is read once, when the picker is made, and is
+   * left as it was: neither a view nor the store is made again.
    */
   setOptions(options: Partial<PickerOptions>): void;
+  /**
+   * Toggles a seat as a tap on it in the view shown does: said as a tap is,
+   * through every check of the store, and the questions before an accessible
+   * seat (the wheelchair question in the view's foot, then the host's own).
+   */
+  toggleSeat(seatId: string): void;
+  /** Removes a seat of the hold as the cart's Remove does: of a split chart, by opening its section first. */
+  removeSeat(seatId: string): void;
+  /** Gives up the whole hold as the cart's Give up all seats does, and says the outcome. */
+  giveUpHold(): void;
+  /** The store's `focusSeat`: the seat the map and the host show, or none. */
+  focusSeat(seatId: string | null): void;
+  /** The store's `setHighlight`: the category drawn above the others, or none. */
+  setHighlight(categoryId: string | null): void;
+  /** Shows a view of the picker's; a view it does not have is ignored. */
+  showView(view: PickerView): void;
+  /** The view shown. */
+  getView(): PickerView;
+  /** Opens the best-available form of the view shown (the map's popover, the list's form), with a category chosen where the form offers it. */
+  openBestAvailable(category?: string): void;
+  /**
+   * Puts an element of the host's in the slot under the bar of the map, and
+   * of the 3D view, whichever is shown; never in the list. `null` takes it
+   * out again, as it was given: the picker changes nothing of it.
+   */
+  setOverlay(element: HTMLElement | null): void;
   /**
    * Ends the picker: its views are taken out of the container, which gets
    * back the inline values it had, and the store is stopped, so that nothing
@@ -81,8 +118,35 @@ export interface Picker {
   destroy(): void;
 }
 
+/**
+ * A view a picker may have beside the map and the list: the words of its
+ * button in the switch, and what mounts it in its box on the store it is
+ * handed. `mount` answers `undefined` where this picker is to have no such
+ * view.
+ */
+export interface ViewMaker {
+  name: (options: PickerOptions) => string;
+  mount: (host: HTMLElement, store: PickerStore, options: PickerOptions) => MountedView | undefined;
+}
+
+/** The views registered beside the map and the list, in the order they were registered. */
+const makers = new Map<PickerView, ViewMaker>();
+
+/**
+ * Registers a view that every picker made from then on has, between the map
+ * and the list, where the page has a 2D context. The map and the list are
+ * the picker's own, and are not registered. Answers a function that takes
+ * the view away again.
+ */
+export function registerViewMaker(id: PickerView, maker: ViewMaker): () => void {
+  makers.set(id, maker);
+  return () => {
+    if (makers.get(id) === maker) makers.delete(id);
+  };
+}
+
 /** The options a picker takes while it runs. */
-const LIVE = ['onHoldChange', 'onError', 'newIdempotencyKey', 'oneCategoryPerHold', 'confirmAccessibleRequest'] as const;
+const LIVE = ['onHoldChange', 'onError', 'newIdempotencyKey', 'oneCategoryPerHold', 'confirmAccessibleRequest', 'onViewChange'] as const;
 type Live = Pick<PickerOptions, (typeof LIVE)[number]>;
 
 const own = (value: object, key: string): boolean => Object.prototype.hasOwnProperty.call(value, key);
@@ -100,10 +164,10 @@ function canDraw(doc: Document): boolean {
 }
 
 /**
- * The store as each of two views is handed it: a section is opened in the
- * store when one view opens it, and closed only when no view has it open, so
- * that a view never shows the seats of a section the other closed. Every
- * other method is the store's.
+ * The store as each view is handed it: a section is opened in the store when
+ * one view opens it, and closed only when no view has it open, so that a view
+ * never shows the seats of a section another closed. Every other method is
+ * the store's. One for each picker, so that every view counts in one place.
  */
 function sharedSections(store: PickerStore): (view: string) => PickerStore {
   const holders = new Map<string, Set<string>>();
@@ -129,73 +193,146 @@ function sharedSections(store: PickerStore): (view: string) => PickerStore {
   });
 }
 
-/** The two views of a picker in `container`, the buttons that switch them first. The answer unmounts both. */
-function mountViews(container: HTMLElement, store: PickerStore, options: PickerOptions): () => void {
+/** The views of a picker in its container, and what the handle does with them. */
+interface Views {
+  /** The view shown. */
+  shown: () => { id: PickerView; mounted: MountedView };
+  showView: (id: PickerView) => void;
+  setOverlay: (element: HTMLElement | null) => void;
+  unmount: () => void;
+}
+
+/** The list alone in `container`, where the page cannot draw a map: no switch, and no slot. */
+function listAlone(container: HTMLElement, store: PickerStore, options: PickerOptions): Views {
+  const mounted = mountView(container, store, options, createPlaces, 'list');
+  return { shown: () => ({ id: 'list', mounted }), showView: () => undefined, setOverlay: () => undefined, unmount: mounted.unmount };
+}
+
+/**
+ * The views of a picker in `container`: the map, the views registered, the
+ * list, each in a box of its own, and one switch, which goes first in the bar
+ * of the view shown. `changed` is told of each view shown after the first.
+ */
+function mountViews(container: HTMLElement, store: PickerStore, options: PickerOptions, changed: (view: PickerView) => void): Views {
   const doc = container.ownerDocument;
   const restoreTheme = keepTheme(container);
   applyTheme(container, options.theme ?? {});
+  // The one count of open sections, which every view is handed: a second would let one view close what another shows.
   const shared = sharedSections(store);
-  const bar = doc.createElement('div');
-  // Of the list's class, so that it takes the picker's styles: its font, its buttons, its focus ring.
-  bar.className = 'sp-list sp-views';
-  const hosts = { list: doc.createElement('div'), map: doc.createElement('div') };
-  hosts.list.className = 'sp-view';
-  hosts.map.className = 'sp-view';
-  // The map's level switch sits beside the two buttons, while the map is shown.
-  const levels = doc.createElement('div');
-  levels.className = 'sp-views-levels';
   const controller = new AbortController();
-  const viewButton = (view: 'list' | 'map'): HTMLButtonElement => {
-    const made = doc.createElement('button');
-    made.type = 'button';
-    made.className = 'sp-view-button';
-    const text = doc.createElement('span');
-    text.className = 'sp-button-text';
-    text.dir = 'auto';
-    text.textContent = formatString(options.strings, view === 'list' ? 'view.list' : 'view.map');
-    made.append(text);
-    made.addEventListener('click', () => showView(view), { signal: controller.signal });
+  const box = (): HTMLElement => {
+    const made = doc.createElement('div');
+    made.className = 'sp-view';
     return made;
   };
-  const buttons = { list: viewButton('list'), map: viewButton('map') };
-  bar.append(buttons.list, buttons.map, levels);
-  container.append(bar);
-  const unmountList = mountListView(hosts.list, shared('list'), options);
-  const map = mountMap(hosts.map, shared('map'), options, levels);
-  let shown: 'list' | 'map' | undefined;
+  // Mounted in the order of before, the list first, so that each is drawn at a change of the store as it was.
+  const listBox = box();
+  const list = mountView(listBox, shared('list'), options, createPlaces, 'list', true);
+  const mapBox = box();
+  const map = mountMap(mapBox, shared('map'), options);
+  const others: { id: PickerView; name: string; host: HTMLElement; mounted: MountedView }[] = [];
+  for (const [id, maker] of makers) {
+    if (id === 'map' || id === 'list') continue;
+    const host = box();
+    const mounted = maker.mount(host, shared(id), options);
+    if (mounted !== undefined) others.push({ id, name: maker.name(options), host, mounted });
+  }
+  // The switch, in the order of the views: Map, then the views registered, then List.
+  const switcher = doc.createElement('div');
+  switcher.className = 'sp-views';
+  const views = [
+    { id: 'map' as PickerView, name: formatString(options.strings, 'view.map'), host: mapBox, mounted: map },
+    ...others,
+    { id: 'list' as PickerView, name: formatString(options.strings, 'view.list'), host: listBox, mounted: list },
+  ].map((view) => {
+    const button = doc.createElement('button');
+    button.type = 'button';
+    button.className = 'sp-view-button';
+    const words = doc.createElement('span');
+    words.className = 'sp-button-text';
+    words.dir = 'auto';
+    words.textContent = view.name;
+    button.append(words);
+    button.addEventListener('click', () => showView(view.id), { signal: controller.signal });
+    switcher.append(button);
+    return { ...view, button };
+  });
+  let shown = views[0] as (typeof views)[number];
+  let overlay: HTMLElement | null = null;
 
-  function showView(view: 'list' | 'map'): void {
-    if (view === shown) return;
-    shown = view;
-    for (const name of ['list', 'map'] as const) {
-      buttons[name].setAttribute('aria-pressed', name === view ? 'true' : 'false');
-      if (name === view) container.append(hosts[name]);
-      else hosts[name].remove();
-    }
-    // What the view said while it was not shown is not said now: its status region comes back with nothing in it.
-    hosts[view].querySelector('.sp-said')?.replaceChildren();
-    levels.hidden = view !== 'map';
-    map.setShown(view === 'map');
+  /** Whether the host's element lies in a slot of the picker's, where the picker put it. */
+  const placed = (element: HTMLElement): boolean => views.some((view) => view.mounted.slot !== undefined && element.parentNode === view.mounted.slot);
+
+  /** Puts the host's element in the slot of the view shown, or takes it out of the document where that view has none. */
+  function placeOverlay(): void {
+    if (overlay === null) return;
+    const slot = shown.mounted.slot;
+    if (slot === undefined) {
+      if (placed(overlay)) overlay.remove();
+    } else if (overlay.parentNode !== slot) slot.append(overlay);
   }
 
-  showView(options.initialView === 'list' ? 'list' : 'map');
-  return () => {
-    controller.abort();
-    unmountList();
-    map.unmount();
-    bar.remove();
-    hosts.list.remove();
-    hosts.map.remove();
-    restoreTheme();
+  /**
+   * Shows a view: its box in the container and the others out of it, the switch first in its bar, and the host's
+   * element in its slot. A browser drops the focus of an element taken out of the document: where it was on a button
+   * of the switch, or in the host's element, it is put back once they are in their new place.
+   */
+  function show(next: (typeof views)[number]): void {
+    const active = doc.activeElement;
+    const carried = active instanceof HTMLElement && (switcher.contains(active) || (overlay?.contains(active) ?? false)) ? active : undefined;
+    shown = next;
+    for (const view of views) {
+      view.button.setAttribute('aria-pressed', view === next ? 'true' : 'false');
+      if (view === next) container.append(view.host);
+      else view.host.remove();
+    }
+    if (next.mounted.bar === undefined) switcher.remove();
+    else next.mounted.bar.prepend(switcher);
+    placeOverlay();
+    if (carried !== undefined && carried.isConnected && doc.activeElement !== carried) carried.focus({ preventScroll: true });
+    // What the view said while it was not shown is not said now: its status region comes back with nothing in it.
+    next.host.querySelector('.sp-said')?.replaceChildren();
+    for (const view of views) view.mounted.setShown(view === next);
+  }
+
+  function showView(id: PickerView): void {
+    const next = views.find((view) => view.id === id);
+    if (next === undefined || next === shown) return;
+    show(next);
+    changed(id);
+  }
+
+  show(views.find((view) => view.id === options.initialView) ?? shown);
+  return {
+    shown: () => shown,
+    showView,
+    setOverlay: (element) => {
+      if (overlay !== null && overlay !== element && placed(overlay)) overlay.remove();
+      overlay = element;
+      placeOverlay();
+    },
+    unmount: () => {
+      controller.abort();
+      // The host's element is given back first, as it was given.
+      if (overlay !== null && placed(overlay)) overlay.remove();
+      overlay = null;
+      // The list first, then the map, as they were mounted.
+      for (const view of [...views].reverse()) {
+        view.mounted.unmount();
+        view.host.remove();
+      }
+      switcher.remove();
+      restoreTheme();
+    },
   };
 }
 
 /**
  * Makes a picker in `container`, drawn from a store on `options.adapter`,
- * which is started at once: the map and the list, with the buttons that
- * switch between them first, where the page can draw; else the list alone.
- * The picker reads nothing while the document is hidden, and reads at once
- * when it is shown again.
+ * which is started at once: its views, the map first, with the switch between
+ * them, where the page can draw; else the list alone. The picker reads
+ * nothing while the document is hidden, and reads at once when it is shown
+ * again.
  */
 export function createPicker(container: HTMLElement, options: PickerOptions): Picker {
   let live: Live = {};
@@ -217,9 +354,13 @@ export function createPicker(container: HTMLElement, options: PickerOptions): Pi
   const seen = (): void => store.setVisible(doc.visibilityState !== 'hidden');
   doc.addEventListener('visibilitychange', seen, { signal: controller.signal });
   seen();
-  const unmount = canDraw(doc) ? mountViews(container, store, handed) : mountListView(container, store, handed);
+  const views = canDraw(doc) ? mountViews(container, store, handed, (view) => live.onViewChange?.(view)) : listAlone(container, store, handed);
   store.start();
   let destroyed = false;
+  /** An act of the handle on the view shown, while the picker runs. */
+  const onShown = (run: (view: MountedView) => void): void => {
+    if (!destroyed) run(views.shown().mounted);
+  };
 
   return {
     releaseHold: async () => {
@@ -234,11 +375,28 @@ export function createPicker(container: HTMLElement, options: PickerOptions): Pi
       if (destroyed || typeof next !== 'object' || next === null) return;
       for (const key of LIVE) if (own(next, key)) live = { ...live, [key]: next[key] };
     },
+    toggleSeat: (seatId) => onShown((view) => view.act(() => store.toggleSeat(seatId), seatId)),
+    removeSeat: (seatId) => onShown((view) => view.removeSeat(seatId)),
+    giveUpHold: () => onShown((view) => view.giveUp()),
+    focusSeat: (seatId) => {
+      if (!destroyed) store.focusSeat(seatId);
+    },
+    setHighlight: (categoryId) => {
+      if (!destroyed) store.setHighlight(categoryId);
+    },
+    showView: (view) => {
+      if (!destroyed) views.showView(view);
+    },
+    getView: () => views.shown().id,
+    openBestAvailable: (category) => onShown((view) => view.openBest(category)),
+    setOverlay: (element) => {
+      if (!destroyed) views.setOverlay(element);
+    },
     destroy: () => {
       if (destroyed) return;
       destroyed = true;
       controller.abort();
-      unmount();
+      views.unmount();
       store.stop();
     },
   };

@@ -1,8 +1,8 @@
 /*
  * The styles of the picker: the only ones it has, every one of them under
- * `.sp-list` (the list mode; the map mode, `.sp-list.sp-map-view`; and the
- * buttons that switch between the two, `.sp-list.sp-views`), so that no class
- * of the host's page is styled by them, but the one rule of the React
+ * `.sp-list` (the list mode; the map mode, `.sp-list.sp-map-view`; the switch
+ * of a picker's views, `.sp-views`, lies in the bar of the one shown), so that
+ * no class of the host's page is styled by them, but the one rule of the React
  * component's own box, `.sp-picker`, at the end. The picker injects no style
  * element, so a strict content security policy lets it be. Every colour and
  * the font come from a custom property that `applyTheme` sets on the element
@@ -349,8 +349,11 @@
   font-weight: 700;
 }
 
-/* The buttons that switch between the list and the map, and the map's level switch beside them. */
-.sp-list.sp-views {
+/*
+ * The switch of a picker's views, first in the bar of the view shown: at the start of the map's bar, before the level
+ * switch, or in the list's own bar at its top.
+ */
+.sp-list .sp-list-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -358,12 +361,21 @@
   margin: 0 0 0.5rem;
 }
 
-.sp-list .sp-views-levels,
+.sp-list .sp-views,
 .sp-list .sp-levels,
 .sp-list .sp-zoom {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
+}
+
+/*
+ * The switch lies over the canvas's top in the map: its sides grow no wider than 14px with larger text, so that its
+ * buttons keep to one row where they can, and the map keeps its quarter of the canvas at three times the size of text.
+ */
+.sp-list .sp-view-button {
+  padding-right: min(0.75rem, 14px);
+  padding-left: min(0.75rem, 14px);
 }
 
 .sp-list .sp-view-button[aria-pressed="true"],

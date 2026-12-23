@@ -4,7 +4,7 @@
 
 import { describe, expectTypeOf, test } from 'vitest';
 import type { SeatFlag } from '../format/index';
-import type { AccessibleRequest, Picker, PickerOptions, PickerState, PickerStore } from './index';
+import type { AccessibleRequest, CartOffers, Picker, PickerOptions, PickerState, PickerStore, PickerView, cartOffers } from './index';
 
 describe('the handle of a picker', () => {
   test('releaseHold() resolves with nothing, as in 0.1.0, and tryReleaseHold() with a boolean', () => {
@@ -33,6 +33,28 @@ describe('the handle of a picker', () => {
     // An object of a host's typed as a store has the two.
     // @ts-expect-error a store without focusSeat and setHighlight is not a PickerStore
     const partial: PickerStore = { ...({} as Omit<PickerStore, 'focusSeat' | 'setHighlight'>) };
+    void partial;
+  });
+
+  test('a host drives the shown view through the handle: the nine calls its own controls need', () => {
+    expectTypeOf<PickerView>().toEqualTypeOf<'map' | 'venue3d' | 'list'>();
+    expectTypeOf<Picker['toggleSeat']>().toEqualTypeOf<(seatId: string) => void>();
+    expectTypeOf<Picker['removeSeat']>().toEqualTypeOf<(seatId: string) => void>();
+    expectTypeOf<Picker['giveUpHold']>().toEqualTypeOf<() => void>();
+    expectTypeOf<Picker['focusSeat']>().toEqualTypeOf<(seatId: string | null) => void>();
+    expectTypeOf<Picker['setHighlight']>().toEqualTypeOf<(categoryId: string | null) => void>();
+    expectTypeOf<Picker['showView']>().toEqualTypeOf<(view: PickerView) => void>();
+    expectTypeOf<Picker['getView']>().toEqualTypeOf<() => PickerView>();
+    expectTypeOf<Picker['openBestAvailable']>().toEqualTypeOf<(category?: string) => void>();
+    expectTypeOf<Picker['setOverlay']>().toEqualTypeOf<(element: HTMLElement | null) => void>();
+    expectTypeOf<PickerOptions['initialView']>().toEqualTypeOf<PickerView | undefined>();
+    expectTypeOf<PickerOptions['cart']>().toEqualTypeOf<'toolkit' | 'host' | undefined>();
+    expectTypeOf<NonNullable<PickerOptions['onViewChange']>>().toEqualTypeOf<(view: PickerView) => void>();
+    expectTypeOf<typeof cartOffers>().toEqualTypeOf<(state: PickerState) => CartOffers>();
+    expectTypeOf<CartOffers>().toEqualTypeOf<{ startAgain: boolean; giveUp: boolean; locked: boolean; removable: boolean }>();
+    // An object of a host's typed as a picker has the nine.
+    // @ts-expect-error a picker without the calls of the shown view is not a Picker
+    const partial: Picker = { ...({} as Omit<Picker, 'toggleSeat' | 'removeSeat' | 'giveUpHold' | 'focusSeat' | 'setHighlight' | 'showView' | 'getView' | 'openBestAvailable' | 'setOverlay'>) };
     void partial;
   });
 });

@@ -1983,7 +1983,7 @@ describe('the picker on a page', () => {
     return found;
   };
 
-  it('the view buttons precede the canvas in the document and the canvas is aria-hidden', async () => {
+  it('the view buttons, Map then List, precede the canvas in the document and the canvas is aria-hidden', async () => {
     const { container } = await picker();
     const canvas = container.querySelector('canvas');
     if (canvas === null) throw new Error('no canvas');
@@ -1995,7 +1995,7 @@ describe('the picker on a page', () => {
     // The first two stops of Tab: nothing has a tabindex above 0, and nothing that takes the focus comes before them.
     expect([...container.querySelectorAll('[tabindex]')].every((element) => Number(element.getAttribute('tabindex')) <= 0)).toBe(true);
     const stops = [...container.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href], [tabindex]')].filter((element) => element.getAttribute('tabindex') !== '-1' && element.closest('[hidden]') === null);
-    expect(stops.slice(0, 2)).toEqual([list, map]);
+    expect(stops.slice(0, 2)).toEqual([map, list]);
     expect([list.getAttribute('aria-pressed'), map.getAttribute('aria-pressed')]).toEqual(['false', 'true']);
     // The zoom buttons are buttons, named by their texts.
     for (const key of ['map.zoomIn', 'map.zoomOut', 'map.fit'] as const) expect(viewButton(container, key).type).toBe('button');
@@ -2154,7 +2154,8 @@ describe('the picker on a page', () => {
     // The map's form is in the popover that Best available seats in its bar opens.
     expect(container.querySelector('.sp-map-view .sp-map > .sp-best-pop > .sp-best')).not.toBeNull();
     viewButton(container, 'view.list').click();
-    expect(order()).toEqual(['sp-best', 'sp-places', 'sp-cart', 'sp-foot']);
+    // The list's own bar first, which holds the switch of the views while the list is shown.
+    expect(order()).toEqual(['sp-list-bar', 'sp-best', 'sp-places', 'sp-cart', 'sp-foot']);
     const foot = container.querySelector('.sp-foot');
     expect([...(foot?.children ?? [])].map((child) => child.className.split(' ')[0])).toEqual(['sp-notice', 'sp-question', 'sp-other', 'sp-status', 'sp-summary']);
   });
@@ -2223,14 +2224,16 @@ describe('the picker on a page', () => {
     expect([foot.getAttribute('tabindex'), foot.getAttribute('aria-label')]).toEqual([null, null]);
   });
 
-  it('the level switch is hidden while the list is shown, and shown with the map', async () => {
+  it("the level switch is in the map's bar after the view buttons, gone while the list is shown, and shown with the map", async () => {
     const { container } = await picker({ chart: BALCONY });
     const group = container.querySelector(`[role="group"][aria-label="${text('level.switch')}"]`);
     if (group === null) throw new Error('no level switch');
     expect(group.closest('[hidden]')).toBeNull();
+    expect([...(container.querySelector('.sp-overlay-start')?.children ?? [])].map((child) => child.className)).toEqual(['sp-views', 'sp-levels']);
     viewButton(container, 'view.list').click();
-    expect(group.closest('[hidden]')).not.toBeNull();
+    expect(container.contains(group)).toBe(false);
     viewButton(container, 'view.map').click();
+    expect(container.contains(group)).toBe(true);
     expect(group.closest('[hidden]')).toBeNull();
   });
 

@@ -604,7 +604,20 @@ for (const font of FONTS) {
     await canvasOf(page).scrollIntoViewIfNeeded();
     const phone = await canvasOf(page).boundingBox();
     if (phone === null) throw new Error('the canvas has no box');
-    await holdNear(page, LOWER, { x: phone.width / 2, y: phone.height / 2 });
+    // The bar takes two rows here, the view buttons and Best available seats, and the map at its fit is small: it is
+    // wheeled in about the middle of what the bar and the foot leave of the canvas, where the stalls are, and one of
+    // their seats is held there.
+    const open = await page.evaluate(() => {
+      const canvas = document.querySelector('#picker canvas')?.getBoundingClientRect();
+      const bar = document.querySelector('#picker .sp-overlay')?.getBoundingClientRect();
+      const mapFoot = document.querySelector('#picker .sp-map-foot')?.getBoundingClientRect();
+      return canvas === undefined || bar === undefined || mapFoot === undefined ? undefined : { top: bar.bottom - canvas.top, bottom: mapFoot.top - canvas.top };
+    });
+    if (open === undefined) throw new Error('no frame');
+    const middle = { x: phone.width / 2, y: (open.top + open.bottom) / 2 };
+    await wheelIn(page, middle, 3);
+    await page.waitForTimeout(400);
+    await holdNear(page, LOWER, middle);
     await expect(line(page)).toContainText(long);
     expect(await line(page).evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThan(70);
     // The foot holds the line: the map is kept above the whole of it, scrolled inside itself or not.
@@ -802,7 +815,8 @@ test('axe finds no violation in the overlay bar and the foot', async ({ page }) 
 });
 
 test('while a message lies over the canvas, a fit keeps the map clear of it', async ({ page }) => {
-  await page.setViewportSize({ width: 1200, height: 800 });
+  // A window low enough that the foot at its bottom lies over the bottom of the canvas, whose bar holds the view buttons.
+  await page.setViewportSize({ width: 1200, height: 700 });
   await page.goto('/demo/?chart=theatre-50');
   await ready(page);
   await settledReads(page);
@@ -922,8 +936,9 @@ for (const font of FONTS) {
     const first = await canvas.boundingBox();
     if (first === null) throw new Error('no box');
     expect(first.y + first.height).toBeLessThanOrEqual(915);
-    // From the Map button, Tab goes to Best available seats in the map's bar, then through the zoom buttons in its foot.
-    await page.getByRole('button', { name: text('view.map'), exact: true }).focus();
+    // From the List button, the last of the switch, Tab goes to Best available seats in the map's bar, then through the
+    // zoom buttons in its foot.
+    await page.getByRole('button', { name: text('view.list'), exact: true }).focus();
     const stops: string[] = [];
     for (let presses = 0; presses < 4; presses += 1) {
       await page.keyboard.press(forward);
@@ -957,8 +972,8 @@ for (const font of FONTS) {
     expect(await topOf(canvas), 'a hold').toBe(top);
     // The list of the same picker keeps its form first: a refusal and a hold move none of its rows.
     await page.getByRole('button', { name: text('view.list'), exact: true }).click();
-    const list = page.locator('#picker .sp-list:not(.sp-map-view):not(.sp-views)');
-    expect(await list.evaluate((root) => [...root.children].map((child) => child.className.split(' ')[0]))).toEqual(['sp-best', 'sp-places', 'sp-cart', 'sp-foot']);
+    const list = page.locator('#picker .sp-list:not(.sp-map-view)');
+    expect(await list.evaluate((root) => [...root.children].map((child) => child.className.split(' ')[0]))).toEqual(['sp-list-bar', 'sp-best', 'sp-places', 'sp-cart', 'sp-foot']);
     const stalls = list.locator('button[data-place="S1"]');
     if ((await stalls.getAttribute('aria-expanded')) !== 'true') await stalls.click();
     await expect(list.locator('button[data-seat="S1-B-5"]')).toBeVisible();

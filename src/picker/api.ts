@@ -82,6 +82,13 @@ export type AccessibleRequest =
   | { kind: 'seat'; seatId: string; flags: readonly SeatFlag[]; rule: 'reserved' | 'released' }
   | { kind: 'bestAvailable'; category: string; quantity: number; wheelchair: number };
 
+/**
+ * A view of a picker: the map, the 3D view of the venue, the list. A picker
+ * has the map and the list where the page has a 2D context, and the list
+ * alone where it has none; the 3D view only where it is given one.
+ */
+export type PickerView = 'map' | 'venue3d' | 'list';
+
 export interface PickerOptions {
   adapter: SeatingAdapter;
   /** The host's texts. The store shows none: it names a text by its key, in `PickerState.message`. */
@@ -91,11 +98,21 @@ export interface PickerOptions {
   /** `view` shows the map and makes no hold call of any kind. Default `select`. */
   mode?: 'select' | 'view';
   /**
-   * Which of its two views a picker shows first. `createPicker` shows the map
-   * unless this is `list`, where the page has a 2D context, and the list
-   * alone where it has none. The store does not read it.
+   * Which of its views a picker shows first. `createPicker` shows the view
+   * named, where it has it, and else the map, where the page has a 2D
+   * context; the list alone where it has none. Read once. The store does not
+   * read it.
    */
-  initialView?: 'list' | 'map';
+  initialView?: PickerView;
+  /**
+   * Who draws the cart. `toolkit`, the default: each view draws the toolkit's
+   * cart and the line of the hold in its foot. `host`: neither is drawn, in
+   * any view, for a host that draws its own from the state (`cartOffers`
+   * says when it offers what); the foot, its question, its notices and its
+   * status region stay, and say what they say with the toolkit's cart. Read
+   * once. The store does not read it.
+   */
+  cart?: 'toolkit' | 'host';
   /**
    * Whether a tap of a finger or a pen on a seat, where the map draws seats
    * 44 CSS pixels apart or more, focuses the seat (`PickerState.focused`)
@@ -182,6 +199,12 @@ export interface PickerOptions {
    * that will not pass by itself.
    */
   onError?(error: { code: string }): void;
+  /**
+   * Called with the view a picker shows, each time it shows another: by a
+   * press of the switch, or by `showView`. Not for the view it shows first,
+   * and never for the view it shows already. The store does not read it.
+   */
+  onViewChange?(view: PickerView): void;
 }
 
 /** A text to show, by its key, with the values its placeholders stand for. */

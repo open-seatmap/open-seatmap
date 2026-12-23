@@ -1,28 +1,91 @@
 // @vitest-environment jsdom
-// `createPicker`: the store and its list in one container, with one handle.
+// `createPicker`: the store and its views in one container, with one handle.
 // What it starts and what `destroy()` ends, which options `setOptions` takes
-// while the picker runs and which it leaves as they were, and what a host is
-// told between the release and the new hold of a swap.
+// while the picker runs and which it leaves as they were, what a host is told
+// between the release and the new hold of a swap, and the views on the one
+// store: the switch, a host's own cart, and the calls a host's own controls
+// make through the handle. Where a case needs the map, the page is given a
+// 2D context, a recording one, which jsdom has not.
 
 import { readFileSync } from 'node:fs';
 import { URL as NodeUrl } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMockService, type MockOptions, type MockService } from '../mock/index';
 import type { Hold } from './adapter';
-import { createPicker, type Picker } from './index';
-import { FRESH, T0, THEATRE, fresh, ids, ok } from './rig.test';
+import { RecordingContext } from './canvas/recording-context';
+import { registerViewMaker, type ViewMaker } from './create';
+import { createPicker, type AccessibleRequest, type Picker, type PickerView } from './index';
+import { FRESH, T0, THEATRE, deferred, fresh, ids, ok } from './rig.test';
 import type { PickerOptions } from './store';
-import { formatString } from './strings';
+import { formatString, type StringKey } from './strings';
 
 const made: Picker[] = [];
+/** Views registered by a test, each taken away after it. */
+const registered: (() => void)[] = [];
+const realGetContext = HTMLCanvasElement.prototype.getContext;
 
 afterEach(() => {
   for (const picker of made.splice(0)) picker.destroy();
+  for (const end of registered.splice(0)) end();
   Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
   Object.defineProperty(document, 'hidden', { value: false, configurable: true });
   document.body.replaceChildren();
+  HTMLCanvasElement.prototype.getContext = realGetContext;
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
+
+/** Gives the page a 2D context, a recording one, so that a picker made after it draws the map beside the list. */
+function drawable(): void {
+  HTMLCanvasElement.prototype.getContext = function getContext(kind: string) {
+    return kind === '2d' ? new RecordingContext() : null;
+  } as unknown as typeof realGetContext;
+  vi.stubGlobal('CanvasRenderingContext2D', function CanvasRenderingContext2D() {});
+}
+
+const text = (key: StringKey, vars?: Record<string, string | number>): string => formatString(undefined, key, vars);
+const join = (...parts: string[]): string => parts.join(text('text.separator'));
+/** The buttons of the switch, in its order. */
+const switchOf = (container: HTMLElement): HTMLButtonElement[] => [...container.querySelectorAll<HTMLButtonElement>('.sp-views > button')];
+const pressed = (container: HTMLElement): (string | null)[] => switchOf(container).map((button) => button.getAttribute('aria-pressed'));
+/** What the status region of the view shown says beside the store's message, a line each. */
+const said = (container: HTMLElement): string[] => [...container.querySelectorAll('[role="status"] .sp-said > *')].map((line) => line.textContent ?? '');
+const message = (container: HTMLElement): string => container.querySelector('[role="status"] .sp-message')?.textContent ?? '';
+const creates = (service: MockService): unknown[] => service.calls.filter((call) => call.method === 'createHold');
+
+/** A view a test registers: a box with a bar and a slot, which records whether it is shown and whether it was unmounted. */
+function fakeView(): { maker: ViewMaker; shown: boolean[]; unmounted: number[]; parts: { element?: HTMLElement; bar?: HTMLElement; slot?: HTMLElement } } {
+  const shown: boolean[] = [];
+  const unmounted: number[] = [];
+  const parts: { element?: HTMLElement; bar?: HTMLElement; slot?: HTMLElement } = {};
+  const maker: ViewMaker = {
+    name: () => 'Venue',
+    mount: (host) => {
+      const element = document.createElement('div');
+      element.className = 'fake-view';
+      const bar = document.createElement('div');
+      const slot = document.createElement('div');
+      element.append(bar, slot);
+      host.append(element);
+      Object.assign(parts, { element, bar, slot });
+      return {
+        element,
+        bar,
+        slot,
+        act: (run) => run(),
+        removeSeat: () => undefined,
+        giveUp: () => undefined,
+        openBest: () => undefined,
+        setShown: (now) => shown.push(now),
+        unmount: () => {
+          unmounted.push(1);
+          element.remove();
+        },
+      };
+    },
+  };
+  return { maker, shown, unmounted, parts };
+}
 
 interface Page {
   service: MockService;
@@ -36,12 +99,13 @@ interface Page {
   open: (name: string) => Promise<void>;
 }
 
-async function page(options: Partial<PickerOptions> = {}, mock: Partial<MockOptions> = {}): Promise<Page> {
+async function page(options: Partial<PickerOptions> = {}, mock: Partial<MockOptions> = {}, setup?: (service: MockService) => Promise<Partial<PickerOptions>>): Promise<Page> {
   vi.useFakeTimers({ now: T0 });
   const service = createMockService({ chart: THEATRE, now: () => Date.now(), lifetimesMs: FRESH, ...mock });
   const container = document.createElement('div');
   document.body.append(container);
-  const picker = createPicker(container, { adapter: service.adapter('buyer-1'), ...options });
+  const set = setup === undefined ? {} : await setup(service);
+  const picker = createPicker(container, { adapter: service.adapter('buyer-1'), ...set, ...options });
   made.push(picker);
   const advance = async (ms = 0): Promise<void> => {
     await vi.advanceTimersByTimeAsync(ms);
@@ -501,4 +565,395 @@ it('a picker whose host has no gate, or has taken it away, holds the space at th
   [...p.container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === formatString(undefined, 'wheelchair.confirm'))?.click();
   await p.advance();
   expect(ids(p.picker.getHold())).toEqual(['S1-A-1']);
+});
+
+describe('three views on one store', () => {
+  it('the switch reads Map then List, Map pressed; initialView "list" opens on the list; each button keeps aria-pressed', async () => {
+    drawable();
+    const p = await page();
+    expect(switchOf(p.container).map((button) => button.textContent)).toEqual([text('view.map'), text('view.list')]);
+    expect(pressed(p.container)).toEqual(['true', 'false']);
+    expect(p.picker.getView()).toBe('map');
+    expect(p.container.querySelector('.sp-map-view canvas')).not.toBeNull();
+    const [map, list] = switchOf(p.container);
+    list?.click();
+    expect(pressed(p.container)).toEqual(['false', 'true']);
+    expect(p.picker.getView()).toBe('list');
+    expect(p.container.querySelector('canvas')).toBeNull();
+    expect(p.container.querySelector('button[data-place="S1"]')).not.toBeNull();
+    map?.click();
+    expect(pressed(p.container)).toEqual(['true', 'false']);
+    expect(p.picker.getView()).toBe('map');
+    p.picker.destroy();
+    const asked = await page({ initialView: 'list' });
+    expect(asked.picker.getView()).toBe('list');
+    expect(pressed(asked.container)).toEqual(['false', 'true']);
+    expect(asked.container.querySelector('canvas')).toBeNull();
+    expect(asked.container.querySelector('button[data-place="S1"]')).not.toBeNull();
+    asked.picker.destroy();
+    // Where the page has no 2D context the list is alone: no switch, and a view the picker does not have is ignored.
+    HTMLCanvasElement.prototype.getContext = realGetContext;
+    vi.unstubAllGlobals();
+    const alone = await page({ initialView: 'map' });
+    expect(alone.container.querySelector('.sp-views')).toBeNull();
+    expect(alone.picker.getView()).toBe('list');
+    alone.picker.showView('map');
+    expect(alone.picker.getView()).toBe('list');
+    expect(alone.container.querySelector('button[data-place="S1"]')).not.toBeNull();
+  });
+
+  it("showView moves the one switch into the shown view's bar and calls onViewChange once per change, never for the same view", async () => {
+    drawable();
+    const changes: PickerView[] = [];
+    const p = await page({ onViewChange: (view) => changes.push(view) });
+    const views = p.container.querySelector('.sp-views');
+    const mapBar = p.container.querySelector('.sp-map-view .sp-overlay-start');
+    if (views === null || mapBar === null) throw new Error('no switch in the map');
+    // First in the map's bar, before the level switch.
+    expect(views.parentElement).toBe(mapBar);
+    expect(mapBar.firstElementChild).toBe(views);
+    expect(changes).toEqual([]);
+    p.picker.showView('list');
+    expect(p.container.querySelectorAll('.sp-views')).toHaveLength(1);
+    expect(p.container.querySelector('.sp-views')).toBe(views);
+    const listRoot = p.container.querySelector('.sp-view > .sp-list');
+    expect(listRoot?.classList.contains('sp-map-view')).toBe(false);
+    expect(views.parentElement?.className).toBe('sp-list-bar');
+    expect(listRoot?.firstElementChild).toBe(views.parentElement);
+    // The same view, and a view the picker does not have: nothing changes, and nobody is told.
+    p.picker.showView('list');
+    p.picker.showView('venue3d');
+    expect(p.picker.getView()).toBe('list');
+    p.picker.showView('map');
+    expect(views.parentElement).toBe(mapBar);
+    expect(changes).toEqual(['list', 'map']);
+    // A press of a button is a change as well, and the focus stays on the button as the switch moves to the other bar.
+    const list = switchOf(p.container)[1];
+    if (list === undefined) throw new Error('no List button');
+    list.focus();
+    list.click();
+    expect(document.activeElement).toBe(list);
+    expect(views.parentElement?.className).toBe('sp-list-bar');
+    list.click();
+    expect(changes).toEqual(['list', 'map', 'list']);
+    // A new onViewChange through setOptions is called from then on, and one taken away is called no more.
+    const later: PickerView[] = [];
+    p.picker.setOptions({ onViewChange: (view) => later.push(view) });
+    p.picker.showView('map');
+    p.picker.setOptions({ onViewChange: undefined });
+    p.picker.showView('list');
+    expect(changes).toEqual(['list', 'map', 'list']);
+    expect(later).toEqual(['map']);
+  });
+
+  it('a third view registered with registerViewMaker sits between Map and List and is shown by showView', async () => {
+    drawable();
+    const fake = fakeView();
+    registered.push(registerViewMaker('venue3d', fake.maker));
+    const changes: PickerView[] = [];
+    const p = await page({ onViewChange: (view) => changes.push(view) });
+    expect(switchOf(p.container).map((button) => button.textContent)).toEqual([text('view.map'), 'Venue', text('view.list')]);
+    expect(pressed(p.container)).toEqual(['true', 'false', 'false']);
+    const element = fake.parts.element;
+    expect(element?.isConnected).toBe(false);
+    expect(fake.shown).toEqual([false]);
+    p.picker.showView('venue3d');
+    expect(p.picker.getView()).toBe('venue3d');
+    expect(pressed(p.container)).toEqual(['false', 'true', 'false']);
+    expect(element === undefined ? false : p.container.contains(element)).toBe(true);
+    expect(p.container.querySelector('canvas')).toBeNull();
+    expect(p.container.querySelector('.sp-views')?.parentElement).toBe(fake.parts.bar);
+    expect(fake.shown).toEqual([false, true]);
+    switchOf(p.container)[2]?.click();
+    expect(p.picker.getView()).toBe('list');
+    expect(element?.isConnected).toBe(false);
+    expect(fake.shown).toEqual([false, true, false]);
+    expect(changes).toEqual(['venue3d', 'list']);
+    p.picker.destroy();
+    expect(fake.unmounted).toHaveLength(1);
+    // initialView names it: the picker opens on it.
+    const opened = await page({ initialView: 'venue3d' });
+    expect(opened.picker.getView()).toBe('venue3d');
+    expect(pressed(opened.container)).toEqual(['false', 'true', 'false']);
+  });
+
+  it('with cart "host" no view draws .sp-cart or the hold summary, and the status region still says a seat became yours and each time mark', async () => {
+    drawable();
+    const p = await page({ cart: 'host' });
+    for (const view of ['map', 'list'] as const) {
+      p.picker.showView(view);
+      expect(p.container.querySelector('.sp-cart'), view).toBeNull();
+      expect(p.container.querySelector('.sp-summary'), view).toBeNull();
+      expect(p.container.querySelector('.sp-foot [role="status"]'), view).not.toBeNull();
+    }
+    // The list is shown. A request for the best seats holds one, which no press of a seat explains: the hold model says it.
+    const form = p.container.querySelector<HTMLFormElement>('form.sp-best');
+    if (form === null) throw new Error('no form');
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await p.advance();
+    const seat = p.picker.getHold()?.seats[0];
+    if (seat === undefined || seat.row === undefined) throw new Error('no seat held');
+    const band = p.picker.getState().categories[seat.category]?.name ?? '';
+    expect(band).not.toBe('');
+    expect(said(p.container)).toEqual([join(text('section.name', { name: seat.section }), text('row.name', { name: seat.row }), text('seat.name', { name: seat.seat }), band, text('seat.yours'))]);
+    // Each mark of the time left: 300, 120, 60 and 30 seconds.
+    for (const [ms, time] of [
+      [300_000, '5:00'],
+      [180_000, '2:00'],
+      [60_000, '1:00'],
+      [30_000, '0:30'],
+    ] as const) {
+      await p.advance(ms);
+      expect(said(p.container)).toEqual([text('countdown.announce', { time })]);
+    }
+  });
+
+  it('toggleSeat through the handle is said as a tap is, and a refused one says why', async () => {
+    const p = await page({}, { buyerLimit: 2 });
+    await p.open('Stalls');
+    p.picker.toggleSeat('S1-B-3');
+    await p.advance();
+    expect(ids(p.picker.getHold())).toEqual(['S1-B-3']);
+    const yours = p.seat('S1-B-3').getAttribute('aria-label') ?? '';
+    expect(yours.endsWith(text('seat.yours'))).toBe(true);
+    expect(said(p.container)).toEqual([yours]);
+    // A press of a seat's button says the same of its seat.
+    p.seat('S1-B-4').click();
+    await p.advance();
+    expect(ids(p.picker.getHold())).toEqual(['S1-B-3', 'S1-B-4']);
+    expect(said(p.container)).toEqual([p.seat('S1-B-4').getAttribute('aria-label')]);
+    // Refused by the service: the status region says why, and names the seat as it is.
+    p.picker.toggleSeat('S1-B-5');
+    await p.advance();
+    expect(ids(p.picker.getHold())).toEqual(['S1-B-3', 'S1-B-4']);
+    expect(message(p.container)).toBe(text('code.HOLD_LIMIT_REACHED', { max: 2 }));
+    const free = p.seat('S1-B-5').getAttribute('aria-label') ?? '';
+    expect(free.endsWith(text('seat.free'))).toBe(true);
+    expect(said(p.container)).toEqual([free]);
+  });
+
+  it('toggleSeat("S1-A-1") asks the wheelchair question, then confirmAccessibleRequest, and sends nothing before an exact true', async () => {
+    drawable();
+    for (const view of ['map', 'list'] as const) {
+      // An answer that is not exactly true sends nothing.
+      const near = await page({ initialView: view, confirmAccessibleRequest: () => Promise.resolve(1 as unknown as boolean) });
+      near.picker.toggleSeat('S1-A-1');
+      near.container.querySelector<HTMLButtonElement>('.sp-answer--yes')?.click();
+      await near.advance(1000);
+      expect(creates(near.service), view).toEqual([]);
+      near.picker.destroy();
+
+      const answer = deferred<boolean>();
+      const gate = vi.fn<(request: AccessibleRequest) => Promise<boolean>>(() => answer.promise);
+      const { picker, service, container, advance } = await page({ initialView: view, confirmAccessibleRequest: gate });
+      const settled = (): Promise<void> => advance();
+      const acceptWheelchairQuestion = (): void => {
+        const yes = container.querySelector<HTMLButtonElement>('.sp-answer--yes');
+        if (yes === null || yes.closest('[hidden]') !== null) throw new Error(`no question in the ${view}`);
+        yes.click();
+      };
+      const gateAnswers = (value: boolean): void => answer.resolve(value);
+      picker.toggleSeat('S1-A-1');
+      expect(picker.getState().confirmation).not.toBeNull();
+      expect(service.calls.filter((c) => c.method === 'createHold')).toEqual([]);
+      expect(gate).not.toHaveBeenCalled();
+      acceptWheelchairQuestion();
+      expect(gate).toHaveBeenCalledWith(expect.objectContaining({ kind: 'seat', seatId: 'S1-A-1' }));
+      expect(service.calls.filter((c) => c.method === 'createHold')).toEqual([]);
+      await advance(1000);
+      expect(service.calls.filter((c) => c.method === 'createHold'), view).toEqual([]);
+      gateAnswers(true);
+      await settled();
+      expect(service.calls.filter((c) => c.method === 'createHold'), view).toHaveLength(1);
+      expect(ids(picker.getHold())).toEqual(['S1-A-1']);
+      picker.destroy();
+    }
+  });
+
+  it('Best available opened through openBestAvailable, with a wheelchair space asked for, asks the host and sends nothing before an exact true', async () => {
+    drawable();
+    const answer = deferred<boolean>();
+    const gate = vi.fn<(request: AccessibleRequest) => Promise<boolean>>(() => answer.promise);
+    const p = await page({ confirmAccessibleRequest: gate });
+    p.picker.openBestAvailable('A');
+    const form = p.container.querySelector<HTMLFormElement>('.sp-best-pop form.sp-best');
+    const spaces = form?.querySelectorAll<HTMLInputElement>('input[type="number"]')[1];
+    if (form === null || form === undefined || spaces === undefined) throw new Error('no form in the popover');
+    spaces.value = '1';
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    expect(gate).toHaveBeenCalledWith({ kind: 'bestAvailable', category: 'A', quantity: 1, wheelchair: 1 });
+    await p.advance(1000);
+    expect(creates(p.service)).toEqual([]);
+    answer.resolve(true);
+    await p.advance();
+    expect(creates(p.service)).toHaveLength(1);
+  });
+
+  it('removeSeat of a held seat sends one change; giveUpHold releases through the store and says the outcome', async () => {
+    const p = await page();
+    await p.open('Stalls');
+    p.seat('S1-B-3').click();
+    await p.advance();
+    p.seat('S1-B-4').click();
+    await p.advance();
+    const item = [...p.container.querySelectorAll('.sp-cart li [data-text]')].map((line) => line.textContent ?? '')[0] ?? '';
+    expect(item).toContain(text('seat.name', { name: '3' }));
+    const before = p.service.calls.length;
+    p.picker.removeSeat('S1-B-3');
+    await p.advance();
+    const sent = p.service.calls.slice(before).filter((call) => call.method === 'createHold' || call.method === 'changeHold' || call.method === 'releaseHold');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.method).toBe('changeHold');
+    expect(sent[0]?.args[1]).toMatchObject({ remove: { seats: ['S1-B-3'] } });
+    expect(ids(p.picker.getHold())).toEqual(['S1-B-4']);
+    // Said as the cart's Remove says it: the item, and that its seat is free.
+    expect(said(p.container)).toEqual([join(item, text('seat.free'))]);
+    p.picker.giveUpHold();
+    await p.advance();
+    expect(p.service.calls.filter((call) => call.method === 'releaseHold')).toHaveLength(1);
+    expect(p.picker.getHold()).toBeNull();
+    expect(said(p.container)).toEqual([text('cart.empty')]);
+  });
+
+  it('with cart "host", answering the wheelchair question never leaves the focus on body: it lands on the foot group, named status.messages', async () => {
+    drawable();
+    const p = await page({ cart: 'host' });
+    const foot = p.container.querySelector<HTMLElement>('.sp-map-view > .sp-foot');
+    if (foot === null) throw new Error('no foot');
+    expect(foot.getAttribute('tabindex')).toBe('-1');
+    expect(foot.getAttribute('aria-label')).toBe(text('status.messages'));
+    p.picker.toggleSeat('S1-A-1');
+    const yes = p.container.querySelector<HTMLButtonElement>('.sp-answer--yes');
+    if (yes === null) throw new Error('no question');
+    yes.focus();
+    yes.click();
+    expect(document.activeElement).toBe(foot);
+    expect(foot.getAttribute('role')).toBe('group');
+    expect(foot.getAttribute('tabindex')).toBe('-1');
+    expect(foot.getAttribute('aria-label')).toBe(text('status.messages'));
+    await p.advance();
+    expect(ids(p.picker.getHold())).toEqual(['S1-A-1']);
+    expect(document.activeElement).toBe(foot);
+  });
+
+  it('with cart "host", removeSeat of a held seat in an unloaded section of a split chart opens the section and removes the seat once it loads', async () => {
+    const p = await page({ cart: 'host' }, { split: true }, async (service) => ({ resumeHoldId: ok(await service.adapter('buyer-1').createHold({ seats: ['S2-D-1', 'S2-D-2'] }, fresh())).holdId }));
+    await p.advance();
+    expect(ids(p.picker.getHold())).toEqual(['S2-D-1', 'S2-D-2']);
+    expect(p.picker.getState().sections.S2).toBeUndefined();
+    expect(p.picker.getState().holdSections).toEqual({ 'S2-D-1': 'S2', 'S2-D-2': 'S2' });
+    expect(p.container.querySelector('.sp-cart')).toBeNull();
+    const before = p.service.calls.length;
+    p.picker.removeSeat('S2-D-1');
+    expect(said(p.container)).toEqual([text('status.loading')]);
+    await p.advance();
+    await p.advance();
+    const after = p.service.calls.slice(before);
+    expect(after.filter((call) => call.method === 'readChartSection' || call.method === 'changeHold').map((call) => call.method)).toEqual(['readChartSection', 'changeHold']);
+    expect(after.find((call) => call.method === 'readChartSection')?.args[1]).toBe('S2');
+    expect(after.find((call) => call.method === 'changeHold')?.args[1]).toEqual({ version: 0, remove: { seats: ['S2-D-1'] } });
+    expect(ids(p.picker.getHold())).toEqual(['S2-D-2']);
+    const circle = [...p.container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]')].find((button) => (button.getAttribute('aria-label') ?? '').startsWith('Circle'));
+    expect(circle?.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('after destroy() the calls of the shown view do nothing: nothing is sent, the state stays, and no element is taken', async () => {
+    drawable();
+    const p = await page();
+    p.picker.toggleSeat('S1-B-3');
+    await p.advance();
+    expect(ids(p.picker.getHold())).toEqual(['S1-B-3']);
+    const pop = p.container.querySelector<HTMLElement>('.sp-map > .sp-best-pop');
+    const select = pop?.querySelector('select');
+    if (pop === null || select === null || select === undefined) throw new Error('no popover');
+    expect(select.value).toBe('A');
+    p.picker.destroy();
+    const state = p.picker.getState();
+    const sent = p.service.calls.length;
+    const mine = document.createElement('div');
+    p.picker.toggleSeat('S1-B-4');
+    p.picker.removeSeat('S1-B-3');
+    p.picker.giveUpHold();
+    p.picker.openBestAvailable('B');
+    p.picker.focusSeat('S1-B-5');
+    p.picker.setHighlight('B');
+    p.picker.showView('list');
+    p.picker.setOverlay(mine);
+    await p.advance(1000);
+    expect(p.service.calls.length).toBe(sent);
+    expect(p.picker.getState()).toBe(state);
+    expect(p.picker.getView()).toBe('map');
+    expect(mine.parentNode).toBeNull();
+    expect(p.container.childNodes).toHaveLength(0);
+    // The map's popover, out of the page with the map, was neither opened nor changed.
+    expect(pop.hidden).toBe(true);
+    expect(select.value).toBe('A');
+  });
+
+  it('openBestAvailable("B") opens the form with category B chosen', async () => {
+    drawable();
+    const p = await page();
+    const pop = p.container.querySelector<HTMLElement>('.sp-map > .sp-best-pop');
+    const select = pop?.querySelector('select');
+    if (pop === null || select === null || select === undefined) throw new Error('no popover');
+    expect(pop.hidden).toBe(true);
+    p.picker.openBestAvailable('B');
+    expect(pop.hidden).toBe(false);
+    expect(select.value).toBe('B');
+    expect(document.activeElement).toBe(select);
+    expect(p.container.querySelector('.sp-best-open')?.getAttribute('aria-expanded')).toBe('true');
+    // The list: its form, with the category chosen, takes the focus.
+    p.picker.showView('list');
+    const own = p.container.querySelector<HTMLSelectElement>('.sp-list > form.sp-best select');
+    if (own === null) throw new Error('no form in the list');
+    p.picker.openBestAvailable('A');
+    expect(own.value).toBe('A');
+    expect(document.activeElement).toBe(own);
+    // Without a category the one chosen stays, and so it does for a category the form does not offer.
+    p.picker.openBestAvailable();
+    expect(own.value).toBe('A');
+    p.picker.openBestAvailable('Z');
+    expect(own.value).toBe('A');
+  });
+
+  it("setOverlay puts the host's element under the map's bar, inside the top band, follows the map and the 3D view, is absent from the list, and null gives it back untouched", async () => {
+    drawable();
+    const fake = fakeView();
+    registered.push(registerViewMaker('venue3d', fake.maker));
+    const p = await page();
+    const mine = document.createElement('div');
+    mine.className = 'host-chips';
+    mine.setAttribute('data-host', 'chips');
+    mine.append(document.createElement('button'));
+    const before = mine.outerHTML;
+    p.picker.setOverlay(mine);
+    const slot = p.container.querySelector<HTMLElement>('.sp-map-view .sp-overlay-slot');
+    const bar = p.container.querySelector<HTMLElement>('.sp-map-view .sp-overlay');
+    if (slot === null || bar === null) throw new Error('no slot');
+    expect(mine.parentElement).toBe(slot);
+    // Inside the top band: the band is measured down the bar, then the slot that holds it, then the bar's inset.
+    vi.spyOn(bar, 'getBoundingClientRect').mockReturnValue({ top: 16, bottom: 60, left: 0, right: 0, width: 0, height: 44, x: 0, y: 16, toJSON: () => ({}) });
+    vi.spyOn(slot, 'getBoundingClientRect').mockImplementation(() => ({ top: 60, bottom: 112, left: 0, right: 0, width: 0, height: slot.contains(mine) ? 52 : 0, x: 0, y: 60, toJSON: () => ({}) }));
+    window.dispatchEvent(new Event('resize'));
+    expect(p.container.querySelector('.sp-map')?.getAttribute('data-band-top')).toBe(String(60 + 52 + 16));
+    // It follows the shown view: the 3D view's slot, nowhere in the list, and the map's again.
+    p.picker.showView('venue3d');
+    expect(mine.parentElement).toBe(fake.parts.slot);
+    p.picker.showView('list');
+    expect(mine.parentNode).toBeNull();
+    expect(p.container.contains(mine)).toBe(false);
+    p.picker.showView('map');
+    expect(mine.parentElement).toBe(slot);
+    // Taken back: out of the slot, as the host gave it.
+    p.picker.setOverlay(null);
+    expect(mine.parentNode).toBeNull();
+    expect(mine.outerHTML).toBe(before);
+    expect(slot.childNodes).toHaveLength(0);
+    // Given again, and the picker destroyed: given back too.
+    p.picker.setOverlay(mine);
+    expect(mine.parentElement).toBe(slot);
+    p.picker.destroy();
+    expect(mine.parentNode).toBeNull();
+    expect(mine.outerHTML).toBe(before);
+  });
 });

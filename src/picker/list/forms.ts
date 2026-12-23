@@ -97,6 +97,10 @@ export function createAreaForm(ctx: ListContext, area: Area, heading: 'h2' | 'h3
 export interface BestForm {
   element: HTMLFormElement;
   update: (state: PickerState) => void;
+  /** Chooses a category, where the form offers it, and leaves the one chosen as it is otherwise. */
+  choose: (category?: string) => void;
+  /** The form's first control, which takes the focus where the form is opened. */
+  first: HTMLElement;
 }
 
 /** The best seats of one of the seller's categories: a category, how many, how many of them wheelchair spaces. */
@@ -157,7 +161,11 @@ export function createBestForm(ctx: ListContext): BestForm {
     if (options.some((option) => option.value === chosen)) select.value = chosen;
   }
 
-  return { element, update };
+  function choose(category?: string): void {
+    if (category !== undefined && [...select.options].some((option) => option.value === category)) select.value = category;
+  }
+
+  return { element, update, choose, first: select };
 }
 
 export interface Question {

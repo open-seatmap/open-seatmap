@@ -4,21 +4,26 @@
 // `strings.ts`, the host's where it gave one, or a name of the chart, a price
 // of the host, a printed name of the hold, each shown as given.
 //
-// From the top: the best-available form (`forms.ts`); the places of the
-// chart (`section.ts`); the cart (`cart.ts`); and, at the foot, what the
-// store's answers bring and take away: what is shown while the map loads, is
-// unavailable, or cannot be chosen from; the question about a wheelchair
-// space (`forms.ts`); the buyer's other hold in payment (`cart.ts`); the
-// status region (`announce.ts`); and one line of the hold, with its time
-// left (`cart.ts`). The map's view has the map first, then the form. Nothing
-// above the places changes its height when the store answers (the form does
-// not, and the cart, which grows with a hold, is below them), so that a seat
-// does not move under the buyer's finger between two presses. The foot stays
-// in sight at the bottom of the view and takes at most 40% of its height,
-// scrolling inside itself beyond that (`picker.css`); a question that opens
-// is scrolled to its top. The controls keep a scroll margin of its height, so
-// that it never covers the one that has the keyboard's focus. The styles are
-// `picker.css`, and the theme is set on the container (`apply-theme.ts`).
+// From the top: in a picker, the bar that holds the switch of its views; the
+// best-available form (`forms.ts`); the places of the chart (`section.ts`);
+// the cart (`cart.ts`); and, at the foot, what the store's answers bring and
+// take away: what is shown while the map loads, is unavailable, or cannot be
+// chosen from; the question about a wheelchair space (`forms.ts`); the
+// buyer's other hold in payment (`cart.ts`); the status region
+// (`announce.ts`); and one line of the hold, with its time left (`cart.ts`).
+// The map's view has the map first, then the form. Where the host draws its
+// own cart (`cart: 'host'`), the cart and the line of the hold are left out,
+// and the hold model beneath them stays (`cart.ts`): what the hold gained and
+// lost is said all the same, and a removal that waits for a section is made.
+// Nothing above the places changes its height when the store answers (the
+// form does not, and the cart, which grows with a hold, is below them), so
+// that a seat does not move under the buyer's finger between two presses. The
+// foot stays in sight at the bottom of the view and takes at most 40% of its
+// height, scrolling inside itself beyond that (`picker.css`); a question that
+// opens is scrolled to its top. The controls keep a scroll margin of its
+// height, so that it never covers the one that has the keyboard's focus. The
+// styles are `picker.css`, and the theme is set on the container
+// (`apply-theme.ts`).
 //
 // The list restricts nothing by itself. Every act asks the store, and what
 // the store refuses it says in its message, which the status region speaks.
@@ -33,9 +38,10 @@ import type { PickerOptions, PickerState, PickerStore } from '../api';
 import { formatString } from '../strings';
 import { createAnnouncer } from './announce';
 import { applyTheme, keepTheme } from './apply-theme';
-import { createCart, createHoldSummary, createOtherHold } from './cart';
+import { createCart, createCartModel, createHoldSummary, createOtherHold } from './cart';
 import { button, clockValues, holdsFocus, label, make, setAttribute, setText, show, type ListContext } from './dom';
 import { createBestForm, createQuestion } from './forms';
+import { removeSeat } from './remove-seat';
 import { createPlaces, type Places } from './section';
 
 /** Mounts in one document, counted, so that the ids of two lists never meet. */
@@ -47,6 +53,33 @@ let mounts = 0;
  * drawn map. Everything else of a view is the list's own.
  */
 export type PlacesMaker = (ctx: ListContext, tap: (seatId: string) => void) => Places;
+
+/**
+ * A view in a picker, and what the picker does through it. Each act is the
+ * view's own: said as a press in the view is said, through every check of
+ * the store and its questions, in the view's foot. A picker calls none of
+ * them once it has unmounted the view.
+ */
+export interface MountedView {
+  /** The view's root. */
+  element: HTMLElement;
+  /** Where a picker puts the switch of its views, first: the start of the map's bar, or the list's own bar where it was asked for one. */
+  bar?: HTMLElement;
+  /** The slot under the bar for an element of the host's (`setOverlay`); the list has none. */
+  slot?: HTMLElement;
+  /** An act of the buyer's, as a press in the view is one; `seatId` is the seat it is about, whose outcome is said. */
+  act: (run: () => void, seatId?: string) => void;
+  /** What the cart's Remove of a seat does. */
+  removeSeat: (seatId: string) => void;
+  /** What the cart's Give up all seats does. */
+  giveUp: () => void;
+  /** Opens the best-available form, with a category chosen where it offers it, and puts the focus in it. */
+  openBest: (category?: string) => void;
+  /** Whether the view is shown: hidden, the map closes its sections and its popover. */
+  setShown: (shown: boolean) => void;
+  /** Unmounts the view, as `mountListView`'s answer does. */
+  unmount: () => void;
+}
 
 /** The room kept above an element scrolled to the top of the foot, in CSS px: a focus ring reaches 5 px out (`picker.css`). */
 const RING_ROOM = 6;
@@ -91,7 +124,7 @@ const unchanged = (before: PickerState, after: PickerState): boolean =>
  * knows what it shows in place of the list and puts the focus there.
  */
 export function mountListView(container: HTMLElement, store: PickerStore, options: PickerOptions): () => void {
-  return mountView(container, store, options, createPlaces, 'list');
+  return mountView(container, store, options, createPlaces, 'list').unmount;
 }
 
 /**
@@ -101,9 +134,11 @@ export function mountListView(container: HTMLElement, store: PickerStore, option
  * the places; in the map the places first, then the form; then the cart, and
  * the notices, the question, the other hold, the status region and a line of
  * the hold at the foot. The root is `.sp-list`, and `.sp-list.sp-map-view` for
- * the map. The answer unmounts it, as `mountListView`'s does.
+ * the map. `bar`: where the places have no bar of their own, the view makes
+ * one at its top (`.sp-list-bar`), for the switch of a picker's views. The
+ * answer is the view's controller; its `unmount` is `mountListView`'s answer.
  */
-export function mountView(container: HTMLElement, store: PickerStore, options: PickerOptions, makePlaces: PlacesMaker, kind: 'list' | 'map'): () => void {
+export function mountView(container: HTMLElement, store: PickerStore, options: PickerOptions, makePlaces: PlacesMaker, kind: 'list' | 'map', bar = false): MountedView {
   const doc = container.ownerDocument;
   const controller = new AbortController();
   const prefix = `sp${(mounts += 1)}-`;
@@ -126,6 +161,8 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
   let outstanding = false;
   /** An act of the buyer is under way: its seat is said when it is done. */
   let acting = false;
+  // Read once: the host draws the cart, and the view leaves out its DOM.
+  const hostCart = options.cart === 'host';
 
   const text: ListContext['text'] = (key, vars) => formatString(options.strings, key, vars);
   const ctx: ListContext = {
@@ -144,8 +181,8 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
     say: (texts) => announcer.say(texts),
     join: (parts) => parts.join(text('text.separator')),
     clock: (seconds) => text('countdown.time', clockValues(seconds)),
-    looseFocus: () => doc.activeElement === null || doc.activeElement === doc.body || doc.activeElement === cart.heading,
-    focusHome: () => cart.heading.focus(),
+    looseFocus: () => doc.activeElement === null || doc.activeElement === doc.body || doc.activeElement === home(),
+    focusHome: () => home().focus(),
   };
 
   const restoreTheme = keepTheme(container);
@@ -164,9 +201,11 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
   const question = createQuestion(ctx);
   const other = createOtherHold(ctx);
   const places = makePlaces(ctx, (seatId) => ctx.act(() => store.toggleSeat(seatId), seatId));
-  const cart = createCart(ctx, (placeId) => places.open(placeId));
+  // The hold model in every view; the cart drawn over it, and the line of the hold, unless the host draws its own.
+  const model = createCartModel(ctx, (placeId) => places.open(placeId));
+  const cart = hostCart ? undefined : createCart(ctx, model, (seatId) => removeSeat(ctx, model, seatId));
   const best = createBestForm(ctx);
-  const summary = createHoldSummary(ctx, () => cart.heading.focus());
+  const summary = cart === undefined ? undefined : createHoldSummary(ctx, () => cart.heading.focus());
   // The best-seats form, whose height no answer of the store changes: first in the list, a few presses of Tab from the
   // top and not behind every place; after the map in the map's view, so that a phone's first screen shows the whole
   // canvas, its places being three buttons of Tab. Then the cart, which grows and shrinks with the hold; and at the
@@ -175,10 +214,22 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
   // A group, so that it can be named while it is a stop of Tab itself (`keepFootReachable`): its role stays, and only
   // its name and its place in the order of Tab come and go, so that the status region in it is never made anew.
   const foot = make(doc, 'div', 'sp-foot', { role: 'group' });
-  foot.append(notice, question.element, other.element, announcer.region, summary.element);
+  foot.append(notice, question.element, other.element, announcer.region, ...(summary === undefined ? [] : [summary.element]));
+  /**
+   * Where the focus goes where the control that had it went away: the heading of the cart; and where the host draws the
+   * cart, the foot, which takes the focus from a script then (`keepFootReachable`).
+   */
+  const home = (): HTMLElement => cart?.heading ?? foot;
   // The map keeps the form in a popover of its own, which Best available seats opens from its bar.
   if (places.bestHome !== undefined) places.bestHome.append(best.element);
-  root.append(...(places.bestHome !== undefined ? [places.element] : kind === 'map' ? [places.element, best.element] : [best.element, places.element]), cart.element, foot);
+  // A picker's switch goes first in the places' bar, or in one of the view's own at its top.
+  const ownBar = places.barHome === undefined && bar ? make(doc, 'div', 'sp-list-bar') : undefined;
+  root.append(
+    ...(ownBar === undefined ? [] : [ownBar]),
+    ...(places.bestHome !== undefined ? [places.element] : kind === 'map' ? [places.element, best.element] : [best.element, places.element]),
+    ...(cart === undefined ? [] : [cart.element]),
+    foot,
+  );
   container.append(root);
   // The foot stays in sight at the bottom of the view, over what is below it, and takes at most 40% of the view's
   // height: what does not fit scrolls inside it (`picker.css`). The picker's controls keep a scroll margin of its
@@ -289,11 +340,12 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
     other.update(state);
     best.update(state);
     places.update(state, heldOf.seats);
-    const change = cart.update(state, locator(state));
+    const change = model.update(state, locator(state));
+    cart?.update(state);
     // What the places have to say of themselves: that a place's seats are on their way, once.
     lines.push(...(places.takeSaid?.() ?? []));
     const asked = question.update(state, places.seatButton);
-    summary.update(state);
+    summary?.update(state);
     // All that is in the foot is drawn: its height is the margin of a control the focus moves to from now on.
     footHeight(foot.getBoundingClientRect().height);
     keepFootReachable();
@@ -336,10 +388,11 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
     if (state.status === 'ready' && lastStatus !== 'ready') ctx.later(() => places.reopen());
     lastStatus = state.status;
     // The control that had the focus went away, or is hidden now: the focus stays in the list, on the heading of the
-    // cart. A browser would otherwise drop it on the page when it next draws.
+    // cart, or on the foot where the host draws the cart. A browser would otherwise drop it on the page when it next
+    // draws.
     const active = doc.activeElement;
     const hidden = active !== null && root.contains(active) && active.closest('[hidden]') !== null;
-    if ((focused && !holdsFocus(root, doc)) || hidden) cart.heading.focus();
+    if ((focused && !holdsFocus(root, doc)) || hidden) home().focus();
   }
 
   /**
@@ -347,16 +400,18 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
    * it shows and has no control of its own, which the keyboard would scroll it with, it is a stop of Tab itself, named
    * by `status.messages`: the arrows, Page Down and End scroll it to the end of what it says. It stops being one, and
    * loses the name, once it shows all it holds or has a control; where it had the focus then, the focus goes to the
-   * cart's heading, as where any control that had it goes away. Asked at each draw, and when the observer says that
-   * the foot's size changed (the view's height, the width, the size of text).
+   * cart's heading, as where any control that had it goes away. Where the host draws the cart, the foot is where the
+   * focus goes: it keeps the name, takes the focus from a script whenever it is no stop of Tab (`tabindex="-1"`), and
+   * keeps the focus it has. Asked at each draw, and when the observer says that the foot's size changed (the view's
+   * height, the width, the size of text).
    */
   function keepFootReachable(): void {
     const more = foot.scrollHeight > foot.clientHeight + 1;
     const control = [...foot.querySelectorAll(CONTROLS)].some((element) => element.closest('[hidden]') === null);
     const stop = more && !control;
-    setAttribute(foot, 'tabindex', stop ? '0' : null);
-    setAttribute(foot, 'aria-label', stop ? text('status.messages') : null);
-    if (!stop && doc.activeElement === foot) cart.heading.focus();
+    setAttribute(foot, 'tabindex', stop ? '0' : hostCart ? '-1' : null);
+    setAttribute(foot, 'aria-label', stop || hostCart ? text('status.messages') : null);
+    if (!stop && doc.activeElement === foot && !hostCart) home().focus();
   }
 
   /**
@@ -394,14 +449,29 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
   const end = store.subscribe(render);
   render();
 
-  return () => {
-    if (gone) return;
-    gone = true;
-    end();
-    controller.abort();
-    const hadFocus = holdsFocus(root, doc);
-    root.remove();
-    restoreTheme();
-    if (hadFocus && opener !== null && opener.isConnected) opener.focus();
+  return {
+    element: root,
+    ...(places.barHome !== undefined ? { bar: places.barHome } : ownBar !== undefined ? { bar: ownBar } : {}),
+    ...(places.slot !== undefined ? { slot: places.slot } : {}),
+    act: (run, seatId) => act(run, seatId),
+    removeSeat: (seatId) => removeSeat(ctx, model, seatId),
+    // As the cart's Give up all seats.
+    giveUp: () => ctx.act(() => void store.releaseHold()),
+    openBest: (category) => {
+      best.choose(category);
+      if (places.openBest !== undefined) places.openBest();
+      else if (best.element.closest('[hidden]') === null) best.first.focus();
+    },
+    setShown: (shown) => places.setShown?.(shown),
+    unmount: () => {
+      if (gone) return;
+      gone = true;
+      end();
+      controller.abort();
+      const hadFocus = holdsFocus(root, doc);
+      root.remove();
+      restoreTheme();
+      if (hadFocus && opener !== null && opener.isConnected) opener.focus();
+    },
   };
 }

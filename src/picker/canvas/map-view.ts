@@ -83,7 +83,7 @@ import type { SeatFlag, Section } from '../../format/index';
 import type { PickerOptions, PickerState, PickerStore } from '../api';
 import { button, label, make, setAttribute, setText, show, type ListContext } from '../list/dom';
 import { createAreaForm, type AreaForm } from '../list/forms';
-import { mountView } from '../list/list-view';
+import { mountView, type MountedView } from '../list/list-view';
 import { knownStatus, type Places } from '../list/section';
 import type { StringKey } from '../strings';
 import { defaultTheme, type PickerTheme } from '../theme';
@@ -224,17 +224,6 @@ interface Flight {
 /** What the store hands a draw, made when the store changes. */
 type Inputs = Pick<DrawState, 'free' | 'taken' | 'yours' | 'pending' | 'releasing' | 'overlay'>;
 
-/** The map part of a view, as the list's code takes its places, with a switch for whether it is shown. */
-interface MapPart extends Places {
-  setShown: (shown: boolean) => void;
-}
-
-/** A map view in a container, and a way to say whether it is shown. */
-export interface MountedMap {
-  unmount: () => void;
-  setShown: (shown: boolean) => void;
-}
-
 /**
  * Draws the map mode of a store into `container`, and keeps it drawn as the
  * store changes: the canvas in its frame, with its bar, its foot and the key, and around it
@@ -249,23 +238,14 @@ export function mountMapView(container: HTMLElement, store: PickerStore, options
 }
 
 /**
- * `mountMapView` for a picker that shows it beside the list: the level
- * switch goes into `levelSlot`, beside the buttons that switch the views, and
- * `setShown(false)` closes the map's sections while the list is shown.
+ * `mountMapView` for a picker that shows it beside other views: the view's
+ * controller, whose `bar` is the start of the map's bar, where the picker
+ * puts the switch of its views before the level switch, whose `slot` takes
+ * the host's element, and whose `setShown(false)` closes the map's sections
+ * and its popover while another view is shown.
  */
-export function mountMap(container: HTMLElement, store: PickerStore, options: PickerOptions, levelSlot?: HTMLElement): MountedMap {
-  let part: MapPart | undefined;
-  const unmount = mountView(
-    container,
-    store,
-    options,
-    (ctx, tap) => {
-      part = createMap(ctx, tap, levelSlot);
-      return part;
-    },
-    'map',
-  );
-  return { unmount, setShown: (shown) => part?.setShown(shown) };
+export function mountMap(container: HTMLElement, store: PickerStore, options: PickerOptions): MountedView {
+  return mountView(container, store, options, createMap, 'map');
 }
 
 /** Whether a box `[minX, minY, maxX, maxY]` meets another. */
@@ -283,7 +263,7 @@ function inPolygon(points: readonly (readonly number[])[], x: number, y: number)
   return inside;
 }
 
-function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: HTMLElement | undefined): MapPart {
+function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
   const { doc, store, options } = ctx;
   const view = doc.defaultView;
   // Read once: a finger's tap on a seat focuses it, for the host to show, rather than choosing it.
@@ -297,8 +277,8 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
   const overlayEnd = make(doc, 'div', 'sp-overlay-end');
   const levels = make(doc, 'div', 'sp-levels', { role: 'group', 'aria-label': ctx.text('level.switch') });
   levels.hidden = true;
-  if (levelSlot === undefined) overlayStart.append(levels);
-  else levelSlot.append(levels);
+  // A picker puts the switch of its views before it (`barHome`).
+  overlayStart.append(levels);
   const popId = ctx.id();
   // Best available seats, with every pointer: the best-available form in a popover. With a coarse pointer the fit button
   // comes after it, once the map is zoomed. While there is no map to choose from it is `aria-disabled` (`showControls`),
@@ -313,7 +293,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
   barFit.hidden = true;
   overlayEnd.append(bestOpen, barFit);
   overlay.append(overlayStart, overlayEnd);
-  // Empty here: a host's own element, under the bar.
+  // Empty here: a host's own element, under the bar, which a picker puts in it (`setOverlay`).
   const slot = make(doc, 'div', 'sp-overlay-slot');
   const stage = make(doc, 'div', 'sp-map-stage');
   const canvas = make(doc, 'canvas', 'sp-canvas', { 'aria-hidden': 'true' });
@@ -1513,6 +1493,14 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void, levelSlot: H
     update,
     seatName,
     bestHome: pop,
+    // As Best available seats does; and where the popover is open already, the focus goes back into it.
+    openBest: () => {
+      if (!bestUsable()) ctx.act(() => undefined);
+      else if (pop.hidden) setPopOpen(true);
+      else pop.querySelector<HTMLElement>('select, input, button')?.focus();
+    },
+    barHome: overlayStart,
+    slot,
     seatButton: () => undefined,
     open: (placeId) => {
       // A seat of the hold in a section that is not loaded is to be removed: the map goes to its section and opens it.
