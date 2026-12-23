@@ -26,8 +26,9 @@
 //                seat of a place with no entry in `taken` is never drawn
 //                as a chair coloured free
 //
-// While a band is highlighted, every other band's twin is 70% toward
-// #2a2a2e. A wheelchair space has no chair: a rounded tile of its cell in its
+// While a band is highlighted, the twin of every chair sold in another band
+// is 70% toward #2a2a2e: a seat is sold in the band its host says (`bandOf`,
+// the map's overlay for the seat or its place), else in its own category. A wheelchair space has no chair: a rounded tile of its cell in its
 // colour at 85% over the carpet, with a white figure and its plaque.
 //
 // Drawing on demand: `update` answers whether a frame is owed, which is so
@@ -77,8 +78,12 @@ import { PLAQUE, cellUv, createPlaques, plaqueAtlas, plaqueSize } from './plaque
 
 export interface VenueScene {
   readonly scene: Scene;
-  /** Draws the seats in these states: `held` the hold's seats in their order, a band highlighted, the focused seat and the one under a mouse. Answers whether a frame is owed. */
-  update(states: (seatId: string) => SeatDrawState, held: ReadonlySet<string>, highlight: string | null, focused: string | null, hover: string | null): boolean;
+  /**
+   * Draws the seats in these states: `held` the hold's seats in their order, a band highlighted, the focused seat and the
+   * one under a mouse; `bandOf`, the band a seat of a place is sold in where it is not its own, which the highlight goes
+   * by. Answers whether a frame is owed.
+   */
+  update(states: (seatId: string) => SeatDrawState, held: ReadonlySet<string>, highlight: string | null, focused: string | null, hover: string | null, bandOf?: (placeId: string, seatId: string) => string | undefined): boolean;
   /** The whole venue, or the view from `viewedSeat`; the levels drawn. */
   setView(mode: 'overview' | 'seat', viewedSeat: string | null, shownLevels: ReadonlySet<string>): void;
   /** Puts each chair in the bucket of its distance from the camera, and the plaques at its pitch: when the camera settles, not at each frame. */
@@ -739,7 +744,7 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
 
   return {
     scene,
-    update(states, heldNow, highlight, focusedNow, hover) {
+    update(states, heldNow, highlight, focusedNow, hover, bandOf) {
       if (last !== null && last.states === states && last.held === heldNow && last.highlight === highlight && last.focused === focusedNow && last.hover === hover) return ringCount > 0 && !options.reducedMotion();
       last = { states, held: heldNow, highlight, focused: focusedNow, hover };
       let changed = false;
@@ -767,7 +772,7 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
           mark = PLAQUE.yours;
         } else {
           paint.copy(twinOf(seat.category));
-          if (highlight !== null && seat.category !== highlight) paint.lerp(DIM, 0.7);
+          if (highlight !== null && (bandOf?.(seat.placeId, seat.id) ?? seat.category) !== highlight) paint.lerp(DIM, 0.7);
           if (state === 'releasing') mark = PLAQUE.releasing;
           else if (state === 'free' && focusedNow === seat.id) {
             shine = HOVER_GLOW;

@@ -3,13 +3,13 @@
 // shown, where the rows' letters are, and that none is shown in the view from
 // a seat, driven through `createLabels` and through the view the entry mounts.
 
-import { PerspectiveCamera, Vector3 } from 'three';
+import { Color, PerspectiveCamera, Vector3 } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PickerState } from '../picker/index';
 import { sample } from '../picker/rig.test';
 import { placeCamera } from './camera';
 import { LABELS_MOST, ROW_LETTERS_PX, captionAnchors, createLabels, labelSpots, stagePoint, type LabelSpot } from './labels';
-import { seatOf, stateOf } from './scene-rig.test';
+import { COLOURS, expectColour, instanceOf, seatOf, stateOf, type Built } from './scene-rig.test';
 import { WORDS, drag, drawnAt, expectAt, geometryOf, labelAt, mounted, shownLabels, wheel, type Mounted } from './view-rig.test';
 
 vi.mock('three', async (importOriginal) => {
@@ -278,6 +278,63 @@ describe('the labels', () => {
     m.update({ ...m.state(), map } as unknown as PickerState);
     await m.advance(50);
     expect(area()).toEqual([['Place GA1BandFree: 2', '']]);
+  });
+
+  /** The colour of the chair at a seat, as the last frame of a mounted view drew it. */
+  const chairColour = (m: Mounted, id: string): Color => {
+    const [found] = instanceOf({ scene: { scene: m.scene() }, geometry: geometryOf(m.state()) } as unknown as Built, 'chairs:', id);
+    if (found === undefined) throw new Error(`no chair at ${id}`);
+    const made = new Color();
+    found.mesh.getColorAt(found.index, made);
+    return made;
+  };
+
+  it("the chairs of a section the map's overlay sells in another band are dimmed by that band, as its caption is: whole under its highlight, dimmed under the chart's", async () => {
+    // theatre-50: S1 in band A, S2 in band B, every seat free. The overlay sells S2 in band C.
+    const m = await mounted(THEATRE, { preset: 'desktop', state: stateOf(THEATRE), run: 3000 });
+    ended.push(() => m.view.dispose());
+    const colour = (id: string): Color => chairColour(m, id);
+    const dim = (twin: string): Color => new Color(twin).lerp(new Color('#2a2a2e'), 0.7);
+    const [A, B] = [COLOURS.chairs.A ?? '', COLOURS.chairs.B ?? ''];
+    const caption = (): string => shownLabels(m.view, 'caption').find((label) => (label.textContent ?? '').includes('S2'))?.style.getPropertyValue('opacity') ?? 'none';
+    const map = { state: 'on_sale', chartHash: '', chartPath: '/chart.json', categories: {}, rules: { holdSeconds: 600, maxSeatsPerOrder: 10 }, overlay: { sections: { S2: 'C' } } };
+    // Without the overlay, under B's highlight: S2 whole, S1 dimmed.
+    m.update({ ...m.state(), highlight: 'B' } as PickerState);
+    await m.advance(50);
+    expectColour(colour('S2-D-4'), new Color(B), 'S2 under B, no overlay');
+    expectColour(colour('S1-B-4'), dim(A), 'S1 under B, no overlay');
+    // Sold in C: under C's highlight S2's chairs are whole, as its caption is; under B's they are dimmed with it.
+    m.update({ ...m.state(), map, highlight: 'C' } as unknown as PickerState);
+    await m.advance(50);
+    expectColour(colour('S2-D-4'), new Color(B), 'S2 sold in C, under C');
+    expectColour(colour('S1-B-4'), dim(A), 'S1 under C');
+    expect(caption()).toBe('');
+    m.update({ ...m.state(), highlight: 'B' } as PickerState);
+    await m.advance(50);
+    expectColour(colour('S2-D-4'), dim(B), 'S2 sold in C, under B');
+    expect(caption()).toBe('0.4');
+  });
+
+  it("a chair whose seat has a band of its own goes by it, as the map's seat does, unless the overlay names the seat or its place", async () => {
+    // mixed-floor: S1 of band A with its Row 1 in band P; T1 of band B with T1-1 in band P. P has no chair colour of its own.
+    const MIXED = sample('mixed-floor');
+    const m = await mounted(MIXED, { preset: 'desktop', state: stateOf(MIXED), run: 3000 });
+    ended.push(() => m.view.dispose());
+    const dim = (twin: string): Color => new Color(twin).lerp(new Color('#2a2a2e'), 0.7);
+    const [A, B, P] = [COLOURS.chairs.A ?? '', COLOURS.chairs.B ?? '', COLOURS.chairDefault];
+    m.update({ ...m.state(), highlight: 'P' } as PickerState);
+    await m.advance(50);
+    expectColour(chairColour(m, 'S1-1-3'), new Color(P), 'Row 1, band P, under P');
+    expectColour(chairColour(m, 'T1-1'), new Color(P), 'T1-1, band P, under P');
+    expectColour(chairColour(m, 'S1-2-3'), dim(A), 'Row 2, band A, under P');
+    expectColour(chairColour(m, 'T1-2'), dim(B), 'T1-2, band B, under P');
+    // The overlay sells one seat of Row 2 in P, and T1 in A: the seat named goes by it, and so does every seat of T1.
+    const map = { state: 'on_sale', chartHash: '', chartPath: '/chart.json', categories: {}, rules: { holdSeconds: 600, maxSeatsPerOrder: 10 }, overlay: { seats: { 'S1-2-3': 'P' }, sections: { T1: 'A' } } };
+    m.update({ ...m.state(), map } as unknown as PickerState);
+    await m.advance(50);
+    expectColour(chairColour(m, 'S1-2-3'), new Color(A), 'Row 2 seat sold in P, under P');
+    expectColour(chairColour(m, 'S1-2-4'), dim(A), 'Row 2 seat of A, under P');
+    expectColour(chairColour(m, 'T1-1'), dim(P), 'T1-1 sold in A, under P');
   });
 
   it('a highlight that changes no chair still draws a frame, so that the captions follow it', async () => {

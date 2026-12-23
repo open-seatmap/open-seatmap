@@ -38,8 +38,10 @@
 //   hidden; the view from a seat shows them all, with the house lights at
 //   35%, fading over the flight in and back over the flight out.
 // - While a band is highlighted, the captions of the places sold in another
-//   band are at 40%: a place is sold in the band the map's overlay names for
-//   it, else in the chart's.
+//   band are at 40%, and the chairs of the seats sold in another band are
+//   dimmed, by the map's rule: a place is sold in the band the map's overlay
+//   names for it, else in the chart's; a seat in the band the overlay names
+//   for it or its place, else in the chart's own for the seat.
 // - A lost context is `onFailure('WEBGL_CONTEXT_LOST')`, once; one given back
 //   brings nothing back. The frame watch moves a slow device to the lite tier
 //   and a slower one to `onFailure('TOO_SLOW')`, by the time from one frame
@@ -254,12 +256,18 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
     const at = ids.indexOf(state.level ?? '');
     return new Set(dest()?.mode === 'seat' || at < 0 ? ids : ids.slice(0, at + 1));
   };
-  /** The band a section or standing area is sold in: the text the map's overlay has for it, else the chart's. */
-  const categoryOf = (id: string): string | undefined => {
-    const sold: unknown = state.map?.overlay?.sections;
-    const named: unknown = typeof sold === 'object' && sold !== null && Object.prototype.hasOwnProperty.call(sold, id) ? (sold as Record<string, unknown>)[id] : undefined;
-    return typeof named === 'string' ? named : categories.get(id);
+  /** The band the map's overlay sells a seat or a place in, as the map reads it: the seat's own, else its place's; none where it names neither. */
+  const soldAs = (placeId: string, seatId?: string): string | undefined => {
+    const overlay: unknown = state.map?.overlay;
+    const named = (group: 'seats' | 'sections', id: string | undefined): string | undefined => {
+      const ids: unknown = typeof overlay === 'object' && overlay !== null ? (overlay as Record<string, unknown>)[group] : undefined;
+      const value: unknown = id !== undefined && typeof ids === 'object' && ids !== null && Object.prototype.hasOwnProperty.call(ids, id) ? (ids as Record<string, unknown>)[id] : undefined;
+      return typeof value === 'string' ? value : undefined;
+    };
+    return named('seats', seatId) ?? named('sections', placeId);
   };
+  /** The band a section or standing area is sold in: the one the map's overlay names for it, else the chart's. */
+  const categoryOf = (id: string): string | undefined => soldAs(id) ?? categories.get(id);
 
   function place(pose: Pose): void {
     const size = room.getSize(new Vector3()).length();
@@ -289,7 +297,7 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
     if (changed) scene.setView(to.mode, to.mode === 'seat' ? to.id : null, levels);
     viewKey = key;
     const shown = state as Shown;
-    return scene.update(states, held, shown.highlight ?? null, shown.focused ?? null, hover) || changed;
+    return scene.update(states, held, shown.highlight ?? null, shown.focused ?? null, hover, soldAs) || changed;
   }
 
   function request(): void {
