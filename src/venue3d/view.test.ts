@@ -145,6 +145,42 @@ describe('the view', () => {
     expectAt(m.eye(), orbitPose(fitted).eye);
   });
 
+  it("a key pressed with Ctrl, Cmd or Alt is the page's: it is not taken and moves nothing, over the whole venue and from a seat; Shift's + still zooms", async () => {
+    const m = await mounted(THEATRE, { preset: 'panel' });
+    ended.push(() => m.view.dispose());
+    const press = (init: KeyboardEventInit): boolean => {
+      const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+      m.view.element.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const chords: KeyboardEventInit[] = [
+      { key: '=', ctrlKey: true },
+      { key: '-', ctrlKey: true },
+      { key: '+', ctrlKey: true, shiftKey: true },
+      { key: '=', metaKey: true },
+      { key: '-', metaKey: true },
+      { key: 'ArrowLeft', altKey: true },
+      { key: 'ArrowRight', metaKey: true },
+      { key: 'ArrowUp', ctrlKey: true },
+      { key: 'Home', metaKey: true },
+      { key: 'Escape', altKey: true },
+    ];
+    for (const place of ['overview', 'seat'] as const) {
+      if (place === 'seat') {
+        m.view.show('seat', 'S1-C-5');
+        await m.advance(1600);
+      }
+      const [eye, fov, looked] = [m.eye().clone(), m.camera().fov, m.view.inspect()];
+      for (const chord of chords) expect([chord, press(chord)]).toEqual([chord, false]);
+      await m.advance(1300);
+      expectAt(m.eye(), eye);
+      expect([m.camera().fov, m.view.inspect().mode, m.view.inspect().yaw, m.view.inspect().pitch]).toEqual([fov, place, looked.yaw, looked.pitch]);
+    }
+    expect(press({ key: '+', shiftKey: true })).toBe(true);
+    await m.advance(300);
+    expect(m.camera().fov).toBeLessThan(m.view.inspect().fovDeg * 1.35 - 1);
+  });
+
   it('the house lights fall to 35% in the seat view and come back on the way out', async () => {
     const m = await mounted(THEATRE, { preset: 'panel' });
     ended.push(() => m.view.dispose());
@@ -214,7 +250,7 @@ describe('the view', () => {
     const arena = await mounted(ARENA, { preset: 'panel', state: split(ARENA), run: 3000 });
     ended.push(() => arena.view.dispose());
     expect(arena.opened).toEqual([]);
-    for (let k = 0; k < 4; k += 1) arena.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -300, clientX: 200, clientY: 230, bubbles: true, cancelable: true }));
+    for (let k = 0; k < 4; k += 1) arena.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -400, clientX: 200, clientY: 230, bubbles: true, cancelable: true }));
     await arena.advance(400);
     const inPicture = (least: number, within: number): string[] => [...reach(arena.state(), arena.camera(), 300, least)].filter(([, off]) => off <= within).map(([id]) => id);
     expect(inPicture(4, 1).length).toBeGreaterThan(0);
@@ -223,7 +259,7 @@ describe('the view', () => {
     // it 3.6 px apart are kept; among them some just past its edge and some just under 4 px apart.
     let before = openNow(arena);
     drag(arena.canvas, 120, 0, { shiftKey: true });
-    arena.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: Math.log(1.05) / 0.002, clientX: 200, clientY: 150, bubbles: true, cancelable: true }));
+    arena.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: Math.log(1.05) / 0.0015, clientX: 200, clientY: 150, bubbles: true, cancelable: true }));
     await arena.advance(400);
     const kept = before.filter((id) => inPicture(3.6, 1.5).includes(id) && !inPicture(4, 1).includes(id));
     expect(kept.filter((id) => !inPicture(3.6, 1).includes(id)).length).toBeGreaterThan(0);
@@ -231,7 +267,7 @@ describe('the view', () => {
     expect(sorted(openNow(arena))).toEqual(sorted([...new Set([...inPicture(4, 1), ...kept])]));
     // Farther out: those near the picture but drawn closer than 3.6 px are closed.
     before = openNow(arena);
-    arena.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: Math.log(1.25) / 0.002, clientX: 200, clientY: 150, bubbles: true, cancelable: true }));
+    arena.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: Math.log(1.25) / 0.0015, clientX: 200, clientY: 150, bubbles: true, cancelable: true }));
     await arena.advance(400);
     expect(before.filter((id) => inPicture(0, 1.5).includes(id) && !inPicture(3.6, 1.5).includes(id)).length).toBeGreaterThan(0);
     const still = before.filter((id) => inPicture(3.6, 1.5).includes(id) && !inPicture(4, 1).includes(id));

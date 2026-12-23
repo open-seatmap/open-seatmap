@@ -331,3 +331,30 @@ it('a resize or a new placement fits the whole venue again where the buyer has n
   expect([m.view.inspect().yaw, m.view.inspect().pitch]).toEqual([moved.yaw, moved.pitch]);
   expect(m.heard.cameras[m.heard.cameras.length - 1]).toEqual({ mode: 'overview', moved: true });
 });
+
+// The wheel's rate.
+it("a wheel zooms by exp(deltaY × 0.0015): the whole venue dollies by it about the floor under the pointer, and the view from a seat narrows by it; a line of a wheel is 16 px; a trackpad's pinch, a wheel with Ctrl, keeps the gestures' rate", async () => {
+  const state = stateOf(THEATRE);
+  const m = await mounted(THEATRE, { preset: 'panel', state });
+  ended.push(() => m.view.dispose());
+  const fitted = fittedOf(state, 'panel');
+  // Over the orbit's point, drawn in the middle of the panel's rectangle: the dolly about it leaves it where it is.
+  const [x, y] = [INSETS.panel.left + (400 - INSETS.panel.left - INSETS.panel.right) / 2, INSETS.panel.top + (300 - INSETS.panel.top - INSETS.panel.bottom) / 2];
+  const distance = (): number => m.eye().distanceTo(fitted.at);
+  const turn = async (init: WheelEventInit): Promise<number> => {
+    const before = distance();
+    m.canvas.dispatchEvent(new WheelEvent('wheel', { clientX: x, clientY: y, bubbles: true, cancelable: true, ...init }));
+    await m.advance(50);
+    return distance() / before;
+  };
+  expect(await turn({ deltaY: -100 })).toBeCloseTo(Math.exp(-100 * 0.0015), 6);
+  expect(await turn({ deltaY: 100 })).toBeCloseTo(Math.exp(100 * 0.0015), 6);
+  expect(await turn({ deltaY: 3, deltaMode: 1 })).toBeCloseTo(Math.exp(48 * 0.0015), 6);
+  expect(await turn({ deltaY: -10, ctrlKey: true })).toBeCloseTo(Math.exp(-10 * 0.01), 6);
+  m.view.show('seat', 'S1-C-5');
+  await m.advance(1600);
+  const fov = m.camera().fov;
+  wheel(m.canvas, -100, 200, 150);
+  await m.advance(50);
+  expect(m.camera().fov / fov).toBeCloseTo(Math.exp(-100 * 0.0015), 9);
+});

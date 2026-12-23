@@ -9,7 +9,7 @@ import type { PickerState } from '../picker/index';
 import { sample } from '../picker/rig.test';
 import { LABELS_MOST, ROW_LETTERS_PX, captionAnchors, createLabels, stagePoint, type LabelSpot } from './labels';
 import { stateOf } from './scene-rig.test';
-import { drag, drawnAt, geometryOf, mounted, shownLabels, wheel, type Mounted } from './view-rig.test';
+import { WORDS, drag, drawnAt, geometryOf, mounted, shownLabels, wheel, type Mounted } from './view-rig.test';
 
 vi.mock('three', async (importOriginal) => {
   const three = await importOriginal<typeof import('three')>();
@@ -145,6 +145,30 @@ describe('the labels', () => {
     // An overlay that names no text for a place leaves it in the chart's category.
     expect(await faintness('A', { S1: 7 } as unknown as Record<string, string>)).toEqual({ Yours: '', Stage: '', [S1]: '', [GA1]: '0.4' });
     expect(await faintness(null)).toEqual({ Yours: '', Stage: '', [S1]: '', [GA1]: '' });
+  });
+
+  it("an update that changes a caption's words or its place's band, and no chair, draws a frame, so that the captions follow it", async () => {
+    // mixed-floor, nothing held (no ring calls for frames): GA1, a standing area in band C, says what is free in it.
+    const MIXED = sample('mixed-floor');
+    let free = 'Free: 3';
+    vi.spyOn(WORDS, 'caption').mockImplementation((placeId) => ({ title: `Place ${placeId}`, detail: 'Band', free }));
+    const m = await mounted(MIXED, { preset: 'desktop', state: stateOf(MIXED), run: 3000 });
+    ended.push(() => m.view.dispose());
+    const area = (): [string, string][] => shownLabels(m.view, 'caption').filter((label) => (label.textContent ?? '').includes('GA1')).map((label) => [label.textContent ?? '', label.style.getPropertyValue('opacity')]);
+    expect(area()).toEqual([['Place GA1BandFree: 3', '']]);
+    // Two places of GA1 are free now: the host's words say so, and the state is another; no chair changes.
+    free = 'Free: 2';
+    m.update({ ...m.state(), free: { GA1: { C: 2 } } } as unknown as PickerState);
+    await m.advance(50);
+    expect(area()).toEqual([['Place GA1BandFree: 2', '']]);
+    // Under A's highlight GA1 is faint; the map's overlay then sells it in A, and it is whole.
+    m.update({ ...m.state(), highlight: 'A' } as PickerState);
+    await m.advance(50);
+    expect(area()).toEqual([['Place GA1BandFree: 2', '0.4']]);
+    const map = { state: 'on_sale', chartHash: '', chartPath: '/chart.json', categories: {}, rules: { holdSeconds: 600, maxSeatsPerOrder: 10 }, overlay: { sections: { GA1: 'A' } } };
+    m.update({ ...m.state(), map } as unknown as PickerState);
+    await m.advance(50);
+    expect(area()).toEqual([['Place GA1BandFree: 2', '']]);
   });
 
   it('a highlight that changes no chair still draws a frame, so that the captions follow it', async () => {

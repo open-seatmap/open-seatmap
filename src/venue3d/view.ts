@@ -9,9 +9,10 @@
 //   the new one is done. Nothing is thrown at the host: a build that fails is
 //   `onFailure('BUILD_FAILED')`.
 // - A frame is drawn only when something drawn changed, the camera moved, a
-//   flight runs or a held seat's ring pulses; none while the view is
-//   inactive, off the screen or in a hidden tab. `onReady()` follows the first
-//   frame drawn.
+//   flight runs or a held seat's ring pulses, or, while the labels are shown,
+//   the host hands over a state (a caption's words come from it); none while
+//   the view is inactive, off the screen or in a hidden tab. `onReady()`
+//   follows the first frame drawn.
 // - It opens, through the store it is handed, each section and table that is
 //   in the picture, at its floor or at its chairs' tops, where its seats are
 //   drawn `DOTS_FROM_PX` apart or more, and in the view from a seat each one
@@ -24,12 +25,14 @@
 // - A drag orbits the whole venue, or turns the view from a seat; two
 //   fingers, the right button or the shift key move the point it orbits; a
 //   pinch or a wheel dollies (about the floor under the pointer) or narrows
-//   the field of view; a tap picks a seat while picking is on and the whole
-//   venue is shown. Every pointer is ignored while the camera flies.
+//   the field of view, a wheel by exp(deltaY × 0.0015); a tap picks a seat
+//   while picking is on and the whole venue is shown. Every pointer is
+//   ignored while the camera flies.
 // - Keys, while the element has the focus: the arrows turn by 5° (4° up and
 //   down), + and - zoom a step, Home flies to the whole venue, and the
 //   Escape key lands a flight, or leaves the view from a seat, and is then
-//   taken, so that a host's own handler of the key does nothing more.
+//   taken, so that a host's own handler of the key does nothing more. A key
+//   with Ctrl, Cmd or Alt is left to the page.
 // - Over the whole venue the levels above the one the state shows are
 //   hidden; the view from a seat shows them all, with the house lights at
 //   35%, fading over the flight in and back over the flight out.
@@ -71,6 +74,8 @@ const KEY_TURN = MathUtils.degToRad(5);
 const KEY_TILT = MathUtils.degToRad(4);
 const ORBIT_TURN = 0.0055;
 const ORBIT_TILT = 0.0045;
+/** How much a wheel zooms for each pixel it turns, `exp(-deltaY × rate)`, at most twice either way in one turn; a line of it is 16 px and a page the picture's height. */
+const WHEEL_RATE = 0.0015;
 /** How far past the picture's edge a place stays open, as a share of the picture's half. */
 const KEEP = 1.5;
 /** Where a place is seen from: its floor, and its chairs' tops. How near the eye of the view from a seat a place is open, in metres: a turn of the head shows it. */
@@ -217,6 +222,8 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
   /** Whether a drag or a pinch of the buyer's moved the camera since the last frame; whether the gesture now is a wheel's. */
   let stirred = false;
   let wheeled = false;
+  /** The zoom of the wheel's turn now, at the venue's rate. */
+  let turned: number | null = null;
   let viewKey = '';
   let told = '';
   let buildTimer: ReturnType<typeof setTimeout> | undefined;
@@ -234,6 +241,8 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
   const poseOf = (c: Cam): Pose => (c.mode === 'overview' ? orbitPose(c.orbit) : lookPose(c.look));
   const drawable = (): boolean => !gone && !failed && active && seen && !doc.hidden && scene !== null && cam !== null;
   const focal = (fov: number): number => h / 2 / Math.tan(MathUtils.degToRad(fov) / 2);
+  /** Whether the labels are shown: over the whole venue, and on a flight to it. */
+  const labelled = (): boolean => cam?.mode === 'overview' && (trip === null || trip.to.mode === 'overview');
   const shownLevels = (): Set<string> => {
     const ids = state.levels.map((level) => level.id);
     const at = ids.indexOf(state.level ?? '');
@@ -309,7 +318,7 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
     const stageLabel = stage === null || stage === undefined ? undefined : state.index?.levels.find((level) => level.id === stage.levelId)?.shapes?.[stage.shapeIndex]?.label;
     const levels = shownLevels();
     const highlight = (state as Shown).highlight ?? null;
-    labels.draw(g !== null && cam.mode === 'overview' && (trip === null || trip.to.mode === 'overview') ? labelSpots({ g, anchors, seats, words: options.words, camera, w, h, shown: (id) => levels.has(id), held, hover, stageLabel, highlight, categoryOf }) : []);
+    labels.draw(g !== null && labelled() ? labelSpots({ g, anchors, seats, words: options.words, camera, w, h, shown: (id) => levels.has(id), held, hover, stageLabel, highlight, categoryOf }) : []);
     if (!ready) {
       ready = true;
       options.onReady();
@@ -608,8 +617,17 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
   }
 
   const on = { signal: listen.signal };
-  // Around the gestures' own listener of the wheel: whether the zoom it makes is a wheel's.
-  canvas.addEventListener('wheel', () => (wheeled = true), on);
+  // Around the gestures' own listener of the wheel: whether the zoom it makes is a wheel's, and, for a wheel without
+  // Ctrl (with it, a trackpad's pinch), the zoom of the venue's own rate in its place.
+  canvas.addEventListener(
+    'wheel',
+    (event) => {
+      wheeled = true;
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvas.clientHeight || 800 : 1;
+      turned = event.ctrlKey ? null : MathUtils.clamp(Math.exp(-event.deltaY * unit * WHEEL_RATE), 0.5, 2);
+    },
+    on,
+  );
   const stopGestures = createGestures(canvas, {
     onPan(dx, dy, info) {
       if (trip !== null || cam === null) return;
@@ -628,7 +646,7 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
     onZoom(factor, x, y) {
       if (trip !== null) return;
       stirred ||= !wheeled;
-      zoomBy(factor, 0, x, y);
+      zoomBy(turned ?? factor, 0, x, y);
     },
     onTap(x, y, pointerType) {
       const found = picked(x, y, pointerType === 'touch' || pointerType === 'pen');
@@ -637,7 +655,14 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
       if (area !== null) options.onAreaTap(area);
     },
   }, { buttons: 'any' });
-  canvas.addEventListener('wheel', () => (wheeled = false), on);
+  canvas.addEventListener(
+    'wheel',
+    () => {
+      wheeled = false;
+      turned = null;
+    },
+    on,
+  );
   canvas.addEventListener(
     'pointermove',
     (event) => {
@@ -669,7 +694,8 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
   root.addEventListener(
     'keydown',
     (event) => {
-      if (cam === null) return;
+      // A key with Ctrl, Cmd or Alt is the browser's or the page's (a zoom of the page, a step in its history).
+      if (cam === null || event.ctrlKey || event.metaKey || event.altKey) return;
       const key = event.key;
       const arrow = ARROWS[key];
       const act =
@@ -707,8 +733,6 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
   return {
     element: root,
     update(next, nextHeld) {
-      // A highlight moved is a frame owed for the captions, where it changes no chair.
-      const lit = ((next as Shown).highlight ?? null) !== ((state as Shown).highlight ?? null);
       const before = [...shownLevels()].join(' ');
       state = next;
       held = nextHeld;
@@ -719,7 +743,9 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
         place(poseOf(cam));
         sync();
       }
-      if (paint() || lit) request();
+      // While the labels are shown, every state is a frame owed: a caption's words (what is free, a price) and its
+      // place's band come from the state, and change no chair.
+      if (paint() || labelled()) request();
     },
     setPlacement(next) {
       placement = next;
