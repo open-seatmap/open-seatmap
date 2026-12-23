@@ -42,9 +42,13 @@
 // - A lost context is `onFailure('WEBGL_CONTEXT_LOST')`, once; one given back
 //   brings nothing back. The frame watch moves a slow device to the lite tier
 //   and a slower one to `onFailure('TOO_SLOW')`, by the time from one frame
-//   of motion to the next: frames of a flight, or that draw a drag or a pinch
-//   (where motion is reduced too); a key's turn and a wheel's notch, which
-//   come at the pace of the hand, are not timed.
+//   of a flight, a drag or a pinch (where motion is reduced too) to the next,
+//   where the one asked for the next as it was drawn, so that the time is the
+//   device's. A flight's frames do so; a drag's and a pinch's do so while the
+//   watch still judges, from their first move of the camera until a pointer
+//   is lifted, still or not. A frame asked for by an input (a move of the
+//   pointer, a key's turn, a wheel's notch) comes at the pace of the hand,
+//   and is not timed.
 
 import { Box3, MathUtils, PerspectiveCamera, Plane, Raycaster, Vector2, Vector3, WebGLRenderer, type InstancedMesh, type Material } from 'three';
 import { DOTS_FROM_PX, createGestures, seatStates, type CameraPreset, type PickerState, type PickerStore, type SeatDrawState, type VenueInsets, type VenueView, type VenueViewOptions } from '../picker/index';
@@ -218,9 +222,11 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
   let hoverFrame = 0;
   let frames = 0;
   let lastAt = 0;
-  let lastMoving = false;
-  /** Whether a drag or a pinch of the buyer's moved the camera since the last frame. */
-  let stirred = false;
+  /** Whether a draw runs now, and whether the frame asked for was asked for by one: then the time between the two is the device's. */
+  let drawing = false;
+  let chained = false;
+  /** Whether a drag or a pinch is under way: from a move of the camera it makes until a pointer is lifted. */
+  let gesturing = false;
   /** The wheel's turn the gestures zoom by now: `undefined` for none, `null` for one with Ctrl (a trackpad's pinch), else its zoom at the venue's rate. */
   let wheelTurn: number | null | undefined;
   let viewKey = '';
@@ -286,33 +292,42 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
   }
 
   function request(): void {
-    if (frame === 0 && drawable()) frame = win.requestAnimationFrame(draw);
+    if (frame !== 0 || !drawable()) return;
+    frame = win.requestAnimationFrame(draw);
+    chained = drawing;
   }
 
   function draw(): void {
     frame = 0;
+    const asked = chained;
     if (!drawable() || scene === null || cam === null) return;
     const t = now();
     const flying = trip;
-    if (flying !== null) {
-      // A flight's time runs from its first frame.
-      if (flying.t0 < 0) flying.t0 = t;
-      const share = flying.ms > 0 ? (t - flying.t0) / flying.ms : 1;
-      place(flying.path(share));
-      if (flying.lights !== null) scene.setHouseLights(flying.lights[0] + (flying.lights[1] - flying.lights[0]) * easeInOut(Math.min(1, share)));
-      if (share >= 1) land();
-      else request();
-    } else place(poseOf(cam));
-    if (paint()) request();
-    renderer.render(scene.scene, camera);
-    frames += 1;
-    // A frame of motion is one of a flight, or one that draws a drag or a pinch: from one such frame to the next is a
-    // frame time. A key's turn and a wheel's notch come at the pace of the hand, not of the device, and are not.
-    const moving = flying !== null || stirred;
-    stirred = false;
-    if (moving && lastMoving) watch.frame(t - lastAt, true);
-    lastMoving = moving;
-    lastAt = t;
+    drawing = true;
+    try {
+      if (flying !== null) {
+        // A flight's time runs from its first frame.
+        if (flying.t0 < 0) flying.t0 = t;
+        const share = flying.ms > 0 ? (t - flying.t0) / flying.ms : 1;
+        place(flying.path(share));
+        if (flying.lights !== null) scene.setHouseLights(flying.lights[0] + (flying.lights[1] - flying.lights[0]) * easeInOut(Math.min(1, share)));
+        if (share >= 1) land();
+        else request();
+      } else place(poseOf(cam));
+      if (paint()) request();
+      renderer.render(scene.scene, camera);
+      frames += 1;
+      // A frame time is the time from a frame of a flight, a drag or a pinch to the next, where that one asked for it:
+      // the frames come back to back, at the device's pace. A frame asked for by an input (a move of the pointer, a
+      // key's turn, a wheel's notch) comes at the pace of the hand, and is not timed.
+      if ((flying !== null || gesturing) && asked) watch.frame(t - lastAt, true);
+      lastAt = t;
+      // While a drag or a pinch is under way and the watch still judges the device, each frame asks for the next, as a
+      // flight's does; once a tier is kept, a gesture draws only the frames its moves ask for.
+      if (gesturing && watch.judging()) request();
+    } finally {
+      drawing = false;
+    }
     const stage = g?.stage;
     const stageLabel = stage === null || stage === undefined ? undefined : state.index?.levels.find((level) => level.id === stage.levelId)?.shapes?.[stage.shapeIndex]?.label;
     const levels = shownLevels();
@@ -635,7 +650,8 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
   const stopGestures = createGestures(canvas, {
     onPan(dx, dy, info) {
       if (trip !== null || cam === null) return;
-      stirred = true;
+      // A pinch's every move pans too, by its midpoint's move.
+      gesturing = true;
       if (cam.mode === 'seat') {
         const rate = MathUtils.degToRad(cam.look.fov) / h;
         return turn(dx * rate, dy * rate);
@@ -649,7 +665,6 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
     },
     onZoom(factor, x, y) {
       if (trip !== null) return;
-      stirred ||= wheelTurn === undefined;
       zoomBy(wheelTurn ?? factor, 0, x, y);
     },
     onTap(x, y, pointerType) {
@@ -660,6 +675,7 @@ export function createVenueView(element: HTMLElement, store: PickerStore, option
     },
   }, { buttons: 'any' });
   canvas.addEventListener('wheel', () => (wheelTurn = undefined), on);
+  for (const lifted of ['pointerup', 'pointercancel'] as const) canvas.addEventListener(lifted, () => (gesturing = false), on);
   canvas.addEventListener(
     'pointermove',
     (event) => {

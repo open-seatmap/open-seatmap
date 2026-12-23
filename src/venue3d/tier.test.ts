@@ -49,4 +49,23 @@ describe('the frame watch', () => {
     moving(slow, many(60, 41));
     expect(off).toEqual(['off']);
   });
+
+  it('says whether it still judges: until a tier is kept or 3D is off, and again on lite after a move from full', () => {
+    const kept = createFrameWatch(() => undefined);
+    expect(kept.judging()).toBe(true);
+    kept.frame(100, false);
+    moving(kept, many(59, 16));
+    expect(kept.judging()).toBe(true);
+    moving(kept, [16]);
+    expect(kept.judging()).toBe(false);
+
+    const down = createFrameWatch(() => undefined);
+    moving(down, many(60, 30));
+    expect([down.tier(), down.judging()]).toEqual(['lite', true]);
+    moving(down, many(60, 30));
+    expect([down.tier(), down.judging()]).toEqual(['lite', false]);
+    const off = createFrameWatch(() => undefined, 'lite');
+    moving(off, many(60, 50));
+    expect(off.judging()).toBe(false);
+  });
 });
