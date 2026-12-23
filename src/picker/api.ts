@@ -326,7 +326,10 @@ export interface VenueView {
   zoomToPitch(seatId: string, pitchPx: number): void;
   /** Where a seat is drawn, in CSS pixels from the element's top left corner; `null` where it is off the screen. */
   project(seatId: string): { x: number; y: number } | null;
-  /** What the view shows and draws now, for a host's tests and its measures. */
+  /**
+   * What the view shows and draws now, for a host's tests and its measures: the draw calls and triangles are its last
+   * frame's picture's, what that frame drew into the full tier's shadow maps left out.
+   */
   inspect(): { mode: 'overview' | 'seat'; fovDeg: number; yaw: number; pitch: number; frames: number; drawCalls: number; triangles: number; tier: 'full' | 'lite' };
   /** `false`: draws nothing and keeps everything. */
   setActive(active: boolean): void;
