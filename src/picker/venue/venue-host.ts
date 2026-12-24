@@ -151,6 +151,8 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
   // Best available seats at the bar's end, and its popover over the stage, which ends above the stage's foot by the
   // bar's inset, as the map's does.
   const best = createBestPop(ctx, element, bar, stage, () => (matches(PHONE_WINDOW) ? 12 : 16));
+  // A press on the stage closes it, as a press on the map's canvas closes the map's: the buyer has gone back to the venue.
+  stage.addEventListener('pointerdown', () => best.set(false), { signal: ctx.signal });
   barEnd.append(best.opener);
   bar.append(barHome, barEnd);
   const foot = make(doc, 'div', 'sp-venue-foot');

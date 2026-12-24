@@ -1403,6 +1403,41 @@ describe('the 3D view inside the picker', () => {
     expect(now()).toBe(false);
   });
 
+  it("a press on the 3D view's stage closes its popover, as a press on the map's canvas closes the map's; a press in the popover leaves it open", async () => {
+    drawable();
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d' });
+    await p.advance();
+    const open = p.container.querySelector<HTMLButtonElement>('.sp-venue-mode .sp-venue .sp-best-open');
+    const pop = p.container.querySelector<HTMLElement>('.sp-venue-mode .sp-venue > .sp-best-pop');
+    const stage = p.container.querySelector<HTMLElement>('.sp-venue-mode .sp-venue > .sp-venue-stage');
+    if (open === null || pop === null || stage === null) throw new Error('no Best available in the 3D bar');
+    const drawing = fake.view.element;
+    expect(stage.contains(drawing)).toBe(true);
+    const press = (target: Element): void => {
+      target.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }));
+      target.dispatchEvent(new Event('pointerup', { bubbles: true, cancelable: true }));
+    };
+    open.click();
+    expect(pop.hidden).toBe(false);
+    // A press in the popover, on its form: it stays open.
+    press(pop.querySelector('select') ?? pop);
+    expect(pop.hidden).toBe(false);
+    expect(p.picker.getState().bestAvailableOpen).toBe(true);
+    // A press on the view, where the buyer turns the camera or picks a chair: it closes.
+    press(drawing);
+    expect(pop.hidden).toBe(true);
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    expect(p.picker.getState().bestAvailableOpen).toBe(false);
+    // And on the stage round the view, its controls among it, as the whole of the map's canvas does.
+    open.click();
+    expect(pop.hidden).toBe(false);
+    press(stage);
+    expect(pop.hidden).toBe(true);
+    expect(p.picker.getState().bestAvailableOpen).toBe(false);
+    expect(writes(p.service)).toEqual([]);
+  });
+
   it("a hold its request made closes the 3D view's popover, and the focus that was in it goes back to its button, as on the map; a refused request leaves it open", async () => {
     drawable();
     const fake = fakeModule();
