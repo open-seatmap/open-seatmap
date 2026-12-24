@@ -3057,6 +3057,49 @@ describe('the viewport', () => {
     expect(Math.abs(after.y + 457.5 / after.scale - (moved.y + 300 / moved.scale))).toBeLessThan(1e-9);
   });
 
+  it('a canvas that shrinks while a seat has the focus pans the least that keeps the seat in the room the bar and the foot leave; with no focus it keeps the middle and the scale', async () => {
+    const r = await mapRig({ picker: { touchPreview: true } });
+    const seat = seatOf(THEATRE, 'S1-B-3');
+    // One tap of a finger takes the map to 44 px; a drag puts the seat low on the canvas, and a tap focuses it.
+    await r.tap(...r.screen(seat.x, seat.y), 'touch');
+    await r.advance(400);
+    await r.frames(1);
+    const [sx, sy] = r.screen(seat.x, seat.y);
+    await r.drag(150 - sx, 760 - sy);
+    await r.advance(400);
+    await r.frames(1);
+    await r.tap(...r.screen(seat.x, seat.y), 'touch');
+    expect(r.state().focused).toBe('S1-B-3');
+    const before = r.last().viewport;
+    const [, bottom] = bandsOf(r);
+    const half = (placeOf(r.last().level, 'S1').pitch * before.scale) / 2;
+    expect(r.screen(seat.x, seat.y)[1]).toBeCloseTo(760, 6);
+    // A sheet takes the lower part: the canvas is 500 tall. Kept at its middle the seat would lie at 760 - 457.5 + 250 =
+    // 552.5, out of it; it is panned up the least, to the foot's band less half its pitch, and not across.
+    r.observer().size(412, 500);
+    await r.frames(1);
+    const after = r.last().viewport;
+    expect(after.scale).toBe(before.scale);
+    const [ax, ay] = r.screen(seat.x, seat.y);
+    expect(ax).toBeCloseTo(150, 6);
+    expect(ay).toBeCloseTo(500 - bottom - half, 6);
+    expect(ay).toBeLessThan(500);
+    // Grown again, the canvas keeps the middle and the scale: nothing is panned for a seat that stays in it.
+    r.observer().size(412, 915);
+    await r.frames(1);
+    const grown = r.last().viewport;
+    expect(Math.abs(grown.y + 457.5 / grown.scale - (after.y + 250 / after.scale))).toBeLessThan(1e-9);
+    // With no focus, a canvas that shrinks keeps the middle and the scale, as before.
+    r.store.focusSeat(null);
+    const free = r.last().viewport;
+    r.observer().size(412, 500);
+    await r.frames(1);
+    const kept = r.last().viewport;
+    expect(kept.scale).toBe(free.scale);
+    expect(Math.abs(kept.x + 206 / kept.scale - (free.x + 206 / free.scale))).toBeLessThan(1e-9);
+    expect(Math.abs(kept.y + 250 / kept.scale - (free.y + 457.5 / free.scale))).toBeLessThan(1e-9);
+  });
+
   it('a level switch while a zoom is on its way lands that zoom on its own level first', async () => {
     const r = await mapRig({ chart: BALCONY, reduced: false });
     const start = r.last().viewport;

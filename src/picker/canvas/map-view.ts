@@ -390,13 +390,35 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
       entry = { viewport: fitBelowLine(level, width, height, measured.top, measured.bottom), touched: false };
       views.set(level.id, entry);
     } else if (entry.viewport.width !== width || entry.viewport.height !== height) {
-      // A new size: fitted again while the buyer has not moved the map, else the same middle at the same scale.
+      // A new size: fitted again while the buyer has not moved the map, else the same middle at the same scale. Smaller,
+      // with the focus on a seat of the level that was in the canvas, panned the least that keeps that seat in it.
       const before = entry.viewport;
       const middleX = before.x + before.width / 2 / before.scale;
       const middleY = before.y + before.height / 2 / before.scale;
       entry.viewport = entry.touched ? { x: middleX - width / 2 / before.scale, y: middleY - height / 2 / before.scale, scale: before.scale, width, height } : refitted(level, width, height);
+      if (width < before.width || height < before.height) entry.viewport = keepFocused(level, before, entry.viewport);
     }
     return entry.viewport;
+  }
+
+  /**
+   * A viewport panned the least that keeps the focused seat's cell (half its place's pitch round its middle) in the
+   * room the bar's band and the foot's leave, as a fit keeps, and across the canvas; centred in that room where it is
+   * smaller than the cell. Unchanged where no seat of the level has the focus, or the seat was not in the canvas before.
+   */
+  function keepFocused(level: ModelLevel, before: Viewport, viewport: Viewport): Viewport {
+    const info = seats.get(state?.focused ?? '');
+    if (info === undefined || levelOfPlace.get(info.placeId) !== level.id) return viewport;
+    const { x, y } = info.seat;
+    const bx = (x - before.x) * before.scale;
+    const by = (y - before.y) * before.scale;
+    if (!(bx >= 0 && bx <= before.width && by >= 0 && by <= before.height)) return viewport;
+    const half = ((level.places.find((place) => place.id === info.placeId)?.pitch ?? level.pitch) * viewport.scale) / 2;
+    const pan = (at: number, low: number, high: number): number =>
+      high - low < 2 * half ? (low + high) / 2 - at : at < low + half ? low + half - at : at > high - half ? high - half - at : 0;
+    const dx = pan((x - viewport.x) * viewport.scale, 0, viewport.width);
+    const dy = pan((y - viewport.y) * viewport.scale, bands.top, viewport.height - bands.bottom);
+    return dx === 0 && dy === 0 ? viewport : { ...viewport, x: viewport.x - dx / viewport.scale, y: viewport.y - dy / viewport.scale };
   }
 
   /**
