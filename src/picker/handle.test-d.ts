@@ -69,6 +69,9 @@ describe('the handle of a picker', () => {
     expectTypeOf<typeof probeVenueTier>().toEqualTypeOf<(doc: Document, options?: { tier?: 'full' | 'lite' }) => VenueTier>();
     expectTypeOf<Picker['setVenuePanel']>().toEqualTypeOf<(element: HTMLElement | null) => void>();
     expectTypeOf<SeatPickerHandle['setVenuePanel']>().toEqualTypeOf<(element: HTMLElement | null) => void>();
+    // The view from a seat of the hold, for a host's own button: the most recent seat where no id is given.
+    expectTypeOf<Picker['viewFromSeat']>().toEqualTypeOf<(seatId?: string) => void>();
+    expectTypeOf<SeatPickerHandle['viewFromSeat']>().toEqualTypeOf<(seatId?: string) => void>();
     // Whether Best available is open, for a host's own button; the store's setter is the views', and optional.
     expectTypeOf<PickerState['bestAvailableOpen']>().toEqualTypeOf<boolean | undefined>();
     expectTypeOf<PickerStore['setBestAvailableOpen']>().toEqualTypeOf<((open: boolean) => void) | undefined>();

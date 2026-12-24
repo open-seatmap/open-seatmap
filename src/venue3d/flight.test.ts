@@ -121,6 +121,46 @@ describe('the flights', () => {
     expectAt(frames[0]?.eye ?? new Vector3(), seatEye('S1-C-5'));
   });
 
+  it("an Escape key a host's own handler took first, its default prevented, neither lands a flight nor leaves the view from a seat; one left to the view still does both", async () => {
+    const m = await mounted(THEATRE, { preset: 'panel', state: stateOf(THEATRE) });
+    ended.push(() => m.view.dispose());
+    // The host's handler, before the view's: it takes the Escape key while `taking` says so, as one that closes a sheet of its own does.
+    let taking = true;
+    const host = (event: KeyboardEvent): void => {
+      if (taking && event.key === 'Escape') event.preventDefault();
+    };
+    document.addEventListener('keydown', host, { capture: true });
+    ended.push(() => document.removeEventListener('keydown', host, { capture: true }));
+    // In flight to a seat: the flight goes on, and lands where it was going in its own time.
+    m.view.show('seat', 'S1-C-5');
+    await m.advance(100);
+    key(m.view, 'Escape');
+    await m.advance(17);
+    expect(m.eye().distanceTo(seatEye('S1-C-5'))).toBeGreaterThan(1e-3);
+    expect(m.view.inspect().mode).toBe('overview');
+    await m.advance(1400);
+    expectAt(m.eye(), seatEye('S1-C-5'));
+    expect(m.view.inspect().mode).toBe('seat');
+    // In the view from the seat: the view stays.
+    const cameras = m.heard.cameras.length;
+    key(m.view, 'Escape');
+    await m.advance(1200);
+    expect(m.view.inspect().mode).toBe('seat');
+    expectAt(m.eye(), seatEye('S1-C-5'));
+    expect(m.heard.cameras).toHaveLength(cameras);
+    // Left to the view: the Escape key lands a flight at once, then leaves the view from a seat, and is taken both times.
+    taking = false;
+    m.view.show('seat', 'S2-E-5');
+    await m.advance(100);
+    expect(key(m.view, 'Escape')).toBe(true);
+    await m.advance(17);
+    expectAt(m.eye(), seatEye('S2-E-5'));
+    expect(m.view.inspect().mode).toBe('seat');
+    expect(key(m.view, 'Escape')).toBe(true);
+    await m.advance(1200);
+    expect(m.view.inspect().mode).toBe('overview');
+  });
+
   it("a zoom step flies 260 ms, straight and eased out (seven eighths of the way at half its time); a tap's zoom flies 380 ms the same way; the view from a seat flies back to the pose of the whole venue the buyer left", async () => {
     const state = stateOf(THEATRE);
     const fitted = fittedOf(state, 'panel');

@@ -1295,6 +1295,157 @@ describe('the 3D view inside the picker', () => {
     expect(order).toEqual([toggle, zoomIn, zoomOut, refit]);
   });
 
+  it("viewFromSeat() from the map shows the 3D view at the view from the most recent seat of the hold, and viewFromSeat(seatId) at that seat of the hold's; it holds nothing", async () => {
+    drawable();
+    const fake = fakeModule();
+    const changes: PickerView[] = [];
+    const p = await page({ venue3d: { load: fake.load }, onViewChange: (view) => changes.push(view) });
+    p.picker.toggleSeat('S1-B-3');
+    await p.advance();
+    p.picker.toggleSeat('S1-B-4');
+    await p.advance();
+    const sent = writes(p.service).length;
+    expect([p.picker.getView(), fake.loads]).toEqual(['map', 0]);
+    p.picker.viewFromSeat();
+    expect(p.picker.getView()).toBe('venue3d');
+    expect(changes).toEqual(['venue3d']);
+    await p.advance();
+    // The one view, mounted in the frame with picking on, opens at the seat's view.
+    expect(fake.mounts).toBe(1);
+    expect(p.container.contains(fake.view.element)).toBe(true);
+    expect(last(fake.view.placements)?.picking).toBe(true);
+    expect(fake.view.shows).toEqual([['seat', 'S1-B-4']]);
+    // Back on the map, the view in a host's panel at the most recent seat: an older seat of the hold, by its id.
+    const panel = panelOf();
+    p.picker.setVenuePanel(panel);
+    p.picker.showView('map');
+    expect(panel.contains(fake.view.element)).toBe(true);
+    p.picker.viewFromSeat('S1-B-3');
+    expect(p.picker.getView()).toBe('venue3d');
+    expect(changes).toEqual(['venue3d', 'map', 'venue3d']);
+    expect(p.container.contains(fake.view.element)).toBe(true);
+    expect(last(fake.view.placements)?.picking).toBe(true);
+    expect(last(fake.view.shows)).toEqual(['seat', 'S1-B-3']);
+    // Nothing held or given up, nothing sent, and no second view.
+    await p.advance();
+    expect(ids(p.picker.getHold()).sort()).toEqual(['S1-B-3', 'S1-B-4']);
+    expect(writes(p.service)).toHaveLength(sent);
+    expect([fake.loads, fake.mounts]).toEqual([1, 1]);
+  });
+
+  it("viewFromSeat() over the 3D view's whole venue flies to the view from the most recent seat of the hold, where showView('venue3d') does nothing", async () => {
+    drawable();
+    const fake = fakeModule();
+    const changes: PickerView[] = [];
+    const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d', onViewChange: (view) => changes.push(view) });
+    await p.advance();
+    for (const seat of ['S1-B-3', 'S1-B-4']) {
+      p.picker.toggleSeat(seat);
+      await p.advance();
+    }
+    const sent = writes(p.service).length;
+    const shows = fake.view.shows;
+    expect(last(shows)).toEqual(['seat', 'S1-B-4']);
+    // The buyer goes back to the whole venue.
+    const toggle = toggleOf(p.container);
+    toggle.click();
+    expect(last(shows)).toEqual(['overview']);
+    const flown = shows.length;
+    // The 3D view is shown already: showView('venue3d') changes nothing.
+    p.picker.showView('venue3d');
+    expect(shows).toHaveLength(flown);
+    p.picker.viewFromSeat();
+    expect(shows.slice(flown)).toEqual([['seat', 'S1-B-4']]);
+    expect(toggle.textContent).toBe(text('venue3d.wholeVenue'));
+    expect(p.container.querySelector('.sp-venue-caption')?.textContent).toBe(text('venue3d.fromSeat') + heldWordsOf(p.picker, 'S1-B-4'));
+    expect([p.picker.getView(), changes]).toEqual(['venue3d', []]);
+    await p.advance();
+    expect(ids(p.picker.getHold()).sort()).toEqual(['S1-B-3', 'S1-B-4']);
+    expect(writes(p.service)).toHaveLength(sent);
+  });
+
+  it('viewFromSeat(seatId) in the view from another seat flies to that seat of the hold, where the view stays as the state changes; with no id, to the most recent again', async () => {
+    drawable();
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d' });
+    await p.advance();
+    for (const seat of ['S1-B-3', 'S1-B-4']) {
+      p.picker.toggleSeat(seat);
+      await p.advance();
+    }
+    const sent = writes(p.service).length;
+    const shows = fake.view.shows;
+    const caption = (): string => p.container.querySelector('.sp-venue-caption')?.textContent ?? '';
+    expect(last(shows)).toEqual(['seat', 'S1-B-4']);
+    p.picker.viewFromSeat('S1-B-3');
+    expect(last(shows)).toEqual(['seat', 'S1-B-3']);
+    expect(caption()).toBe(text('venue3d.fromSeat') + heldWordsOf(p.picker, 'S1-B-3'));
+    // The countdown's seconds and the reads of the taken seats change the state: the view stays at the seat asked for.
+    const flown = shows.length;
+    await p.advance(6000);
+    expect(shows).toHaveLength(flown);
+    expect(caption()).toBe(text('venue3d.fromSeat') + heldWordsOf(p.picker, 'S1-B-3'));
+    p.picker.viewFromSeat();
+    expect(shows.slice(flown)).toEqual([['seat', 'S1-B-4']]);
+    expect(p.picker.getView()).toBe('venue3d');
+    expect(ids(p.picker.getHold()).sort()).toEqual(['S1-B-3', 'S1-B-4']);
+    expect(writes(p.service)).toHaveLength(sent);
+  });
+
+  it('viewFromSeat does nothing with no seat held and no id, with a seat the hold does not have, where the picker has no 3D view or its 3D view failed, and once the picker is destroyed', async () => {
+    drawable();
+    const fake = fakeModule();
+    const changes: PickerView[] = [];
+    const statuses: string[] = [];
+    const p = await page({ venue3d: { load: fake.load }, onViewChange: (view) => changes.push(view), onVenueStatus: statusOf(statuses) });
+    // Nothing held: no view shown, nothing loaded, nothing told, nothing sent.
+    p.picker.viewFromSeat();
+    p.picker.viewFromSeat('S1-B-3');
+    await p.advance();
+    expect([p.picker.getView(), fake.loads, changes, statuses, writes(p.service)]).toEqual(['map', 0, [], [], []]);
+    // A seat held: a seat the hold does not have is no seat to look from.
+    p.picker.toggleSeat('S1-B-4');
+    await p.advance();
+    const sent = writes(p.service).length;
+    p.picker.viewFromSeat('S1-B-3');
+    await p.advance();
+    expect([p.picker.getView(), fake.loads, changes]).toEqual(['map', 0, []]);
+    expect(ids(p.picker.getHold())).toEqual(['S1-B-4']);
+    // The view fails in a host's panel while the map is shown: nothing from the failure on, also before the picker has
+    // taken the 3D view away.
+    p.picker.setVenuePanel(panelOf());
+    await p.advance();
+    fake.view.fail('WEBGL_CONTEXT_LOST');
+    p.picker.viewFromSeat();
+    expect([p.picker.getView(), changes]).toEqual(['map', []]);
+    await p.advance();
+    expect(statuses).toEqual(['loading', 'failed WEBGL_CONTEXT_LOST']);
+    p.picker.viewFromSeat();
+    await p.advance();
+    expect([p.picker.getView(), changes, fake.mounts]).toEqual(['map', [], 1]);
+    expect(writes(p.service)).toHaveLength(sent);
+    p.picker.destroy();
+    // A picker with no 3D view.
+    const none: PickerView[] = [];
+    const q = await page({ onViewChange: (view) => none.push(view) });
+    q.picker.toggleSeat('S1-B-3');
+    await q.advance();
+    q.picker.viewFromSeat();
+    q.picker.viewFromSeat('S1-B-3');
+    expect([q.picker.getView(), none, labels(q.container)]).toEqual(['map', [], [text('view.map'), text('view.list')]]);
+    q.picker.destroy();
+    // A picker destroyed: its container stays empty, and nothing is loaded or told.
+    const later = fakeModule();
+    const ended: PickerView[] = [];
+    const r = await page({ venue3d: { load: later.load }, onViewChange: (view) => ended.push(view) });
+    r.picker.toggleSeat('S1-B-3');
+    await r.advance();
+    r.picker.destroy();
+    r.picker.viewFromSeat();
+    await r.advance();
+    expect([r.container.childNodes.length, ended, later.loads]).toEqual([0, [], 0]);
+  });
+
   it('the view is inactive while neither in the frame nor in a panel, and while the document is hidden', async () => {
     drawable();
     const fake = fakeModule();

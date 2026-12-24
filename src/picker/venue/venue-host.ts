@@ -24,6 +24,8 @@
 //
 // It follows the hold: a seat newly held is flown to; where the seat it shows
 // leaves the hold, the most recent seat that remains, else the whole venue. A
+// host's own View from your seat (`viewFromSeat`) flies it to a seat of the
+// hold, the 3D view shown first where it is not, and holds nothing. A
 // seat of a section the store has not read is one the view cannot build: the
 // section is opened for it, and closed once the seat is no longer asked for.
 // The caption names a seat only once the view says it shows one. A module that
@@ -90,10 +92,15 @@ export function sectionCalls(store: SectionCalls): SectionCalls {
 }
 
 /**
- * A picker's 3D view, with what only it has: the host's panel, and the id of the note its button in the switch is
- * described by (`aria-describedby`), so that a buyer who presses it hears the note there.
+ * A picker's 3D view, with what only it has: the host's panel; the id of the note its button in the switch is
+ * described by (`aria-describedby`), so that a buyer who presses it hears the note there; and `viewFrom`, which flies
+ * the view to a seat of the hold, `seatId` or else the most recent, once `show` has shown the 3D view, and does nothing
+ * (`show` not called) where there is no such seat or the view failed.
  */
-export type VenueMounted = MountedView & { setPanel: (element: HTMLElement | null) => void; describedBy: string };
+export type VenueMounted = MountedView & { setPanel: (element: HTMLElement | null) => void; describedBy: string; viewFrom: ViewFrom };
+
+/** What `viewFromSeat` asks of a picker's 3D view: a seat of the hold, or the most recent, and how to show the 3D view. */
+export type ViewFrom = (seatId: string | undefined, show: () => void) => void;
 
 const own = (object: object, key: string): boolean => Object.prototype.hasOwnProperty.call(object, key);
 
@@ -106,6 +113,7 @@ export const venueMaker = {
     const tier = probeVenueTier(host.ownerDocument, given);
     if (tier === 'off') return undefined;
     let setPanel: VenueMounted['setPanel'] = () => undefined;
+    let viewFrom: ViewFrom = () => undefined;
     let describedBy = '';
     const mounted = mountView(
       host,
@@ -114,16 +122,17 @@ export const venueMaker = {
       (ctx, tap) => {
         const made = createVenue(ctx, tap, given.load.bind(given), tier, hooks);
         setPanel = made.setPanel;
+        viewFrom = made.viewFrom;
         describedBy = made.note;
         return made.places;
       },
       'venue',
     );
-    return { ...mounted, setPanel: (element) => setPanel(element), describedBy };
+    return { ...mounted, setPanel: (element) => setPanel(element), viewFrom: (seatId, shown) => viewFrom(seatId, shown), describedBy };
   },
 };
 
-function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () => Promise<Venue3dModule>, tier: 'full' | 'lite', hooks: ViewHooks): { places: Places; setPanel: (element: HTMLElement | null) => void; note: string } {
+function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () => Promise<Venue3dModule>, tier: 'full' | 'lite', hooks: ViewHooks): { places: Places; setPanel: (element: HTMLElement | null) => void; note: string; viewFrom: ViewFrom } {
   const { doc, store, options } = ctx;
   // What the module is handed of the store: its opens and closes of sections, counted as the view's, and no more.
   const moduleSections = sectionCalls(store);
@@ -671,5 +680,12 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
       place();
     },
     note: note.id,
+    // A seat of the hold only, as the toggle's: the view follows the hold, and leaves a seat that is not in it.
+    viewFrom: (seatId, showIt) => {
+      const seat = seatId ?? latest();
+      if (failed || seat === undefined || !order.includes(seat)) return;
+      showIt();
+      look(seat);
+    },
   };
 }

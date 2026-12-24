@@ -14,7 +14,7 @@ import type { MockService } from '../../mock/index';
 import { markSvg, type MarkColours } from '../canvas/marks';
 import type { PickerState, PickerStore } from '../store';
 import { formatString, type StringKey } from '../strings';
-import { BALCONY, HALL, MIXED, T0S, THEATRE, failing, flagged, fresh, ids, ok, override, rig, sample } from '../rig.test';
+import { BALCONY, HALL, MIXED, T0S, THEATRE, deferred, failing, flagged, fresh, ids, ok, override, rig, sample } from '../rig.test';
 import { applyTheme } from './apply-theme';
 import { cleanUp, heard, listRig, liveRegions, regionChanges, said, shown, type ListRig } from './list-rig.test';
 import { mountListView } from './list-view';
@@ -660,6 +660,82 @@ describe('what the buyer asks for', () => {
     expect(question.hidden).toBe(true);
     expect(foot.scrollTop).toBe(20);
     expect(toFoot).toHaveLength(1);
+  });
+
+  it("the Escape key on the wheelchair question answers no, as its second button does: the question closes, nothing is held, the host's own question is not asked, and the key is taken, so that a host's listener sees it prevented", async () => {
+    let hostAsked = 0;
+    const r = await listRig({
+      picker: {
+        confirmAccessibleRequest: () => {
+          hostAsked += 1;
+          return true;
+        },
+      },
+    });
+    await r.open('Stalls');
+    const question = r.container.querySelector<HTMLElement>('.sp-question');
+    if (question === null) throw new Error('no question');
+    // A host's own listener of the key, as a step back is: it hears whether the key was taken.
+    const host: boolean[] = [];
+    const listen = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') host.push(event.defaultPrevented);
+    };
+    document.addEventListener('keydown', listen);
+    try {
+      await r.user.click(r.seat('S1-A-1'));
+      expect(question.hidden).toBe(false);
+      expect(document.activeElement).toBe(question);
+      expect(r.state().confirmation).toEqual({ kind: 'wheelchair', seatId: 'S1-A-1' });
+      await r.user.keyboard('{Escape}');
+      await r.settle();
+      expect(question.hidden).toBe(true);
+      expect(r.state().confirmation).toBeNull();
+      expect(r.state().awaitingHost).toBeNull();
+      expect(r.state().hold).toBeNull();
+      expect(writes(r)).toEqual([]);
+      expect(hostAsked).toBe(0);
+      expect(host).toEqual([true]);
+      expect(document.activeElement).toBe(r.seat('S1-A-1'));
+      // Asked again: another key in it is no answer, Tab moves to its first answer, and the Escape key there is the same no.
+      await r.user.click(r.seat('S1-A-1'));
+      expect(document.activeElement).toBe(question);
+      await r.user.tab();
+      expect(document.activeElement).toBe(within(question).getByRole('button', { name: text('wheelchair.confirm') }));
+      await r.user.keyboard('{ArrowDown}');
+      await r.settle();
+      expect([question.hidden, r.state().confirmation, host]).toEqual([false, { kind: 'wheelchair', seatId: 'S1-A-1' }, [true]]);
+      await r.user.keyboard('{Escape}');
+      await r.settle();
+      expect([question.hidden, r.state().confirmation, r.state().hold, hostAsked, host]).toEqual([true, null, null, 0, [true, true]]);
+      expect(writes(r)).toEqual([]);
+      // The question closed, the key on the seat is the host's.
+      await r.user.keyboard('{Escape}');
+      expect(host).toEqual([true, true, false]);
+    } finally {
+      document.removeEventListener('keydown', listen);
+    }
+  });
+
+  it("the Escape key on the wheelchair question once it has closed, while the host's own question is open after its yes, is not taken and withdraws nothing: the host's yes still holds the seat", async () => {
+    const answer = deferred<boolean>();
+    const r = await listRig({ picker: { confirmAccessibleRequest: () => answer.promise } });
+    await r.open('Stalls');
+    const question = r.container.querySelector<HTMLElement>('.sp-question');
+    if (question === null) throw new Error('no question');
+    await r.user.click(r.seat('S1-A-1'));
+    await r.user.click(within(question).getByRole('button', { name: text('wheelchair.confirm') }));
+    await r.settle();
+    expect(question.hidden).toBe(true);
+    expect(r.state().awaitingHost).toEqual({ kind: 'seat', seatId: 'S1-A-1', flags: ['wheelchair'], rule: 'reserved' });
+    // A key on the closed question, where a page left the focus on it.
+    const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    question.dispatchEvent(event);
+    await r.settle();
+    expect(event.defaultPrevented).toBe(false);
+    expect(r.state().awaitingHost).toEqual({ kind: 'seat', seatId: 'S1-A-1', flags: ['wheelchair'], rule: 'reserved' });
+    answer.resolve(true);
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-A-1']);
   });
 
   it("the foot's new height is the controls' scroll margin as soon as the view draws it, before any observer says so", async () => {

@@ -22,10 +22,12 @@
 // host's own after it. A host's element given with `setOverlay` lies in the
 // slot under the bar of the view shown, where it has one (the map, the 3D
 // view), and out of the document while the list is shown. The host's panel
-// given with `setVenuePanel` holds the 3D view while another view is shown.
-// A view that can no longer be shown (a 3D view that failed) is taken away,
-// and the map shown where it was. Whatever view holds it, a seat newly held
-// on another level than the one shown moves the shown level to it.
+// given with `setVenuePanel` holds the 3D view while another view is shown;
+// `viewFromSeat` shows the 3D view, where it is not shown, at the view from a
+// seat of the hold. A view that can no longer be shown (a 3D view that
+// failed) is taken away, and the map shown where it was. Whatever view holds
+// it, a seat newly held on another level than the one shown moves the shown
+// level to it.
 //
 // The store and the views are handed one object of options of the picker's
 // own. What they read once is copied into it from the host's options when the
@@ -46,7 +48,7 @@ import { mountView, type MountedView } from './list/list-view';
 import { createPlaces } from './list/section';
 import { createPickerStore } from './store';
 import { formatString } from './strings';
-import { sectionCalls, venueMaker, type ViewHooks } from './venue/venue-host';
+import { sectionCalls, venueMaker, type ViewFrom, type ViewHooks } from './venue/venue-host';
 
 export interface Picker {
   /** Gives up the buyer's hold. Resolves when the service has answered, or could not be reached; never rejected. */
@@ -113,6 +115,13 @@ export interface Picker {
   showView(view: PickerView): void;
   /** The view shown. */
   getView(): PickerView;
+  /**
+   * Brings the 3D view to the view from a seat of the hold, `seatId` or, with none, the most recent: where the 3D view
+   * is shown it flies there, from the whole venue or from another seat; else the 3D view is shown, as `showView` shows
+   * it, at that seat's view. It holds nothing. With no seat held and no `seatId`, with a seat the hold does not have,
+   * or with no 3D view (none given, the device cannot draw it, or it failed), it does nothing.
+   */
+  viewFromSeat(seatId?: string): void;
   /** Opens the best-available form of the view shown (the map's or the 3D view's popover, the list's form), with a category chosen where the form offers it. */
   openBestAvailable(category?: string): void;
   /**
@@ -160,9 +169,10 @@ export interface ViewMaker {
 
 /**
  * A view a maker mounted: with `setPanel` where it lies in a panel of the host's while it is not shown (the 3D view),
- * and `describedBy`, the id of an element of its own that describes its button in the switch.
+ * `describedBy`, the id of an element of its own that describes its button in the switch, and `viewFrom`, what
+ * `viewFromSeat` asks of it (the 3D view).
  */
-type ViewMounted = MountedView & { setPanel?: (element: HTMLElement | null) => void; describedBy?: string };
+type ViewMounted = MountedView & { setPanel?: (element: HTMLElement | null) => void; describedBy?: string; viewFrom?: ViewFrom };
 
 /**
  * The views registered beside the map and the list, in the order they were registered: the 3D view of the venue, from
@@ -241,6 +251,7 @@ interface Views {
   /** Whether the picker has a view. */
   has: (id: PickerView) => boolean;
   showView: (id: PickerView) => void;
+  viewFromSeat: (seatId?: string) => void;
   setOverlay: (element: HTMLElement | null) => void;
   setPanel: (element: HTMLElement | null) => void;
   unmount: () => void;
@@ -250,7 +261,7 @@ interface Views {
 function listAlone(container: HTMLElement, store: PickerStore, options: PickerOptions): Views {
   const mounted = mountView(container, store, options, createPlaces, 'list');
   const none = (): void => undefined;
-  return { shown: () => ({ id: 'list', mounted }), has: (id) => id === 'list', showView: none, setOverlay: none, setPanel: none, unmount: mounted.unmount };
+  return { shown: () => ({ id: 'list', mounted }), has: (id) => id === 'list', showView: none, viewFromSeat: none, setOverlay: none, setPanel: none, unmount: mounted.unmount };
 }
 
 /**
@@ -376,6 +387,10 @@ function mountViews(container: HTMLElement, store: PickerStore, options: PickerO
     shown: () => shown,
     has: (id) => views.some((view) => view.id === id),
     showView,
+    // The 3D view shows itself, through the switch's own showView, only where it has the seat to fly to.
+    viewFromSeat: (seatId) => {
+      for (const view of views) view.mounted.viewFrom?.(seatId, () => showView(view.id));
+    },
     setPanel: (element) => {
       for (const view of views) view.mounted.setPanel?.(element);
     },
@@ -486,6 +501,9 @@ export function createPicker(container: HTMLElement, options: PickerOptions): Pi
       if (!destroyed) views.showView(view);
     },
     getView: () => views.shown().id,
+    viewFromSeat: (seatId) => {
+      if (!destroyed) views.viewFromSeat(seatId);
+    },
     openBestAvailable: (category) => onShown((view) => view.openBest(category)),
     closeBestAvailable: () => onShown((view) => view.closeBest()),
     setOverlay: (element) => {

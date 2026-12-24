@@ -172,7 +172,9 @@ export interface Question {
  * that it is read and answered where the buyer is, and gives the focus back
  * to the seat it was about when it closes. The view it is in scrolls it to
  * the top of the foot as it opens, from what `update` answers, and the page
- * only where the foot is out of sight.
+ * only where the foot is out of sight. The Escape key in it, while it is
+ * open, is its no, and is taken (`preventDefault`), so that a host's own use
+ * of the key (a step back that gives up the hold) does nothing more.
  */
 export function createQuestion(ctx: ListContext): Question {
   const { doc } = ctx;
@@ -180,14 +182,25 @@ export function createQuestion(ctx: ListContext): Question {
   const element = make(doc, 'div', 'sp-question', { role: 'group', 'aria-labelledby': noticeId, tabindex: '-1' });
   const notice = label(doc, 'p', 'sp-question-text', ctx.text('wheelchair.notice'), { id: noticeId });
   const answers = make(doc, 'div', 'sp-answers');
+  const no = (): void => ctx.act(() => ctx.store.declineConfirmation());
   answers.append(
     button(ctx, 'sp-answer sp-answer--yes', ctx.text('wheelchair.confirm'), () => ctx.act(() => ctx.store.acceptConfirmation())),
-    button(ctx, 'sp-answer', ctx.text('wheelchair.cancel'), () => ctx.act(() => ctx.store.declineConfirmation())),
+    button(ctx, 'sp-answer', ctx.text('wheelchair.cancel'), no),
   );
   element.append(notice, answers);
   element.hidden = true;
   /** The seat the open question is about. */
   let about: string | undefined;
+  // Only while it is open: closed, a no would withdraw the host's own question that its yes opened.
+  element.addEventListener(
+    'keydown',
+    (event) => {
+      if (event.key !== 'Escape' || about === undefined) return;
+      event.preventDefault();
+      no();
+    },
+    { signal: ctx.signal },
+  );
 
   function update(state: PickerState, seatButton: (seatId: string) => HTMLButtonElement | undefined): boolean {
     const asked = state.confirmation?.seatId;

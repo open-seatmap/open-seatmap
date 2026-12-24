@@ -35,8 +35,8 @@ function drawable(webgl2 = false): void {
   vi.stubGlobal('CanvasRenderingContext2D', function CanvasRenderingContext2D() {});
 }
 
-/** A loader of a stand-in 3D module, whose views count their mounts and disposes, and can fail. */
-function fakeVenue(): { load: () => Promise<Venue3dModule>; mounts: number; disposes: number; fail: (code: 'WEBGL_CONTEXT_LOST') => void } {
+/** A loader of a stand-in 3D module, whose views count their mounts and disposes, note where they were asked to show, and can fail. */
+function fakeVenue(): { load: () => Promise<Venue3dModule>; mounts: number; disposes: number; shows: string[][]; fail: (code: 'WEBGL_CONTEXT_LOST') => void } {
   const heard: VenueViewOptions[] = [];
   const module: Venue3dModule = {
     mountVenueView(host, _store, options) {
@@ -50,7 +50,9 @@ function fakeVenue(): { load: () => Promise<Venue3dModule>; mounts: number; disp
         element,
         update: nothing,
         setPlacement: nothing,
-        show: nothing,
+        show: (to, seatId) => {
+          fake.shows.push(seatId === undefined ? [to] : [to, seatId]);
+        },
         zoom: nothing,
         refit: nothing,
         zoomToPitch: nothing,
@@ -68,6 +70,7 @@ function fakeVenue(): { load: () => Promise<Venue3dModule>; mounts: number; disp
   const fake = {
     mounts: 0,
     disposes: 0,
+    shows: [] as string[][],
     load: () => Promise.resolve(module),
     fail: (code: 'WEBGL_CONTEXT_LOST') => heard[heard.length - 1]?.onFailure(code),
   };
@@ -729,6 +732,45 @@ describe('the state through the handle', () => {
     act(() => ref.current?.closeBestAvailable());
     expect(pop.hidden).toBe(true);
     expect(ref.current?.getState()?.bestAvailableOpen).toBe(false);
+  });
+
+  it("the handle's viewFromSeat shows the 3D view of the picker that runs at the view from a seat of the hold, the most recent with no id, and does nothing before there is a picker", async () => {
+    drawable(true);
+    const service = mock();
+    const venue = fakeVenue();
+    const ref = createRef<SeatPickerHandle>();
+    const asked: boolean[] = [];
+    const thrown: unknown[] = [];
+    const views: PickerView[] = [];
+    function Host() {
+      // A layout effect runs before the component's own effect has made its picker: the handle is there, the picker not.
+      useLayoutEffect(() => {
+        asked.push(ref.current !== null);
+        try {
+          ref.current?.viewFromSeat();
+          ref.current?.viewFromSeat('S1-B-3');
+        } catch (error) {
+          thrown.push(error);
+        }
+      }, []);
+      return <SeatPicker ref={ref} adapter={service.adapter('buyer-1')} venue3d={{ load: venue.load }} onViewChange={(view) => views.push(view)} />;
+    }
+    render(<Host />);
+    expect(asked).toEqual([true]);
+    expect(thrown).toEqual([]);
+    await advance();
+    expect([ref.current?.getView(), venue.mounts, views]).toEqual(['map', 0, []]);
+    for (const seat of ['S1-B-3', 'S1-B-4']) {
+      act(() => ref.current?.toggleSeat(seat));
+      await advance();
+    }
+    expect(ids(ref.current?.getHold() ?? null)).toEqual(['S1-B-3', 'S1-B-4']);
+    act(() => ref.current?.viewFromSeat());
+    await advance();
+    expect([ref.current?.getView(), venue.mounts, views, venue.shows]).toEqual(['venue3d', 1, ['venue3d'], [['seat', 'S1-B-4']]]);
+    act(() => ref.current?.viewFromSeat('S1-B-3'));
+    expect(venue.shows).toEqual([['seat', 'S1-B-4'], ['seat', 'S1-B-3']]);
+    expect(service.calls.filter((call) => call.method === 'releaseHold')).toEqual([]);
   });
 
   it('docs/picker.md names every method of the handle in "In React"', async () => {

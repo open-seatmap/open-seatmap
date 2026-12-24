@@ -64,6 +64,8 @@ export interface SeatPickerHandle {
   showView(view: PickerView): void;
   /** The view the picker shows; before there is a picker, the view it is to show first (`initialView`, else the map). */
   getView(): PickerView;
+  /** The picker's `viewFromSeat`: the 3D view at the view from a seat of the hold. Nothing before there is a picker. */
+  viewFromSeat(seatId?: string): void;
   /** The picker's `openBestAvailable`. Nothing before there is a picker. */
   openBestAvailable(category?: string): void;
   /** The picker's `closeBestAvailable`. Nothing before there is a picker. */
@@ -189,6 +191,7 @@ export const SeatPicker = forwardRef<SeatPickerHandle, SeatPickerProps>(function
       setHighlight: (categoryId) => running.current?.setHighlight(categoryId),
       showView: (view) => running.current?.showView(view),
       getView: () => picker.current?.getView() ?? firstView.current,
+      viewFromSeat: (seatId) => running.current?.viewFromSeat(seatId),
       openBestAvailable: (category) => running.current?.openBestAvailable(category),
       closeBestAvailable: () => running.current?.closeBestAvailable(),
       setOverlay: (element) => {

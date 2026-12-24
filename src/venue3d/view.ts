@@ -34,7 +34,9 @@
 //   down), + and - zoom a step, Home flies to the whole venue, and the
 //   Escape key lands a flight, or leaves the view from a seat, and is then
 //   taken, so that a host's own handler of the key does nothing more. A key
-//   with Ctrl, Cmd or Alt is left to the page.
+//   with Ctrl, Cmd or Alt is left to the page, and so is one a handler before
+//   the view's took already (its default prevented): a host's that closed a
+//   sheet of its own with the Escape key, say.
 // - Over the whole venue the levels above the one the state shows are
 //   hidden; the view from a seat shows them all, with the house lights at
 //   35%, fading over the flight in and back over the flight out.
@@ -803,8 +805,9 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
   root.addEventListener(
     'keydown',
     (event) => {
-      // A key with Ctrl, Cmd or Alt is the browser's or the page's (a zoom of the page, a step in its history).
-      if (cam === null || event.ctrlKey || event.metaKey || event.altKey) return;
+      // A key with Ctrl, Cmd or Alt is the browser's or the page's (a zoom of the page, a step in its history); one a
+      // handler before this one took is the host's, which did with it what it does (one key, one step back).
+      if (cam === null || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
       const key = event.key;
       const arrow = ARROWS[key];
       const act =
