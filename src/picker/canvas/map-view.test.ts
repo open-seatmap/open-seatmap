@@ -3100,6 +3100,78 @@ describe('the viewport', () => {
     expect(Math.abs(kept.y + 250 / kept.scale - (free.y + 457.5 / free.scale))).toBeLessThan(1e-9);
   });
 
+  it("the pan is for a canvas that shrinks, and for a focused seat of the shown level that lay in it: a seat by the edge stays as the canvas grows, a seat outside it or of another level moves nothing, and a room smaller than the seat's cell holds the seat in its middle", async () => {
+    /** The viewport a new size gives by the middle and the scale alone. */
+    const middleKept = (from: Viewport, width: number, height: number): Viewport => ({
+      x: from.x + from.width / 2 / from.scale - width / 2 / from.scale,
+      y: from.y + from.height / 2 / from.scale - height / 2 / from.scale,
+      scale: from.scale,
+      width,
+      height,
+    });
+    const close = (a: Viewport, b: Viewport): void => {
+      expect(a.scale).toBe(b.scale);
+      expect(Math.abs(a.x - b.x)).toBeLessThan(1e-9);
+      expect(Math.abs(a.y - b.y)).toBeLessThan(1e-9);
+    };
+    /** A map of 412 by `height`, zoomed by a finger's tap to 44 px about the seat, which a drag then puts at (150, at). */
+    const placed = async (chart: Chart, seatId: string, height: number, at: number): Promise<MapRig> => {
+      const r = await mapRig({ chart, height, picker: { touchPreview: true } });
+      const seat = seatOf(chart, seatId);
+      await r.tap(...r.screen(seat.x, seat.y), 'touch');
+      await r.advance(400);
+      await r.frames(1);
+      const [sx, sy] = r.screen(seat.x, seat.y);
+      await r.drag(150 - sx, at - sy);
+      await r.advance(400);
+      await r.frames(1);
+      return r;
+    };
+    // A focused seat 5 px above the foot of a canvas 500 tall: the canvas grows by 6 px, and the seat is not panned up,
+    // though it lies within half its pitch of the edge.
+    const grow = await placed(THEATRE, 'S1-B-3', 500, 495);
+    const seat = seatOf(THEATRE, 'S1-B-3');
+    await grow.tap(...grow.screen(seat.x, seat.y), 'touch');
+    expect(grow.state().focused).toBe('S1-B-3');
+    const small = grow.last().viewport;
+    grow.observer().size(412, 506);
+    await grow.frames(1);
+    close(grow.last().viewport, middleKept(small, 412, 506));
+    expect(grow.screen(seat.x, seat.y)[1]).toBeCloseTo(498, 6);
+    // A seat the host focuses that is not in the canvas: a canvas that shrinks keeps its middle and scale.
+    const away = await placed(THEATRE, 'S1-B-3', 915, 760);
+    away.store.focusSeat('S2-E-10');
+    const far = seatOf(THEATRE, 'S2-E-10');
+    const [fx, fy] = away.screen(far.x, far.y);
+    expect(fx < 0 || fx > 412 || fy < 0 || fy > 915).toBe(true);
+    const wide = away.last().viewport;
+    away.observer().size(412, 500);
+    await away.frames(1);
+    close(away.last().viewport, middleKept(wide, 412, 500));
+    // A seat of another level, at the very place of the shown level's seat that would be panned: nothing moves.
+    const other = await placed(BALCONY, 'SL-B-3', 915, 760);
+    other.store.openSection('BL');
+    await other.settle();
+    other.store.focusSeat('BL-B-3');
+    expect(other.state().focused).toBe('BL-B-3');
+    const balcony = seatOf(BALCONY, 'BL-B-3');
+    expect(other.screen(balcony.x, balcony.y)[1]).toBeCloseTo(760, 6);
+    const stalls = other.last().viewport;
+    other.observer().size(412, 500);
+    await other.frames(1);
+    close(other.last().viewport, middleKept(stalls, 412, 500));
+    // A canvas that shrinks to less room than the seat's cell: the seat is put in the middle of that room.
+    const tiny = await placed(THEATRE, 'S1-B-3', 915, 460);
+    await tiny.tap(...tiny.screen(seat.x, seat.y), 'touch');
+    expect(tiny.state().focused).toBe('S1-B-3');
+    tiny.observer().size(412, 50);
+    await tiny.frames(1);
+    const [top, bottom] = bandsOf(tiny);
+    const cell = placeOf(tiny.last().level, 'S1').pitch * tiny.last().viewport.scale;
+    expect(50 - bottom - top).toBeLessThan(cell);
+    expect(tiny.screen(seat.x, seat.y)[1]).toBeCloseTo((top + 50 - bottom) / 2, 6);
+  });
+
   it('a level switch while a zoom is on its way lands that zoom on its own level first', async () => {
     const r = await mapRig({ chart: BALCONY, reduced: false });
     const start = r.last().viewport;
