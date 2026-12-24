@@ -867,6 +867,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
 
   function update(next: PickerState, heldNow: ReadonlySet<string>): void {
     const before = state;
+    const heldBefore = held;
     state = next;
     held = heldNow;
     let changed = false;
@@ -888,9 +889,11 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
     }
     if (before === undefined || next.categories !== before.categories || next.level !== before.level || next.focused !== before.focused) changed = true;
     if (before === undefined ? (next.highlight ?? null) !== null : next.highlight !== before.highlight) followHighlight(next.highlight ?? null, before === undefined);
-    // The focus left the seat the line names (a second tap, a tap on the ground, the host's own): the line rests.
+    // The focus left the seat the line names (a second tap, a tap on the ground, the host's own): the line rests. Not
+    // where the store took it because the seat joined the hold: the line names it as the buyer's, as the region says it.
     const lost = before?.focused ?? null;
-    const rests = lost !== null && (next.focused ?? null) === null && about?.kind === 'seat' && about.id === lost;
+    const joined = lost !== null && heldNow.has(lost) && !heldBefore.has(lost);
+    const rests = lost !== null && (next.focused ?? null) === null && about?.kind === 'seat' && about.id === lost && !joined;
     const levelNow = currentLevel()?.id;
     if (levelNow !== shownLevel) {
       // Another level: a zoom on its way lands on the level it was for, and the line has nothing to say of this one yet.

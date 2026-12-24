@@ -3678,6 +3678,60 @@ describe('the touch rule, the focus and the highlight', () => {
     expect(r.said()).toEqual([heldWords]);
   });
 
+  it("where the store takes the focus because the focused seat joined the hold, the line names the seat as the buyer's, as the status region says it; a seat held before, given the focus and tapped again, rests the line as any seat does", async () => {
+    let act: (run: () => void, seatId?: string) => void = () => {};
+    const r = await mapRig({
+      mount: (into, store, made) => {
+        const mounted = mountMap(into, store, { adapter: made.window, touchPreview: true });
+        act = mounted.act;
+        return mounted.unmount;
+      },
+    });
+    const words = (label: string, status: string): string => join(text('section.name', { name: 'Stalls' }), text('row.name', { name: 'B' }), text('seat.name', { name: label }), text(status));
+    const focusIt = async (seat: { x: number; y: number }, line: string): Promise<void> => {
+      await r.tap(...r.screen(seat.x, seat.y), 'touch');
+      expect(r.line()).toBe(line);
+      expect(r.said()).toEqual([line]);
+      await r.advance(TAP_MS);
+    };
+    const third = seatOf(THEATRE, 'S1-B-3');
+    const fourth = seatOf(THEATRE, 'S1-B-4');
+    // One tap of a finger takes the map to 44 px; the next focuses the seat, as a phone previews it.
+    await r.tap(...r.screen(third.x, third.y), 'touch');
+    await r.advance(400);
+    await r.frames(1);
+    await focusIt(third, words('3', 'seat.free'));
+    expect(r.state().focused).toBe('S1-B-3');
+    // Held by a click of a mouse: the store takes the focus, and the line and the region both say the seat is the buyer's.
+    await r.tap(...r.screen(third.x, third.y), 'mouse');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    expect(r.state().focused).toBeNull();
+    expect(r.said()).toEqual([words('3', 'seat.yours')]);
+    expect(r.line()).toBe(words('3', 'seat.yours'));
+    // Held by the act a host's Add seat takes (the handle's toggleSeat), the line still naming the seat the tap focused.
+    await focusIt(fourth, words('4', 'seat.free'));
+    expect(r.state().focused).toBe('S1-B-4');
+    act(() => r.store.toggleSeat('S1-B-4'), 'S1-B-4');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-B-3', 'S1-B-4']);
+    expect(r.state().focused).toBeNull();
+    expect(r.said()).toEqual([words('4', 'seat.yours')]);
+    expect(r.line()).toBe(words('4', 'seat.yours'));
+    // A seat held before keeps a focus it is given; a second tap takes it away, and the line rests on the place in the
+    // middle of the map, the region saying the same, as for a free seat.
+    await focusIt(third, words('3', 'seat.yours'));
+    expect(r.state().focused).toBe('S1-B-3');
+    await r.tap(...r.screen(third.x, third.y), 'touch');
+    expect(r.state().focused).toBeNull();
+    const { level, viewport } = r.last();
+    const middle = sectionAt(level, viewport, viewport.width / 2, viewport.height / 2);
+    expect(middle).not.toBeNull();
+    expect(r.line()).not.toBe(words('3', 'seat.yours'));
+    expect(r.line().startsWith(text('section.name', { name: middle === 'S1' ? 'Stalls' : 'Circle' }))).toBe(true);
+    expect(r.said()).toEqual([r.line()]);
+  });
+
   it('with touchPreview, a coarse tap on the focused seat within 300 ms of the tap that focused it keeps the focus, as the second tap of a double tap; from 300 ms on it takes the focus away', async () => {
     const r = await mapRig({ picker: { touchPreview: true } });
     const seat = seatOf(THEATRE, 'S1-B-3');
