@@ -3114,15 +3114,15 @@ describe('the viewport', () => {
       expect(Math.abs(a.x - b.x)).toBeLessThan(1e-9);
       expect(Math.abs(a.y - b.y)).toBeLessThan(1e-9);
     };
-    /** A map of 412 by `height`, zoomed by a finger's tap to 44 px about the seat, which a drag then puts at (150, at). */
-    const placed = async (chart: Chart, seatId: string, height: number, at: number): Promise<MapRig> => {
+    /** A map of 412 by `height`, zoomed by a finger's tap to 44 px about the seat, which a drag then puts at (`across`, at). */
+    const placed = async (chart: Chart, seatId: string, height: number, at: number, across = 150): Promise<MapRig> => {
       const r = await mapRig({ chart, height, picker: { touchPreview: true } });
       const seat = seatOf(chart, seatId);
       await r.tap(...r.screen(seat.x, seat.y), 'touch');
       await r.advance(400);
       await r.frames(1);
       const [sx, sy] = r.screen(seat.x, seat.y);
-      await r.drag(150 - sx, at - sy);
+      await r.drag(across - sx, at - sy);
       await r.advance(400);
       await r.frames(1);
       return r;
@@ -3160,6 +3160,22 @@ describe('the viewport', () => {
     other.observer().size(412, 500);
     await other.frames(1);
     close(other.last().viewport, middleKept(stalls, 412, 500));
+    // A canvas that only narrows, the focused seat by its right edge: kept at its middle the seat would lie at
+    // 380 - 206 + 150 = 324, out of a canvas 300 wide; it is panned left the least, to the edge less half its pitch, and
+    // not up or down.
+    const narrow = await placed(THEATRE, 'S1-B-3', 915, 460, 380);
+    await narrow.tap(...narrow.screen(seat.x, seat.y), 'touch');
+    expect(narrow.state().focused).toBe('S1-B-3');
+    expect(narrow.screen(seat.x, seat.y)[0]).toBeCloseTo(380, 6);
+    const broad = narrow.last().viewport;
+    narrow.observer().size(300, 915);
+    await narrow.frames(1);
+    const thin = narrow.last().viewport;
+    expect(thin.scale).toBe(broad.scale);
+    const half = (placeOf(narrow.last().level, 'S1').pitch * thin.scale) / 2;
+    const [nx, ny] = narrow.screen(seat.x, seat.y);
+    expect(nx).toBeCloseTo(300 - half, 6);
+    expect(ny).toBeCloseTo(460, 6);
     // A canvas that shrinks to less room than the seat's cell: the seat is put in the middle of that room.
     const tiny = await placed(THEATRE, 'S1-B-3', 915, 460);
     await tiny.tap(...tiny.screen(seat.x, seat.y), 'touch');
