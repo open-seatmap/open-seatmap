@@ -83,6 +83,7 @@
 
 import type { SeatFlag, Section } from '../../format/index';
 import type { PickerOptions, PickerState, PickerStore } from '../api';
+import { createBestPop } from '../list/best-pop';
 import { button, label, make, setAttribute, setText, show, type ListContext } from '../list/dom';
 import { createAreaForm, type AreaForm } from '../list/forms';
 import { KEY_MARKS, keyItem, type KeyFacts } from '../list/key';
@@ -144,8 +145,6 @@ export const KEEP_IN_VIEW = 0.25;
  */
 export const BAR_GAP_PX = 16;
 export const BAR_GAP_PHONE_PX = 12;
-/** The room between the bar's foot and the popover of the best-available form under it, in CSS pixels. */
-const POP_GAP_PX = 8;
 /**
  * The least the foot may take of the canvas, in CSS pixels, a row of buttons: it takes at most what the bar leaves of
  * the three quarters of the canvas that a fit gives the bands (`MAP_LEAST`), and never less than this.
@@ -258,25 +257,20 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
   levels.hidden = true;
   // A picker puts the switch of its views before it (`barHome`).
   overlayStart.append(levels);
-  const popId = ctx.id();
-  // Best available seats, with every pointer: the best-available form in a popover. With a coarse pointer the fit button
-  // comes after it, once the map is zoomed. While there is no map to choose from it is `aria-disabled` (`showControls`),
-  // and a press on it says why, as a press on any control that cannot act now does.
-  const bestOpen = button(ctx, 'sp-best-open', ctx.text('best.heading'), () => {
-    if (bestUsable()) setPopOpen(pop.hidden !== false);
-    else ctx.act(() => undefined);
-  });
-  bestOpen.setAttribute('aria-expanded', 'false');
-  bestOpen.setAttribute('aria-controls', popId);
-  const barFit = button(ctx, 'sp-fit', ctx.text('map.fit'), () => fitLevel());
-  barFit.hidden = true;
-  overlayEnd.append(bestOpen, barFit);
-  overlay.append(overlayStart, overlayEnd);
   // Empty here: a host's own element, under the bar, which a picker puts in it (`setOverlay`).
   const slot = make(doc, 'div', 'sp-overlay-slot');
   const stage = make(doc, 'div', 'sp-map-stage');
   const canvas = make(doc, 'canvas', 'sp-canvas', { 'aria-hidden': 'true' });
   stage.append(canvas);
+  // Best available seats, with every pointer: the best-available form in a popover over the map, which ends above the
+  // canvas's foot by the bar's inset (`best-pop.ts`). With a coarse pointer the fit button comes after it, once the map
+  // is zoomed.
+  const best = createBestPop(ctx, element, overlay, canvas, () => (phoneQuery?.matches === true ? BAR_GAP_PHONE_PX : BAR_GAP_PX));
+  const bestOpen = best.opener;
+  const barFit = button(ctx, 'sp-fit', ctx.text('map.fit'), () => fitLevel());
+  barFit.hidden = true;
+  overlayEnd.append(bestOpen, barFit);
+  overlay.append(overlayStart, overlayEnd);
   top.append(overlay, slot, stage);
   // The foot: the line, whose row is kept with no words (`picker.css`), the key, and the zoom buttons with a fine pointer.
   const foot = make(doc, 'div', 'sp-map-foot');
@@ -290,51 +284,8 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
     fitButton,
   );
   foot.append(line, legend, zoom);
-  // The best-available form is put in it by the view (`bestHome`).
-  const pop = make(doc, 'div', 'sp-best-pop', { id: popId });
-  pop.hidden = true;
-  // The Escape key in the popover, or on its button while it is open, closes it, and is the popover's: a host's own use
-  // of the Escape key (a step back, say) leaves it alone, as the event says that it was taken.
-  element.addEventListener(
-    'keydown',
-    (event) => {
-      if (event.key !== 'Escape' || pop.hidden !== false || !(event.target instanceof Node) || !(pop.contains(event.target) || bestOpen.contains(event.target))) return;
-      event.preventDefault();
-      // From inside the popover the focus comes back to the button; pressed on the button, it stays there.
-      setPopOpen(false);
-    },
-    { signal: ctx.signal },
-  );
-  // A browser drops the focus of a button that a style takes off the page on the page itself, in a task of its own that
-  // can come before the observer's word of its box (`keepOpener`): a blur with no element after it, the button with no
-  // box. The focus goes home then too. The same blur of a button still on the page (the window loses the focus, a press
-  // on the page's ground) moves nothing.
-  bestOpen.addEventListener(
-    'blur',
-    (event) => {
-      if (event.relatedTarget === null && bestOpen.getClientRects().length === 0) openerGone(true);
-    },
-    { signal: ctx.signal },
-  );
-  // A request the form in the open popover sends: the seats held as it goes, before the form asks the store; and once
-  // the form has asked, nothing on its way (a request refused at once, or none sent) is no request to wait for.
-  pop.addEventListener(
-    'submit',
-    () => {
-      if (pop.hidden === false) sent = { from: held, asking: true };
-    },
-    { capture: true, signal: ctx.signal },
-  );
-  pop.addEventListener(
-    'submit',
-    () => {
-      if (sent === undefined) return;
-      sent.asking = false;
-      const now = store.getState();
-      if (!now.busy && now.awaitingHost === null) sent = undefined;
-    },
-    { signal: ctx.signal },
-  );
+  // The best-available form is put in the popover by the view (`bestHome`).
+  const pop = best.pop;
   const areaBox = make(doc, 'div', 'sp-map-area');
   // What the page makes of a colour or a font, for the canvas: an element of the map's that is never seen.
   const probe = make(doc, 'span', 'sp-probe', { 'aria-hidden': 'true' });
@@ -415,18 +366,6 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
    * this height, so that the line's words move the map neither by themselves nor with any of those.
    */
   let lineShare = 0;
-  /**
-   * A request the form in the popover sent: the seats held as it went, and whether the form is still asking the store
-   * for it. Until it is answered, the popover waits for its seats.
-   */
-  let sent: { from: ReadonlySet<string>; asking: boolean } | undefined;
-  /**
-   * Where a host opened the popover (`openBest`), the element that had the focus then, a button of the host's say, which
-   * gets it back as the popover closes. None while the popover is closed, or where Best available seats opened it.
-   */
-  let popOpener: HTMLElement | null = null;
-  /** Whether the observer last said that Best available seats has no box: a host's style hides it, for a button of its own. */
-  let openHidden = false;
   let coloursOf: { from: unknown; key: string; value: Record<string, string> } | undefined;
 
   const forcedQuery = typeof view?.matchMedia === 'function' ? view.matchMedia(FORCED_COLOURS) : undefined;
@@ -538,7 +477,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
   function bandsChanged(): void {
     const before = bands;
     const now = bandsNow(false);
-    placePop();
+    best.place();
     if (now.top === before.top && now.bottom === before.bottom) return;
     const level = currentLevel();
     if (level !== undefined && size.width > 0 && size.height > 0) {
@@ -742,9 +681,8 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
    * The buttons of the pointer there is. With a fine one, the zoom buttons in the foot. With a coarse one, where a tap
    * zooms and a pinch works, none there: the bar's own fit button, after Best available seats, once the shown level is
    * not at its fit. Best available seats is in the bar with either. A control that had the focus and goes hands it to
-   * the view, which puts it where it puts the focus of any control that goes. While there is no map to choose from
-   * (the map unavailable, or read again), Best available seats is `aria-disabled`, as the form in the popover is
-   * hidden then, and a popover open then closes, the focus that was in it back on the button.
+   * the view, which puts it where it puts the focus of any control that goes. Whether Best available seats can act is
+   * its own (`best-pop.ts`).
    */
   function showControls(): void {
     const fine = finePointer();
@@ -753,98 +691,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
     const hadFocus = [zoom, barFit].some((control) => control.contains(doc.activeElement));
     show(zoom, fine);
     show(barFit, !fine && zoomed);
-    const usable = bestUsable();
-    setAttribute(bestOpen, 'aria-disabled', usable ? null : 'true');
-    if (!usable) setPopOpen(false);
     if (hadFocus && doc.activeElement !== null && doc.activeElement.closest('[hidden]') !== null) ctx.redraw();
-  }
-
-  /** Whether the best-available form can be shown: the store is ready, with a map (`forms.ts`, `createBestForm`). */
-  function bestUsable(): boolean {
-    return state !== undefined && state.status === 'ready' && state.map !== null;
-  }
-
-  /**
-   * Opens or closes the popover of the best-available form. Opened, it is placed under the bar and the focus goes to
-   * its first control; closed from inside it, the focus goes back (`giveFocusBack`), unless `focusBack` is false (the
-   * map is being hidden). Best available seats is `aria-expanded` while the popover is open, unless a host's style
-   * hides it. Closed, it waits for no request it sent.
-   */
-  function setPopOpen(open: boolean, focusBack = true): void {
-    if (open === !pop.hidden) return;
-    const inside = pop.contains(doc.activeElement);
-    const opener = popOpener;
-    show(pop, open);
-    setAttribute(bestOpen, 'aria-expanded', open && !openHidden ? 'true' : 'false');
-    if (open) {
-      placePop();
-      pop.querySelector<HTMLElement>('select, input, button')?.focus();
-    } else {
-      sent = undefined;
-      popOpener = null;
-      if (inside && focusBack) giveFocusBack(opener, false);
-    }
-    ctx.bestChanged();
-  }
-
-  /**
-   * Gives the focus back as the popover closes: to the element that had it where a host opened the popover, where that
-   * takes the focus still; else to Best available seats; else where the view puts the focus of a control that goes.
-   * Never to Best available seats where a host's style hides it, or where it has just left the page (`gone`). A browser
-   * asked to focus an element it does not lay out, or one that is disabled or gone, leaves the focus where it was.
-   */
-  function giveFocusBack(opener: HTMLElement | null, gone: boolean): void {
-    for (const target of [opener, bestOpen]) {
-      if (target === null || (target === bestOpen && (gone || openHidden))) continue;
-      target.focus();
-      if (doc.activeElement === target) return;
-    }
-    ctx.focusHome();
-  }
-
-  /**
-   * The popover is never open without its button: where Best available seats leaves the page (a host that hides it for
-   * a button of its own, or the map's box hidden), the popover closes, and the focus that was in it, or on the button,
-   * open or closed, goes where the view puts the focus of a control that goes, or back to the element of a host's that
-   * opened the popover. A host's style sets no `hidden` the view could find when it next draws, so the focus is put
-   * there at once. Asked when the observer says the button's box changed; a box with no size is the box of an element
-   * that is not laid out. Where the browser has dropped the button's focus before that word, the button's blur has
-   * sent it home already. A popover that a host opens while the button is hidden stays open; where the button comes
-   * back while it is open, the button says that it is.
-   */
-  function keepOpener(box: { width: number; height: number }): void {
-    openHidden = !(box.width > 0 || box.height > 0);
-    if (!openHidden) {
-      setAttribute(bestOpen, 'aria-expanded', pop.hidden ? 'false' : 'true');
-      return;
-    }
-    openerGone(pop.contains(doc.activeElement) || bestOpen.contains(doc.activeElement));
-  }
-
-  /**
-   * Best available seats has left the page: the popover closes, and the focus that was in it or on it goes back, to
-   * the element of a host's that opened the popover, or home.
-   */
-  function openerGone(hadFocus: boolean): void {
-    const opener = popOpener;
-    setPopOpen(false, false);
-    if (hadFocus) giveFocusBack(opener, true);
-  }
-
-  /**
-   * Places the open popover over the map, out of the frame's sizing (`picker.css`): its top `POP_GAP_PX` under the
-   * bar's foot, as the page lays the bar out, and its foot no lower than the bar's inset above the canvas's foot, what
-   * does not fit scrolling inside it. Asked as it opens, and as the bar or the canvas changes its size while it is open.
-   */
-  function placePop(): void {
-    if (pop.hidden !== false) return;
-    const frame = element.getBoundingClientRect();
-    const under = canvas.getBoundingClientRect();
-    const gap = phoneQuery?.matches === true ? BAR_GAP_PHONE_PX : BAR_GAP_PX;
-    const top = Math.round(Math.max(0, finite(overlay.getBoundingClientRect().bottom - frame.top)) + POP_GAP_PX);
-    pop.style.setProperty('top', `${top}px`);
-    if (under.height > 0) pop.style.setProperty('max-height', `${Math.max(0, Math.floor(finite(under.bottom - frame.top) - gap - top))}px`);
-    else pop.style.removeProperty('max-height');
   }
 
   /** Opens the places that meet the canvas at the dots level or finer, and closes those that left it. */
@@ -1037,13 +884,8 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
     }
     areaForm?.form.update(next);
     drawLine();
-    // A request the popover sent: once it holds a seat, the popover has done its work and closes; answered with none
-    // held (refused), it stays open for another try.
-    const request = sent;
-    if (request !== undefined) {
-      if ([...heldNow].some((seatId) => !request.from.has(seatId))) setPopOpen(false);
-      else if (!request.asking && !next.busy && next.awaitingHost === null) sent = undefined;
-    }
+    // Whether the form can be shown, and a request the popover sent that holds a seat, which closes it.
+    best.update(next, heldNow);
     if (changed) invalidate();
   }
 
@@ -1325,7 +1167,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
   );
   canvas.addEventListener('pointerleave', () => hoverAt(undefined), { signal: ctx.signal });
   // A press on the map outside the popover closes it: the buyer has gone back to the map.
-  canvas.addEventListener('pointerdown', () => setPopOpen(false), { signal: ctx.signal });
+  canvas.addEventListener('pointerdown', () => best.set(false), { signal: ctx.signal });
 
   // ——— The level switch and the legend.
 
@@ -1420,7 +1262,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
     size = { width, height, ratio: width > 0 && pixelWidth > 0 ? pixelWidth / width : ratio };
     // The room the foot may take follows the canvas's height, from the band of the bar as last measured.
     keepFootRoom(height, bands.top);
-    placePop();
+    best.place();
     invalidate();
   }
 
@@ -1432,7 +1274,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
       for (const entry of entries) {
         if (entry.target === canvas) resized(entry.contentRect.width, entry.contentRect.height, entry.devicePixelContentBoxSize?.[0]);
         else if (entry.target === line) keepLineReachable();
-        else if (entry.target === bestOpen) keepOpener(entry.contentRect);
+        else if (entry.target === bestOpen) best.keepOpener(entry.contentRect);
         else part = true;
       }
       // The bar, the slot, the key or the zoom buttons: measured once for all of them. Not the foot, which also grows
@@ -1518,17 +1360,8 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
     // As Best available seats does; and where the popover is open already, the focus goes back into it. The element that
     // had the focus, a host's own button say, gets it back as the popover closes; asked again with the focus in the
     // popover, the element that opened it keeps that.
-    openBest: () => {
-      if (!bestUsable()) {
-        ctx.act(() => undefined);
-        return;
-      }
-      const active = doc.activeElement;
-      if (active instanceof HTMLElement && active !== doc.body && !pop.contains(active)) popOpener = active;
-      if (pop.hidden) setPopOpen(true);
-      else pop.querySelector<HTMLElement>('select, input, button')?.focus();
-    },
-    bestOpen: () => pop.hidden === false,
+    openBest: best.openBest,
+    bestOpen: best.isOpen,
     barHome: overlayStart,
     slot,
     seatButton: () => undefined,
@@ -1548,7 +1381,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
       if (shown === now) return;
       shown = now;
       // Hidden, the map closes its popover: shown again, it opens with nothing over it.
-      if (!now) setPopOpen(false, false);
+      if (!now) best.set(false, false);
       // Shown again: the theme is resolved anew, by the page it is in now, and the key with it.
       themeOf = undefined;
       drawLegend();

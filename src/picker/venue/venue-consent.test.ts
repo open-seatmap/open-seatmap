@@ -670,6 +670,30 @@ describe('what the real module is handed of the state is frozen, with each seat,
   });
 });
 
+describe("Best available seats in the 3D view's bar", () => {
+  it("opened from the 3D view's bar, with a wheelchair space asked for, its form asks the host and holds nothing before an exact true; a false holds nothing", async () => {
+    for (const answer of [false, true]) {
+      const p = await page();
+      const open = p.container.querySelector<HTMLButtonElement>('.sp-venue-mode .sp-venue > .sp-overlay .sp-best-open');
+      if (open === null) throw new Error("no Best available in the 3D view's bar");
+      open.click();
+      const form = p.container.querySelector<HTMLFormElement>('.sp-venue-mode .sp-venue > .sp-best-pop form.sp-best');
+      const spaces = form?.querySelectorAll<HTMLInputElement>('input[type="number"]')[1];
+      if (form === null || form === undefined || spaces === undefined) throw new Error("no best-available form in the 3D view's popover");
+      spaces.value = '1';
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      expect(p.gate, String(answer)).toHaveBeenCalledTimes(1);
+      expect(p.gate.mock.calls[0]?.[0], String(answer)).toEqual({ kind: 'bestAvailable', category: 'A', quantity: 1, wheelchair: 1 });
+      await p.advance(1000);
+      expect(p.holds(), String(answer)).toEqual([]);
+      p.answers[0]?.resolve(answer);
+      await p.advance(200);
+      expect(p.holds(), String(answer)).toHaveLength(answer ? 1 : 0);
+      p.picker.destroy();
+    }
+  });
+});
+
 describe("the questions in the state the real module is handed are frozen: the seat the buyer's yes holds, and what the host is asked", () => {
   it("a module that rewrites the seat of the buyer's question in the state it is handed: the question is frozen, and the buyer's yes holds the wheelchair space it was asked about", async () => {
     const taken: boolean[] = [];

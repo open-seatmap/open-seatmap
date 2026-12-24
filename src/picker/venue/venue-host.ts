@@ -7,10 +7,11 @@
 // list is, through every check of the store and the questions before an
 // accessible seat, the wheelchair question in its foot and the host's own
 // after it. Its frame holds, in order: a note for a keyboard and a screen
-// reader, unseen; the bar, where a picker puts its switch; the slot of the
-// host's element; the stage, where the view lies while it is shown; and its
-// foot, with the key. Then the best-available form, and the form of a
-// standing area tapped.
+// reader, unseen; the bar, where a picker puts its switch, with Best
+// available seats at its end, which opens the best-available form in a
+// popover as the map's does (`best-pop.ts`); the slot of the host's element;
+// the stage, where the view lies while it is shown; its foot, with the key;
+// the popover; and the form of a standing area tapped.
 //
 // One `VenueView` for each picker, mounted from the module when it is first
 // needed (the 3D view shown, or a host's panel given), and moved, never made
@@ -35,6 +36,7 @@ import { TAP_MS } from '../canvas/gestures';
 import { flagBits } from '../canvas/seat-index';
 import { isCoarse, touchAction } from '../canvas/touch';
 import { applyTheme } from '../list/apply-theme';
+import { createBestPop } from '../list/best-pop';
 import { button, label, make, setText, show, type ListContext } from '../list/dom';
 import { createAreaForm, type AreaForm } from '../list/forms';
 import { KEY_MARKS, keyItem } from '../list/key';
@@ -143,14 +145,19 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
   note.id = ctx.id();
   const bar = make(doc, 'div', 'sp-overlay');
   const barHome = make(doc, 'div', 'sp-overlay-start');
-  bar.append(barHome);
+  const barEnd = make(doc, 'div', 'sp-overlay-end');
   const slot = make(doc, 'div', 'sp-overlay-slot');
   const stage = make(doc, 'div', 'sp-venue-stage');
+  // Best available seats at the bar's end, and its popover over the stage, which ends above the stage's foot by the
+  // bar's inset, as the map's does.
+  const best = createBestPop(ctx, element, bar, stage, () => (matches(PHONE_WINDOW) ? 12 : 16));
+  barEnd.append(best.opener);
+  bar.append(barHome, barEnd);
   const foot = make(doc, 'div', 'sp-venue-foot');
   const legend = make(doc, 'ul', 'sp-legend', { 'aria-hidden': 'true' });
   foot.append(legend);
   const areaBox = make(doc, 'div', 'sp-venue-area');
-  element.append(note, bar, slot, stage, foot, areaBox);
+  element.append(note, bar, slot, stage, foot, best.pop, areaBox);
   // The box: the view's element and its controls, which move together between the stage and the host's panel. It
   // carries the theme's custom properties itself, as the picker's container does: in a host's panel it is outside it.
   const box = make(doc, 'div', 'sp-list sp-venue-box');
@@ -571,17 +578,20 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
     return svg;
   }
 
-  // Measured again as the frame's bar, slot and foot, and the box, change their size.
+  // Measured again as the frame's bar, slot and foot, and the box, change their size; and the popover placed again. Best
+  // available seats with no box is a button a host's style took off the page (`keepOpener`).
   const Observer = win?.ResizeObserver;
   const observer =
     typeof Observer === 'function'
-      ? new Observer(() => {
+      ? new Observer((entries) => {
+          for (const entry of entries) if (entry.target === best.opener) best.keepOpener(entry.contentRect);
+          best.place();
           if (view === undefined) return;
           if (where() === 'frame') place();
           else view.resize();
         })
       : undefined;
-  for (const part of [box, bar, slot, foot]) observer?.observe(part);
+  for (const part of [box, bar, slot, foot, best.opener]) observer?.observe(part);
   doc.addEventListener('visibilitychange', activate, { signal: ctx.signal });
   if (typeof win?.matchMedia === 'function') win.matchMedia(PHONE_WINDOW).addEventListener?.('change', place, { signal: ctx.signal });
   ctx.signal.addEventListener(
@@ -618,6 +628,7 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
       track();
       openSeatSection();
       areaForm?.form.update(now);
+      best.update(now, heldNow);
       drawKey(now);
       drawChrome();
     },
@@ -637,8 +648,13 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
     },
     barHome,
     slot,
+    bestHome: best.pop,
+    openBest: best.openBest,
+    bestOpen: best.isOpen,
     setShown: (now) => {
       shown = now;
+      // Hidden, the popover closes: shown again, the view opens with nothing over it.
+      if (!now) best.set(false, false);
       place();
       if (now) keyFrom = [];
       if (now && state !== undefined) drawKey(state);

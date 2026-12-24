@@ -143,7 +143,8 @@ export function mountListView(container: HTMLElement, store: PickerStore, option
  * the notices, the question, the other hold, the status region and a line of
  * the hold at the foot. The root is `.sp-list`, `.sp-list.sp-map-view` for
  * the map, and `.sp-list.sp-venue-mode` for the 3D view of the venue, whose
- * parts are in the map's order. `bar`: where the places have no bar of their
+ * parts are in the map's order. The map and the 3D view keep the form in a
+ * popover of their own (`Places.bestHome`). `bar`: where the places have no bar of their
  * own, the view makes one at its top (`.sp-list-bar`), for the switch of a
  * picker's views. The answer is the view's controller; its `unmount` is
  * `mountListView`'s answer.
@@ -254,7 +255,7 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
    * cart, the foot, which takes the focus from a script then (`keepFootReachable`).
    */
   const home = (): HTMLElement => cart?.heading ?? foot;
-  // The map keeps the form in a popover of its own, which Best available seats opens from its bar.
+  // The map and the 3D view keep the form in a popover of their own, which Best available seats opens from their bar.
   if (places.bestHome !== undefined) places.bestHome.append(best.element);
   // A picker's switch goes first in the places' bar, or in one of the view's own at its top.
   const ownBar = places.barHome === undefined && bar ? make(doc, 'div', 'sp-list-bar') : undefined;
@@ -503,14 +504,14 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
 
   /**
    * Tells the store whether the best-available form is open, where the view is shown (`bestAvailableOpen`): the map's
-   * popover, the list's row, expanded, or the 3D view's form under its frame, and shown. Asked at each draw and as the
+   * or the 3D view's popover, the list's row, expanded, or a form in the view's own order, shown. Asked at each draw and as the
    * places open or close their form, it tells only a change of its own answer, so that two views on one store never undo
    * each other without end; as the view is shown, it tells its answer whatever it told before.
    */
   function tellBest(again = false): void {
     if (gone || !shownNow) return;
-    // The map's popover; the list's row, expanded; or the form of a view that keeps it in its own order, under its frame
-    // (the 3D view's), while it is shown.
+    // The map's or the 3D view's popover; the list's row, expanded; or the form of a view that keeps it in its own order,
+    // while it is shown.
     const open = places.bestOpen?.() ?? (bestRow !== undefined ? !bestRow.hidden && bestOpen : !best.element.hidden);
     if (open === told && !again) return;
     told = open;

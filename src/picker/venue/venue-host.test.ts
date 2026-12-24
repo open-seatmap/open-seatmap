@@ -1228,10 +1228,11 @@ describe('the 3D view inside the picker', () => {
     const note = frame.firstElementChild;
     expect(note?.classList.contains('sp-visually-hidden')).toBe(true);
     expect(note?.textContent).toBe('This 3D map works with a pointer or touch. To choose seats with a keyboard or a screen reader, use the List view.');
-    // In the order of Tab after the note: the switch's segments up to List, then the view, then its controls.
+    // In the order of Tab after the note: the switch's segments up to List, then Best available seats at the bar's end,
+    // then the view, then its controls.
     const focusable = [...frame.querySelectorAll<HTMLElement>('button, [tabindex]:not([tabindex="-1"])')].filter((element) => shownNow(element) && (note?.compareDocumentPosition(element) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING);
     const [map, three, list] = switchOf(p.container);
-    expect(focusable.slice(0, 4)).toEqual([map, three, list, fake.view.element]);
+    expect(focusable.slice(0, 5)).toEqual([map, three, list, frame.querySelector('.sp-best-open'), fake.view.element]);
     // The note names List, and the List segment is the first stop after the note that is not the view shown or one before it.
     expect(focusable.find((element) => element !== map && element !== three)).toBe(list);
     // The 3D segment, which keeps the focus as the buyer presses it, has the note as its description: the note is heard
@@ -1351,7 +1352,7 @@ describe('the 3D view inside the picker', () => {
     }
   });
 
-  it("while the 3D view is shown, bestAvailableOpen says its form under the frame is open where it is shown, and openBestAvailable puts the focus in it", async () => {
+  it("the 3D view's bar carries Best available seats, which opens and closes the best-available form in a popover as the map's does, and bestAvailableOpen says so; no form is left under the frame", async () => {
     drawable();
     const fake = fakeModule();
     const p = await page({ venue3d: { load: fake.load } });
@@ -1359,18 +1360,99 @@ describe('the 3D view inside the picker', () => {
     expect(now()).toBe(false);
     p.picker.showView('venue3d');
     await p.advance();
-    const form = p.container.querySelector<HTMLFormElement>('.sp-venue-mode form.sp-best');
-    if (form === null) throw new Error('no form in the 3D view');
-    expect(shownNow(form)).toBe(true);
+    const root = p.container.querySelector<HTMLElement>('.sp-venue-mode');
+    const open = root?.querySelector<HTMLButtonElement>('.sp-venue > .sp-overlay > .sp-overlay-end > .sp-best-open');
+    const pop = root?.querySelector<HTMLElement>('.sp-venue > .sp-best-pop');
+    if (root === null || root === undefined || open === null || open === undefined || pop === null || pop === undefined) throw new Error('no Best available in the 3D bar');
+    expect(open.textContent).toBe(text('best.heading'));
+    expect(open.getAttribute('aria-controls')).toBe(pop.id);
+    // The one form of the view is in the popover, and none is in the view's own order under the frame.
+    const form = root.querySelector<HTMLFormElement>('form.sp-best');
+    expect(form?.parentElement).toBe(pop);
+    expect(root.querySelectorAll('form.sp-best')).toHaveLength(1);
+    expect([...root.children].some((child) => child.matches('form.sp-best'))).toBe(false);
+    // Closed at first.
+    expect(pop.hidden).toBe(true);
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    expect(now()).toBe(false);
+    // The button opens it, the focus on its first control, and closes it.
+    open.focus();
+    open.click();
+    expect(pop.hidden).toBe(false);
+    expect(open.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(pop.querySelector('select'));
     expect(now()).toBe(true);
-    p.picker.openBestAvailable('B');
-    expect(form.contains(document.activeElement)).toBe(true);
+    open.click();
+    expect(pop.hidden).toBe(true);
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    expect(now()).toBe(false);
+    // The Escape key in it closes it, and the focus goes back to the button, as on the map.
+    open.click();
+    pop.querySelector('select')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(pop.hidden).toBe(true);
+    expect(document.activeElement).toBe(open);
+    expect(now()).toBe(false);
+    // Another view shown closes it; shown again, the 3D view has it closed.
+    open.click();
     expect(now()).toBe(true);
-    // The map shown, its popover closed: closed.
     p.picker.showView('map');
+    expect(pop.hidden).toBe(true);
     expect(now()).toBe(false);
     p.picker.showView('venue3d');
+    expect(pop.hidden).toBe(true);
+    expect(now()).toBe(false);
+  });
+
+  it("a hold its request made closes the 3D view's popover, and the focus that was in it goes back to its button, as on the map; a refused request leaves it open", async () => {
+    drawable();
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d' });
+    await p.advance();
+    const open = p.container.querySelector<HTMLButtonElement>('.sp-venue-mode .sp-venue .sp-best-open');
+    const pop = p.container.querySelector<HTMLElement>('.sp-venue-mode .sp-venue > .sp-best-pop');
+    if (open === null || pop === null) throw new Error('no Best available in the 3D bar');
+    const now = (): boolean | undefined => p.picker.getState().bestAvailableOpen;
+    const submit = (): void => {
+      pop.querySelector<HTMLFormElement>('form.sp-best')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    };
+    // Refused: every seat of the category is taken by someone else meanwhile, and the popover stays open for another try.
+    open.click();
+    p.service.failNext('createHold', { ok: false, code: 'SEAT_NOT_AVAILABLE' });
+    submit();
+    await p.advance(500);
+    expect(p.picker.getHold()).toBeNull();
+    expect(pop.hidden).toBe(false);
     expect(now()).toBe(true);
+    // Held: closed, and the focus back on the button.
+    pop.querySelector<HTMLElement>('select')?.focus();
+    submit();
+    await p.advance(500);
+    expect(p.picker.getHold()?.seats.length).toBeGreaterThan(0);
+    expect(pop.hidden).toBe(true);
+    expect(document.activeElement).toBe(open);
+    expect(now()).toBe(false);
+  });
+
+  it("openBestAvailable in the 3D view opens its popover with the category chosen, and gives the focus back as it closes to the element that had it, as on the map", async () => {
+    drawable();
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d' });
+    await p.advance();
+    const pop = p.container.querySelector<HTMLElement>('.sp-venue-mode .sp-venue > .sp-best-pop');
+    if (pop === null) throw new Error('no popover in the 3D view');
+    const host = document.createElement('button');
+    host.type = 'button';
+    document.body.append(host);
+    host.focus();
+    p.picker.openBestAvailable('B');
+    expect(pop.hidden).toBe(false);
+    expect(pop.querySelector<HTMLSelectElement>('select')?.value).toBe('B');
+    expect(pop.contains(document.activeElement)).toBe(true);
+    expect(p.picker.getState().bestAvailableOpen).toBe(true);
+    pop.querySelector('select')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(pop.hidden).toBe(true);
+    expect(document.activeElement).toBe(host);
+    expect(p.picker.getState().bestAvailableOpen).toBe(false);
   });
 
   it("the box the view moves in carries the theme's custom properties, so that its controls in a host's panel are drawn in the host's theme", async () => {
