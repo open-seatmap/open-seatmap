@@ -405,6 +405,12 @@
   border: 3px dotted var(--sp-seat-pending, #9A6700);
 }
 
+/* On its way out of the hold, until the service answers: dashed as the map's ring of such a seat, and not struck through as a taken seat is. */
+.sp-list .sp-seat--releasing {
+  border-style: dashed;
+  border-color: var(--sp-seat-taken, #818B98);
+}
+
 .sp-list .sp-area-form,
 .sp-list .sp-best {
   display: flex;

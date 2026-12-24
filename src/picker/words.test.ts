@@ -58,6 +58,21 @@ describe('the words of the map', () => {
     expect(seatName('NOPE', words)).toBeUndefined();
   });
 
+  it('seatName: a seat on its way out of the hold is named as one, never as free, until the service answers', async () => {
+    const r = await rig();
+    r.store.openSection('S1');
+    await r.settle();
+    r.store.toggleSeat('S1-B-3');
+    r.store.toggleSeat('S1-B-4');
+    await r.settle();
+    r.store.toggleSeat('S1-B-4');
+    expect(r.state().pending.remove).toEqual(['S1-B-4']);
+    // As the map's line says a seat it draws as releasing.
+    expect(seatName('S1-B-4', wordsOf(r))).toBe(join('Stalls', 'Row B', 'Seat 4', text('seat.releasing')));
+    await r.settle();
+    expect(seatName('S1-B-4', wordsOf(r))).toBe(join('Stalls', 'Row B', 'Seat 4', text('seat.free')));
+  });
+
   it('placeWords: a place by its name and what is free in it', async () => {
     const r = await rig();
     const level = buildModel(r.state().index as NonNullable<ReturnType<Rig['state']>['index']>).levels[0];

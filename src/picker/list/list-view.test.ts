@@ -1328,6 +1328,39 @@ describe('the headers of the places, the seats and the top of the list', () => {
     expect(accessibleName(button)).toBe(`Stalls, Row B, Seat 3, ${text('seat.yours')}`);
   });
 
+  it('a seat on its way out of the hold shows Releasing, and its name says so, until the service answers: free once it has, held again where it refused', async () => {
+    const r = await listRig();
+    await r.open('Stalls');
+    for (const seatId of ['S1-B-3', 'S1-B-4', 'S1-B-5']) r.seat(seatId).click();
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-B-3', 'S1-B-4', 'S1-B-5']);
+    // The removal is on its way: the seat is neither free nor held, and is not pressed.
+    r.seat('S1-B-4').click();
+    expect(r.state().pending.remove).toEqual(['S1-B-4']);
+    const button = r.seat('S1-B-4');
+    expect(button.className).toBe('sp-seat sp-seat--releasing');
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    expect(accessibleName(button)).toBe(`Stalls, Row B, Seat 4, ${text('seat.releasing')}`);
+    expect(text('seat.releasing')).not.toBe(text('seat.free'));
+    // The service answers: free.
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-B-3', 'S1-B-5']);
+    expect(button.className).toBe('sp-seat sp-seat--free');
+    expect(accessibleName(button)).toBe(`Stalls, Row B, Seat 4, ${text('seat.free')}`);
+    // A removal the service refuses (the hold is locked meanwhile): Releasing while it is on its way, then held again.
+    r.service.lock(r.state().hold?.holdId ?? '');
+    r.seat('S1-B-5').click();
+    expect(r.state().pending.remove).toEqual(['S1-B-5']);
+    expect(r.seat('S1-B-5').className).toBe('sp-seat sp-seat--releasing');
+    expect(accessibleName(r.seat('S1-B-5'))).toBe(`Stalls, Row B, Seat 5, ${text('seat.releasing')}`);
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-B-3', 'S1-B-5']);
+    expect(r.state().pending.remove).toEqual([]);
+    expect(r.seat('S1-B-5').className).toBe('sp-seat sp-seat--yours');
+    expect(r.seat('S1-B-5').getAttribute('aria-pressed')).toBe('true');
+    expect(accessibleName(r.seat('S1-B-5'))).toBe(`Stalls, Row B, Seat 5, ${text('seat.yours')}`);
+  });
+
   it("a seat whose category differs from its section's shows its price on a second line; no other seat shows a price", async () => {
     const r = await listRig({ chart: MIXED, picker: { categoryText: { A: { price: '10.00' }, B: { price: '20.00' }, P: { price: '30.00' }, R: { price: '5.00' } } } });
     await r.open('Front rows');

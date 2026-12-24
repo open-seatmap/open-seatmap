@@ -34,20 +34,24 @@ import { markShapeSvg } from '../canvas/marks';
 import { freeLines, label, listColours, make, setAttribute, show, spaced, type ListContext } from './dom';
 import { createAreaForm, type AreaForm } from './forms';
 
-/** A seat as the list shows it. `pending`: chosen, and on its way to the service. */
-export type SeatStatus = 'free' | 'taken' | 'yours' | 'pending';
+/**
+ * A seat as the list shows it. `pending`: chosen, and on its way to the service; `releasing`: given up, and on its way
+ * out of the hold, which it is still in until the service answers.
+ */
+export type SeatStatus = 'free' | 'taken' | 'yours' | 'pending' | 'releasing';
 
 /** The text of each state of a seat. */
-export const STATUS_KEYS = { free: 'seat.free', taken: 'seat.taken', yours: 'seat.yours', pending: 'seat.pending' } as const;
+export const STATUS_KEYS = { free: 'seat.free', taken: 'seat.taken', yours: 'seat.yours', pending: 'seat.pending', releasing: 'seat.releasing' } as const;
 
 /**
  * What a seat is to the buyer, from the store's state: chosen and on its way;
- * being given up, which is shown as free; held; taken; or free. A seat of the
- * hold is the buyer's whatever the documents say of it.
+ * being given up, on its way out, which is shown as such and never as free
+ * until the service answers, as the map draws it; held; taken; or free. A
+ * seat of the hold is the buyer's whatever the documents say of it.
  */
 export function seatStatus(state: PickerState, held: ReadonlySet<string>, seatId: string, placeId: string): SeatStatus {
   if (state.pending.add.includes(seatId)) return 'pending';
-  if (state.pending.remove.includes(seatId)) return 'free';
+  if (state.pending.remove.includes(seatId)) return 'releasing';
   if (held.has(seatId)) return 'yours';
   if (state.taken[placeId]?.has(seatId) === true) return 'taken';
   return 'free';
