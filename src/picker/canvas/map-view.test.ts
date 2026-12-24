@@ -3531,12 +3531,20 @@ describe('the touch rule, the focus and the highlight', () => {
     r.store.focusSeat(null);
     expect(r.line()).toBe(rest);
     expect(r.said()).toEqual([rest]);
-    // A focus the host gives and takes away, of a seat the line does not name, leaves the line and the region alone.
+    expect(r.holdCalls().filter((call) => ['createHold', 'changeHold'].includes(call.method))).toEqual([]);
+    // A focus the host gives and takes away, of a seat the line does not name, leaves the line and the region alone: here
+    // the words of a seat a mouse has just held.
+    const held = seatOf(THEATRE, 'S1-B-5');
+    await r.tap(...r.screen(held.x, held.y), 'mouse');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-B-5']);
+    const heldWords = join(text('section.name', { name: 'Stalls' }), text('row.name', { name: 'B' }), text('seat.name', { name: '5' }), text('seat.yours'));
+    expect(r.line()).toBe(heldWords);
+    expect(r.said()).toEqual([heldWords]);
     r.store.focusSeat('S1-B-6');
     r.store.focusSeat(null);
-    expect(r.line()).toBe(rest);
-    expect(r.said()).toEqual([rest]);
-    expect(r.holdCalls().filter((call) => ['createHold', 'changeHold'].includes(call.method))).toEqual([]);
+    expect(r.line()).toBe(heldWords);
+    expect(r.said()).toEqual([heldWords]);
   });
 
   it('with touchPreview, a coarse tap on the focused seat within 300 ms of the tap that focused it keeps the focus, as the second tap of a double tap; from 300 ms on it takes the focus away', async () => {
