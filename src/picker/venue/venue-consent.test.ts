@@ -23,6 +23,7 @@ import { pickSeat, seatBoxes } from '../../venue3d/picking';
 import { drawnAt, geometryOf, tap } from '../../venue3d/view-rig.test';
 import type { SeatingAdapter } from '../adapter';
 import type { Venue3dModule, VenueView, VenueViewOptions } from '../api';
+import { TAP_MS } from '../canvas/gestures';
 import { RecordingContext } from '../canvas/recording-context';
 import { createPicker, type AccessibleRequest, type Picker, type PickerOptions, type PickerState } from '../index';
 import { BALCONY, FRESH, MIXED, T0, THEATRE, deferred, flagged, tampering } from '../rig.test';
@@ -461,6 +462,8 @@ describe('the questions before an accessible seat, through the real 3D view in a
     const p = await page({ touchPreview: true });
     await p.pick('S1-A-1', 'touch');
     expect(p.picker.getState().focused).toBe('S1-A-1');
+    // 300 ms or more after the tap that gave the focus: one sooner is a double tap's second.
+    await p.advance(TAP_MS);
     const told = p.got.taps.length;
     await p.pick('S1-A-1', 'touch');
     // The second tap was the view's, on the same seat, at a pitch where a finger chooses.
@@ -483,6 +486,57 @@ describe('the questions before an accessible seat, through the real 3D view in a
     expect(p.picker.getState().focused).toBe('S1-A-2');
     expect(p.holds()).toEqual([]);
     expect(p.gate).not.toHaveBeenCalled();
+  });
+
+  it("with touchPreview, a finger's double tap on a chair in the 3D view keeps the focus; two taps 400 ms apart take it away", async () => {
+    const p = await page({ touchPreview: true });
+    // The focus each time it changes.
+    const focuses: (string | null)[] = [];
+    let was = p.picker.getState().focused ?? null;
+    p.picker.subscribe(() => {
+      const now = p.picker.getState().focused ?? null;
+      if (now !== was) focuses.push(now);
+      was = now;
+    });
+    await p.pick('S1-B-5', 'touch');
+    expect(p.picker.getState().focused).toBe('S1-B-5');
+    const told = p.got.taps.length;
+    await p.advance(60);
+    await p.pick('S1-B-5', 'touch');
+    // The second tap was the view's, on the same seat, at a pitch where a finger chooses: it keeps the focus.
+    expect(p.got.taps.slice(told).map(([seatId, pointerType]) => [seatId, pointerType])).toEqual([['S1-B-5', 'touch']]);
+    expect(p.got.taps[told]?.[2]).toBeGreaterThanOrEqual(44);
+    expect(focuses).toEqual(['S1-B-5']);
+    await p.advance(400);
+    await p.pick('S1-B-5', 'touch');
+    expect(focuses).toEqual(['S1-B-5', null]);
+    expect(p.holds()).toEqual([]);
+    expect(p.picker.getHold()).toBeNull();
+  });
+
+  it("with touchPreview, a finger's tap in the 3D view on no seat and no standing area takes the focus away, as on the map; a mouse's click there leaves it", async () => {
+    const p = await page({ touchPreview: true });
+    await p.pick('S1-B-5', 'touch');
+    expect(p.picker.getState().focused).toBe('S1-B-5');
+    const told = p.got.taps.length;
+    // Two corners of the picture, far from every seat.
+    for (const [x, y] of [
+      [3, 3],
+      [WIDTH - 3, 3],
+    ] as const) {
+      tap(p.canvas(), x, y, 'mouse');
+      await p.advance(100);
+      expect(p.picker.getState().focused).toBe('S1-B-5');
+      tap(p.canvas(), x, y, 'touch');
+      await p.advance(100);
+      expect(p.picker.getState().focused).toBeNull();
+      p.picker.focusSeat('S1-B-5');
+    }
+    // No seat was told, nothing held, and nothing asked.
+    expect(p.got.taps.length).toBe(told);
+    expect(p.holds()).toEqual([]);
+    expect(p.picker.getHold()).toBeNull();
+    expect(p.picker.getState().confirmation).toBeNull();
   });
 });
 

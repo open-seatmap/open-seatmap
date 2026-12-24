@@ -174,6 +174,48 @@ describe('picking', () => {
     expect(m.heard.areas).toHaveLength(2);
   });
 
+  it('a tap on no seat and no standing area tells the host by what pointer, over the whole venue with picking on; never on a seat or an area, in the view from a seat, in a flight or with picking off', async () => {
+    const hall = sample('hall-50');
+    const state = stateOf(hall);
+    const g = geometryOf(state);
+    const m = await mounted(hall, { preset: 'desktop', state });
+    ended.push(() => m.view.dispose());
+    // A corner of the picture, far from every seat and area: by a finger, a pen and a mouse.
+    for (const pointerType of ['touch', 'pen', 'mouse']) tap(m.canvas, 3, 3, pointerType);
+    expect([m.heard.grounds, m.heard.taps, m.heard.areas]).toEqual([['touch', 'pen', 'mouse'], [], []]);
+    // On a seat, or on a standing area: the seat or the area, and no ground.
+    const area = g.areas[0];
+    const seat = g.seats[0];
+    if (area === undefined || seat === undefined) throw new Error('no standing area or no seat');
+    const onArea = drawnAt(m.camera(), new Vector3(area.centroid[0], area.top, area.centroid[1]), 1280, 800);
+    const onSeat = m.view.project(seat.id);
+    if (onSeat === null) throw new Error(`${seat.id} is off the screen`);
+    tap(m.canvas, ...onArea, 'touch');
+    tap(m.canvas, onSeat.x, onSeat.y, 'touch');
+    expect([m.heard.grounds.length, m.heard.areas.length, m.heard.taps.length]).toEqual([3, 1, 1]);
+    // In a flight, and in the view from a seat: nothing.
+    m.view.show('seat', seat.id);
+    await m.advance(16);
+    tap(m.canvas, 3, 3, 'touch');
+    await m.advance(1600);
+    tap(m.canvas, 3, 3, 'touch');
+    tap(m.canvas, 640, 400, 'touch');
+    // Over the whole venue with picking off: nothing.
+    m.view.show('overview');
+    await m.advance(1600);
+    m.view.setPlacement({ preset: 'desktop', picking: false, insets: { top: 128, right: 24, bottom: 64, left: 24 } });
+    await m.advance(50);
+    tap(m.canvas, 3, 3, 'touch');
+    tap(m.canvas, 3, 3, 'mouse');
+    expect(m.heard.grounds).toEqual(['touch', 'pen', 'mouse']);
+    // With picking on again, a tap there tells it again.
+    m.view.setPlacement({ preset: 'desktop', picking: true, insets: { top: 128, right: 24, bottom: 64, left: 24 } });
+    await m.advance(50);
+    tap(m.canvas, 3, 3, 'touch');
+    expect(m.heard.grounds).toEqual(['touch', 'pen', 'mouse', 'touch']);
+    expect([m.heard.areas.length, m.heard.taps.length]).toEqual([1, 1]);
+  });
+
   it('the overview hides the levels above the shown level; the seat view shows every level', async () => {
     const state = stateOf(BALCONY);
     expect(state.levels.map((level) => level.id)).toEqual(['stalls', 'balcony']);

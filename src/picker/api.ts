@@ -300,6 +300,8 @@ export interface VenueViewOptions {
   onSeatHover(seatId: string | null): void;
   /** A tap on a standing area, at any pitch. */
   onAreaTap(areaId: string): void;
+  /** A tap or a click on no seat and no standing area, while picking is on and the whole venue is shown: by what pointer. */
+  onGroundTap(pointerType: string): void;
   /** The camera's mode, and whether the buyer has moved it from its fitted pose of the whole venue. */
   onCamera(camera: { mode: 'overview' | 'seat'; moved: boolean }): void;
   /** Once, when the view can no longer be shown. */

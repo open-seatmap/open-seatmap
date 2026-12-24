@@ -43,6 +43,8 @@ export interface Heard {
   taps: [string, string, number][];
   hovers: (string | null)[];
   areas: string[];
+  /** For each tap on no seat and no standing area, its pointer's type. */
+  grounds: string[];
   cameras: { mode: 'overview' | 'seat'; moved: boolean }[];
   failures: string[];
   /** For each `onReady()`, how many frames had been drawn. */
@@ -105,7 +107,7 @@ export async function mounted(chart: Chart, options: MountOptions = {}): Promise
     } as unknown as PickerStore);
   const host = document.createElement('div');
   document.body.append(host);
-  const heard: Heard = { taps: [], hovers: [], areas: [], cameras: [], failures: [], ready: [] };
+  const heard: Heard = { taps: [], hovers: [], areas: [], grounds: [], cameras: [], failures: [], ready: [] };
   const made: { gl?: FakeGl } = {};
   const preset = options.preset ?? 'desktop';
   const view = (options.mount ?? mountVenueView)(host, store, {
@@ -116,6 +118,7 @@ export async function mounted(chart: Chart, options: MountOptions = {}): Promise
     onSeatTap: (seatId, pointerType, pitchPx) => heard.taps.push([seatId, pointerType, pitchPx]),
     onSeatHover: (seatId) => heard.hovers.push(seatId),
     onAreaTap: (areaId) => heard.areas.push(areaId),
+    onGroundTap: (pointerType) => heard.grounds.push(pointerType),
     onCamera: (camera) => heard.cameras.push(camera),
     onFailure: (code) => heard.failures.push(code),
     onReady: () => heard.ready.push(made.gl?.drawn.length ?? -1),

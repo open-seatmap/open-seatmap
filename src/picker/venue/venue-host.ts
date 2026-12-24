@@ -31,8 +31,9 @@
 
 import type { PickerOptions, PickerState, PickerStore, Venue3dModule, VenueColours, VenueFailureCode, VenueStatus, VenueView, VenueWords } from '../api';
 import type { MarkColours } from '../canvas/marks';
+import { TAP_MS } from '../canvas/gestures';
 import { flagBits } from '../canvas/seat-index';
-import { touchAction } from '../canvas/touch';
+import { isCoarse, touchAction } from '../canvas/touch';
 import { applyTheme } from '../list/apply-theme';
 import { button, label, make, setText, show, type ListContext } from '../list/dom';
 import { createAreaForm, type AreaForm } from '../list/forms';
@@ -126,6 +127,7 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
   const moduleSections = sectionCalls(store);
   const win = doc.defaultView;
   const matches = (media: string): boolean => typeof win?.matchMedia === 'function' && win.matchMedia(media).matches;
+  const clock = (): number => (typeof win?.performance?.now === 'function' ? win.performance.now() : Date.now());
   // Read once: a finger's tap on a seat focuses it, for the host to show, rather than choosing it; and whether the key
   // lists the categories, as the map's does.
   const touchPreview = options.touchPreview === true;
@@ -197,6 +199,8 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
   /** The sections the cart asked to have read (`open`), closed at the end. */
   const asked = new Set<string>();
   let areaForm: { id: string; form: AreaForm } | undefined;
+  /** The seat the view's last tap that focused one focused, and when, by the page's clock: a tap on it that soon after is a double tap's second. */
+  let focusTap: { id: string; at: number } | undefined;
   /** The seats and rows of the loaded chart, the level of each place, and the bits of the flags of each level's seats, made again when the chart or a section comes. */
   let learnedFrom: unknown[] = [];
   const seats = new Map<string, SeatInfo>();
@@ -375,6 +379,7 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
         onSeatTap,
         onSeatHover: () => undefined,
         onAreaTap,
+        onGroundTap,
         onCamera: (camera) => {
           // The buyer left the view from a seat (the Escape key, Home, the refit): the whole venue is shown, and no seat
           // is asked for. The whole venue told before the camera was at a seat (a first build without the seat asked
@@ -446,9 +451,23 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
     if (!shown || failed) return;
     const action = touchAction({ pointerType, pitchPx, onSeat: true, touchPreview });
     if (action === 'toggle') tap(seatId);
-    // A second tap on the seat with the focus takes it away, and the host's preview of it closes.
-    else if (action === 'focus') store.focusSeat(seatId === store.getState().focused ? null : seatId);
-    else if (action === 'zoom') view?.zoomToPitch(seatId, ZOOM_PITCH_PX);
+    else if (action === 'focus') {
+      const now = clock();
+      if (seatId !== store.getState().focused) {
+        focusTap = { id: seatId, at: now };
+        store.focusSeat(seatId);
+      }
+      // A second tap on the seat with the focus takes it away, and the host's preview of it closes; unless it comes
+      // within `TAP_MS` of the tap that gave the focus, as the second tap of a double tap does, which keeps it.
+      else if (focusTap?.id !== seatId || now - focusTap.at >= TAP_MS) store.focusSeat(null);
+    } else if (action === 'zoom') view?.zoomToPitch(seatId, ZOOM_PITCH_PX);
+  }
+
+  /** A tap on no seat and no standing area: a finger's takes the focus away, as on the map; a mouse's does nothing. */
+  function onGroundTap(pointerType: string): void {
+    // A tap in a host's panel, where picking is off, does nothing.
+    if (!shown || failed) return;
+    if (isCoarse(pointerType)) store.focusSeat(null);
   }
 
   function onAreaTap(areaId: string): void {

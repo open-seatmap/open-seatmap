@@ -27,8 +27,9 @@
 //   fingers, the right button or the shift key move the point it orbits; a
 //   pinch or a wheel dollies (about the floor under the pointer) or narrows
 //   the field of view, a wheel by exp(deltaY × 0.0015); a tap picks a seat
-//   while picking is on and the whole venue is shown. Every pointer is
-//   ignored while the camera flies.
+//   while picking is on and the whole venue is shown, or else a standing
+//   area, or else is told as a tap on the ground. Every pointer is ignored
+//   while the camera flies.
 // - Keys, while the element has the focus: the arrows turn by 5° (4° up and
 //   down), + and - zoom a step, Home flies to the whole venue, and the
 //   Escape key lands a flight, or leaves the view from a seat, and is then
@@ -762,8 +763,11 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     onTap(x, y, pointerType) {
       const found = picked(x, y, pointerType === 'touch' || pointerType === 'pen');
       if (found !== null) return options.onSeatTap(found.seat.id, pointerType, found.pitch);
-      const area = cam?.mode === 'overview' && placement.picking && trip === null ? areaAt(x, y, shownLevels()) : null;
+      if (cam?.mode !== 'overview' || !placement.picking || trip !== null) return;
+      // A standing area, else the ground: off every seat and area, which a host takes as a tap away from them.
+      const area = areaAt(x, y, shownLevels());
       if (area !== null) options.onAreaTap(area);
+      else options.onGroundTap(pointerType);
     },
   }, { buttons: 'any' });
   canvas.addEventListener('wheel', () => (wheelTurn = undefined), on);

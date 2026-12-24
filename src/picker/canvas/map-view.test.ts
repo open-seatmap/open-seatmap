@@ -22,7 +22,7 @@ import { RecordingContext } from './recording-context';
 import { draw, type DrawState } from './renderer';
 import { seatAt, sectionAt } from './seat-index';
 import { fit, fitBelowLine, viewRect, type Viewport } from './viewport';
-import { zoomAbout } from './gestures';
+import { TAP_MS, zoomAbout } from './gestures';
 import { defaultTheme, type PickerTheme } from '../theme';
 
 vi.mock('./renderer', async (importOriginal) => {
@@ -3455,7 +3455,9 @@ describe('the touch rule, the focus and the highlight', () => {
     await r.tap(...r.screen(seat.x, seat.y), 'touch');
     expect(r.state().focused).toBe('S1-B-3');
     expect(r.last().state.focused).toBe('S1-B-3');
-    // The same seat again: the focus goes, once, and nothing else is published for the tap.
+    // The same seat again, 300 ms or more after the tap that gave the focus (one sooner is a double tap's second): the
+    // focus goes, once, and nothing else is published for the tap.
+    await r.advance(TAP_MS);
     const fired: (string | null | undefined)[] = [];
     const stop = r.store.subscribe(() => fired.push(r.store.getState().focused));
     await r.tap(...r.screen(seat.x, seat.y), 'touch');
@@ -3470,6 +3472,7 @@ describe('the touch rule, the focus and the highlight', () => {
     // A third tap focuses it again, and a pen, a coarse pointer too, takes it away again.
     await r.tap(...r.screen(seat.x, seat.y), 'touch');
     expect(r.state().focused).toBe('S1-B-3');
+    await r.advance(TAP_MS);
     await r.tap(...r.screen(seat.x, seat.y), 'pen');
     expect(r.state().focused).toBeNull();
     // A tap on another seat after the first focuses the other, and a second tap on it takes the focus away.
@@ -3477,11 +3480,76 @@ describe('the touch rule, the focus and the highlight', () => {
     expect(r.state().focused).toBe('S1-B-3');
     await r.tap(...r.screen(other.x, other.y), 'touch');
     expect(r.state().focused).toBe('S1-B-6');
+    await r.advance(TAP_MS);
     await r.tap(...r.screen(other.x, other.y), 'touch');
     expect(r.state().focused).toBeNull();
     expect(toggle).not.toHaveBeenCalled();
     expect(r.holdCalls()).toEqual([]);
     expect(r.state().hold).toBeNull();
+  });
+
+  it('with touchPreview, a coarse tap on the focused seat within 300 ms of the tap that focused it keeps the focus, as the second tap of a double tap; from 300 ms on it takes the focus away', async () => {
+    const r = await mapRig({ picker: { touchPreview: true } });
+    const seat = seatOf(THEATRE, 'S1-B-3');
+    const other = seatOf(THEATRE, 'S1-B-6');
+    // One tap of a finger takes the map to 44 px.
+    await r.tap(...r.screen(seat.x, seat.y), 'touch');
+    await r.advance(400);
+    await r.frames(1);
+    const toggle = vi.spyOn(r.store, 'toggleSeat');
+    r.forget();
+    const [x, y] = r.screen(seat.x, seat.y);
+    const [ox, oy] = r.screen(other.x, other.y);
+    const touch = (pointerType = 'touch', at: readonly [number, number] = [x, y]): void => {
+      pointer(r.canvas, 'pointerdown', 1, at[0], at[1], pointerType);
+      pointer(r.canvas, 'pointerup', 1, at[0], at[1], pointerType);
+    };
+    // The focus each time it changes.
+    const focuses: (string | null)[] = [];
+    let was = r.state().focused ?? null;
+    const stop = r.store.subscribe(() => {
+      const now = r.store.getState().focused ?? null;
+      if (now !== was) focuses.push(now);
+      was = now;
+    });
+    // A double tap, its taps 60 ms apart: the first focuses the seat, and the second keeps the focus.
+    touch();
+    await r.advance(60);
+    touch();
+    await r.settle();
+    expect(focuses).toEqual(['S1-B-3']);
+    expect(r.state().focused).toBe('S1-B-3');
+    // Until 300 ms after the tap that gave the focus, a tap on the seat keeps it, a pen's too; from 300 ms it takes it away.
+    await r.advance(239);
+    touch('pen');
+    await r.settle();
+    expect(r.state().focused).toBe('S1-B-3');
+    await r.advance(1);
+    touch();
+    await r.settle();
+    expect(focuses).toEqual(['S1-B-3', null]);
+    // Two taps 400 ms apart: the first focuses the seat, the second takes the focus away.
+    touch();
+    await r.advance(400);
+    touch();
+    await r.settle();
+    expect(focuses).toEqual(['S1-B-3', null, 'S1-B-3', null]);
+    // The window runs from the map's own tap that gave the focus, on that seat: a seat the host focused since loses it
+    // to a tap at once.
+    touch();
+    r.store.focusSeat('S1-B-6');
+    await r.advance(60);
+    touch('touch', [ox, oy]);
+    await r.settle();
+    stop();
+    expect(focuses).toEqual(['S1-B-3', null, 'S1-B-3', null, 'S1-B-3', 'S1-B-6', null]);
+    await r.frames(2);
+    expect(r.last().state.focused ?? null).toBeNull();
+    // None of the taps chose a seat or asked a question.
+    expect(toggle).not.toHaveBeenCalled();
+    expect(r.holdCalls()).toEqual([]);
+    expect(r.state().hold).toBeNull();
+    expect(r.state().confirmation).toBeNull();
   });
 
   it('a click of a mouse on the focused seat still chooses it; without touchPreview a coarse tap on the focused seat still chooses it', async () => {
@@ -3523,6 +3591,7 @@ describe('the touch rule, the focus and the highlight', () => {
     r.forget();
     await r.tap(...r.screen(space.x, space.y), 'touch');
     expect(r.state().focused).toBe('S1-A-1');
+    await r.advance(TAP_MS);
     await r.tap(...r.screen(space.x, space.y), 'touch');
     expect(r.state().focused).toBeNull();
     expect(r.state().confirmation).toBeNull();

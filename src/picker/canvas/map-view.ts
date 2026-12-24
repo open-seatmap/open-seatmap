@@ -18,7 +18,8 @@
 //                 pitch of 44 below that, and never chooses a seat there; from
 //                 44 a tap on a seat focuses it (`focusSeat`) where the host
 //                 asked for `touchPreview`, or takes the focus away where the
-//                 seat has it, and else chooses it, and a tap off every seat
+//                 seat has it (but for the second tap of a double tap, which
+//                 keeps it), and else chooses it, and a tap off every seat
 //                 takes the focus away. The ground is taken at the level's
 //                 pitch
 //   standing area its name and what is free are said, and the list's form for
@@ -376,6 +377,8 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
   let flight: Flight | undefined;
   /** When the last tap that zoomed was, by the page's clock: a tap that soon after zooms again, and holds nothing. */
   let zoomedAt = -Infinity;
+  /** The seat the map's last tap that focused one focused, and when, by the page's clock: a tap on it that soon after is a double tap's second. */
+  let focusTap: { id: string; at: number } | undefined;
   /** The seat under a mouse, which the draw rings; none under a finger, and none off the canvas. */
   let hover: string | null = null;
   /** The highlighted category as it is drawn, and how strongly: eased toward the store's (`fade`). */
@@ -1244,9 +1247,14 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
       flyTo(level, zoomAbout(viewport, scale / viewport.scale, x, y, limitsOf(level)));
     } else if (action === 'clear') store.focusSeat(null);
     else if (seatId !== null && action === 'focus') {
-      // A second tap on the seat with the focus takes it away, and the host's preview of it closes.
-      if (seatId === store.getState().focused) return store.focusSeat(null);
+      // A second tap on the seat with the focus takes it away, and the host's preview of it closes; unless it comes
+      // within `TAP_MS` of the tap that gave the focus, as the second tap of a double tap does, which keeps it.
+      if (seatId === store.getState().focused) {
+        if (focusTap?.id !== seatId || now - focusTap.at >= TAP_MS) store.focusSeat(null);
+        return;
+      }
       // Shown, for the host to offer, and said: in the status region and on the line.
+      focusTap = { id: seatId, at: now };
       store.focusSeat(seatId);
       tell({ kind: 'seat', id: seatId });
     } else if (seatId !== null && action === 'toggle') {
