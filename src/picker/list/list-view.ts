@@ -567,8 +567,8 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
     },
     closeBest: () => {
       if (places.closeBest !== undefined) places.closeBest();
-      else if (bestRow !== undefined && bestOpen) {
-        // The focus in the form goes to the row, which stays, before the form is hidden.
+      else if (bestRow !== undefined) {
+        // The focus in the form goes to the row, which stays, before the form is hidden. Closed already, nothing changes.
         if (best.element.contains(doc.activeElement)) bestRow.focus();
         bestOpen = false;
         render();

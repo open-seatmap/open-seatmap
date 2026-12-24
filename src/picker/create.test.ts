@@ -1036,6 +1036,20 @@ describe('three views on one store', () => {
     expect(select.value).toBe('A');
   });
 
+  it('after destroy() closeBestAvailable does nothing: a popover open as the picker ended is left as it was, and nothing is told', async () => {
+    drawable();
+    const p = await page();
+    p.picker.openBestAvailable('B');
+    const pop = p.container.querySelector<HTMLElement>('.sp-map > .sp-best-pop');
+    if (pop === null) throw new Error('no popover');
+    expect(pop.hidden).toBe(false);
+    p.picker.destroy();
+    const state = p.picker.getState();
+    p.picker.closeBestAvailable();
+    expect(pop.hidden).toBe(false);
+    expect(p.picker.getState()).toBe(state);
+  });
+
   it('openBestAvailable("B") opens the form with category B chosen', async () => {
     drawable();
     const p = await page();
