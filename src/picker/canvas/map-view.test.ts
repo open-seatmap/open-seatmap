@@ -3488,6 +3488,57 @@ describe('the touch rule, the focus and the highlight', () => {
     expect(r.state().hold).toBeNull();
   });
 
+  it("once the focus leaves the seat the line named (a second tap, a tap on the ground, the host's focusSeat(null)), the line and the status region no longer show its words: they show the line's resting text", async () => {
+    const r = await mapRig({ picker: { touchPreview: true } });
+    const seat = seatOf(THEATRE, 'S1-B-3');
+    const seatWords = join(text('section.name', { name: 'Stalls' }), text('row.name', { name: 'B' }), text('seat.name', { name: '3' }), text('seat.free'));
+    /** What the line rests on: the place in the middle of the map, at the dots and seats levels, with what is free in it. */
+    const resting = (): string => {
+      const { level, viewport } = r.last();
+      const middle = sectionAt(level, viewport, viewport.width / 2, viewport.height / 2);
+      if (middle === null) return '';
+      const counts = r.state().free[middle] ?? {};
+      const free = Object.keys(counts).flatMap((category) => [r.state().categories[category]?.name ?? '', text('section.free', { count: counts[category] ?? 0 })]);
+      return join(text('section.name', { name: middle === 'S1' ? 'Stalls' : 'Circle' }), ...free);
+    };
+    const focusIt = async (): Promise<void> => {
+      await r.tap(...r.screen(seat.x, seat.y), 'touch');
+      expect(r.state().focused).toBe('S1-B-3');
+      expect(r.line()).toBe(seatWords);
+      expect(r.said()).toEqual([seatWords]);
+      await r.advance(TAP_MS);
+    };
+    // One tap of a finger takes the map to 44 px; the next focuses the seat, and its words are on the line and said.
+    await r.tap(...r.screen(seat.x, seat.y), 'touch');
+    await r.advance(400);
+    await r.frames(1);
+    await focusIt();
+    const rest = resting();
+    expect(rest).not.toBe('');
+    // A second tap takes the focus away: the line rests, and the status region says what it shows, not the seat.
+    await r.tap(...r.screen(seat.x, seat.y), 'touch');
+    expect(r.state().focused).toBeNull();
+    expect(r.line()).toBe(rest);
+    expect(r.said()).toEqual([rest]);
+    // A tap of a finger off every place.
+    await focusIt();
+    await r.tap(...groundOf(r), 'touch');
+    expect(r.state().focused).toBeNull();
+    expect(r.line()).toBe(rest);
+    expect(r.said()).toEqual([rest]);
+    // The host takes the focus away (its preview closed by the Escape key, say).
+    await focusIt();
+    r.store.focusSeat(null);
+    expect(r.line()).toBe(rest);
+    expect(r.said()).toEqual([rest]);
+    // A focus the host gives and takes away, of a seat the line does not name, leaves the line and the region alone.
+    r.store.focusSeat('S1-B-6');
+    r.store.focusSeat(null);
+    expect(r.line()).toBe(rest);
+    expect(r.said()).toEqual([rest]);
+    expect(r.holdCalls().filter((call) => ['createHold', 'changeHold'].includes(call.method))).toEqual([]);
+  });
+
   it('with touchPreview, a coarse tap on the focused seat within 300 ms of the tap that focused it keeps the focus, as the second tap of a double tap; from 300 ms on it takes the focus away', async () => {
     const r = await mapRig({ picker: { touchPreview: true } });
     const seat = seatOf(THEATRE, 'S1-B-3');

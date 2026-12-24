@@ -866,6 +866,9 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
     }
     if (before === undefined || next.categories !== before.categories || next.level !== before.level || next.focused !== before.focused) changed = true;
     if (before === undefined ? (next.highlight ?? null) !== null : next.highlight !== before.highlight) followHighlight(next.highlight ?? null, before === undefined);
+    // The focus left the seat the line names (a second tap, a tap on the ground, the host's own): the line rests.
+    const lost = before?.focused ?? null;
+    const rests = lost !== null && (next.focused ?? null) === null && about?.kind === 'seat' && about.id === lost;
     const levelNow = currentLevel()?.id;
     if (levelNow !== shownLevel) {
       // Another level: a zoom on its way lands on the level it was for, and the line has nothing to say of this one yet.
@@ -883,6 +886,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
       areaBox.replaceChildren();
     }
     areaForm?.form.update(next);
+    if (rests) rest();
     drawLine();
     // Whether the form can be shown, and a request the popover sent that holds a seat, which closes it.
     best.update(next, heldNow);
@@ -967,6 +971,20 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
     const controls = [fitButton, barFit, bestOpen];
     controls.find((control) => control.closest('[hidden]') === null)?.focus();
     if (!controls.some((control) => control === doc.activeElement)) ctx.focusHome();
+  }
+
+  /**
+   * The line's resting text, in place of a seat's words once the focus left that seat: the place in the middle of the
+   * map at the dots and seats levels (`nameMiddle`), else nothing; and the status region says the same, or nothing, so
+   * that neither shows the seat's words any more.
+   */
+  function rest(): void {
+    about = undefined;
+    const level = currentLevel();
+    const viewport = level === undefined ? undefined : viewOf(level);
+    if (level !== undefined && viewport !== undefined) nameMiddle(level, viewport);
+    const words = about === undefined ? undefined : wordsOf(about);
+    ctx.say(words === undefined ? [] : [words]);
   }
 
   /** Says what a tap found, in the status region, and shows it on the line. */
