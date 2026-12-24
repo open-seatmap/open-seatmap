@@ -3687,7 +3687,7 @@ describe('the touch rule, the focus and the highlight', () => {
         return mounted.unmount;
       },
     });
-    const words = (label: string, status: string): string => join(text('section.name', { name: 'Stalls' }), text('row.name', { name: 'B' }), text('seat.name', { name: label }), text(status));
+    const words = (label: string, status: 'seat.free' | 'seat.yours'): string => join(text('section.name', { name: 'Stalls' }), text('row.name', { name: 'B' }), text('seat.name', { name: label }), text(status));
     const focusIt = async (seat: { x: number; y: number }, line: string): Promise<void> => {
       await r.tap(...r.screen(seat.x, seat.y), 'touch');
       expect(r.line()).toBe(line);
