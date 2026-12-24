@@ -699,10 +699,28 @@ describe('the state through the handle', () => {
     drawable();
     const service = mock();
     const ref = createRef<SeatPickerHandle>();
-    // Before the component has made its picker: nothing, and nothing thrown.
-    expect(() => ref.current?.closeBestAvailable()).not.toThrow();
-    const view = render(<SeatPicker ref={ref} adapter={service.adapter('buyer-1')} />);
+    const asked: boolean[] = [];
+    const thrown: unknown[] = [];
+    function Host() {
+      // A layout effect runs before the component's own effect has made its picker: the handle is there, the picker not.
+      useLayoutEffect(() => {
+        asked.push(ref.current !== null);
+        try {
+          ref.current?.closeBestAvailable();
+        } catch (error) {
+          thrown.push(error);
+        }
+      }, []);
+      return <SeatPicker ref={ref} adapter={service.adapter('buyer-1')} />;
+    }
+    const view = render(<Host />);
+    expect(asked).toEqual([true]);
+    expect(thrown).toEqual([]);
     await advance();
+    // Nothing held, no hold asked of the service, and the picker made as ever.
+    expect(ref.current?.getHold()).toBeNull();
+    expect(ref.current?.getState()?.bestAvailableOpen).toBe(false);
+    expect(service.calls.filter((call) => ['createHold', 'changeHold', 'releaseHold'].includes(call.method))).toEqual([]);
     const pop = view.container.querySelector<HTMLElement>('.sp-map > .sp-best-pop');
     if (pop === null) throw new Error('no popover');
     act(() => ref.current?.openBestAvailable('B'));
