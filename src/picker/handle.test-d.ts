@@ -38,7 +38,7 @@ describe('the handle of a picker', () => {
     void partial;
   });
 
-  test('a host drives the shown view through the handle: the nine calls its own controls need', () => {
+  test('a host drives the shown view through the handle: the ten calls its own controls need', () => {
     expectTypeOf<PickerView>().toEqualTypeOf<'map' | 'venue3d' | 'list'>();
     expectTypeOf<Picker['toggleSeat']>().toEqualTypeOf<(seatId: string) => void>();
     expectTypeOf<Picker['removeSeat']>().toEqualTypeOf<(seatId: string) => void>();
@@ -48,15 +48,16 @@ describe('the handle of a picker', () => {
     expectTypeOf<Picker['showView']>().toEqualTypeOf<(view: PickerView) => void>();
     expectTypeOf<Picker['getView']>().toEqualTypeOf<() => PickerView>();
     expectTypeOf<Picker['openBestAvailable']>().toEqualTypeOf<(category?: string) => void>();
+    expectTypeOf<Picker['closeBestAvailable']>().toEqualTypeOf<() => void>();
     expectTypeOf<Picker['setOverlay']>().toEqualTypeOf<(element: HTMLElement | null) => void>();
     expectTypeOf<PickerOptions['initialView']>().toEqualTypeOf<PickerView | undefined>();
     expectTypeOf<PickerOptions['cart']>().toEqualTypeOf<'toolkit' | 'host' | undefined>();
     expectTypeOf<NonNullable<PickerOptions['onViewChange']>>().toEqualTypeOf<(view: PickerView) => void>();
     expectTypeOf<typeof cartOffers>().toEqualTypeOf<(state: PickerState) => CartOffers>();
     expectTypeOf<CartOffers>().toEqualTypeOf<{ startAgain: boolean; giveUp: boolean; locked: boolean; removable: boolean }>();
-    // An object of a host's typed as a picker has the nine.
+    // An object of a host's typed as a picker has the ten.
     // @ts-expect-error a picker without the calls of the shown view is not a Picker
-    const partial: Picker = { ...({} as Omit<Picker, 'toggleSeat' | 'removeSeat' | 'giveUpHold' | 'focusSeat' | 'setHighlight' | 'showView' | 'getView' | 'openBestAvailable' | 'setOverlay'>) };
+    const partial: Picker = { ...({} as Omit<Picker, 'toggleSeat' | 'removeSeat' | 'giveUpHold' | 'focusSeat' | 'setHighlight' | 'showView' | 'getView' | 'openBestAvailable' | 'closeBestAvailable' | 'setOverlay'>) };
     void partial;
   });
 

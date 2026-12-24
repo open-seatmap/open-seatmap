@@ -113,8 +113,15 @@ export interface Picker {
   showView(view: PickerView): void;
   /** The view shown. */
   getView(): PickerView;
-  /** Opens the best-available form of the view shown (the map's popover, the list's form), with a category chosen where the form offers it. */
+  /** Opens the best-available form of the view shown (the map's or the 3D view's popover, the list's form), with a category chosen where the form offers it. */
   openBestAvailable(category?: string): void;
+  /**
+   * Closes the best-available form of the view shown where it is open: the map's or the 3D view's popover, the focus
+   * that was in it going back as the Escape key gives it, or the list's row of Best available seats, the focus that was
+   * in its form going to the row; `bestAvailableOpen` turns false. It holds nothing, and does nothing where nothing is
+   * open.
+   */
+  closeBestAvailable(): void;
   /**
    * Puts an element of the host's in the slot under the bar of the map, and
    * of the 3D view, whichever is shown; never in the list. `null` takes it
@@ -480,6 +487,7 @@ export function createPicker(container: HTMLElement, options: PickerOptions): Pi
     },
     getView: () => views.shown().id,
     openBestAvailable: (category) => onShown((view) => view.openBest(category)),
+    closeBestAvailable: () => onShown((view) => view.closeBest()),
     setOverlay: (element) => {
       if (!destroyed) views.setOverlay(element);
     },

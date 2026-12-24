@@ -15,7 +15,7 @@ describe('the handle of the component', () => {
     void answer;
   });
 
-  test('the nine calls of the shown view, as the picker has them', () => {
+  test('the ten calls of the shown view, as the picker has them', () => {
     expectTypeOf<SeatPickerHandle['toggleSeat']>().toEqualTypeOf<(seatId: string) => void>();
     expectTypeOf<SeatPickerHandle['removeSeat']>().toEqualTypeOf<(seatId: string) => void>();
     expectTypeOf<SeatPickerHandle['giveUpHold']>().toEqualTypeOf<() => void>();
@@ -24,11 +24,12 @@ describe('the handle of the component', () => {
     expectTypeOf<SeatPickerHandle['showView']>().toEqualTypeOf<(view: PickerView) => void>();
     expectTypeOf<SeatPickerHandle['getView']>().toEqualTypeOf<() => PickerView>();
     expectTypeOf<SeatPickerHandle['openBestAvailable']>().toEqualTypeOf<(category?: string) => void>();
+    expectTypeOf<SeatPickerHandle['closeBestAvailable']>().toEqualTypeOf<() => void>();
     expectTypeOf<SeatPickerHandle['setOverlay']>().toEqualTypeOf<(element: HTMLElement | null) => void>();
     expectTypeOf<NonNullable<SeatPickerProps['onViewChange']>>().toEqualTypeOf<(view: PickerView) => void>();
     expectTypeOf<SeatPickerProps['cart']>().toEqualTypeOf<'toolkit' | 'host' | undefined>();
     // @ts-expect-error a handle without the calls of the shown view is not a SeatPickerHandle
-    const partial: SeatPickerHandle = { ...({} as Omit<SeatPickerHandle, 'toggleSeat' | 'removeSeat' | 'giveUpHold' | 'focusSeat' | 'setHighlight' | 'showView' | 'getView' | 'openBestAvailable' | 'setOverlay'>) };
+    const partial: SeatPickerHandle = { ...({} as Omit<SeatPickerHandle, 'toggleSeat' | 'removeSeat' | 'giveUpHold' | 'focusSeat' | 'setHighlight' | 'showView' | 'getView' | 'openBestAvailable' | 'closeBestAvailable' | 'setOverlay'>) };
     void partial;
   });
 });

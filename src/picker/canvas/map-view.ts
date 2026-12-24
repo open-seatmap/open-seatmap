@@ -1362,6 +1362,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
     // popover, the element that opened it keeps that.
     openBest: best.openBest,
     bestOpen: best.isOpen,
+    closeBest: () => best.set(false),
     barHome: overlayStart,
     slot,
     seatButton: () => undefined,

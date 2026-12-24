@@ -78,6 +78,7 @@ function fakeView(): { maker: ViewMaker; shown: boolean[]; unmounted: number[]; 
         removeSeat: () => undefined,
         giveUp: () => undefined,
         openBest: () => undefined,
+        closeBest: () => undefined,
         setShown: (now) => shown.push(now),
         unmount: () => {
           unmounted.push(1);
@@ -1107,6 +1108,115 @@ describe('three views on one store', () => {
     row.click();
     p.picker.openBestAvailable();
     expect(now()).toBe(true);
+  });
+
+  it("closeBestAvailable closes the map's popover, gives the focus back as the Escape key does, turns bestAvailableOpen false, and holds nothing", async () => {
+    drawable();
+    const p = await page();
+    const open = p.container.querySelector<HTMLButtonElement>('.sp-map-view .sp-best-open');
+    const pop = p.container.querySelector<HTMLElement>('.sp-map > .sp-best-pop');
+    if (open === null || pop === null) throw new Error('no popover');
+    const now = (): boolean | undefined => p.picker.getState().bestAvailableOpen;
+    const writes = (): number => p.service.calls.filter((call) => ['createHold', 'changeHold', 'releaseHold'].includes(call.method)).length;
+    // Opened from the bar, the focus in it: closed, and the focus back on the button.
+    open.focus();
+    open.click();
+    expect(pop.contains(document.activeElement)).toBe(true);
+    expect(now()).toBe(true);
+    p.picker.closeBestAvailable();
+    expect(pop.hidden).toBe(true);
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(open);
+    expect(now()).toBe(false);
+    // Opened by a host's own button through the handle: the focus goes back to that button.
+    const host = document.createElement('button');
+    host.type = 'button';
+    document.body.append(host);
+    host.focus();
+    p.picker.openBestAvailable('B');
+    expect(pop.contains(document.activeElement)).toBe(true);
+    p.picker.closeBestAvailable();
+    expect(pop.hidden).toBe(true);
+    expect(document.activeElement).toBe(host);
+    expect(now()).toBe(false);
+    // With the focus outside the popover, it stays where it is.
+    open.click();
+    host.focus();
+    p.picker.closeBestAvailable();
+    expect(pop.hidden).toBe(true);
+    expect(document.activeElement).toBe(host);
+    // Nothing of it is a request: nothing is sent, and nothing is held.
+    await p.advance(1000);
+    expect(writes()).toBe(0);
+    expect(p.picker.getHold()).toBeNull();
+  });
+
+  it("closeBestAvailable closes the list's row of Best available seats, the focus that was in its form going to the row, and turns bestAvailableOpen false", async () => {
+    drawable();
+    const p = await page();
+    p.picker.showView('list');
+    const row = p.container.querySelector<HTMLButtonElement>('.sp-list > button.sp-best-row');
+    const select = p.container.querySelector<HTMLSelectElement>('.sp-list > form.sp-best select');
+    if (row === null || select === null) throw new Error('no row');
+    // Open at first.
+    expect(row.getAttribute('aria-expanded')).toBe('true');
+    expect(p.picker.getState().bestAvailableOpen).toBe(true);
+    select.focus();
+    p.picker.closeBestAvailable();
+    expect(row.getAttribute('aria-expanded')).toBe('false');
+    expect(select.closest('[hidden]')).not.toBeNull();
+    expect(document.activeElement).toBe(row);
+    expect(p.picker.getState().bestAvailableOpen).toBe(false);
+    // Opened again by its row, the focus elsewhere: closed, and the focus stays.
+    row.click();
+    expect(p.picker.getState().bestAvailableOpen).toBe(true);
+    const host = document.createElement('button');
+    host.type = 'button';
+    document.body.append(host);
+    host.focus();
+    p.picker.closeBestAvailable();
+    expect(row.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(host);
+    expect(p.picker.getState().bestAvailableOpen).toBe(false);
+  });
+
+  it('closeBestAvailable does nothing where nothing is open: the focus, the state and what is said stay as they are', async () => {
+    drawable();
+    const p = await page();
+    const pop = p.container.querySelector<HTMLElement>('.sp-map > .sp-best-pop');
+    const open = p.container.querySelector<HTMLButtonElement>('.sp-map-view .sp-best-open');
+    if (pop === null || open === null) throw new Error('no popover');
+    const host = document.createElement('button');
+    host.type = 'button';
+    document.body.append(host);
+    host.focus();
+    let heard = 0;
+    p.picker.subscribe(() => (heard += 1));
+    const said = (): string => [...p.container.querySelectorAll('[role="status"]')].map((region) => region.textContent ?? '').join('|');
+    // The map's popover closed.
+    const mapped = { state: p.picker.getState(), said: said() };
+    expect(mapped.state.bestAvailableOpen).toBe(false);
+    p.picker.closeBestAvailable();
+    expect(pop.hidden).toBe(true);
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(host);
+    expect(heard).toBe(0);
+    expect(p.picker.getState()).toBe(mapped.state);
+    expect(said()).toBe(mapped.said);
+    // The list's row closed by the buyer.
+    p.picker.showView('list');
+    const row = p.container.querySelector<HTMLButtonElement>('.sp-list > button.sp-best-row');
+    if (row === null) throw new Error('no row');
+    row.click();
+    host.focus();
+    heard = 0;
+    const listed = { state: p.picker.getState(), said: said() };
+    p.picker.closeBestAvailable();
+    expect(row.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(host);
+    expect(heard).toBe(0);
+    expect(p.picker.getState()).toBe(listed.state);
+    expect(said()).toBe(listed.said);
   });
 
   it('bestAvailableOpen turns false as Best available closes: by the Escape key, by a hold its request made, by a view switch, and by its button leaving the page', async () => {

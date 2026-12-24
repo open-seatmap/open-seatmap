@@ -66,6 +66,8 @@ export interface SeatPickerHandle {
   getView(): PickerView;
   /** The picker's `openBestAvailable`. Nothing before there is a picker. */
   openBestAvailable(category?: string): void;
+  /** The picker's `closeBestAvailable`. Nothing before there is a picker. */
+  closeBestAvailable(): void;
   /**
    * The picker's `setOverlay`. Given before there is a picker, or between strict mode's two, the element is kept and
    * given to the picker that runs.
@@ -188,6 +190,7 @@ export const SeatPicker = forwardRef<SeatPickerHandle, SeatPickerProps>(function
       showView: (view) => running.current?.showView(view),
       getView: () => picker.current?.getView() ?? firstView.current,
       openBestAvailable: (category) => running.current?.openBestAvailable(category),
+      closeBestAvailable: () => running.current?.closeBestAvailable(),
       setOverlay: (element) => {
         overlay.current = element;
         running.current?.setOverlay(element);

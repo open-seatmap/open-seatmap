@@ -142,6 +142,8 @@ export interface Places {
   openBest?: () => void;
   /** Whether the form is open where the places keep it (`bestHome`). */
   bestOpen?: () => boolean;
+  /** Closes the form where the places keep it (`bestHome`), the focus that was in it going back as the Escape key gives it. */
+  closeBest?: () => void;
   /** The start of the places' own bar, where a picker puts the switch of its views; else the view makes a bar of its own. */
   barHome?: HTMLElement;
   /** Under the bar, the slot for an element of the host's (`setOverlay`), where the places have one. */

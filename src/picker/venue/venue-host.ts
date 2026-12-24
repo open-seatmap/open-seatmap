@@ -651,6 +651,7 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
     bestHome: best.pop,
     openBest: best.openBest,
     bestOpen: best.isOpen,
+    closeBest: () => best.set(false),
     setShown: (now) => {
       shown = now;
       // Hidden, the popover closes: shown again, the view opens with nothing over it.

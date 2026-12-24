@@ -695,6 +695,24 @@ describe('the state through the handle', () => {
     expect(service.calls.filter((call) => call.method === 'releaseHold')).toHaveLength(1);
   });
 
+  it("the handle's closeBestAvailable closes Best available in the picker that runs, and does nothing before there is a picker", async () => {
+    drawable();
+    const service = mock();
+    const ref = createRef<SeatPickerHandle>();
+    // Before the component has made its picker: nothing, and nothing thrown.
+    expect(() => ref.current?.closeBestAvailable()).not.toThrow();
+    const view = render(<SeatPicker ref={ref} adapter={service.adapter('buyer-1')} />);
+    await advance();
+    const pop = view.container.querySelector<HTMLElement>('.sp-map > .sp-best-pop');
+    if (pop === null) throw new Error('no popover');
+    act(() => ref.current?.openBestAvailable('B'));
+    expect(pop.hidden).toBe(false);
+    expect(ref.current?.getState()?.bestAvailableOpen).toBe(true);
+    act(() => ref.current?.closeBestAvailable());
+    expect(pop.hidden).toBe(true);
+    expect(ref.current?.getState()?.bestAvailableOpen).toBe(false);
+  });
+
   it('docs/picker.md names every method of the handle in "In React"', async () => {
     const service = mock();
     const ref = createRef<SeatPickerHandle>();

@@ -1455,6 +1455,32 @@ describe('the 3D view inside the picker', () => {
     expect(p.picker.getState().bestAvailableOpen).toBe(false);
   });
 
+  it("closeBestAvailable closes the 3D view's popover, the focus that was in it going back to its button as the Escape key gives it, and turns bestAvailableOpen false; with it closed, it does nothing", async () => {
+    drawable();
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d' });
+    await p.advance();
+    const open = p.container.querySelector<HTMLButtonElement>('.sp-venue-mode .sp-venue .sp-best-open');
+    const pop = p.container.querySelector<HTMLElement>('.sp-venue-mode .sp-venue > .sp-best-pop');
+    if (open === null || pop === null) throw new Error('no Best available in the 3D bar');
+    open.focus();
+    open.click();
+    expect(pop.contains(document.activeElement)).toBe(true);
+    expect(p.picker.getState().bestAvailableOpen).toBe(true);
+    p.picker.closeBestAvailable();
+    expect(pop.hidden).toBe(true);
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(open);
+    expect(p.picker.getState().bestAvailableOpen).toBe(false);
+    // Closed already: nothing moves.
+    const state = p.picker.getState();
+    p.picker.closeBestAvailable();
+    expect(pop.hidden).toBe(true);
+    expect(document.activeElement).toBe(open);
+    expect(p.picker.getState()).toBe(state);
+    expect(writes(p.service)).toEqual([]);
+  });
+
   it("the box the view moves in carries the theme's custom properties, so that its controls in a host's panel are drawn in the host's theme", async () => {
     drawable();
     const fake = fakeModule();

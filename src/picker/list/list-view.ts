@@ -82,6 +82,11 @@ export interface MountedView {
   giveUp: () => void;
   /** Opens the best-available form, with a category chosen where it offers it, and puts the focus in it. */
   openBest: (category?: string) => void;
+  /**
+   * Closes the best-available form where it is open: the map's or the 3D view's popover, the focus that was in it going
+   * back as the Escape key gives it; the list's row, the focus that was in its form going to the row. Holds nothing.
+   */
+  closeBest: () => void;
   /** Whether the view is shown: hidden, the map closes its sections and its popover. */
   setShown: (shown: boolean) => void;
   /** Unmounts the view, as `mountListView`'s answer does. */
@@ -558,6 +563,15 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
           render();
         }
         if (best.element.closest('[hidden]') === null) best.first.focus();
+      }
+    },
+    closeBest: () => {
+      if (places.closeBest !== undefined) places.closeBest();
+      else if (bestRow !== undefined && bestOpen) {
+        // The focus in the form goes to the row, which stays, before the form is hidden.
+        if (best.element.contains(doc.activeElement)) bestRow.focus();
+        bestOpen = false;
+        render();
       }
     },
     setShown: (shown) => {
