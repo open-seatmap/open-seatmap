@@ -10,7 +10,7 @@ import type { PickerState } from '../picker/index';
 import { rig, sample } from '../picker/rig.test';
 import { generateArena } from '../samples/arena';
 import { lookEye, orbitPose, seatLook } from './camera';
-import { triangles } from './chair';
+import { chairLod, triangles } from './chair';
 import { FLIGHT_MS } from './flight';
 import type { VenueGeometry } from './geometry';
 import { PICTURE_DRAWS, gpu, lastRenderer } from './gl-rig.test';
@@ -921,6 +921,34 @@ describe('the view', () => {
         expect(count, what).toBeGreaterThan(15);
         m.view.dispose();
       }
+    }
+  });
+
+  it("the opening dolly of a page's first build draws each chair at the detail of its distance from the dolly's first eye, from its first frame, on either tier, where it drew every chair at the least detail until it landed: on two sections of 15 seats behind a stage 6 m wide, the one behind raised 1.5 m, both read, in a desktop frame of 800 x 600, each frame of the dolly draws every chair at that detail, none of the 30 at the least detail on the full tier and 15 on the lite tier", async () => {
+    const small = rowsChart([['F', 200, 3, 5], ['B', 470, 3, 5, 150]], 300);
+    const g = geometryOf(stateOf(small));
+    for (const tier of ['full', 'lite'] as const) {
+      // A new page, whose first build flies the opening dolly.
+      vi.resetModules();
+      const mount = (await import('./index')).mountVenueView;
+      const m = await mounted(small, { preset: 'desktop', size: [800, 600], tier, mount, run: 0 });
+      ended.push(() => m.view.dispose());
+      // From its first frame of the venue, not of the room's environment the full tier draws as it builds.
+      for (let k = 0; (m.gl.drawn.length === 0 || named(m.scene(), 'chairs:').length === 0) && k < 1000; k += 1) await m.advance(1);
+      const eye = m.eye().clone();
+      const want = new Map(g.seats.map((seat) => [seat.id, chairLod(Math.hypot(seat.x - eye.x, seat.floor - eye.y, seat.z - eye.z), tier, seat.spacing)]));
+      // Each frame of the dolly, which lands 600 ms after its first.
+      for (let at = 0; at < FLIGHT_MS.intro - 16; at += 16) {
+        const drawn = new Map(named(m.scene(), 'chairs:').filter((mesh) => mesh.visible && mesh.count > 0).flatMap((mesh) => instanceSeats(mesh, g).map((seat) => [seat.id, Number(mesh.name.split(':')[2])] as const)));
+        expect(drawn, `${tier}, ${at} ms into the dolly`).toEqual(want);
+        expect([...drawn.values()].filter((lod) => lod === 2).length, `${tier}, ${at} ms into the dolly`).toBe(tier === 'full' ? 0 : 15);
+        const before = m.gl.drawn.length;
+        await m.advance(16);
+        expect(m.gl.drawn.length, `${tier}, ${at + 16} ms into the dolly`).toBeGreaterThan(before);
+      }
+      // The camera flew: the eye moved in from where the dolly set out.
+      expect(m.eye().distanceTo(eye), tier).toBeGreaterThan(1);
+      m.view.dispose();
     }
   });
 

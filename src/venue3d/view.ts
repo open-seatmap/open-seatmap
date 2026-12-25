@@ -828,6 +828,9 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
         // Where motion is reduced it is a cut, as every flight is: the first frame is the fit.
         cam = { mode: 'overview', orbit: { ...fitted, dist: fitted.dist * 1.15, az: fitted.az + 0.15 } };
         fly({ mode: 'overview', orbit: fitted }, FLIGHT_MS.intro, easeOut);
+        // No camera has settled on the venue, so its chairs were never sorted: the dolly sorts them at its first frame,
+        // by their distance from its eye, where else every chair is drawn at the least detail until it lands.
+        if (trip) trip.sorted = null;
       }
     } else if (cam?.mode === 'overview' && trip === null) cam = current(cam);
     tell();
