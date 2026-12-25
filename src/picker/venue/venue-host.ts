@@ -219,7 +219,11 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
   let areaForm: { id: string; form: AreaForm } | undefined;
   /** The seat the view's last tap that focused one focused, and when, by the page's clock: a tap on it that soon after is a double tap's second. */
   let focusTap: { id: string; at: number } | undefined;
-  /** The seats and rows of the loaded chart, the level of each place, and the bits of the flags of each level's seats, made again when the chart or a section comes. */
+  /**
+   * The seats and rows of the loaded chart and the level of each place, made again when the chart or a section comes;
+   * and the bits of the flags of each level's seats known since the frame was made: the store forgets a section as the
+   * view closes it, which it does as its camera moves, and the key's flag marks would come and go with it.
+   */
   let learnedFrom: unknown[] = [];
   const seats = new Map<string, SeatInfo>();
   const rows = new Map<string, string>();
@@ -242,7 +246,6 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
     seats.clear();
     rows.clear();
     placeLevels.clear();
-    levelFlags.clear();
     const flag = (levelId: string | undefined, bits: number): void => {
       if (levelId !== undefined) levelFlags.set(levelId, (levelFlags.get(levelId) ?? 0) | bits);
     };
@@ -559,8 +562,9 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
   /**
    * The key, in the frame's foot, as the map's: the marks of the levels the view shows (the shown level and those
    * under it over the whole venue, every level from a seat), as the view's plaques show them, the buyer's beside a
-   * held chair, and Taken once a seat of a place of those levels has been known to be taken, so that the key does not
-   * change as the view opens and closes places; then, unless the host draws them itself (`legendCategories`), each
+   * held chair, Taken once a seat of a place of those levels has been known to be taken, and each flag's mark once a
+   * seat of those levels with that flag has been known, so that the key does not change as the view opens and closes
+   * places; then, unless the host draws them itself (`legendCategories`), each
    * category with its name and its price beside a chair in the colour the view draws its chairs.
    */
   function drawKey(now: PickerState): void {

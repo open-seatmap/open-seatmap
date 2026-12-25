@@ -1815,6 +1815,46 @@ describe('the 3D view inside the picker', () => {
     expect(new Set(seat.map((key) => JSON.stringify(key))).size).toBe(1);
   });
 
+  it("the 3D key keeps the mark of a wheelchair space, a companion seat and a restricted view once a seat with it has been known, as the view closes the section it is in and opens it again, over the whole venue and from a seat: on balcony-2-levels, split, whose flags stand in the stalls' left section, SL, and the balcony's, BL and BR", async () => {
+    drawable();
+    const keyOf = (root: ParentNode): string[] => [...root.querySelectorAll('.sp-venue-foot .sp-legend li')].map((item) => item.textContent ?? '');
+    const flags = [text('seat.wheelchair'), text('seat.companion'), text('seat.restrictedView')];
+    const flagsIn = (key: readonly string[]): string[] => flags.filter((flag) => key.includes(flag));
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d' }, BALCONY, true);
+    await p.advance();
+    // Over the whole venue, the stalls shown, no flag is known until a section with one is read.
+    expect(flagsIn(keyOf(p.container))).toEqual([]);
+    /** The keys while the view opens these places and closes them again, `times` times. */
+    async function cycles(places: readonly string[], times: number): Promise<string[][]> {
+      const keys: string[][] = [];
+      for (let k = 0; k < times; k += 1) {
+        for (const place of places) fake.view.store.openSection(place);
+        await p.advance(1000);
+        for (const place of places) expect(p.picker.getState().sections[place], place).toBeDefined();
+        keys.push(keyOf(p.container));
+        for (const place of places) fake.view.store.closeSection(place);
+        await p.advance(1000);
+        for (const place of places) expect(p.picker.getState().sections[place], place).toBeUndefined();
+        keys.push(keyOf(p.container));
+      }
+      return keys;
+    }
+    const over = await cycles(['SL'], 2);
+    expect(over.map(flagsIn), JSON.stringify(over)).toEqual(over.map(() => flags.slice(0, 2)));
+    expect(new Set(over.map((key) => JSON.stringify(key))).size).toBe(1);
+    // From Stalls Right Row B Seat 2, held, every level shown: the balcony's restricted view joins once a section of the
+    // balcony is read, and each mark stays as the view opens and closes SL, BL and BR.
+    fake.view.store.openSection('SR');
+    await p.advance(1000);
+    p.picker.toggleSeat('SR-B-2');
+    await p.advance(1000);
+    expect(last(fake.view.shows)).toEqual(['seat', 'SR-B-2']);
+    const seat = await cycles(['SL', 'BL', 'BR'], 3);
+    expect(seat.map(flagsIn), JSON.stringify(seat)).toEqual(seat.map(() => flags));
+    expect(new Set(seat.map((key) => JSON.stringify(key))).size).toBe(1);
+  });
+
   it("picker.css lays the 3D view's canvas out of the flow in the frame alone, as the map's: under the frame's stage, so that a host's panel, whose box carries .sp-list too, keeps its canvas in the flow", () => {
     const source = readFileSync(new NodeUrl('../picker.css', import.meta.url), 'utf8');
     const rules = [...source.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector = '', body = '']) => ({ selector: selector.trim(), body }));
