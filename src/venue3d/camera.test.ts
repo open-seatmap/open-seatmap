@@ -865,6 +865,106 @@ describe('the view from a seat zooms out past its widest field of view by steppi
     expect(wheeledIn[3]?.fov).toBeCloseTo(most * Math.exp(-0.45), 9);
   });
 
+  it("a step of the buttons or the keys that crosses the seat's first field of view, either way, stops at it: as many steps in as steps out that moved the view, k = 1 to 6, bring it back to its first field of view and the seat's own eye, on theatre-50 at Stalls Row A Seat 5 and balcony-2-levels at Stalls Left Row A Seat 3, in the desktop frame and the phone frame; a step out past the step back's reach moves nothing, and a wheel's turn does not stop there", async () => {
+    const moves: Record<string, number[]> = {};
+    for (const [chart, id] of [
+      [THEATRE, 'S1-A-5'],
+      [BALCONY, 'SL-A-3'],
+    ] as const) {
+      for (const [preset, size] of [
+        ['desktop', DESKTOP],
+        ['phone', [356, 494]],
+      ] as const) {
+        const what = `${id}, ${preset}`;
+        const m = await mounted(chart, { preset, size });
+        ended.push(() => m.view.dispose());
+        const fov0 = seatFov(size[0] / size[1]);
+        const [least, most] = [Math.max(15, fov0 / 3), Math.min(fov0 * 1.5, 90)];
+        /** The view from the seat at its first field of view and its own eye, flown to from the whole venue. */
+        const first = async (): Promise<Vector3> => {
+          m.view.show('overview');
+          await m.advance(1200);
+          m.view.show('seat', id);
+          await m.advance(1600);
+          expect(m.camera().fov, what).toBe(fov0);
+          return m.eye().clone();
+        };
+        /** Steps of the buttons, or of the keys on the balcony, each landed: the field of view and the eye after each. */
+        const press = async (count: number, direction: 1 | -1): Promise<{ fov: number; eye: Vector3 }[]> => {
+          const path: { fov: number; eye: Vector3 }[] = [];
+          for (let k = 0; k < count; k += 1) {
+            if (chart === BALCONY) key(m.view, direction > 0 ? '+' : '-');
+            else m.view.zoom(direction);
+            await m.advance(400);
+            path.push({ fov: m.camera().fov, eye: m.eye().clone() });
+          }
+          return path;
+        };
+        moves[what] = [];
+        for (let k = 1; k <= 6; k += 1) {
+          const own = await first();
+          const out = await press(k, -1);
+          // The steps out that moved the view: a step past the step back's reach moves nothing.
+          const moved = out.filter((now, n) => {
+            const before = n === 0 ? { fov: fov0, eye: own } : (out[n - 1] as { fov: number; eye: Vector3 });
+            return now.fov !== before.fov || now.eye.distanceTo(before.eye) > 1e-9;
+          }).length;
+          moves[what]?.push(moved);
+          const back = await press(k, 1);
+          // As many steps in as steps out that moved it: the first field of view, exactly, where 1.35 times it divided by
+          // 1.35 is 7e-15° wider in the desktop frame, and the seat's own eye.
+          const home = back[moved - 1];
+          expect(home?.fov, `${what}, ${k} out and in`).toBe(fov0);
+          expect(home?.eye.toArray(), `${what}, ${k} out and in`).toEqual(own.toArray());
+          // A step in from there narrows the view, a step at a time.
+          back.slice(moved).forEach((now, n) => expect(now.fov, `${what}, ${k} out and in, ${n + 1} past`).toBeCloseTo(fov0 / 1.35 ** (n + 1), 9));
+          // In from narrower, as many steps out as steps in bring it back to its first field of view too.
+          if (k <= 3) {
+            await first();
+            await press(k, 1);
+            const wide = await press(k, -1);
+            expect(wide[k - 1]?.fov, `${what}, ${k} in and out`).toBe(fov0);
+          }
+        }
+        // From the seat's first field of view, steps in still narrow it to max(15°, a third of it), and steps out widen
+        // it to min(1.5 times it, 90°), stopping at the first on the way.
+        await first();
+        const narrow = await press(12, 1);
+        expect(narrow[narrow.length - 1]?.fov, what).toBeCloseTo(least, 9);
+        const wide = await press(12, -1);
+        expect(wide.map(({ fov }) => fov).filter((fov) => Math.abs(fov - fov0) < 1e-6).length, what).toBeGreaterThan(0);
+        expect(wide.some(({ fov }) => Math.abs(fov - most) < 1e-9), what).toBe(true);
+        // A wheel's turn, from a step out, goes past the first field of view: exp(0.45) narrower, and not stopped at it.
+        await first();
+        await press(1, -1);
+        const stepped = m.camera().fov;
+        wheel(m.canvas, -300, size[0] / 2, size[1] / 2);
+        await m.advance(400);
+        expect(stepped / Math.exp(0.45), what).toBeLessThan(fov0 - 1);
+        expect(m.camera().fov, what).toBeCloseTo(stepped / Math.exp(0.45), 9);
+        // A wheel's turn out and the same turn in come back within 1.5e-14° of the first field of view, wider in the
+        // phone frame: a step in from there narrows the view a step, as from the first, and does not stop at it.
+        await first();
+        for (const delta of [100, -100]) {
+          wheel(m.canvas, delta, size[0] / 2, size[1] / 2);
+          await m.advance(400);
+        }
+        expect(Math.abs(m.camera().fov - fov0), what).toBeLessThan(1.5e-14);
+        await press(1, 1);
+        expect(m.camera().fov, what).toBeCloseTo(fov0 / 1.35, 9);
+      }
+    }
+    // The steps out that moved the view, of k = 1 to 6: from Stalls Row A Seat 5, two widen it and three step it back to
+    // 4.5 m in the desktop frame, one widens it and three step it back in the phone frame; from Stalls Left Row A Seat 3,
+    // under the balcony, the eye steps back 1.5 m, then 0.3 m more to its reach, 1.8 m.
+    expect(moves).toEqual({
+      'S1-A-5, desktop': [1, 2, 3, 4, 5, 5],
+      'S1-A-5, phone': [1, 2, 3, 4, 4, 4],
+      'SL-A-3, desktop': [1, 2, 3, 4, 4, 4],
+      'SL-A-3, phone': [1, 2, 3, 3, 3, 3],
+    });
+  });
+
   it('a resize keeps the step back: the eye stays where it stepped to, at the widest field of view of the new picture, its first tilt found again until the buyer turns it', async () => {
     const m = await fromSeat('S1-A-5');
     /** The view moved to a picture of a size and placement, as a host moves it between its frame and its panel. */

@@ -650,7 +650,7 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
    */
   function zoomBy(factor: number, ms: number, x?: number, y?: number): void {
     if (cam === null) return;
-    if (cam.mode === 'seat') return move({ ...cam, look: zoomedLook(cam.look, factor) }, ms);
+    if (cam.mode === 'seat') return move({ ...cam, look: zoomedLook(cam.look, factor, ms > 0) }, ms);
     const o = cam.orbit;
     const dist = heldOrbit({ ...o, dist: o.dist / factor }, dolly(o)).dist;
     place(orbitPose(o));

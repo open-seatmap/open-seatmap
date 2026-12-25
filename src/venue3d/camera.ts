@@ -26,7 +26,10 @@
 // It turns, within ±1.25 rad of that way and between 0.55 rad down and 0.45
 // rad up, with no roll. Its field of view starts at the one that is 60°
 // across, held to 40-78°, and a zoom in narrows it to max(15°, a third of
-// that). A zoom out widens it to min(1.5 times it, 90°), and then steps the
+// that); a step of the buttons or the keys that crosses that first field of
+// view, either way, stops at it, so that as many steps in as steps out that
+// moved the view come back to it, where a wheel's or a pinch's turn goes
+// through it. A zoom out widens it to min(1.5 times it, 90°), and then steps the
 // eye back from the seat, 1.5 m for each zoom step: along the reverse of the
 // seat's facing, rising 0.3 m for each metre, or higher where that would not
 // clear what stands behind: 0.35 m over the top of each chair, tread, raised
@@ -421,12 +424,16 @@ export function heldLook(l: Look): Look {
 /**
  * A look zoomed by `factor`, in where it is more than 1 and out where it is less: out, its field of view widens to its
  * widest, and then its eye steps back, `BACK_STEP` for each zoom step; in, its eye comes back to the seat's, and then
- * its field of view narrows.
+ * its field of view narrows. A step of the buttons or the keys (`step`) that reaches or crosses the first field of view,
+ * either way, stops at it, so that as many steps in as steps out that moved the view bring it back to its first; a
+ * wheel's or a pinch's turn goes through it.
  */
-export function zoomedLook(l: Look, factor: number): Look {
+export function zoomedLook(l: Look, factor: number, step?: boolean): Look {
   const widest = fovRange(l.fov0)[1];
   if (l.back > 0 || (factor < 1 && l.fov >= widest - 1e-9)) return heldLook({ ...l, back: l.back - (BACK_STEP * Math.log(factor)) / Math.log(ZOOM_STEP) });
-  return heldLook({ ...l, fov: l.fov / factor });
+  const off = l.fov - l.fov0;
+  const fov = l.fov / factor;
+  return heldLook({ ...l, fov: step && Math.abs(off) > 1e-9 && (fov - l.fov0) * Math.sign(off) < 1e-9 ? l.fov0 : fov });
 }
 
 /** The angle about Y of the centre line, from the stage's focus through the middle of the points; straight down the chart's y with no stage. */
