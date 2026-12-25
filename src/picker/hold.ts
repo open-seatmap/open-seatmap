@@ -63,8 +63,13 @@ export function holdPart(core: Core): Pick<Core, 'locate' | 'dropHold' | 'takeHo
     clock();
   }
 
-  /** The buyer has no hold any more. `gone`: the host is told so though the store had none, of a hold it asked to be read. */
-  function dropHold(gone = false): void {
+  /**
+   * The buyer has no hold any more: it has ended, and its seats are free as a release's are (`freed`), its time up or
+   * the service saying so. `gone`: the host is told so though the store had none, of a hold it asked to be read.
+   * `keep`: the seats are not freed here, freed by the release already, or sold.
+   */
+  function dropHold(gone = false, keep = false): void {
+    if (!keep) freed(core.held);
     core.holdBase = undefined;
     core.held = NO_SEATS;
     core.heldPlaces = NO_PLACES;
@@ -178,7 +183,7 @@ export function holdPart(core: Core): Pick<Core, 'locate' | 'dropHold' | 'takeHo
       // Released, here or somewhere else: another window of the buyer, or whoever runs the sale.
       core.notice = codeMessage('HOLD_ENDED');
     }
-    dropHold(quiet);
+    dropHold(quiet, hold.state === 'booked');
     if (hold.state === 'booked') mark(seats);
     clock();
     return false;

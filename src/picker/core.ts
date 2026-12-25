@@ -197,7 +197,7 @@ export interface CoreParts {
 
   // hold.ts
   locate: () => void;
-  dropHold: (gone?: boolean) => void;
+  dropHold: (gone?: boolean, keep?: boolean) => void;
   takeHold: (hold: Hold, sentAt: number, steadyAt: number | undefined) => void;
   freed: (seats: Iterable<string>) => void;
   mark: (seats: readonly string[]) => void;

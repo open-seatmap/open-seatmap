@@ -5,6 +5,7 @@ import { generateArena } from '../samples/arena';
 import type { AdapterResult, AvailabilityDocument, Hold, MapDocument, MapState, SeatingAdapter, SectionTakenDocument } from './adapter';
 import { clockBase, remainingAt, type ClockBase } from './countdown';
 import { newIdempotencyKey } from './ids';
+import { takenByOthers } from './list/key';
 import { POLL_SECONDS, pollSecondsOf } from './polling';
 import { BALCONY, HALL, MIXED, T0S, THEATRE, copy, deferred, fresh, ids, ok, override, rig, tampering, without, wrapped, type Rig } from './rig.test';
 import { READ_DEADLINE_MS, WRITE_DEADLINE_MS, type PickerState } from './store';
@@ -2225,6 +2226,82 @@ describe('the release\'s two answers', () => {
     const shown = await watched(r, 35);
     expect(shown).toEqual(shown.map(() => true));
     expect(r.calls('readSectionTaken')).toEqual([]);
+  });
+
+  it("the seat of a hold that lapses is free from the answer that says so, as a released seat is: no state has it taken once the hold is gone, so that no key counts it as another's, and where another buyer takes it as it lapses it is taken from the next read of availability", async () => {
+    /**
+     * A store whose hold of S1-B-3, read while held, lapses between two polls: its count reaches zero and the
+     * service's answer, 50 ms later, says its time is up, while the stalls' document still lists the seat. `then` runs
+     * in the state that drops it. Every place a key would have counted Taken is written down, with its seats.
+     */
+    const lapsed = async (then: (r: Rig) => void): Promise<{ r: Rig; keyed: string[] }> => {
+      const r = await rig({ mock: { latencyMs: 50, rules: { holdSeconds: 30, maxSeatsPerOrder: 8 } } });
+      const keyed: string[] = [];
+      let had = false;
+      r.store.subscribe(() => {
+        const state = r.state();
+        const held = new Set((state.hold?.seats ?? []).map((seat) => seat.seatId));
+        for (const [place, seats] of Object.entries(state.taken)) if (takenByOthers(seats, held, state.pending.add)) keyed.push(`${place}: ${[...(seats ?? [])].join(' ')}`);
+        if (state.hold !== null) had = true;
+        else if (had) {
+          had = false;
+          then(r);
+        }
+      });
+      r.store.openSection('S1');
+      await r.advance(SECOND);
+      r.store.toggleSeat('S1-B-3');
+      await r.advance(6 * SECOND);
+      expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+      expect(r.state().taken.S1?.has('S1-B-3')).toBe(true);
+      for (let k = 0; k < 400 && r.state().hold !== null; k += 1) await r.advance(100);
+      expect(r.state().hold).toBeNull();
+      expect(r.state().message).toEqual({ key: 'countdown.ended' });
+      return { r, keyed };
+    };
+    const free = await lapsed((r) => {
+      expect(r.state().taken.S1?.has('S1-B-3')).toBe(false);
+      r.forget();
+    });
+    const shown = await watched(free.r, 5);
+    expect(shown).toEqual(shown.map(() => false));
+    expect(free.keyed).toEqual([]);
+    // Nobody takes it: the stalls' v changed, and they are read again.
+    expect(free.r.calls('readSectionTaken').length).toBeGreaterThan(0);
+    const taken = await lapsed((r) => {
+      expect(r.state().taken.S1?.has('S1-B-3')).toBe(false);
+      r.service.takeAsOther(['S1-B-3']);
+      r.forget();
+    });
+    expect(taken.r.calls('readAvailability')).toEqual([]);
+    expect(taken.keyed).toEqual([]);
+    await taken.r.advance(2 * SECOND);
+    // The stalls' v is that of their document, which listed the seat: it stands again, and the seat is taken.
+    expect(taken.r.calls('readSectionTaken')).toEqual([]);
+    expect(taken.r.state().taken.S1?.has('S1-B-3')).toBe(true);
+    expect(new Set(taken.keyed)).toEqual(new Set(['S1: S1-B-3']));
+  });
+
+  it('the seat of a hold read as booked is never shown free: it is sold, and the hold that ends so frees nothing', async () => {
+    const r = await rig({ picker: { holdPollSeconds: undefined } });
+    r.store.openSection('S1');
+    r.store.toggleSeat('S1-B-3');
+    await r.advance(6 * SECOND);
+    expect(r.state().taken.S1?.has('S1-B-3')).toBe(true);
+    /** Every state in which the seat is neither the buyer's nor taken. */
+    const free: PickerState[] = [];
+    r.store.subscribe(() => {
+      const state = r.state();
+      if (state.hold?.seats.some((seat) => seat.seatId === 'S1-B-3') !== true && state.taken.S1?.has('S1-B-3') !== true) free.push(state);
+    });
+    r.service.book(r.state().hold?.holdId ?? '');
+    r.forget();
+    for (let k = 0; k < 60 && r.state().hold !== null; k += 1) await r.advance(SECOND);
+    expect(methods(r.holdCalls())).toContain('readHold');
+    expect(r.state().hold).toBeNull();
+    expect(r.state().message).toEqual({ key: 'hold.booked' });
+    expect(r.state().taken.S1?.has('S1-B-3')).toBe(true);
+    expect(free).toEqual([]);
   });
 
   it('a seat the buyer gave up stays free until the next document of its section where the service gives no v, though the free counts are what they were when that document was asked for', async () => {

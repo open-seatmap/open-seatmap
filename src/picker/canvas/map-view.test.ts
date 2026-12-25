@@ -917,6 +917,31 @@ describe('the frame', () => {
     expect(keyOf(r)).not.toContain(taken);
   });
 
+  it("the key never lists Taken for the seat of a hold that lapses, read while it was held, and draws it free from the lapse: on theatre-50, Stalls Row B Seat 3, held 30 s, its lapse answered 50 ms after the count reached zero, between two polls", async () => {
+    const r = await mapRig({ width: 1200, height: 800, mock: { latencyMs: 50, rules: { holdSeconds: 30, maxSeatsPerOrder: 8 } } });
+    await r.advance(1000);
+    r.store.toggleSeat('S1-B-3');
+    await r.advance(6_000);
+    await r.frames(2);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    expect(r.state().taken.S1?.has('S1-B-3')).toBe(true);
+    const keys = new Set<string>();
+    const drawn = new Set<string>();
+    for (let k = 0; k < 400 && r.state().hold !== null; k += 1) {
+      await r.advance(100);
+      keys.add(JSON.stringify(keyOf(r)));
+    }
+    expect(r.state().hold).toBeNull();
+    for (let k = 0; k < 5; k += 1) {
+      await r.frames(1);
+      keys.add(JSON.stringify(keyOf(r)));
+      drawn.add(drawnAs(r, 'S1-B-3', 'S1'));
+      await r.advance(2000);
+    }
+    expect([...keys].some((key) => key.includes(taken)), [...keys].join(' ')).toBe(false);
+    expect([...drawn]).toEqual(['free']);
+  });
+
   it('with legendCategories false the key lists the marks and no category', async () => {
     const r = await mapRig({ fine: true, width: 1200, height: 800, picker: { categoryText, legendCategories: false } });
     expect(keyOf(r)).toEqual([yours, wheelchair, companion]);

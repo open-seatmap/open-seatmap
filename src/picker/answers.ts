@@ -79,7 +79,7 @@ export function answersPart(core: Core): Pick<Core, 'answered'> {
         if (op.kind === 'release') queue.settle('done', NO_SEATS);
         core.releaseAsked = false;
         if (!answer.released) core.notice = { key: 'hold.booked' };
-        core.dropHold(true);
+        core.dropHold(true, true);
         // Booked: the seats are sold to the buyer, nothing was released, and they are not free. They are marked once
         // the hold is dropped, as a mark is never made on a seat of the buyer's own hold.
         if (!answer.released) core.mark(seats);
