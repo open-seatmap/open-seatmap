@@ -458,15 +458,17 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     // it flies on from a flight stopped; every other flight, from pose to pose, from the pose drawn last where it flies on
     // from a flight stopped, and so does a flight from a way back found again on a venue built since.
     const start = from === null ? (cam.mode === 'seat' ? cam.look : null) : from.look;
-    const look = start !== null && to.mode === 'seat' && start.heights === to.look.heights ? lookFlight(start, to.look, ease) : null;
+    const seat = start !== null && to.mode === 'seat' && start.eye === to.look.eye;
+    const look = seat && start.heights === to.look.heights ? lookFlight(start, to.look, ease) : null;
     const end = lights ?? from?.lights;
     const begin = from?.pose ?? poseOf(cam);
     trip = { path: look === null ? flight(begin, poseOf(to), ease, raise) : (share) => lookPose(look(share)), look, at: 0, t0: -1, ms: options.reducedMotion() ? 0 : ms, to, lights: end === undefined ? null : [house, end] };
-    // A flight along the seat's way back, a zoom step or a turn that stops one, sorts the chairs, once, for what the eye
-    // sees at either end of it, from the pose drawn last: the picture at each frame between holds no chair that both
-    // leave out, where the picture at one end alone, turned, left out those beside and behind the eye at the other end,
-    // and a turn kept the sort of the step it stopped. Every other flight leaves no chair out until it lands.
-    if (look !== null && scene !== null) {
+    // A flight within one seat's view, a zoom step, a turn that stops one or a flight to a way back found again on a
+    // venue built since, sorts the chairs, once, for what the eye sees at either end of it, from the pose drawn last: the
+    // picture at each frame between holds no chair that both leave out, where the picture at one end alone, turned, left
+    // out those beside and behind the eye at the other end, a turn kept the sort of the step it stopped, and a venue built
+    // since was not sorted at all. Every other flight leaves no chair out until it lands.
+    if (seat && scene !== null) {
       paint();
       place(begin);
       const at = camera.clone();

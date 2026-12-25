@@ -586,6 +586,46 @@ describe('the view', () => {
     expectAt(m.eye(), to);
   });
 
+  it("the flight that brings the eye of the view from a seat to its way found again on the venue built once a section is read draws the new venue's chairs by what the eye sees from its first frame, on either tier: on the two sections in a row, the one behind raised 1.5 m, Seat 2 of the front section's first row stepped back 6 m, every chair of the front section is drawn in full detail at each frame of that flight, as it was before the read", async () => {
+    const chart = frontAndBack(150);
+    const whole = stateOf(chart);
+    const g = geometryOf(whole);
+    /** The level of detail each chair of the front section is drawn at, by its seat's id. */
+    const lods = (): Map<string, number> => {
+      const found = new Map<string, number>();
+      for (const mesh of named(m.scene(), 'chairs:')) if (mesh.visible) for (const seat of instanceSeats(mesh, g)) if (seat.placeId === 'F') found.set(seat.id, Number(mesh.name.split(':')[2]));
+      return found;
+    };
+    const front = g.seats.filter((seat) => seat.placeId === 'F' && seat.id !== 'F-1-2').map((seat) => seat.id).sort();
+    let m: Mounted;
+    for (const tier of ['full', 'lite'] as const) {
+      m = await mounted(chart, { preset: 'desktop', size: [758, 662], state: split(chart, ['F']), tier });
+      ended.push(() => m.view.dispose());
+      m.view.show('seat', 'F-1-2');
+      await m.advance(1600);
+      for (let k = 0; k < 6; k += 1) {
+        m.view.zoom(-1);
+        await m.advance(400);
+      }
+      await m.advance(1000);
+      expect([...lods()].filter(([, lod]) => lod === 0).map(([id]) => id).sort(), tier).toEqual([...front, 'F-1-2'].sort());
+      const old = m.scene();
+      const eye = m.eye().clone();
+      m.update(whole);
+      let frames = 0;
+      for (let at = 0; at < 1500; at += 16) {
+        await m.advance(16);
+        if (m.scene() === old) continue;
+        frames += 1;
+        expect([...lods()].filter(([, lod]) => lod === 0).map(([id]) => id).sort(), `${tier}, frame ${frames} of the new venue`).toEqual([...front, 'F-1-2'].sort());
+      }
+      // The flight was one: the eye rose to the new way.
+      expect(frames).toBeGreaterThan(15);
+      expect(m.eye().y - eye.y).toBeCloseTo(0.28, 2);
+      m.view.dispose();
+    }
+  });
+
   it('dispose frees the scene, then calls renderer.dispose() and forceContextLoss() once', async () => {
     const m = await mounted(THEATRE, { tier: 'full' });
     const log: string[] = [];
