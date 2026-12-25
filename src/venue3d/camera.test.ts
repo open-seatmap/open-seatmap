@@ -916,18 +916,27 @@ it("stepBack steps a seat's eye back along the way it is handed, 0.3 m up for ea
   expectAt(at(2.5), new Vector3(1 + 0.6 * 2.5, 1.2 + 0.75, 2 + 0.8 * 2.5), 12);
   expectAt(at(2.512), new Vector3(1 + 0.6 * 2.512, 1.2 + 0.3 * 2.512, 2 + 0.8 * 2.512), 12);
   expectAt(at(6), new Vector3(1 + 0.6 * 6, 1.2 + 1.8, 2 + 0.8 * 6), 12);
-  // A row 2 m behind the eye, its tread's top 1.5 m up and 0.45 m deep either way, and its chairs: 0.35 m over the
-  // tread once the eye is within 0.6 m of it, 0.95 m back, then over the chairs, which reach 0.25 m ahead of the row,
-  // once it is within 0.6 m of them, 1.15 m back, 2.87 m, and never lower behind them.
+  // A row 2 m behind the eye, its tread's top 1.5 m up and 0.45 m deep either way, and its chairs: the eye needs 0.35 m
+  // over the tread once it is within 0.6 m of it, 0.95 m back, then over the chairs, which reach 0.25 m ahead of the
+  // row, once it is within 0.6 m of them, 1.15 m back, 2.87 m, and is never lower behind them. It climbs to that at most
+  // 1 m a metre, from 0.5 m back on, so that it starts earlier: 2.22 m at 0.5 m, 2.62 m at 0.9 m; and nearer the seat
+  // along the straight line from the seat's eye to 2.22 m.
   const tread = { levelId: 'main', placeId: 'S', rowId: 'S-B', path: [-10, 4, 10, 4], facing: [0, -1] as const, top: 1.5, bottom: 0, front: 0.45, back: 0.45 };
   const raked = stepBack(eye, [0, 1], { ...empty, treads: [tread] });
   const atRaked = (back: number): number => lookEye({ eye, away: [0, 1], back, ...raked }).y;
-  expect(atRaked(0.9)).toBeCloseTo(1.2 + 0.3 * 0.9, 12);
-  expect(atRaked(1)).toBeCloseTo(1.5 + 0.35, 12);
-  expect(atRaked(1.1)).toBeCloseTo(1.5 + 0.35, 12);
-  expect(atRaked(1.15)).toBeCloseTo(1.5 + CHAIR_TOP + 0.35, 12);
-  expect(atRaked(5)).toBeCloseTo(1.5 + CHAIR_TOP + 0.35, 12);
+  const chairs = 1.5 + CHAIR_TOP + 0.35;
+  for (const back of [0.5, 0.9, 1, 1.1, 1.15]) expect(atRaked(back), `${back} m back`).toBeCloseTo(chairs - (1.15 - back), 12);
+  expect(atRaked(0.25)).toBeCloseTo(1.2 + (chairs - 0.65 - 1.2) / 2, 12);
+  expect(atRaked(5)).toBeCloseTo(chairs, 12);
   expect(raked.backMost).toBe(6);
+  // The same row 4.15 m behind the eye, past a soffit 2.9 m up over the first 2.5 m of the way: the eye passes under the
+  // soffit 0.3 m a metre up and needs no more until the row, its chairs from 3.3 m back, but climbing to them at most
+  // 1 m a metre it would come within 0.5 m of the soffit 2.85 m back, so it stops at the sample before, 2.8 m, and goes
+  // there 0.3 m a metre up, as the way that is left needs.
+  const low = { levelId: 'balcony', placeId: 'U', path: [-10, -6, 10, -6], base: 3.2, top: 4, thickness: 0.1, under: { kind: 'soffit' as const, outline: [-10, -6, 10, -6, 10, 4.5, -10, 4.5], top: 3.2, bottom: 2.9 } };
+  const climb = stepBack(eye, [0, 1], { ...empty, treads: [{ ...tread, path: [-10, 6.15, 10, 6.15] }], parapets: [low] });
+  expect(climb.backMost).toBeCloseTo(2.8, 12);
+  for (const back of [0.5, 1, 2, 2.8]) expect(lookEye({ eye, away: [0, 1], back, ...climb }).y, `${back} m back`).toBeCloseTo(1.2 + 0.3 * back, 12);
   // The same tread 3.2 m up, with a soffit 0.3 m under it, over the way: the eye stops while it is 0.5 m under the
   // soffit, 2.4 m, the sample before 1.2 + 0.3 × back would pass that: 4 m back.
   const over = { ...tread, top: 3.2, bottom: 3.2, front: 10, back: 10 };

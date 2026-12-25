@@ -32,10 +32,13 @@
 // clear what stands behind: 0.35 m over the top of each chair, tread, raised
 // floor, table or wall within 0.6 m of it along the ground whose underside is
 // lower than the eye, so that it follows the rows behind as they rise, and
-// never lower than nearer the seat (`stepBack`). It goes at most 6 m, never
-// nearer than 0.5 m to the room's walls or its ceiling, and stops while it is
-// more than 0.5 m under the underside of a floor over it, a balcony's soffit,
-// and 0.5 m off it along the ground. Stepped back, it looks at the point the
+// never lower than nearer the seat; that reach and clearance fade in over the
+// first 0.5 m, from none at the seat's own eye, and from there on it climbs at
+// most 1 m a metre, starting a climb earlier, never later (`stepBack`). It
+// goes at most 6 m, never nearer than 0.5 m to the room's walls or its
+// ceiling, and stops, on that way, while it is more than 0.5 m under the
+// underside of a floor over it, a balcony's soffit, and 0.5 m off it along
+// the ground. Stepped back, it looks at the point the
 // seat's view looks at: the stage point its first look aims at, as far ahead
 // of the seat's eye along the way the buyer turned it as the eye left the
 // seat; a turn there turns it about its own eye, by as much as at the seat
@@ -83,6 +86,12 @@ export const BACK_MARGIN = 0.5;
 export const BACK_REACH = 0.6;
 export const BACK_CLEAR = 0.35;
 export const BACK_SAMPLE = 0.05;
+/**
+ * How far back from the seat that reach and clearance fade in, from none at the seat's own eye, which may stand within
+ * the reach of the chair behind; and how steeply the eye climbs at most past it, in metres a metre.
+ */
+export const BACK_FADE = 0.5;
+export const BACK_CLIMB = 1;
 /** The least step back that is one, in metres. */
 export const BACK_SNAP = 1e-6;
 /** A chair as `chair.ts` makes it, from the middle of its pan: how far it reaches behind its seat, ahead of it and to either side, in metres. */
@@ -280,34 +289,61 @@ function solidsNear(g: VenueGeometry, [x0, z0, x1, z1]: readonly [number, number
 
 /**
  * The way the eye of the view from a seat steps back from `eye` along `away`: how far, and its height every
- * `BACK_SAMPLE` metres and at the end. At each sample its height is the most of its height at the sample before, of
- * `eye`'s height and `BACK_RISE` for each metre back, and of `BACK_CLEAR` over the top of each chair, tread, raised
- * floor, table, wall or deck within `BACK_REACH` of it along the ground whose underside is lower than the eye stood at
- * the sample before (a row of its own level, a block under a raised floor); so it follows the rows behind as they
- * rise, climbing a riser too tall to pass before it comes within `BACK_REACH` of it, and is never lower than nearer the
- * seat. It stops at the sample before the first that would come within `BACK_MARGIN` of the underside of anything
- * within `BACK_MARGIN` along the ground whose underside is not lower (a balcony's soffit, its rows, its wall), or of the
- * ceiling; and at `backReach`, the room's walls and `BACK_MOST`, at most.
+ * `BACK_SAMPLE` metres and at the end. First the height each sample needs: the most of the height the sample before
+ * needs, of `eye`'s height and `BACK_RISE` for each metre back, and of `BACK_CLEAR` over the top of each chair, tread,
+ * raised floor, table, wall or deck within `BACK_REACH` of it along the ground whose underside is lower than that
+ * height before (a row of its own level, a block under a raised floor), the reach and the clearance a share of
+ * themselves nearer the seat than `BACK_FADE`, as far back as it has come of that; so it follows the rows behind as
+ * they rise, and is never lower than nearer the seat. Then each height is raised to no less than each later one less
+ * `BACK_CLIMB` for each metre between them, from `BACK_FADE` on, so that it climbs at most that steeply, a climb
+ * starting earlier and never later; and nearer the seat to the steepest straight line from `eye` to a height after it,
+ * up to the first at `BACK_FADE`, so that the climb starts at the seat and only eases.
+ * It stops at the sample before the first whose height so found would come within `BACK_MARGIN` of the underside of
+ * anything within `BACK_MARGIN` along the ground whose underside is not lower than the height needed before (a
+ * balcony's soffit, its rows, its wall), or of the ceiling, and the heights are found again for the way that is left;
+ * and at `backReach`, the room's walls and `BACK_MOST`, at most.
  */
 export function stepBack(eye: Vector3, away: readonly [number, number], g: VenueGeometry): { backMost: number; heights: number[] } {
   const reach = backReach(eye, away, g.room);
-  const heights = [eye.y];
-  if (!(reach > 0)) return { backMost: 0, heights };
+  if (!(reach > 0)) return { backMost: 0, heights: [eye.y] };
   // What lies near the way back: the parts whose boxes come within `BACK_REACH` of its box.
   const [ex, ez] = [eye.x + away[0] * reach, eye.z + away[1] * reach];
   const near = solidsNear(g, [Math.min(eye.x, ex) - BACK_REACH, Math.min(eye.z, ez) - BACK_REACH, Math.max(eye.x, ex) + BACK_REACH, Math.max(eye.z, ez) + BACK_REACH]);
   const within = (rings: (readonly number[])[], x: number, z: number, most: number): boolean => rings.some((ring) => reachOf(x, z, ring) <= most);
-  let y = eye.y;
+  /** Whether a height `back` metres back comes too near the underside of what is over it, as the height `below` needed before sees it, or the ceiling. */
+  const stops = (height: number, back: number, below: number): boolean => {
+    const [x, z] = [eye.x + away[0] * back, eye.z + away[1] * back];
+    return height > g.room.ceiling - BACK_MARGIN || near.some(({ solid, rings }) => solid.under >= below && height > solid.under - BACK_MARGIN && within(rings, x, z, BACK_MARGIN));
+  };
+  const backs = [0];
+  const needs = [eye.y];
   for (let k = 1; ; k += 1) {
     const back = k * BACK_SAMPLE >= reach - 1e-9 ? reach : k * BACK_SAMPLE;
     const [x, z] = [eye.x + away[0] * back, eye.z + away[1] * back];
+    const y = needs[k - 1] as number;
+    const fade = Math.min(1, back / BACK_FADE);
     let height = Math.max(y, eye.y + BACK_RISE * back);
-    for (const { solid, rings } of near) if (solid.under < y && solid.top + BACK_CLEAR > height && within(rings, x, z, BACK_REACH)) height = solid.top + BACK_CLEAR;
-    const stopped = height > g.room.ceiling - BACK_MARGIN || near.some(({ solid, rings }) => solid.under >= y && height > solid.under - BACK_MARGIN && within(rings, x, z, BACK_MARGIN));
-    if (stopped) return { backMost: (k - 1) * BACK_SAMPLE, heights };
-    heights.push(height);
-    y = height;
-    if (back === reach) return { backMost: reach, heights };
+    for (const { solid, rings } of near) if (solid.under < y && solid.top + BACK_CLEAR * fade > height && within(rings, x, z, BACK_REACH * fade)) height = solid.top + BACK_CLEAR * fade;
+    if (stops(height, back, y)) break;
+    backs.push(back);
+    needs.push(height);
+    if (back === reach) break;
+  }
+  for (let end = needs.length; ; ) {
+    const heights = needs.slice(0, end);
+    // From the end in: the climb at most `BACK_CLIMB` a metre from `BACK_FADE` on, and nearer the seat the steepest
+    // straight line from its eye to a height after, up to the first at `BACK_FADE`, so that it climbs from the seat on.
+    let rise = 0;
+    for (let k = end - 2; k > 0; k -= 1) {
+      const back = backs[k] as number;
+      const [next, after] = [heights[k + 1] as number, backs[k + 1] as number];
+      if (back < BACK_FADE - 1e-9) rise = Math.max(rise, (next - eye.y) / after);
+      heights[k] = Math.max(heights[k] as number, back < BACK_FADE - 1e-9 ? eye.y + rise * back : next - BACK_CLIMB * (after - back));
+    }
+    let k = 1;
+    while (k < end && !stops(heights[k] as number, backs[k] as number, needs[k - 1] as number)) k += 1;
+    if (k === end) return { backMost: backs[end - 1] as number, heights };
+    end = k;
   }
 }
 

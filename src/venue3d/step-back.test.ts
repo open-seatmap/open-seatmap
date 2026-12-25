@@ -2,22 +2,28 @@
 // of view, swept over every seat of a venue and every centimetre of its way:
 // it keeps 0.3 m clear of every chair, tread, raised floor and its soffit,
 // parapet, wall, table and the room's walls and ceiling, as the scene draws
-// them, on charts whose rows rise faster than the eye's own 0.3 m a metre (a
-// balcony of eight rows, a level raked 35 or 60 cm a row) and under a balcony
-// low enough to meet. Those charts are the format's samples, or copies of
-// them with a key of the format set or rows added.
+// them, that clearance fading in from none at the seat's own eye over the
+// first 0.5 m, on charts whose rows rise faster than the eye's own 0.3 m a
+// metre (a balcony of eight rows, a level raked 35 or 60 cm a row) and under
+// a balcony low enough to meet; and past the first 0.5 m it climbs at most 1 m
+// a metre, so that a climb starts early and never hops. Those charts are the
+// format's samples, or copies of them with a key of the format set or rows
+// added.
 
 import { describe, expect, it } from 'vitest';
 import type { Chart } from '../format/index';
 import { generateArena } from '../samples/arena';
-import { BACK_SAMPLE, lookEye, seatLook } from './camera';
+import { lookEye, seatLook } from './camera';
 import { CHAIR_TOP } from './chair';
 import { buildVenueGeometry, type GeoSeat, type GeoTread, type VenueGeometry } from './geometry';
 import { resolveHeights } from './heights';
 import { sample, seatOf, stateOf } from './scene-rig.test';
 
-/** How clear of everything the eye keeps, from its first sample back on. */
+/** How clear of everything the eye keeps, from 0.5 m back on; nearer the seat, that share of it the way back has come of 0.5 m. */
 const CLEAR = 0.3;
+const FADE = 0.5;
+/** How steeply the eye climbs at most past `FADE`, in metres a metre, measured over each centimetre of its way. */
+const CLIMB = 1;
 /** A chair as the scene makes it, from the floor under the middle of its pan: across, and behind and ahead of its seat. */
 const CHAIR = { side: 0.25, behind: 0.45, ahead: 0.25 } as const;
 const DESKTOP = [758, 662] as const;
@@ -163,8 +169,13 @@ function obstacleAt(g: Near, x: number, y: number, z: number, clear: number): st
   return null;
 }
 
-/** Each seat whose stepped-back eye comes too near something, with where: from its first sample back, `CLEAR`; before it, inside. */
-function sweep(g: VenueGeometry, seats: readonly GeoSeat[] = g.seats): string[] {
+/**
+ * Each seat whose stepped-back eye comes too near something, with where: from 0.5 m back, `CLEAR`; nearer, the share
+ * of it the way has come of 0.5 m, and never lower than the seat's own eye. Past `climbFrom`, 0.5 m unless a chart's
+ * rows behind let its eyes climb gently from the seat itself, each seat whose eye climbs more than `CLIMB` a metre over
+ * a centimetre of its way, with where.
+ */
+function sweep(g: VenueGeometry, seats: readonly GeoSeat[] = g.seats, climbFrom = FADE): string[] {
   const quads = new Map(g.treads.map((tread) => [tread, treadQuads(tread)]));
   const found: string[] = [];
   for (const seat of seats) {
@@ -172,16 +183,18 @@ function sweep(g: VenueGeometry, seats: readonly GeoSeat[] = g.seats): string[] 
     const [ex, ez] = [look.eye.x + look.away[0] * look.backMost, look.eye.z + look.away[1] * look.backMost];
     const near = nearBox(g, quads, [Math.min(look.eye.x, ex), Math.min(look.eye.z, ez), Math.max(look.eye.x, ex), Math.max(look.eye.z, ez)]);
     const backs = Array.from({ length: Math.floor(look.backMost / 0.01) }, (_, k) => (k + 1) * 0.01);
+    let before = { back: 0, y: look.eye.y };
     for (const back of [...backs, look.backMost]) {
       if (back <= 0) continue;
       const eye = lookEye({ ...look, back });
-      // Leaving the seat, for its first sample back, the eye is no lower than the buyer's own and inside nothing.
-      const early = back < BACK_SAMPLE - 1e-9;
-      const hit = early && eye.y < look.eye.y - 1e-9 ? 'under the seat\'s own eye' : obstacleAt(near, eye.x, eye.y, eye.z, early ? 0 : CLEAR);
+      const fading = back < FADE - 1e-9;
+      const climb = (eye.y - before.y) / (back - before.back);
+      const hit = fading && eye.y < look.eye.y - 1e-9 ? 'under the seat\'s own eye' : before.back >= climbFrom - 1e-9 && climb > CLIMB + 1e-6 ? `climbing ${climb.toFixed(2)} m a metre` : obstacleAt(near, eye.x, eye.y, eye.z, CLEAR * Math.min(1, back / FADE));
       if (hit !== null) {
         found.push(`${seat.id} ${back.toFixed(2)} m back, at ${eye.y.toFixed(2)} m: ${hit}`);
         break;
       }
+      if (back - before.back > 1e-9) before = { back, y: eye.y };
     }
   }
   return found;
@@ -191,9 +204,9 @@ function sweep(g: VenueGeometry, seats: readonly GeoSeat[] = g.seats): string[] 
 const reaches = (g: VenueGeometry, ids: readonly string[]): number[] => ids.map((id) => Number(seatLook(seatOf(g, id), g, DESKTOP[0], DESKTOP[1], NO_INSETS).backMost.toFixed(2)));
 
 describe('the stepped-back eye of the view from a seat keeps clear of what the scene draws', () => {
-  it('on theatre-50, every seat; Stalls Row A Seat 5 steps back to the back wall\'s margin, 4.5 m, and Circle Row E Seat 5 0.9 m', () => {
+  it('on theatre-50, every seat, its eye climbing at most 1 m a metre from the seat on; Stalls Row A Seat 5 steps back to the back wall\'s margin, 4.5 m, and Circle Row E Seat 5 0.9 m', () => {
     const g = geometryOf(sample('theatre-50'));
-    expect(sweep(g)).toEqual([]);
+    expect(sweep(g, g.seats, 0)).toEqual([]);
     expect(reaches(g, ['S1-A-5', 'S2-E-5'])).toEqual([4.5, 0.9]);
     expect(seatLook(seatOf(g, 'S1-A-5'), g, DESKTOP[0], DESKTOP[1], NO_INSETS).backMost).toBeCloseTo(g.room.maxZ - 0.5 - (seatOf(g, 'S1-A-5').z + 0.1), 9);
   });
@@ -228,10 +241,13 @@ describe('the stepped-back eye of the view from a seat keeps clear of what the s
     }
   });
 
-  it('on the other samples, every seat, and on the arena, a seat in every 97', () => {
-    for (const name of ['hall-50', 'club-12', 'mixed-floor', 'edges']) expect(sweep(geometryOf(sample(name))), name).toEqual([]);
+  it('on the other samples, every seat, and on the arena, a seat in every 97, each eye climbing at most 1 m a metre from the seat on', () => {
+    for (const name of ['hall-50', 'club-12', 'mixed-floor', 'edges']) {
+      const g = geometryOf(sample(name));
+      expect(sweep(g, g.seats, 0), name).toEqual([]);
+    }
     const arena = geometryOf(generateArena());
-    expect(sweep(arena, arena.seats.filter((_, k) => k % 97 === 0))).toEqual([]);
+    expect(sweep(arena, arena.seats.filter((_, k) => k % 97 === 0), 0)).toEqual([]);
   });
 });
 
