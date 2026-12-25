@@ -56,7 +56,8 @@
 //   steps in pressed before the step before lands too, it is, in the seat's
 //   state, with its ring where the seat is held, and the pin of each seat
 //   held stands over its chair as over the whole venue, at every frame, the
-//   only label of the view from a seat.
+//   only label of the view from a seat, but over a seat on another level
+//   whose floor is above the eye, which sees that floor from under it.
 // - While a band is highlighted, the captions of the places sold in another
 //   band are at 40%, and the chairs of the seats sold in another band are
 //   dimmed, by the map's rule: a place is sold in the band the map's overlay
