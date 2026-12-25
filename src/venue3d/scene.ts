@@ -19,6 +19,10 @@
 // rule gives them LOD2. They are sorted so when the camera settles there
 // and the eye, the zoom or the picture's size changed, or the look left the
 // margin; and while it turns (`track`), only once the look leaves the margin.
+// Before a zoom's flight, once, they are sorted for what the camera sees at
+// either end of it (`rebucket` with the other end's camera), by the nearer
+// eye, so that no frame between leaves out a chair in its picture, however
+// the buyer turned.
 // On a flight from one seat to another, until it lands, no chair is left out:
 // each goes by its distance from the eye it left, the 1,200 nearest at most
 // in full detail.
@@ -123,9 +127,10 @@ export interface VenueScene {
   setView(mode: 'overview' | 'seat', viewedSeat: string | null, shownLevels: ReadonlySet<string>, steppedBack?: boolean): void;
   /**
    * Puts each chair in the bucket of its distance from the camera, and the plaques at its pitch: when the camera settles,
-   * not at each frame. In the view from a seat, by what the eye sees, and only where that changed.
+   * not at each frame. In the view from a seat, by what the eye sees, and only where that changed; with `from`, the
+   * camera at the other end of a zoom's flight, by what either sees, for each frame of the flight between.
    */
-  rebucket(camera: PerspectiveCamera): void;
+  rebucket(camera: PerspectiveCamera, from?: PerspectiveCamera): void;
   /** In the view from a seat, while the camera turns: sorts the chairs again where the look left the margin they were sorted for; answers whether it did. */
   track(camera: PerspectiveCamera): boolean;
   /** The house lights' share: 1 normally, 0.35 in the view from a seat. */
@@ -677,7 +682,7 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
    * What the chairs of the view from a seat were sorted for: the eye, the edges of its picture and those
    * edges widened by the margin, and the camera's inverse. `null` where the chairs go by their distance. On the way to
    * another seat, until the camera settles there, `wide` is `null`: no chair is left out, as the picture on the way is
-   * not the one they were sorted for.
+   * not the one they were sorted for. On a zoom's flight, `from` is what the camera at its other end sees.
    */
   let sight: Sight | null = null;
   interface Sight {
@@ -685,6 +690,7 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
     edges: Edges;
     wide: Edges | null;
     inverse: Matrix4;
+    from?: Sight;
   }
 
   const sightOf = (camera: PerspectiveCamera): Sight => {
@@ -725,19 +731,24 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
     const out = new Uint8Array(count);
     const order: number[] = [];
     const at = mode === 'seat' ? sight : null;
-    const [l, r, b, t] = at?.wide ?? [-Infinity, Infinity, -Infinity, Infinity];
-    const [nl, nr, nb, nt] = [l, r, b, t].map((tangent) => REACH * Math.hypot(1, tangent)) as [number, number, number, number];
     const point = new Vector3();
-    const from = at?.eye ?? eye;
     const lite = tier === 'lite';
+    /** Whether a chair's reach lies wholly outside a sight's widened picture, or behind its eye. */
+    const outside = (one: Sight, seat: GeoSeat): boolean => {
+      const [l, r, b, t] = one.wide as Edges;
+      const reach = (tangent: number): number => REACH * Math.hypot(1, tangent);
+      point.set(seat.x, seat.floor + 0.5, seat.z).applyMatrix4(one.inverse);
+      const depth = -point.z;
+      return depth < -REACH || r * depth - point.x < -reach(r) || point.x - l * depth < -reach(l) || t * depth - point.y < -reach(t) || point.y - b * depth < -reach(b);
+    };
     for (let i = 0; i < count; i += 1) {
       if (kinds[i] !== CHAIR || (i === viewed && !stepped)) continue;
       const seat = seats[i] as GeoSeat;
-      const distance = from === null ? Infinity : Math.hypot(seat.x - from.x, seat.floor - from.y, seat.z - from.z);
+      // On a zoom's flight, by the nearer of its two eyes, and in either's picture.
+      let distance = Infinity;
+      for (const from of at === null ? [eye] : [at.eye, at.from?.eye]) if (from) distance = Math.min(distance, Math.hypot(seat.x - from.x, seat.floor - from.y, seat.z - from.z));
       if (at?.wide) {
-        point.set(seat.x, seat.floor + 0.5, seat.z).applyMatrix4(at.inverse);
-        const depth = -point.z;
-        out[i] = +(depth < -REACH || r * depth - point.x < -nr || point.x - l * depth < -nl || t * depth - point.y < -nt || point.y - b * depth < -nb);
+        out[i] = +(outside(at, seat) && (at.from === undefined || outside(at.from, seat)));
         if (out[i] && !(lite && distance <= LITE_NEAR)) continue;
       }
       away[i] = distance;
@@ -1011,7 +1022,7 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
       for (const [id, group] of levels) group.visible = shown.has(id);
       assign();
     },
-    rebucket(camera) {
+    rebucket(camera, from) {
       eye = camera.getWorldPosition(new Vector3());
       camera.getWorldDirection(forward);
       focal = renderer.getSize(new Vector2()).y / 2 / Math.tan((camera.getEffectiveFOV() * Math.PI) / 360);
@@ -1019,8 +1030,8 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
         // Sorted for this eye, this zoom and this picture already, and still inside the margin: kept as they are.
         const edges = edgesOf(camera);
         const kept = sight;
-        if (kept !== null && edges.every((tangent, k) => Math.abs(tangent - (kept.edges[k] as number)) < 1e-9) && within(kept, camera)) return;
-        sight = sightOf(camera);
+        if (!from && kept && !kept.from && edges.every((tangent, k) => Math.abs(tangent - (kept.edges[k] as number)) < 1e-9) && within(kept, camera)) return;
+        sight = { ...sightOf(camera), from: from && sightOf(from) };
       } else sight = null;
       assign();
     },

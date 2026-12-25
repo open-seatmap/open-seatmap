@@ -1116,6 +1116,50 @@ describe('the view', () => {
     expect(drawnChairs().has('C-16-10')).toBe(false);
   });
 
+  it('in the view from a seat turned to its limit, a zoom step out or in leaves no chair in its picture undrawn at any frame, on either tier: Seat 20 of the front row of the house of 3,200, turned right as far as it goes, three steps out and three in', async () => {
+    const chart = house(40, 20, 40, 48, 80);
+    const state = stateOf(chart);
+    const geometry = geometryOf(state);
+    const id = 'C-1-20';
+    /** Points of a chair as the scene makes it: the middle and the corners of its pan, and the top of its back. */
+    const points = (seat: (typeof geometry.seats)[number]): Vector3[] => {
+      const [fx, fz] = seat.facing;
+      const at = (ahead: number, side: number, up: number): Vector3 => new Vector3(seat.x + fx * ahead - fz * side, seat.floor + up, seat.z + fz * ahead + fx * side);
+      return [at(0, 0, 0.45), at(0.2, 0.22, 0.45), at(0.2, -0.22, 0.45), at(-0.2, 0.22, 0.45), at(-0.2, -0.22, 0.45), at(-0.3, 0.22, 1), at(-0.3, -0.22, 1), at(-0.3, 0, 0.8)];
+    };
+    for (const tier of ['full', 'lite'] as const) {
+      const m = await mounted(chart, { preset: 'desktop', size: [800, 600], tier, state, run: 4000 });
+      ended.push(() => m.view.dispose());
+      m.view.show('seat', id);
+      await m.advance(2000);
+      for (let k = 0; k < 16; k += 1) {
+        key(m.view, 'ArrowRight');
+        await m.advance(50);
+      }
+      await m.advance(600);
+      expect(m.view.inspect().yaw).toBeCloseTo(-1.25, 9);
+      /** The chairs with a point in the picture that are not drawn, but the seat's own. */
+      const missing = (): string[] => {
+        const camera = m.camera();
+        const frustum = new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+        const drawn = new Set(named(m.scene(), 'chairs:').filter((mesh) => mesh.visible).flatMap((mesh) => instanceSeats(mesh, geometry).map((seat) => seat.id)));
+        return geometry.seats.filter((seat) => seat.id !== id && !drawn.has(seat.id) && points(seat).some((point) => frustum.containsPoint(point))).map((seat) => seat.id);
+      };
+      let frames = 0;
+      for (const [k, name] of (['-', '-', '-', '+', '+', '+'] as const).entries()) {
+        key(m.view, name);
+        for (let at = 0; at < 320; at += 16) {
+          await m.advance(16);
+          expect(missing(), `${tier}, ${at + 16} ms into step ${k + 1}, ${name === '-' ? 'out' : 'in'}`).toEqual([]);
+          frames += 1;
+        }
+        await m.advance(400);
+      }
+      expect(frames).toBe(120);
+      m.view.dispose();
+    }
+  });
+
   it("stepped back from the seat, the view from a seat draws the seat's own chair in the seat's state, as the whole venue draws it: held, in the yours colour, glowing 0.25, with its ring; releasing, free or taken, as such, with no yours colour and a ring only where it is held; from the step out's first frame until a step in lands at the seat, where it is hidden again", async () => {
     const geometry = geometryOf(stateOf(THEATRE));
     // S1-A-5 held; S1-A-7 held and on its way out of the hold; S1-B-3 free; S1-C-2 taken.
