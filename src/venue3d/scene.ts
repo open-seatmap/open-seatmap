@@ -22,10 +22,11 @@
 // Before a zoom's flight, once, they are sorted for what the camera sees at
 // either end of it (`rebucket` with the other end's camera), by the nearer
 // eye, so that no frame between leaves out a chair in its picture, however
-// the buyer turned, and so before a turn's flight that stops one, and before
-// the flight to the seat's way back found again on a venue built since; a
-// step that stops a flight from another seat or from the whole venue sorts
-// nothing, and leaves no chair out until it lands.
+// the buyer turned, and so before a turn's flight that stops one, before
+// the flight to the seat's way back found again on a venue built since, and
+// before a turn's or a step's flight that stops that one; a step that stops
+// a flight from another seat or from the whole venue sorts nothing, and
+// leaves no chair out until it lands.
 // On a flight from one seat to another, until it lands, no chair is left out:
 // each goes by its distance from the eye it left, the 1,200 nearest at most
 // in full detail.

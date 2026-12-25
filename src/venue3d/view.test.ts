@@ -5,10 +5,12 @@
 
 import { Color, Frustum, MathUtils, Matrix4, PerspectiveCamera, Sphere, Vector3, type HemisphereLight, type Material, type Mesh, type Object3D, type Texture } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parseChartBytes, type Chart } from '../format/index';
 import type { PickerState } from '../picker/index';
 import { rig, sample } from '../picker/rig.test';
 import { generateArena } from '../samples/arena';
 import { lookEye, orbitPose, seatLook } from './camera';
+import type { VenueGeometry } from './geometry';
 import { PICTURE_DRAWS, gpu, lastRenderer } from './gl-rig.test';
 import { mountVenueView } from './index';
 import { COLOURS, expectColour, frontAndBack, house, instanceSeats, named, seatOf, stateOf } from './scene-rig.test';
@@ -48,6 +50,61 @@ function split(chart: Parameters<typeof stateOf>[0], read: readonly string[] = [
 }
 
 const sorted = (ids: readonly string[]): string[] => [...ids].sort();
+
+/**
+ * One level of sections of straight rows before a stage `stage` cm wide each way from the middle, each `[id, its first
+ * row's y in cm, rows, seats in a row, its own elevation in cm]`: the seats 55 cm apart about the middle, the rows 90 cm
+ * apart (`<id>-<row>-<seat>`).
+ */
+function rowsChart(sections: readonly (readonly [string, number, number, number, number?])[], stage = 1200): Chart {
+  const json = {
+    schemaVersion: 1,
+    name: 'Rows',
+    units: 'cm',
+    categories: [{ id: 'A', name: 'A', color: '#1F6FEB' }],
+    levels: [
+      {
+        id: 'main',
+        name: 'Main',
+        shapes: [{ kind: 'stage', points: [[-stage, -650], [stage, -650], [stage, -50], [-stage, -50]] }],
+        sections: sections.map(([id, y, rows, seats, elevation]) => ({
+          id,
+          name: id,
+          defaultCategory: 'A',
+          ...(elevation === undefined ? {} : { ext: { elevation } }),
+          rows: Array.from({ length: rows }, (_, r) => ({
+            id: `${id}-${r + 1}`,
+            label: String(r + 1),
+            seats: Array.from({ length: seats }, (_, s) => ({ id: `${id}-${r + 1}-${s + 1}`, label: String(s + 1), x: Math.round((s - (seats - 1) / 2) * 55), y: y + r * 90, rank: 1, flags: [] })),
+          })),
+        })),
+      },
+    ],
+  };
+  const read = parseChartBytes(new TextEncoder().encode(JSON.stringify(json)));
+  if (read.chart === null) throw new Error('the rows are not a valid chart');
+  return read.chart;
+}
+
+/**
+ * The chairs with a point in the picture of the last frame drawn that it does not draw (their mesh or a parent of it
+ * hidden, or not among its instances), but `own`'s and the wheelchair spaces': the middle and the corners of a chair's
+ * pan and the top of its back, as the scene makes it.
+ */
+function undrawn(m: Mounted, g: VenueGeometry, own: string | null): string[] {
+  const camera = m.camera();
+  const frustum = new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+  const shown = (mesh: Object3D): boolean => mesh.visible && (mesh.parent === null || shown(mesh.parent));
+  const drawn = new Set(named(m.scene(), 'chairs:').filter(shown).flatMap((mesh) => instanceSeats(mesh, g).map((seat) => seat.id)));
+  return g.seats
+    .filter((seat) => {
+      if (seat.id === own || seat.flags.includes('wheelchair') || drawn.has(seat.id)) return false;
+      const [fx, fz] = seat.facing;
+      const at = (ahead: number, side: number, up: number): Vector3 => new Vector3(seat.x + fx * ahead - fz * side, seat.floor + up, seat.z + fz * ahead + fx * side);
+      return [at(0, 0, 0.45), at(0.2, 0.22, 0.45), at(0.2, -0.22, 0.45), at(-0.2, 0.22, 0.45), at(-0.2, -0.22, 0.45), at(-0.3, 0.22, 1), at(-0.3, -0.22, 1), at(-0.3, 0, 0.8)].some((point) => frustum.containsPoint(point));
+    })
+    .map((seat) => seat.id);
+}
 
 /**
  * The clock the view reads, as a device's: the fake timers bring a frame every 16 ms, and each takes `speed` times
@@ -626,6 +683,49 @@ describe('the view', () => {
     }
   });
 
+  it("a key pressed while the eye of the view from a seat flies to its way found again on a venue built since leaves no chair in the picture undrawn at any frame, on either tier, and so does a flight to another seat that stops it: on a front section of 41 seats a row and a section behind it raised 1.5 m, read once Seat 21 of the front row stepped back, the left or the right arrow every 16 ms, eight times, after six steps out, and the minus key once, or twice 32 ms apart, after three, four or five", async () => {
+    const chart = rowsChart([['F', 200, 4, 41], ['B', 560, 6, 41, 150]]);
+    const whole = stateOf(chart);
+    const g = geometryOf(whole);
+    const cases: [number, string[], number][] = [[6, ['ArrowRight'], 8], [6, ['ArrowLeft'], 8], [6, ['seat'], 1]];
+    for (const out of [3, 4, 5]) cases.push([out, ['-'], 1], [out, ['-', '-'], 2]);
+    for (const tier of ['full', 'lite'] as const) {
+      for (const [out, keys, presses] of cases) {
+        const what = `${tier}, ${out} steps out, ${keys.join(' ')} ${presses} times`;
+        const m = await mounted(chart, { preset: 'desktop', size: [758, 662], state: split(chart, ['F']), tier });
+        ended.push(() => m.view.dispose());
+        m.view.show('seat', 'F-1-21');
+        await m.advance(1600);
+        for (let k = 0; k < out; k += 1) {
+          m.view.zoom(-1);
+          await m.advance(400);
+        }
+        await m.advance(1000);
+        const old = m.scene();
+        m.update(whole);
+        for (let k = 0; m.scene() === old && k < 100; k += 1) await m.advance(16);
+        // The first key comes at the first frame of the new venue, while the eye flies to the new way, 0.28 m up.
+        const eye = m.eye().clone();
+        let [pressed, frames] = [0, 0];
+        for (let at = 0; at < 900; at += 16) {
+          if (pressed < presses && at % (keys[0] === '-' ? 32 : 16) === 0) {
+            const name = keys[pressed % keys.length] as string;
+            if (name === 'seat') m.view.show('seat', 'F-2-5');
+            else key(m.view, name);
+            pressed += 1;
+          }
+          const drawn = m.gl.drawn.length;
+          await m.advance(16);
+          if (m.gl.drawn.length > drawn) frames += 1;
+          expect(undrawn(m, g, keys[0] === 'seat' ? 'F-2-5' : 'F-1-21'), `${what}, ${at + 16} ms after the first`).toEqual([]);
+        }
+        expect(frames, what).toBeGreaterThan(14);
+        if (keys[0] !== 'seat') expect(m.eye().y - eye.y, what).toBeGreaterThan(0.2);
+        m.view.dispose();
+      }
+    }
+  });
+
   it('dispose frees the scene, then calls renderer.dispose() and forceContextLoss() once', async () => {
     const m = await mounted(THEATRE, { tier: 'full' });
     const log: string[] = [];
@@ -1153,6 +1253,47 @@ describe('the view', () => {
         // The step's flight drew a frame at most of those.
         expect(m.gl.drawn.length - drawn).toBeGreaterThan(15);
         await m.advance(600);
+      }
+      m.view.dispose();
+    }
+  });
+
+  it('a flight to another seat that stops a zoom step or a turn of the view from a seat leaves no chair in its picture undrawn at any frame, on either tier, as one from rest does: on the house of 3,200, in a picture of 800 x 600, Seat 10 of the right block\'s 20th row asked for 100 ms into a step out, a step in, or a turn up that stops a step out, at Seat 10 of the left block\'s 20th row turned left by ten presses of the arrow', async () => {
+    const chart = house(40, 20, 40, 48, 80);
+    const state = stateOf(chart);
+    const g = geometryOf(state);
+    for (const tier of ['full', 'lite'] as const) {
+      const m = await mounted(chart, { preset: 'desktop', size: [800, 600], tier, state, run: 4000 });
+      ended.push(() => m.view.dispose());
+      for (const move of ['-', '+', 'ArrowUp']) {
+        m.view.show('seat', 'L-20-10');
+        await m.advance(2500);
+        for (let k = 0; k < 10; k += 1) {
+          key(m.view, 'ArrowLeft');
+          await m.advance(20);
+        }
+        await m.advance(400);
+        if (move === '+') {
+          for (let k = 0; k < 3; k += 1) {
+            key(m.view, '-');
+            await m.advance(400);
+          }
+        }
+        if (move === 'ArrowUp') {
+          key(m.view, '-');
+          await m.advance(60);
+        }
+        key(m.view, move);
+        await m.advance(100);
+        m.view.show('seat', 'R-20-10');
+        const drawn = m.gl.drawn.length;
+        for (let at = 0; at < 1000; at += 16) {
+          await m.advance(16);
+          expect(undrawn(m, g, 'R-20-10'), `${tier}, ${move}, ${at + 16} ms into the flight`).toEqual([]);
+        }
+        expect(m.gl.drawn.length - drawn).toBeGreaterThan(50);
+        m.view.show('overview');
+        await m.advance(2000);
       }
       m.view.dispose();
     }
