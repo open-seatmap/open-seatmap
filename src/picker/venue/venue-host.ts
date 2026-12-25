@@ -226,6 +226,11 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
   const placeLevels = new Map<string, string>();
   const levelFlags = new Map<string, number>();
   let keyFrom: unknown[] = [];
+  /**
+   * The places a taken seat has been known in since the frame was made: the store forgets a section's taken seats as
+   * the view closes it, which it does as its camera moves, and the key's Taken would come and go with them.
+   */
+  const takenKnown = new Set<string>();
 
   const latest = (): string | undefined => order[order.length - 1];
   const seatWords = (seatId: string): string | undefined => seatName(seatId, { state, held, seats, text: ctx.text, join: ctx.join });
@@ -554,16 +559,18 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
   /**
    * The key, in the frame's foot, as the map's: the marks of the levels the view shows (the shown level and those
    * under it over the whole venue, every level from a seat), as the view's plaques show them, the buyer's beside a
-   * held chair; then, unless the host draws them itself (`legendCategories`), each category with its name and its
-   * price beside a chair in the colour the view draws its chairs.
+   * held chair, and Taken once a seat of a place of those levels has been known to be taken, so that the key does not
+   * change as the view opens and closes places; then, unless the host draws them itself (`legendCategories`), each
+   * category with its name and its price beside a chair in the colour the view draws its chairs.
    */
   function drawKey(now: PickerState): void {
+    for (const [placeId, taken] of Object.entries(now.taken)) if (taken.size > 0) takenKnown.add(placeId);
     const levels = now.levels.map((level) => level.id);
     const at = levels.indexOf(now.level ?? '');
     const shownLevels = new Set(mode === 'seat' || at < 0 ? levels : levels.slice(0, at + 1));
     const shownPlace = (placeId: string): boolean => shownLevels.has(placeLevels.get(placeId) ?? '');
     const has = {
-      taken: Object.entries(now.taken).some(([placeId, taken]) => taken.size > 0 && shownPlace(placeId)),
+      taken: [...takenKnown].some(shownPlace),
       pending: now.pending.add.length > 0,
       flags: [...shownLevels].reduce((bits, levelId) => bits | (levelFlags.get(levelId) ?? 0), 0),
     };

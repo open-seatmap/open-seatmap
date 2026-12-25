@@ -1777,6 +1777,44 @@ describe('the 3D view inside the picker', () => {
     expect(keyOf(r.container)).toEqual([text('seat.yours'), text('seat.wheelchair'), text('seat.companion'), text('seat.restrictedView'), 'Stalls', 'Balcony']);
   });
 
+  it("the 3D key keeps Taken once a taken seat has been known, as the view closes the section it is in and opens it again, over the whole venue and from a seat: on theatre-50, split, with a seat taken only in the circle, S2, which the view opens and closes as its camera moves, as a step back and in does from Stalls Row A Seat 5", async () => {
+    drawable();
+    const keyOf = (root: ParentNode): string[] => [...root.querySelectorAll('.sp-venue-foot .sp-legend li')].map((item) => item.textContent ?? '');
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d' }, THEATRE, true);
+    p.service.takeAsOther(['S2-D-5']);
+    await p.advance();
+    // Over the whole venue the view has the stalls read, as the real one opens the places in its picture: none taken.
+    fake.view.store.openSection('S1');
+    await p.advance(1000);
+    expect(keyOf(p.container)).not.toContain(text('seat.taken'));
+    /** The keys while the view opens the circle and closes it again, `times` times. */
+    async function cycles(times: number): Promise<string[][]> {
+      const keys: string[][] = [];
+      for (let k = 0; k < times; k += 1) {
+        fake.view.store.openSection('S2');
+        await p.advance(1000);
+        expect(p.picker.getState().taken.S2?.has('S2-D-5')).toBe(true);
+        keys.push(keyOf(p.container));
+        fake.view.store.closeSection('S2');
+        await p.advance(1000);
+        expect(p.picker.getState().taken.S2).toBeUndefined();
+        keys.push(keyOf(p.container));
+      }
+      return keys;
+    }
+    const over = await cycles(2);
+    expect(over.every((key) => key.includes(text('seat.taken'))), JSON.stringify(over)).toBe(true);
+    expect(new Set(over.map((key) => JSON.stringify(key))).size).toBe(1);
+    // From Stalls Row A Seat 5, held: the key does not change as the circle is opened and closed.
+    p.picker.toggleSeat('S1-A-5');
+    await p.advance(1000);
+    expect(last(fake.view.shows)).toEqual(['seat', 'S1-A-5']);
+    const seat = await cycles(3);
+    expect(seat.every((key) => key.includes(text('seat.taken'))), JSON.stringify(seat)).toBe(true);
+    expect(new Set(seat.map((key) => JSON.stringify(key))).size).toBe(1);
+  });
+
   it("picker.css lays the 3D view's canvas out of the flow in the frame alone, as the map's: under the frame's stage, so that a host's panel, whose box carries .sp-list too, keeps its canvas in the flow", () => {
     const source = readFileSync(new NodeUrl('../picker.css', import.meta.url), 'utf8');
     const rules = [...source.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector = '', body = '']) => ({ selector: selector.trim(), body }));
