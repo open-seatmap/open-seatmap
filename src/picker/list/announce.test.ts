@@ -9,7 +9,7 @@ import { within } from '@testing-library/dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MockService } from '../../mock/index';
 import { formatString, type StringKey } from '../strings';
-import { HALL, failing, fresh, ids, ok, override, publicTaken } from '../rig.test';
+import { HALL, failing, fresh, ids, ok, override } from '../rig.test';
 import { cleanUp, heard, listRig, regionChanges, said, type ListRig } from './list-rig.test';
 
 afterEach(cleanUp);
@@ -33,7 +33,7 @@ describe('outcomes the store has no message for', () => {
   });
 
   it('a seat given up in a swap at the limit is said free, never taken, though the section was read while it was held', async () => {
-    const r = await listRig({ mock: { latencyMs: 80, rules: { holdSeconds: 600, maxSeatsPerOrder: 1 } }, wrap: publicTaken });
+    const r = await listRig({ mock: { latencyMs: 80, rules: { holdSeconds: 600, maxSeatsPerOrder: 1 } } });
     await r.user.click(r.toggle('Stalls'));
     await r.advance(300);
     await r.user.click(r.seat('S1-C-3'));

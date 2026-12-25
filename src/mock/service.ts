@@ -399,19 +399,15 @@ interface Session {
  * - **Documents are served stale.** The map, availability and each section's
  *   taken seats are built at a read and served, the same frozen object, until
  *   their lifetime has passed; then the next read builds them again. Every
- *   adapter of the service is served the same documents, but that a
- *   section's document never lists a seat of the reader's own live hold,
- *   active or locked, as taken: it is the buyer's, not taken. Another
- *   buyer's held seats, a booked hold's, the reader's too, and those taken
- *   with `takeAsOther` are listed. A held seat whose
+ *   adapter of the service is served the same documents. A held seat whose
  *   hold's time has passed is free when a document is built, with no write. A
  *   section's document holds seat ids only, in no promised order. `v` is
  *   eight hexadecimal digits worked out from the place's id and its taken
  *   set: it changes whenever the taken set of that section, table or area
  *   changes (two sets share eight digits with a chance of one in 2^32, as
  *   any `v` of eight characters may), is the same for the same set, in
- *   availability and in the section's document, the reader's own seats left
- *   out of what it lists or not, and has no order (it is no count). A standing area, or an id the chart does
+ *   availability and in the section's document, and has no order (it is no
+ *   count). A standing area, or an id the chart does
  *   not have, has no section document: `NOT_FOUND`.
  * - **Holds.** A hold lasts `holdSeconds` from its creation, which is its
  *   first seat; a change does not restart the clock. One buyer has one live
@@ -520,10 +516,6 @@ interface Session {
  *   sends such an add, and never marks a seat of its own hold taken.
  * - A create that asks for seats of the buyer's own active hold may have
  *   them: they count as free for the new hold. A service may refuse them.
- * - A section's document leaves out the seats of the reader's own live hold,
- *   its `v` that of the section's whole taken set. A service's document is
- *   public (`docs/adapter.md`, "The three documents") and lists them, as a
- *   picker must expect.
  * - When several refusals apply, the first of the orders above.
  * - With `honourIdempotencyKey`: the body is not compared, a refusal is kept
  *   under its key, and a write without a key is carried out.
@@ -972,7 +964,7 @@ export function createMockService(options: MockOptions): MockService {
     });
     return { ok: true, value: availabilityCache.value };
   };
-  const readSectionTaken = (subject: string, sectionId: unknown): AdapterResult<SectionTakenDocument> => {
+  const readSectionTaken = (sectionId: unknown): AdapterResult<SectionTakenDocument> => {
     const { ms, s } = clock();
     const place = typeof sectionId === 'string' ? placeById.get(sectionId) : undefined;
     // A standing area has no seats and so no such document.
@@ -984,11 +976,7 @@ export function createMockService(options: MockOptions): MockService {
       return { v: versionOf(place.id, taken.join(',')), taken: scrambled };
     });
     sectionCache.set(place.id, entry);
-    // The seats of the reader's own live hold are the buyer's, not taken: left out of what the document lists, its `v`
-    // kept, which is the section's whole taken set's, as availability gives it.
-    const own = liveHoldOf(subject, s)?.seats;
-    const listed = own === undefined ? entry.value.taken : entry.value.taken.filter((id) => !own.has(id));
-    return { ok: true, value: listed.length === entry.value.taken.length ? entry.value : { v: entry.value.v, taken: listed } };
+    return { ok: true, value: entry.value };
   };
 
   // Calls: recorded when made, failed or carried out when they arrive, never thrown.
@@ -1070,7 +1058,7 @@ export function createMockService(options: MockOptions): MockService {
       readMap: () => dispatch(session, 'readMap', [], undefined, () => readMap()),
       readChart: (map) => dispatch(session, 'readChart', [map], undefined, ([sent]) => readChart(sent)),
       readAvailability: () => dispatch(session, 'readAvailability', [], undefined, () => readAvailability()),
-      readSectionTaken: (sectionId) => dispatch(session, 'readSectionTaken', [sectionId], undefined, ([sent]) => readSectionTaken(subject, sent)),
+      readSectionTaken: (sectionId) => dispatch(session, 'readSectionTaken', [sectionId], undefined, ([sent]) => readSectionTaken(sent)),
       createHold: (request, options) =>
         dispatch(session, 'createHold', [request, options], options, ([sent, sentOptions]) => idempotent(createAnswers, subject, sentOptions, () => createHold(subject, sent))),
       changeHold: (holdId, request, options) =>

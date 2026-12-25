@@ -192,32 +192,6 @@ describe('a section document holds ids only', () => {
     expect([...document.taken].sort()).toStrictEqual(['S1-A-5', 'S1-A-7', 'S1-B-2', 'S1-B-9']);
   });
 
-  it("a section's document never lists the seats of the reader's own live hold, active or locked, as taken: another buyer's held seats, a booked hold's and those taken as another's are listed, and its v is the section's, as availability gives it", async () => {
-    const { service, one, two, advance } = rig({ chart: HALL, lifetimesMs: FRESH });
-    const mine = ok(await one.createHold({ seats: ['S1-A-3', 'S1-A-4'] }, fresh()));
-    ok(await two.createHold({ seats: ['S1-A-5'] }, fresh()));
-    const booked = ok(await service.adapter('buyer-3').createHold({ seats: ['S1-B-2'] }, fresh()));
-    service.book(booked.holdId);
-    service.takeAsOther(['S1-B-9']);
-    const all = ['S1-A-3', 'S1-A-4', 'S1-A-5', 'S1-B-2', 'S1-B-9'];
-    expect(takenIds(await one.readSectionTaken('S1'))).toStrictEqual(['S1-A-5', 'S1-B-2', 'S1-B-9']);
-    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual(['S1-A-3', 'S1-A-4', 'S1-B-2', 'S1-B-9']);
-    // Booked, a seat is sold, to its buyer too; and a reader with no hold, in another window of none, has every seat.
-    expect(takenIds(await service.adapter('buyer-3').readSectionTaken('S1'))).toStrictEqual(all);
-    expect(takenIds(await service.adapter('buyer-4').readSectionTaken('S1'))).toStrictEqual(all);
-    // Another window of the same buyer shares the buyer's hold, and is not told of it either.
-    expect(takenIds(await service.adapter('buyer-1').readSectionTaken('S1'))).toStrictEqual(['S1-A-5', 'S1-B-2', 'S1-B-9']);
-    // The v is the section's whole taken set's, the same for every reader and in availability.
-    const v = ok(await one.readAvailability()).sections.S1?.v;
-    expect([ok(await one.readSectionTaken('S1')).v, ok(await two.readSectionTaken('S1')).v, ok(await service.adapter('buyer-4').readSectionTaken('S1')).v]).toStrictEqual([v, v, v]);
-    // Locked, in payment, the hold is still the buyer's own; once it has lapsed, its seats are free to everyone.
-    service.lock(mine.holdId);
-    expect(takenIds(await one.readSectionTaken('S1'))).toStrictEqual(['S1-A-5', 'S1-B-2', 'S1-B-9']);
-    advance(1201 * SECOND);
-    expect(takenIds(await one.readSectionTaken('S1'))).toStrictEqual(['S1-B-2', 'S1-B-9']);
-    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual(['S1-B-2', 'S1-B-9']);
-  });
-
   it('the order of taken is not promised: it is neither the chart\'s nor sorted, and it follows the seed', async () => {
     const order = async (seed?: string): Promise<string[]> => {
       const { service, one } = rig({ chart: HALL, ...(seed === undefined ? {} : { seed }) });
@@ -370,14 +344,14 @@ describe('one live hold per subject', () => {
   });
 
   it('a new hold may take the seats of the hold it replaces, and no other subject is touched', async () => {
-    const { service, one, two } = rig({ lifetimesMs: FRESH });
+    const { one, two } = rig({ lifetimesMs: FRESH });
     const theirs = ok(await two.createHold({ seats: ['S1-C-1'] }, fresh()));
     const first = ok(await one.createHold({ seats: ['S1-A-3', 'S1-A-4'] }, fresh()));
     const second = ok(await one.createHold({ seats: ['S1-A-4', 'S1-A-5'] }, fresh()));
     expect(seatIds(second)).toStrictEqual(['S1-A-4', 'S1-A-5']);
     expect(ok(await one.readHold(first.holdId)).state).toBe('released');
     expect(ok(await two.readHold(theirs.holdId))).toMatchObject({ state: 'active', seats: [{ seatId: 'S1-C-1' }] });
-    expect(takenIds(await service.adapter('buyer-3').readSectionTaken('S1'))).toStrictEqual(['S1-A-4', 'S1-A-5', 'S1-C-1']);
+    expect(takenIds(await two.readSectionTaken('S1'))).toStrictEqual(['S1-A-4', 'S1-A-5', 'S1-C-1']);
   });
 });
 
@@ -1205,7 +1179,7 @@ describe('the controls', () => {
       expect(() => service.takeAsOther(['S1-B-1', seat]), seat).toThrow(seat);
     }
     expect(() => service.takeAsOther(['S1-B-2', 'S1-B-2'])).toThrow('S1-B-2');
-    expect(takenIds(await service.adapter('buyer-3').readSectionTaken('S1'))).toStrictEqual(['S1-A-3', 'S1-A-4', 'S1-A-5']);
+    expect(takenIds(await one.readSectionTaken('S1'))).toStrictEqual(['S1-A-3', 'S1-A-4', 'S1-A-5']);
     // Once the hold has lapsed its seat is free, and may be taken.
     advance(600 * SECOND);
     service.takeAsOther(['S1-A-3']);
