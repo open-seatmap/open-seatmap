@@ -42,7 +42,10 @@
 //   sheet of its own with the Escape key, say.
 // - Over the whole venue the levels above the one the state shows are
 //   hidden; the view from a seat shows them all, with the house lights at
-//   35%, fading over the flight in and back over the flight out.
+//   35%, fading over the flight in and back over the flight out. The seat's
+//   own chair is not drawn while the eye is at the seat; stepped back, from
+//   the first frame of the step out until a step in lands at the seat, it is,
+//   as the buyer's, with its ring.
 // - While a band is highlighted, the captions of the places sold in another
 //   band are at 40%, and the chairs of the seats sold in another band are
 //   dimmed, by the map's rule: a place is sold in the band the map's overlay
@@ -347,14 +350,25 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     options.onCamera({ mode, moved });
   }
 
+  /**
+   * Whether the eye of the view from a seat is away from the seat's own: stepped back, flying to a step back, or flying
+   * from one to the seat's own eye, until it lands there. The scene draws the seat's own chair then, as the buyer's.
+   */
+  function steppedBack(): boolean {
+    const to = dest();
+    if (to?.mode !== 'seat') return false;
+    return to.look.back > 0 || (trip !== null && cam?.mode === 'seat' && cam.id === to.id && cam.look.back > 0);
+  }
+
   /** Hands the scene what it draws; answers whether a frame is owed. */
   function paint(): boolean {
     const to = dest();
     if (scene === null || to === null) return false;
     const levels = shownLevels();
-    const key = `${to.mode} ${to.mode === 'seat' ? to.id : ''} ${[...levels].join(' ')}`;
+    const back = steppedBack();
+    const key = `${to.mode} ${to.mode === 'seat' ? to.id : ''} ${back ? 'back' : ''} ${[...levels].join(' ')}`;
     const changed = key !== viewKey;
-    if (changed) scene.setView(to.mode, to.mode === 'seat' ? to.id : null, levels);
+    if (changed) scene.setView(to.mode, to.mode === 'seat' ? to.id : null, levels, back);
     viewKey = key;
     const shown = state as Shown;
     return scene.update(states, held, shown.highlight ?? null, shown.focused ?? null, hover, soldAs) || changed;

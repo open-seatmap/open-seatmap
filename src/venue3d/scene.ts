@@ -46,7 +46,9 @@
 // Drawing on demand: `update` answers whether a frame is owed, which is so
 // only when something drawn changed, or while a held seat's ring pulses
 // (never where motion is reduced). In the view from a seat the seat's own
-// chair and ring are not drawn, where the camera sits, and no plaque is.
+// chair and ring are not drawn while its eye is at the seat, where the camera
+// sits; stepped back from it, they are, as the buyer's whatever the seat's
+// state: the yours colour, glowing 0.25, and the ring. No plaque is.
 
 import {
   BoxGeometry,
@@ -96,8 +98,11 @@ export interface VenueScene {
    * by. Answers whether a frame is owed.
    */
   update(states: (seatId: string) => SeatDrawState, held: ReadonlySet<string>, highlight: string | null, focused: string | null, hover: string | null, bandOf?: (placeId: string, seatId: string) => string | undefined): boolean;
-  /** The whole venue, or the view from `viewedSeat`; the levels drawn. */
-  setView(mode: 'overview' | 'seat', viewedSeat: string | null, shownLevels: ReadonlySet<string>): void;
+  /**
+   * The whole venue, or the view from `viewedSeat`; the levels drawn; and, from a seat, whether its eye is away from the
+   * seat's own, stepped back, where the seat's own chair and ring are drawn as the buyer's.
+   */
+  setView(mode: 'overview' | 'seat', viewedSeat: string | null, shownLevels: ReadonlySet<string>, steppedBack?: boolean): void;
   /**
    * Puts each chair in the bucket of its distance from the camera, and the plaques at its pitch: when the camera settles,
    * not at each frame. In the view from a seat on the full tier, by what the eye sees, and only where that changed.
@@ -310,6 +315,7 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
   const WHITE = new Color(VENUE.white);
   const CARPET = new Color(VENUE.carpet);
   const YOURS = new Color(colours.yours);
+  const yoursRgb = new Float32Array(YOURS.toArray());
   const twins = new Map<string, Color>();
   const twinOf = (category: string): Color => {
     let twin = twins.get(category);
@@ -650,6 +656,8 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
   let environment: WebGLRenderTarget | null = null;
   let mode: 'overview' | 'seat' = 'overview';
   let viewed = -1;
+  /** Whether the eye of the view from a seat is away from the seat's own: its chair and ring are drawn then, as the buyer's. */
+  let stepped = false;
   let shown: ReadonlySet<string> = new Set(levelIds);
   let eye: Vector3 | null = null;
   const forward = new Vector3();
@@ -708,7 +716,7 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
     const [nl, nr, nb, nt] = [l, r, b, t].map((tangent) => REACH * Math.hypot(1, tangent)) as [number, number, number, number];
     const point = new Vector3();
     for (let i = 0; i < count; i += 1) {
-      if (kinds[i] !== CHAIR || i === viewed) continue;
+      if (kinds[i] !== CHAIR || (i === viewed && !stepped)) continue;
       const seat = seats[i] as GeoSeat;
       point.set(seat.x, seat.floor + 0.5, seat.z).applyMatrix4(at.inverse);
       const depth = -point.z;
@@ -738,7 +746,10 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
     return lods;
   }
 
-  /** Puts each seat where its state and the camera say: a chair in a bucket, a plate or a tile; then the rings and the plaques. */
+  /**
+   * Puts each seat where its state and the camera say: a chair in a bucket, a plate or a tile; then the rings and the
+   * plaques. In the view from a seat, the seat's own chair is drawn only where its eye is stepped back, as the buyer's.
+   */
   function assign(): void {
     for (const bucket of buckets) bucket.count = bucket.armCount = 0;
     const counts = { plates: new Uint32Array(levelIds.length), tiles: new Uint32Array(levelIds.length) };
@@ -759,14 +770,15 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
         const side = Math.min(seat.spacing, seat.rowSpacing) * 0.92;
         (figures[at] as InstancedMesh).setMatrixAt(slot, compose(seat.x, seat.floor, seat.z, turn, side, side));
         counts.tiles[at] = slot + 1;
-      } else if (!(mode === 'seat' && i === viewed)) {
+      } else if (!(mode === 'seat' && i === viewed) || stepped) {
         const lod = sorted !== null ? (sorted[i] as number) : chairLod(eye === null ? Infinity : Math.hypot(seat.x - eye.x, seat.floor - eye.y, seat.z - eye.z), tier, seat.spacing);
         if (lod < 0) continue;
         const bucket = buckets[at * 3 + lod] as Bucket;
         const slot = bucket.count;
+        const own = mode === 'seat' && i === viewed;
         bucket.chairs.instanceMatrix.array.set(matrices.subarray(i * 16, i * 16 + 16), slot * 16);
-        bucket.chairs.instanceColor?.array.set(colour.subarray(i * 3, i * 3 + 3), slot * 3);
-        bucket.glow.array[slot] = glow[i] as number;
+        bucket.chairs.instanceColor?.array.set(own ? yoursRgb : colour.subarray(i * 3, i * 3 + 3), slot * 3);
+        bucket.glow.array[slot] = own ? YOURS_GLOW : (glow[i] as number);
         bucket.count = slot + 1;
         if (bucket.arms !== null && rightEnd[i] === 1) {
           bucket.arms.instanceMatrix.array.set(matrices.subarray(i * 16, i * 16 + 16), bucket.armCount * 16);
@@ -790,14 +802,16 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
 
   /**
    * The rings on the floor: one under each held seat that is drawn, at most `RINGS`, but in the view from a seat the
-   * seat's own, which would lie under the camera; and the focused seat's. Only a ring drawn makes `update` owe frames.
+   * seat's own, which would lie under the camera, until its eye steps back, when the seat's own has one, held or not;
+   * and the focused seat's. Only a ring drawn makes `update` owe frames.
    */
   function placeRings(): void {
     ringCount = 0;
-    for (const id of held) {
+    const own = mode === 'seat' && stepped ? seats[viewed]?.id : undefined;
+    for (const id of own === undefined || held.has(own) ? held : [...held, own]) {
       const i = indexOf.get(id);
       const seat = i === undefined ? undefined : seats[i];
-      if (seat === undefined || i === undefined || kinds[i] === PLATE || !shown.has(seat.levelId) || (mode === 'seat' && i === viewed) || ringCount >= RINGS) continue;
+      if (seat === undefined || i === undefined || kinds[i] === PLATE || !shown.has(seat.levelId) || (mode === 'seat' && i === viewed && !stepped) || ringCount >= RINGS) continue;
       const scale = Math.min(1, seat.spacing / CHAIR_WIDTH);
       rings.setMatrixAt(ringCount, compose(seat.x, seat.floor, seat.z, 0, scale, scale));
       ringCount += 1;
@@ -940,12 +954,13 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
       if (changed || regroup) assign();
       return changed || regroup || (ringCount > 0 && !options.reducedMotion());
     },
-    setView(next, viewedSeat, shownLevels) {
+    setView(next, viewedSeat, shownLevels, steppedBack = false) {
       const seat = viewedSeat === null ? -1 : (indexOf.get(viewedSeat) ?? -1);
       // Away from the picture the chairs were sorted for: none left out until the camera settles again.
       if (sight !== null && (next !== mode || seat !== viewed)) sight = { ...sight, wide: null };
       mode = next;
       viewed = seat;
+      stepped = next === 'seat' && steppedBack;
       shown = shownLevels;
       for (const [id, group] of levels) group.visible = shown.has(id);
       assign();

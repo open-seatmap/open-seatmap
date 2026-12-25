@@ -3,7 +3,7 @@
 // sections it opens and closes through the store on split and whole charts,
 // its disposal, its build in slices, its renderer and its failures.
 
-import { Frustum, MathUtils, Matrix4, PerspectiveCamera, Sphere, Vector3, type HemisphereLight, type Material, type Mesh, type Object3D, type Texture } from 'three';
+import { Color, Frustum, MathUtils, Matrix4, PerspectiveCamera, Sphere, Vector3, type HemisphereLight, type Material, type Mesh, type Object3D, type Texture } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PickerState } from '../picker/index';
 import { rig, sample } from '../picker/rig.test';
@@ -11,7 +11,7 @@ import { generateArena } from '../samples/arena';
 import { orbitPose } from './camera';
 import { PICTURE_DRAWS, gpu, lastRenderer } from './gl-rig.test';
 import { mountVenueView } from './index';
-import { COLOURS, house, instanceSeats, named, stateOf } from './scene-rig.test';
+import { COLOURS, expectColour, house, instanceSeats, named, stateOf } from './scene-rig.test';
 import { resolveHeights } from './heights';
 import { INSETS, T0, WORDS, drag, expectAt, fittedOf, geometryOf, instancesOf, key, mounted, pointer, type Mounted } from './view-rig.test';
 import { sampleSteps } from './view';
@@ -1028,6 +1028,71 @@ describe('the view', () => {
     // Back at the seat's eye and settled: sorted for it again, so that the chair right behind it is not drawn.
     expect(m.eye().toArray()).toEqual(own.toArray());
     expect(drawnChairs().has('C-16-10')).toBe(false);
+  });
+
+  it("stepped back from the seat, the view from a seat draws the seat's own chair as the buyer's, in the yours colour, glowing 0.25, with its ring, held or not, from the step out's first frame until a step in lands at the seat, where it is hidden again", async () => {
+    const geometry = geometryOf(stateOf(THEATRE));
+    for (const tier of ['lite', 'full'] as const) {
+      const m = await mounted(THEATRE, { preset: 'desktop', tier, held: ['S1-A-5'] });
+      ended.push(() => m.view.dispose());
+      /** The chair drawn at a seat, its colour and its glow; `null` where none is. */
+      const chair = (id: string): { colour: Color; glow: number } | null => {
+        for (const mesh of named(m.scene(), 'chairs:')) {
+          const index = instanceSeats(mesh, geometry).findIndex((seat) => seat.id === id);
+          if (index < 0) continue;
+          const colour = new Color();
+          mesh.getColorAt(index, colour);
+          return { colour, glow: mesh.geometry.getAttribute('glow').getX(index) };
+        }
+        return null;
+      };
+      const ringed = (): string[] => named(m.scene(), 'rings').flatMap((mesh) => instanceSeats(mesh, geometry).map((seat) => seat.id));
+      const hidden = (id: string, when: string): void => {
+        expect(chair(id), `${tier}, ${when}: ${id}'s chair`).toBeNull();
+        expect(ringed(), `${tier}, ${when}: the rings`).not.toContain(id);
+      };
+      const yours = (id: string, when: string): void => {
+        const drawn = chair(id);
+        expect(drawn, `${tier}, ${when}: ${id}'s chair`).not.toBeNull();
+        expectColour(drawn?.colour ?? new Color(), new Color(COLOURS.yours), `${tier}, ${when}: ${id}'s colour`);
+        expect(drawn?.glow, `${tier}, ${when}: ${id}'s glow`).toBeCloseTo(0.25, 6);
+        expect(ringed(), `${tier}, ${when}: the rings`).toContain(id);
+      };
+      for (const id of ['S1-A-5', 'S1-B-3']) {
+        // The buyer's held seat, then a free one: each from its own eye, then two steps out to the widest, from the seat.
+        m.view.show('seat', id);
+        await m.advance(1600);
+        expect(m.view.inspect().mode).toBe('seat');
+        const own = m.eye().clone();
+        hidden(id, 'at the seat');
+        for (let step = 0; step < 2; step += 1) {
+          m.view.zoom(-1);
+          await m.advance(600);
+        }
+        expect(m.eye().toArray()).toEqual(own.toArray());
+        hidden(id, 'at the widest, from the seat');
+        // A third steps the eye back: the chair is drawn from the step's first frame.
+        m.view.zoom(-1);
+        await m.advance(16);
+        yours(id, 'stepping back');
+        await m.advance(600);
+        expect(m.eye().distanceTo(own)).toBeGreaterThan(1);
+        yours(id, 'stepped back');
+        // A step in brings the eye back to the seat: the chair is drawn on the way, and hidden once it lands.
+        m.view.zoom(1);
+        await m.advance(100);
+        expect(m.eye().distanceTo(own)).toBeGreaterThan(0.05);
+        yours(id, 'on the way back');
+        await m.advance(600);
+        expect(m.eye().toArray()).toEqual(own.toArray());
+        hidden(id, 'back at the seat');
+      }
+      // Over the whole venue, the free seat is drawn as it is: free, no ring.
+      m.view.show('overview');
+      await m.advance(1600);
+      expect(chair('S1-B-3')?.glow).toBe(0);
+      expect(ringed()).toEqual(['S1-A-5']);
+    }
   });
 
   it("the programs a venue draws with are compiled, and each used once, before its first frame, and again for the venue built once a split chart's sections are read: on the full tier the shadow maps' too", async () => {
