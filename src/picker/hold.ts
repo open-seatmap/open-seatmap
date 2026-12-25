@@ -110,12 +110,14 @@ export function holdPart(core: Core): Pick<Core, 'locate' | 'dropHold' | 'takeHo
    * (`Watch.again`), whatever availability says of it: one asked for before it, while they were held, and answered
    * after it lists them too. Availability alone never makes them taken again: it may be served from a document built
    * while they were held, with the `v` of the document that listed them; and the same free counts, which are all a
-   * service with no `v` gives, do not say that nobody took them.
+   * service with no `v` gives, do not say that nobody took them. A seat's section is the one the chart's read sections
+   * say, else the one the hold found it in: a split chart's section closed and opened again has no seats until its
+   * document of the chart is read again, while its taken seats, asked for meanwhile, may list the seat.
    */
   function freed(seats: Iterable<string>): void {
     const changed = new Set<string>();
     for (const seat of seats) {
-      const sectionId = refs.get(seat)?.sectionId;
+      const sectionId = refs.get(seat)?.sectionId ?? heldInfo.get(seat)?.sectionId;
       const watch = sectionId === undefined ? undefined : watches.get(sectionId);
       if (sectionId === undefined || watch === undefined) continue;
       watch.again = true;

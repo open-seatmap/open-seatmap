@@ -2536,6 +2536,66 @@ describe('the release\'s two answers', () => {
     expect(crossed.r.state().taken.S1?.has('S1-C-1')).toBe(true);
     await after(crossed.r, crossed.keyed);
   });
+
+  it("on a split chart, a seat the buyer gave up while its section, closed and opened again, waited for its document of the chart is free in every state from the release and at each of 15 polls, with the service's v and without it, and a tap holds it again: the section's taken seats, asked for while the seat was held, list it, and the release finds the section through the hold", async () => {
+    const strip = (value: Record<string, unknown>): unknown => {
+      const sections = value.sections as Record<string, Record<string, unknown>> | undefined;
+      if (sections !== undefined) for (const entry of Object.values(sections)) delete entry.v;
+      delete value.v;
+      return value;
+    };
+    for (const versioned of [true, false]) {
+      /** While set, the answers of the stalls' document of the chart wait for it, each the gate as it was when it was asked for. */
+      const gates: { section?: Promise<unknown> } = {};
+      const gated = (inner: SeatingAdapter): SeatingAdapter =>
+        override(inner, {
+          readChartSection: async (map, id) => {
+            const gate = gates.section;
+            const answer = (await inner.readChartSection?.(map, id)) ?? { ok: false, code: 'NOT_FOUND' };
+            await gate;
+            return answer;
+          },
+        });
+      const r = await rig({ mock: { split: true }, wrap: versioned ? gated : wrapped(gated, tampering('readAvailability', strip), tampering('readSectionTaken', strip)) });
+      const what = versioned ? 'with the v' : 'without the v';
+      r.store.openSection('S1');
+      await r.settle();
+      await r.advance(2 * SECOND);
+      r.store.toggleSeat('S1-B-3');
+      await r.settle();
+      expect(ids(r.state().hold), what).toEqual(['S1-B-3']);
+      // The stalls closed and opened again while the seat is held, their document of the chart held back until after
+      // the release: their taken seats, read now, list the buyer's seat.
+      const late = deferred<undefined>();
+      gates.section = late.promise;
+      r.store.closeSection('S1');
+      r.store.openSection('S1');
+      await r.settle();
+      gates.section = undefined;
+      expect(r.state().sections.S1, what).toBeUndefined();
+      expect(r.state().taken.S1?.has('S1-B-3'), what).toBe(true);
+      const shownTaken: number[] = [];
+      r.store.subscribe(() => {
+        if (r.state().hold === null && r.state().taken.S1?.has('S1-B-3') === true) shownTaken.push(Date.now());
+      });
+      expect(await r.direct(r.store.releaseHold()), what).toBe(true);
+      expect(r.state().hold, what).toBeNull();
+      late.resolve(undefined);
+      await r.settle();
+      expect(r.state().sections.S1, what).toBeDefined();
+      expect(r.state().taken.S1?.has('S1-B-3'), what).toBe(false);
+      const shown = await watched(r, 15);
+      expect(shown, what).toEqual(shown.map(() => false));
+      expect(shownTaken, what).toEqual([]);
+      r.forget();
+      r.store.toggleSeat('S1-B-3');
+      await r.settle();
+      expect(r.calls('createHold'), what).toHaveLength(1);
+      expect(ids(r.state().hold), what).toEqual(['S1-B-3']);
+      r.store.stop();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('the idempotency key is sent and never relied on', () => {
