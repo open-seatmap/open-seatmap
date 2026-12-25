@@ -1042,6 +1042,26 @@ export function* geometrySteps(state: PickerState, heights: VenueHeights): Gener
   };
 }
 
+/**
+ * The points of a path, X and Z pairs, with the unit normal at each on the side `toward` points to, from the points
+ * either side of it: what the scene lays a tread's top and a parapet along, and the view from a seat steps back over.
+ */
+export function along(path: readonly number[], toward: readonly [number, number]): { x: number; z: number; nx: number; nz: number }[] {
+  const count = path.length >> 1;
+  const at = (k: number): [number, number] => [path[2 * Math.min(count - 1, Math.max(0, k))] ?? 0, path[2 * Math.min(count - 1, Math.max(0, k)) + 1] ?? 0];
+  const points = [];
+  for (let k = 0; k < count; k += 1) {
+    const [bx, bz] = at(k - 1);
+    const [ax, az] = at(k + 1);
+    const length = Math.hypot(ax - bx, az - bz) || 1;
+    let [nx, nz] = [-(az - bz) / length, (ax - bx) / length];
+    if (nx * toward[0] + nz * toward[1] < 0) [nx, nz] = [-nx, -nz];
+    const [x, z] = at(k);
+    points.push({ x, z, nx, nz });
+  }
+  return points;
+}
+
 /** The venue's geometry, whole: `geometrySteps` run to its end. */
 export function buildVenueGeometry(state: PickerState, heights: VenueHeights): VenueGeometry {
   const steps = geometrySteps(state, heights);

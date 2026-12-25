@@ -28,17 +28,23 @@
 // across, held to 40-78°, and a zoom in narrows it to max(15°, a third of
 // that). A zoom out widens it to min(1.5 times it, 90°), and then steps the
 // eye back from the seat, 1.5 m for each zoom step: along the reverse of the
-// seat's facing, rising 0.3 m for each metre so that it clears the rows
-// behind, at most 6 m, and never nearer than 0.5 m to the room's walls or its
-// ceiling. Stepped back, it looks at the point the seat's view looks at: the
-// stage point its first look aims at, as far ahead of the seat's eye along
-// the way the buyer turned it. A zoom in brings the eye back to the seat
-// before it narrows; a flight to a seat lands at the seat's own eye.
+// seat's facing, rising 0.3 m for each metre, or higher where that would not
+// clear what stands behind: 0.35 m over the top of each chair, tread, raised
+// floor, table or wall within 0.6 m of it along the ground whose underside is
+// lower than the eye, so that it follows the rows behind as they rise, and
+// never lower than nearer the seat (`stepBack`). It goes at most 6 m, never
+// nearer than 0.5 m to the room's walls or its ceiling, and stops while it is
+// more than 0.5 m under the underside of a floor over it, a balcony's soffit,
+// and 0.5 m off it along the ground. Stepped back, it looks at the point the
+// seat's view looks at: the stage point its first look aims at, as far ahead
+// of the seat's eye along the way the buyer turned it. A zoom in brings the
+// eye back to the seat before it narrows, a zoom's flight keeping to the way
+// back; a flight to a seat lands at the seat's own eye.
 
 import { Box3, MathUtils, Vector3, type PerspectiveCamera } from 'three';
 import type { CameraPreset, VenueInsets } from '../picker/index';
 import { CHAIR_TOP } from './chair';
-import type { GeoRoom, GeoSeat, VenueGeometry } from './geometry';
+import { along, type GeoRoom, type GeoSeat, type VenueGeometry } from './geometry';
 import { stagePoint } from './labels';
 
 const { clamp, degToRad } = MathUtils;
@@ -66,6 +72,17 @@ export const BACK_MOST = 6;
 export const BACK_STEP = 1.5;
 export const BACK_RISE = 0.3;
 export const BACK_MARGIN = 0.5;
+/**
+ * How near a chair, a floor or a wall below the stepped-back eye lifts it, along the ground, and how far over its top it
+ * lifts it, in metres; and how far apart along the step back the eye's height is found.
+ */
+export const BACK_REACH = 0.6;
+export const BACK_CLEAR = 0.35;
+export const BACK_SAMPLE = 0.05;
+/** A chair as `chair.ts` makes it, from the middle of its pan: how far it reaches behind its seat, ahead of it and to either side, in metres. */
+const CHAIR_BEHIND = 0.45;
+const CHAIR_AHEAD = 0.25;
+const CHAIR_SIDE = 0.25;
 
 /** Where the camera is, what it looks at, and its vertical field of view in degrees. */
 export interface Pose {
@@ -89,7 +106,8 @@ export interface Orbit {
  * there, its tilt, its field of view now and at first, and whether the buyer has turned it (a drag or a key): until
  * then its tilt is its first, which a picture of another size or placement finds again. Past its widest field of view
  * its eye steps back from the seat's: `back` metres along `away`, a unit way along X and Z, the reverse of the seat's
- * facing, up to `backMost`; stepped back, it looks at the point `ahead` metres from the seat's eye along its way.
+ * facing, up to `backMost`, at the heights `heights` gives (`stepBack`); stepped back, it looks at the point `ahead`
+ * metres from the seat's eye along its way.
  */
 export interface Look {
   eye: Vector3;
@@ -103,6 +121,8 @@ export interface Look {
   away: readonly [number, number];
   back: number;
   backMost: number;
+  /** The eye's height `k × BACK_SAMPLE` back from the seat's, for each `k` short of `backMost`, then at `backMost`: the seat's own eye's first. */
+  heights: readonly number[];
 }
 
 /** The field of view, in degrees, that is 60° across at an aspect, held to 40-78°. */
@@ -120,12 +140,26 @@ export function orbitPose(o: Orbit): Pose {
   return { eye, at: o.at.clone(), fov: o.fov };
 }
 
-/** The eye of the view from a seat: the seat's own, `back` metres along `away` and `BACK_RISE` higher for each. */
-export const lookEye = (l: Pick<Look, 'eye' | 'away' | 'back'>): Vector3 => new Vector3(l.eye.x + l.away[0] * l.back, l.eye.y + BACK_RISE * l.back, l.eye.z + l.away[1] * l.back);
+/**
+ * The eye of the view from a seat: the seat's own, `back` metres along `away`, at the height `heights` gives there,
+ * between its samples along a straight line.
+ */
+export function lookEye(l: Pick<Look, 'eye' | 'away' | 'back' | 'backMost' | 'heights'>): Vector3 {
+  const { eye, away, back, backMost, heights } = l;
+  let y = eye.y;
+  if (back > 0 && heights.length > 1) {
+    const k = Math.min(Math.floor(back / BACK_SAMPLE), heights.length - 2);
+    const [from, to] = [k * BACK_SAMPLE, k + 2 === heights.length ? backMost : (k + 1) * BACK_SAMPLE];
+    const [low, high] = [heights[k] ?? eye.y, heights[k + 1] ?? eye.y];
+    y = to > from ? low + (high - low) * clamp((back - from) / (to - from), 0, 1) : high;
+  }
+  return new Vector3(eye.x + away[0] * back, y, eye.z + away[1] * back);
+}
 
 /**
  * How far the eye of the view from a seat may step back along `away`: `BACK_MOST`, or less where it would come nearer
- * than `BACK_MARGIN` to a wall of the room or to its ceiling.
+ * than `BACK_MARGIN` to a wall of the room, or, rising `BACK_RISE` a metre, to its ceiling. `stepBack` stops it nearer
+ * where what stands behind the seat lifts it more, or a floor above it comes too near.
  */
 export function backReach(eye: Vector3, away: readonly [number, number], room: GeoRoom): number {
   let most = BACK_MOST;
@@ -139,6 +173,134 @@ export function backReach(eye: Vector3, away: readonly [number, number], room: G
   return Math.max(0, most);
 }
 
+/**
+ * Something the scene draws that the stepped-back eye keeps clear of: the ground it covers, as polygons of X and Z
+ * pairs each with its box (the least X and Z, then the most); the height of its top, or of the top of what stands on
+ * it, and of its underside.
+ */
+interface Solid {
+  parts: readonly { ring: readonly number[]; box: readonly [number, number, number, number] }[];
+  top: number;
+  under: number;
+}
+
+/** A polygon of X and Z pairs with its box. */
+function partOf(ring: readonly number[]): Solid['parts'][number] {
+  let [x0, z0, x1, z1] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (let k = 0; k + 1 < ring.length; k += 2) {
+    const [x, z] = [ring[k] ?? 0, ring[k + 1] ?? 0];
+    [x0, z0, x1, z1] = [Math.min(x0, x), Math.min(z0, z), Math.max(x1, x), Math.max(z1, z)];
+  }
+  return { ring, box: [x0, z0, x1, z1] };
+}
+
+/** How far a point is from a polygon of X and Z pairs, along the ground: 0 inside it. */
+function reachOf(x: number, z: number, ring: readonly number[]): number {
+  let within = false;
+  let least = Infinity;
+  const count = ring.length >> 1;
+  for (let i = 0, j = count - 1; i < count; j = i, i += 1) {
+    const [ax, az, bx, bz] = [ring[2 * j] ?? 0, ring[2 * j + 1] ?? 0, ring[2 * i] ?? 0, ring[2 * i + 1] ?? 0];
+    if (bz > z !== az > z && x < ((ax - bx) * (z - bz)) / (az - bz) + bx) within = !within;
+    const [ex, ez] = [bx - ax, bz - az];
+    const length = ex * ex + ez * ez;
+    const t = length === 0 ? 0 : clamp(((x - ax) * ex + (z - az) * ez) / length, 0, 1);
+    least = Math.min(least, Math.hypot(x - ax - t * ex, z - az - t * ez));
+  }
+  return within ? 0 : least;
+}
+
+/**
+ * A tread's top as the scene draws it, a quadrilateral a step of its path, each point moved along its normal toward
+ * the row's facing by `ahead` and away from it by `behind`.
+ */
+function treadParts(path: readonly number[], facing: readonly [number, number], behind: number, ahead: number): Solid['parts'] {
+  const points = along(path, facing);
+  const parts: Solid['parts'][number][] = [];
+  for (let k = 0; k + 1 < points.length; k += 1) {
+    const [a, b] = [points[k], points[k + 1]];
+    if (a !== undefined && b !== undefined) parts.push(partOf([a.x - a.nx * behind, a.z - a.nz * behind, b.x - b.nx * behind, b.z - b.nz * behind, b.x + b.nx * ahead, b.z + b.nz * ahead, a.x + a.nx * ahead, a.z + a.nz * ahead]));
+  }
+  return parts;
+}
+
+/** What the scene draws that the stepped-back eye keeps clear of, made once for each geometry. */
+const solidsMade = new WeakMap<VenueGeometry, Solid[]>();
+
+/**
+ * What the scene draws that the stepped-back eye keeps clear of: each row's tread, as deep as its own reach or its
+ * chairs', and its chairs, the row's length (a row's chairs stand on its tread whether its section is read or not);
+ * the floor under each parapet, with the parapet's top; each table, the chairs at it, each wall and the stage's deck.
+ * A tread's underside is the ground where a block stands under its floor, the soffit's where one hangs under it, else
+ * its own foot, its section's floor.
+ */
+function solidsOf(g: VenueGeometry): Solid[] {
+  const made = solidsMade.get(g);
+  if (made !== undefined) return made;
+  const solids: Solid[] = [];
+  const unders = new Map(g.parapets.map((parapet) => [parapet.placeId, parapet.under]));
+  for (const tread of g.treads) {
+    const below = unders.get(tread.placeId);
+    const under = below === undefined ? tread.bottom : below.kind === 'block' ? below.bottom : Math.min(tread.bottom, below.bottom);
+    solids.push({ parts: treadParts(tread.path, tread.facing, Math.max(tread.back, CHAIR_BEHIND), Math.max(tread.front, CHAIR_AHEAD)), top: tread.top, under });
+    solids.push({ parts: treadParts(tread.path, tread.facing, CHAIR_BEHIND, CHAIR_AHEAD), top: tread.top + CHAIR_TOP, under });
+  }
+  for (const parapet of g.parapets) solids.push({ parts: [partOf(parapet.under.outline)], top: parapet.top, under: parapet.under.bottom });
+  for (const table of g.tables) {
+    const [x0, z0, x1, z1] = table.box;
+    solids.push({ parts: [partOf([x0, z0, x1, z0, x1, z1, x0, z1])], top: table.top, under: table.floor });
+  }
+  for (const seat of g.seats) {
+    if (seat.rowId !== null || seat.standing) continue;
+    const [fx, fz] = seat.facing;
+    const corner = (ahead: number, side: number): [number, number] => [seat.x + fx * ahead - fz * side, seat.z + fz * ahead + fx * side];
+    solids.push({ parts: [partOf([...corner(CHAIR_AHEAD, CHAIR_SIDE), ...corner(CHAIR_AHEAD, -CHAIR_SIDE), ...corner(-CHAIR_BEHIND, -CHAIR_SIDE), ...corner(-CHAIR_BEHIND, CHAIR_SIDE)])], top: seat.floor + CHAIR_TOP, under: seat.floor });
+  }
+  for (const wall of g.walls) solids.push({ parts: [partOf(wall.outline)], top: wall.top, under: wall.base });
+  const stage = g.stage;
+  if (stage !== null) solids.push({ parts: [stage.outline, ...(stage.extension === null ? [] : [stage.extension])].map(partOf), top: stage.top, under: stage.base });
+  solidsMade.set(g, solids);
+  return solids;
+}
+
+/**
+ * The way the eye of the view from a seat steps back from `eye` along `away`: how far, and its height every
+ * `BACK_SAMPLE` metres and at the end. At each sample its height is the most of its height at the sample before, of
+ * `eye`'s height and `BACK_RISE` for each metre back, and of `BACK_CLEAR` over the top of each chair, tread, raised
+ * floor, table, wall or deck within `BACK_REACH` of it along the ground whose underside is lower than the eye stood at
+ * the sample before (a row of its own level, a block under a raised floor); so it follows the rows behind as they
+ * rise, climbing a riser too tall to pass before it comes within `BACK_REACH` of it, and is never lower than nearer the
+ * seat. It stops at the sample before the first that would come within `BACK_MARGIN` of the underside of anything
+ * within `BACK_MARGIN` along the ground whose underside is not lower (a balcony's soffit, its rows, its wall), or of the
+ * ceiling; and at `backReach`, the room's walls and `BACK_MOST`, at most.
+ */
+export function stepBack(eye: Vector3, away: readonly [number, number], g: VenueGeometry): { backMost: number; heights: number[] } {
+  const reach = backReach(eye, away, g.room);
+  const heights = [eye.y];
+  if (!(reach > 0)) return { backMost: 0, heights };
+  // What lies near the way back: the parts whose boxes come within `BACK_REACH` of its box.
+  const [ex, ez] = [eye.x + away[0] * reach, eye.z + away[1] * reach];
+  const [x0, z0, x1, z1] = [Math.min(eye.x, ex) - BACK_REACH, Math.min(eye.z, ez) - BACK_REACH, Math.max(eye.x, ex) + BACK_REACH, Math.max(eye.z, ez) + BACK_REACH];
+  const near: { solid: Solid; rings: (readonly number[])[] }[] = [];
+  for (const solid of solidsOf(g)) {
+    const rings = solid.parts.filter(({ box }) => box[0] <= x1 && box[2] >= x0 && box[1] <= z1 && box[3] >= z0).map(({ ring }) => ring);
+    if (rings.length > 0) near.push({ solid, rings });
+  }
+  const within = (rings: (readonly number[])[], x: number, z: number, most: number): boolean => rings.some((ring) => reachOf(x, z, ring) <= most);
+  let y = eye.y;
+  for (let k = 1; ; k += 1) {
+    const back = k * BACK_SAMPLE >= reach - 1e-9 ? reach : k * BACK_SAMPLE;
+    const [x, z] = [eye.x + away[0] * back, eye.z + away[1] * back];
+    let height = Math.max(y, eye.y + BACK_RISE * back);
+    for (const { solid, rings } of near) if (solid.under < y && solid.top + BACK_CLEAR > height && within(rings, x, z, BACK_REACH)) height = solid.top + BACK_CLEAR;
+    const stopped = height > g.room.ceiling - BACK_MARGIN || near.some(({ solid, rings }) => solid.under >= y && height > solid.under - BACK_MARGIN && within(rings, x, z, BACK_MARGIN));
+    if (stopped) return { backMost: (k - 1) * BACK_SAMPLE, heights };
+    heights.push(height);
+    y = height;
+    if (back === reach) return { backMost: reach, heights };
+  }
+}
+
 export function lookPose(l: Look): Pose {
   const to = way(l.yaw0 + l.yaw, Math.cos(l.pitch));
   to.y = Math.sin(l.pitch);
@@ -146,6 +308,20 @@ export function lookPose(l: Look): Pose {
   // Stepped back, the eye looks at the point the seat's view looks at, `ahead` metres from the seat's eye along its way.
   if (l.back > 0) to.multiplyScalar(l.ahead).add(l.eye).sub(eye).normalize();
   return { eye, at: to.add(eye), fov: l.fov };
+}
+
+/**
+ * A zoom's flight in the view from a seat, from one look to another of the same seat: its step back, field of view,
+ * turn and tilt each move along the eased share, so that the eye keeps to the way back `stepBack` found, over the rows
+ * behind, and never cuts across it.
+ */
+export function lookFlight(from: Look, to: Look, ease: (t: number) => number): (share: number) => Pose {
+  return (share) => {
+    const s = ease(clamp(share, 0, 1));
+    if (s >= 1) return lookPose(to);
+    const along = (a: number, b: number): number => a + (b - a) * s;
+    return lookPose({ ...to, back: along(from.back, to.back), fov: along(from.fov, to.fov), yaw: along(from.yaw, to.yaw), pitch: along(from.pitch, to.pitch) });
+  };
 }
 
 /** Puts a camera at a pose, its picture `w` × `h` CSS pixels with the middle of what the insets leave as its middle. */
@@ -252,7 +428,7 @@ export function fitOrbit(points: Vector3[], line: number, preset: CameraPreset, 
  * The view from a seat, looking at the stage, in a picture `w` × `h` CSS pixels with the host's insets; where that look
  * draws the middle of the stage's front edge, at the deck, lower than `EDGE_UP` of the way up the rectangle the insets
  * leave, tilted down as far as draws it there, the picture's middle being that rectangle's as `placeCamera` places it.
- * Its eye is the seat's own, not stepped back, and steps back at most as far as `backReach` leaves inside the room.
+ * Its eye is the seat's own, not stepped back, and steps back as `stepBack` finds.
  */
 export function seatLook(seat: GeoSeat, g: VenueGeometry, w: number, h: number, insets: VenueInsets): Look {
   const [fx, fz] = seat.facing;
@@ -279,5 +455,6 @@ export function seatLook(seat: GeoSeat, g: VenueGeometry, w: number, h: number, 
   const d = to.sub(eye);
   // A seat's facing is a unit way: its eye steps back along its reverse.
   const away: readonly [number, number] = [-fx, -fz];
-  return { eye, yaw0: Math.atan2(d.x, d.z), yaw: 0, pitch: clamp(Math.min(Math.atan2(d.y, Math.hypot(d.x, d.z)), edge), PITCH[0], PITCH[1]), fov, fov0: fov, turned: false, ahead: d.length(), away, back: 0, backMost: backReach(eye, away, g.room) };
+  const { backMost, heights } = stepBack(eye, away, g);
+  return { eye, yaw0: Math.atan2(d.x, d.z), yaw: 0, pitch: clamp(Math.min(Math.atan2(d.y, Math.hypot(d.x, d.z)), edge), PITCH[0], PITCH[1]), fov, fov0: fov, turned: false, ahead: d.length(), away, back: 0, backMost, heights };
 }

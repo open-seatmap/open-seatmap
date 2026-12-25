@@ -65,7 +65,7 @@
 import { Box3, MathUtils, PerspectiveCamera, Plane, Raycaster, Vector2, Vector3, WebGLRenderer, type InstancedMesh, type Material } from 'three';
 import { DOTS_FROM_PX, createGestures, seatStates, type CameraPreset, type PickerState, type PickerStore, type SeatDrawState, type VenueInsets, type VenueView, type VenueViewOptions } from '../picker/index';
 import { CHAIR_TOP } from './chair';
-import { NEAREST_M, ZOOM_STEP, centreLine, dollyRange, fitOrbit, fitPoints, fitSteps, heldLook, heldOrbit, lookPose, orbitPose, placeCamera, seatFov, seatLook, zoomedLook, type Look, type Orbit, type Pose } from './camera';
+import { NEAREST_M, ZOOM_STEP, centreLine, dollyRange, fitOrbit, fitPoints, fitSteps, heldLook, heldOrbit, lookFlight, lookPose, orbitPose, placeCamera, seatFov, seatLook, zoomedLook, type Look, type Orbit, type Pose } from './camera';
 import { FLIGHT_MS, RAISE, easeInOut, easeOut, flight } from './flight';
 import { geometrySteps, type GeoSeat, type VenueGeometry } from './geometry';
 import { resolveHeights } from './heights';
@@ -430,7 +430,9 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
   /** Flies the camera to `to`; with `lights`, the house lights go to that share over the flight. A cut where motion is reduced. */
   function fly(to: Cam, ms: number, ease: (t: number) => number, raise?: number, lights?: number): void {
     if (cam === null) return;
-    trip = { path: flight(poseOf(cam), poseOf(to), ease, raise), t0: -1, ms: options.reducedMotion() ? 0 : ms, to, lights: lights === undefined ? null : [house, lights] };
+    // A zoom of the view from a seat flies along the seat's way back, over the rows behind; every other flight, from pose to pose.
+    const path = cam.mode === 'seat' && to.mode === 'seat' && cam.id === to.id ? lookFlight(cam.look, to.look, ease) : flight(poseOf(cam), poseOf(to), ease, raise);
+    trip = { path, t0: -1, ms: options.reducedMotion() ? 0 : ms, to, lights: lights === undefined ? null : [house, lights] };
     if (lights !== undefined) house = lights;
     tell();
     request();

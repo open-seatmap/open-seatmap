@@ -7,7 +7,7 @@
 import { Box3, MathUtils, PerspectiveCamera, Vector3 } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CameraPreset, VenueInsets } from '../picker/index';
-import { backReach, centreLine, dollyRange, fitOrbit, fitPoints, fitSteps, fovRange, lookEye, lookPose, orbitPose, placeCamera, seatFov, seatLook } from './camera';
+import { backReach, centreLine, dollyRange, fitOrbit, fitPoints, fitSteps, fovRange, lookEye, lookPose, orbitPose, placeCamera, seatFov, seatLook, stepBack } from './camera';
 import { CHAIR_TOP } from './chair';
 import type { VenueGeometry } from './geometry';
 import { captionAnchors, stagePoint } from './labels';
@@ -582,7 +582,7 @@ describe('the view from a seat zooms out past its widest field of view by steppi
     return path;
   }
 
-  it("from Stalls Row A Seat 5 in the desktop frame, zoom-out steps widen the field of view to min(default × 1.5, 90°), then step the eye back along the reverse of the seat's facing, 1.5 m a step and 0.3 m up for each metre, monotonically, to the back wall's margin, 4.5 m back, inside the room; zoom-in steps bring it back to the seat's own eye exactly, then narrow to max(15°, default / 3)", async () => {
+  it("from Stalls Row A Seat 5 in the desktop frame, zoom-out steps widen the field of view to min(default × 1.5, 90°), then step the eye back along the reverse of the seat's facing, 1.5 m a step, 0.3 m up for each metre or 0.35 m over the tops of the chairs within 0.6 m where that is higher, monotonically, to the back wall's margin, 4.5 m back, inside the room; zoom-in steps bring it back to the seat's own eye exactly, then narrow to max(15°, default / 3)", async () => {
     const m = await fromSeat('S1-A-5');
     const own = ownEye('S1-A-5');
     const away = awayOf('S1-A-5');
@@ -604,10 +604,16 @@ describe('the view from a seat zooms out past its widest field of view by steppi
     for (const { fov, eye } of out.slice(2)) {
       expect(fov).toBeCloseTo(most, 9);
       const back = backOf(eye, 'S1-A-5');
-      // Along the reverse of the seat's facing, and up 0.3 m for each metre.
-      expectAt(eye, own.clone().addScaledVector(away, back).add(new Vector3(0, 0.3 * back, 0)), 9);
+      // Along the reverse of the seat's facing, and up at least 0.3 m for each metre.
+      expectAt(eye.clone().setY(own.y), own.clone().addScaledVector(away, back), 9);
+      expect(eye.y).toBeGreaterThanOrEqual(own.y + 0.3 * back - 1e-9);
       expect(inRoom(eye), eye.toArray().join(', ')).toBe(true);
     }
+    // 1.5 m back, the eye stands over Row C's chairs, whose tops are 1.02 m over its floor 0.24 m up: 0.35 m over them,
+    // 1.61 m, 0.46 m over the seat's eye, where 0.3 m a metre would be 0.45 m. 3 m back, Row E's chairs, 0.72 m up, lie
+    // within 0.6 m: 2.09 m, 0.94 m over the seat's eye, where 0.3 m a metre would be 0.9 m. 4.5 m back, past them, 0.3 m a
+    // metre, 1.35 m.
+    expect(out.slice(2).map(({ eye }) => Number((eye.y - own.y).toFixed(9)))).toEqual([0.46, 0.94, 1.35, 1.35, 1.35, 1.35]);
     for (let k = 1; k < out.length; k += 1) {
       const [before, after] = [out[k - 1], out[k]];
       if (before === undefined || after === undefined) throw new Error('a step is missing');
@@ -661,6 +667,41 @@ describe('the view from a seat zooms out past its widest field of view by steppi
     m.view.zoom(1);
     await m.advance(400);
     expect(m.eye().toArray()).toEqual(own.toArray());
+  });
+
+  it("a step's flight keeps the eye on the seat's way back, over the rows behind as they rise, at every frame, out and in: on theatre-50 raked 60 cm a row, from Stalls Row A Seat 5, where a straight flight from the seat's eye to 1.5 m back would pass through Row B's chairs", async () => {
+    const raked = structuredClone(THEATRE);
+    for (const level of raked.levels) Object.assign(level, { ext: { rake: 60 } });
+    const steep = geometryOf(stateOf(raked));
+    const look = seatLook(seatOf(steep, 'S1-A-5'), steep, DESKTOP[0], DESKTOP[1], INSETS.desktop);
+    const m = await mounted(raked, { preset: 'desktop', size: DESKTOP });
+    ended.push(() => m.view.dispose());
+    m.view.show('seat', 'S1-A-5');
+    await m.advance(1600);
+    for (let k = 0; k < 2; k += 1) {
+      m.view.zoom(-1);
+      await m.advance(400);
+    }
+    expect(m.eye().toArray()).toEqual(look.eye.toArray());
+    // The straight line from the seat's eye to where the first step lands meets Row B's chairs, which stand 0.6 m up.
+    const landing = lookEye({ ...look, back: 1.5 });
+    const rowB = seatOf(steep, 'S1-B-5');
+    const chord = look.eye.clone().lerp(landing, 0.25 / 1.5);
+    expect(chord.y).toBeLessThan(rowB.floor + CHAIR_TOP);
+    let frames = 0;
+    for (const direction of [-1, -1, 1, 1] as const) {
+      m.view.zoom(direction);
+      for (let at = 0; at < 300; at += 16) {
+        await m.advance(16);
+        const eye = m.eye();
+        const back = Math.hypot(eye.x - look.eye.x, eye.z - look.eye.z);
+        expect(eye.y, `${direction < 0 ? 'out' : 'in'}, ${back.toFixed(3)} m back`).toBeCloseTo(lookEye({ ...look, back }).y, 6);
+        frames += 1;
+      }
+      await m.advance(400);
+    }
+    expect(frames).toBeGreaterThan(60);
+    expect(m.eye().toArray()).toEqual(look.eye.toArray());
   });
 
   it("stepped back, it looks at the point the seat's view looks at, as the buyer turned it: the stage point its first look aims at, carried along the way the seat's view looks", async () => {
@@ -767,12 +808,38 @@ describe('the view from a seat zooms out past its widest field of view by steppi
   });
 });
 
-it("lookEye steps a seat's eye back along the way it is handed, 0.3 m up for each metre; backReach stops it at 6 m, or 0.5 m inside the room's walls and ceiling where that comes first", () => {
+it("stepBack steps a seat's eye back along the way it is handed, 0.3 m up for each metre in an empty room, and lookEye finds it between the samples; backReach stops it at 6 m, or 0.5 m inside the room's walls and ceiling where that comes first", () => {
   const eye = new Vector3(1, 1.2, 2);
   const away: readonly [number, number] = [0.6, 0.8];
-  expectAt(lookEye({ eye, away, back: 0 }), eye, 12);
-  expectAt(lookEye({ eye, away, back: 2.5 }), new Vector3(1 + 0.6 * 2.5, 1.2 + 0.75, 2 + 0.8 * 2.5), 12);
   const roomy = { minX: -20, maxX: 20, minZ: -20, maxZ: 20, floor: 0, ceiling: 12, pilasters: [] };
+  const empty: VenueGeometry = { seats: [], treads: [], parapets: [], stage: null, stageFocus: null, room: roomy, walls: [], decor: [], tables: [], areas: [], bounds: { min: [-20, 0, -20], max: [20, 12, 20] } };
+  const { backMost, heights } = stepBack(eye, away, empty);
+  // A height every 0.05 m short of 6 m, and one at 6 m: 121 in all, the seat's own eye's first.
+  expect([backMost, heights.length, heights[0]]).toEqual([6, 121, 1.2]);
+  const at = (back: number): Vector3 => lookEye({ eye, away, back, backMost, heights });
+  expect(at(0).toArray()).toEqual(eye.toArray());
+  expectAt(at(2.5), new Vector3(1 + 0.6 * 2.5, 1.2 + 0.75, 2 + 0.8 * 2.5), 12);
+  expectAt(at(2.512), new Vector3(1 + 0.6 * 2.512, 1.2 + 0.3 * 2.512, 2 + 0.8 * 2.512), 12);
+  expectAt(at(6), new Vector3(1 + 0.6 * 6, 1.2 + 1.8, 2 + 0.8 * 6), 12);
+  // A row 2 m behind the eye, its tread's top 1.5 m up and 0.45 m deep either way, and its chairs: 0.35 m over the
+  // tread once the eye is within 0.6 m of it, 0.95 m back, then over the chairs, which reach 0.25 m ahead of the row,
+  // once it is within 0.6 m of them, 1.15 m back, 2.87 m, and never lower behind them.
+  const tread = { levelId: 'main', placeId: 'S', rowId: 'S-B', path: [-10, 4, 10, 4], facing: [0, -1] as const, top: 1.5, bottom: 0, front: 0.45, back: 0.45 };
+  const raked = stepBack(eye, [0, 1], { ...empty, treads: [tread] });
+  const atRaked = (back: number): number => lookEye({ eye, away: [0, 1], back, ...raked }).y;
+  expect(atRaked(0.9)).toBeCloseTo(1.2 + 0.3 * 0.9, 12);
+  expect(atRaked(1)).toBeCloseTo(1.5 + 0.35, 12);
+  expect(atRaked(1.1)).toBeCloseTo(1.5 + 0.35, 12);
+  expect(atRaked(1.15)).toBeCloseTo(1.5 + CHAIR_TOP + 0.35, 12);
+  expect(atRaked(5)).toBeCloseTo(1.5 + CHAIR_TOP + 0.35, 12);
+  expect(raked.backMost).toBe(6);
+  // The same tread 3.2 m up, with a soffit 0.3 m under it, over the way: the eye stops while it is 0.5 m under the
+  // soffit, 2.4 m, the sample before 1.2 + 0.3 × back would pass that: 4 m back.
+  const over = { ...tread, top: 3.2, bottom: 3.2, front: 10, back: 10 };
+  const soffit = { levelId: 'balcony', placeId: 'S', path: [-10, -6, 10, -6], base: 3.2, top: 4, thickness: 0.1, under: { kind: 'soffit' as const, outline: [-10, -6, 10, -6, 10, 14, -10, 14], top: 3.2, bottom: 2.9 } };
+  const under = stepBack(eye, [0, 1], { ...empty, treads: [over], parapets: [soffit] });
+  expect(under.backMost).toBeCloseTo(4, 12);
+  expect(lookEye({ eye, away: [0, 1], back: under.backMost, ...under }).y).toBeLessThanOrEqual(2.9 - 0.5);
   expect(backReach(eye, away, roomy)).toBe(6);
   // The back wall: z 6.5 less 0.5 is 4 m along z, 5 m along the way.
   expect(backReach(eye, away, { ...roomy, maxZ: 6.5 })).toBeCloseTo(5, 12);
@@ -783,4 +850,5 @@ it("lookEye steps a seat's eye back along the way it is handed, 0.3 m up for eac
   // An eye already at a wall's margin steps back nowhere.
   expect(backReach(eye, away, { ...roomy, maxZ: 2.5 })).toBe(0);
   expect(backReach(eye, away, { ...roomy, maxZ: 2.2 })).toBe(0);
+  expect(stepBack(eye, away, { ...empty, room: { ...roomy, maxZ: 2.2 } })).toEqual({ backMost: 0, heights: [1.2] });
 });

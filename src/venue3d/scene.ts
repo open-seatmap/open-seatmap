@@ -85,7 +85,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { SeatDrawState, VenueColours } from '../picker/index';
 import { CHAIR_TOP, CHAIR_WIDTH, chairFit, chairLod, chairParts, joined, type Lod, type Tier } from './chair';
-import type { GeoSeat, VenueGeometry } from './geometry';
+import { along, type GeoSeat, type VenueGeometry } from './geometry';
 import { createLights } from './lights';
 import { VENUE, roomEnvironment, roomEnvironmentSteps, toneRenderer, upholstery, venueMaterials } from './materials';
 import { PLAQUE, cellUv, createPlaques, plaqueAtlas, plaqueSize } from './plaques';
@@ -213,23 +213,6 @@ function floats(values: readonly number[]): Float32Array {
   const copy = new Float32Array(values.length);
   for (let k = 0; k < values.length; k += 1) copy[k] = values[k] as number;
   return copy;
-}
-
-/** The points of a path, X and Z pairs, with the unit normal at each on the side `toward` points to. */
-function along(path: readonly number[], toward: readonly [number, number]): { x: number; z: number; nx: number; nz: number }[] {
-  const count = path.length >> 1;
-  const at = (k: number): [number, number] => [path[2 * Math.min(count - 1, Math.max(0, k))] ?? 0, path[2 * Math.min(count - 1, Math.max(0, k)) + 1] ?? 0];
-  const points = [];
-  for (let k = 0; k < count; k += 1) {
-    const [bx, bz] = at(k - 1);
-    const [ax, az] = at(k + 1);
-    const length = Math.hypot(ax - bx, az - bz) || 1;
-    let [nx, nz] = [-(az - bz) / length, (ax - bx) / length];
-    if (nx * toward[0] + nz * toward[1] < 0) [nx, nz] = [-nx, -nz];
-    const [x, z] = at(k);
-    points.push({ x, z, nx, nz });
-  }
-  return points;
 }
 
 /** An outline of X and Z pairs raised from `base` to `top`; `null` where there is nothing to raise. */
