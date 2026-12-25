@@ -7,7 +7,7 @@
 import { Box3, MathUtils, PerspectiveCamera, Vector3 } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CameraPreset, VenueInsets } from '../picker/index';
-import { centreLine, dollyRange, fitOrbit, fitPoints, fitSteps, fovRange, lookPose, orbitPose, placeCamera, seatFov, seatLook } from './camera';
+import { backReach, centreLine, dollyRange, fitOrbit, fitPoints, fitSteps, fovRange, lookEye, lookPose, orbitPose, placeCamera, seatFov, seatLook } from './camera';
 import { CHAIR_TOP } from './chair';
 import type { VenueGeometry } from './geometry';
 import { captionAnchors, stagePoint } from './labels';
@@ -31,18 +31,20 @@ afterEach(() => {
 });
 
 describe('the cameras', () => {
-  it("the seat view's FOV starts at 2·atan(tan 30° / aspect) inside 40-78° — 46.8° at 400 × 300 — and zooms between max(15°, default / 3) and default × 1.1 while the eye stays put", async () => {
+  it("the seat view's FOV starts at 2·atan(tan 30° / aspect) inside 40-78° — 46.8° at 400 × 300 — and zooms between max(15°, default / 3) and min(default × 1.5, 90°), the eye put while it narrows and widens", async () => {
     expect(seatFov(400 / 300)).toBeCloseTo(46.83, 2);
     expect([seatFov(2), seatFov(0.25)]).toEqual([40, 78]);
     expect(fovRange(46.83)[0]).toBeCloseTo(15.61, 2);
-    expect(fovRange(40)).toEqual([15, 44]);
+    expect(fovRange(46.83)[1]).toBeCloseTo(70.245, 3);
+    expect(fovRange(40)).toEqual([15, 60]);
+    expect(fovRange(78)).toEqual([26, 90]);
     const seat = seatOf(geometryOf(stateOf(THEATRE)), 'S1-C-5');
     // The eye: 1.15 m over the seat's floor, 0.10 m behind it.
     const eye = new Vector3(seat.x - seat.facing[0] * 0.1, seat.floor + 1.15, seat.z - seat.facing[1] * 0.1);
-    for (const [size, start, least] of [
-      [[400, 300], 46.83, 15.61],
-      [[800, 400], 40, 15],
-      [[300, 900], 78, 26],
+    for (const [size, start, least, most] of [
+      [[400, 300], 46.83, 15.61, 70.24],
+      [[800, 400], 40, 15, 60],
+      [[300, 900], 78, 26, 90],
     ] as const) {
       const m = await mounted(THEATRE, { preset: 'panel', size });
       ended.push(() => m.view.dispose());
@@ -55,14 +57,18 @@ describe('the cameras', () => {
       await m.advance(400);
       expect(m.camera().fov).toBeCloseTo(least, 2);
       expectAt(m.eye(), eye);
-      for (let k = 0; k < 12; k += 1) m.view.zoom(-1);
-      await m.advance(400);
-      expect(m.camera().fov).toBeCloseTo(start * 1.1, 2);
-      expectAt(m.eye(), eye);
-      // A wheel narrows it too, and moves the eye no more.
+      // Out, a step at a time, it widens to its widest with the eye put.
+      const widest = fovRange(seatFov(size[0] / size[1]))[1];
+      for (let k = 0; k < 12 && m.camera().fov < widest; k += 1) {
+        m.view.zoom(-1);
+        await m.advance(400);
+        expectAt(m.eye(), eye);
+      }
+      expect(m.camera().fov).toBeCloseTo(most, 2);
+      // A wheel narrows it again, and moves the eye no more.
       wheel(m.canvas, -100, 200, 150);
       await m.advance(50);
-      expect(m.camera().fov).toBeLessThan(start * 1.1 - 1);
+      expect(m.camera().fov).toBeLessThan(most - 1);
       expectAt(m.eye(), eye);
     }
   });
@@ -540,4 +546,241 @@ describe("the view from a seat shows the stage's front edge", () => {
     expect(m.view.inspect().yaw).toBe(0);
     expect(shareUp(m.camera(), lip, [400, 240], INSETS.panel, 'S1-A-6 in the panel')).toBeCloseTo(0.1, 6);
   });
+});
+
+describe('the view from a seat zooms out past its widest field of view by stepping its eye back', () => {
+  const g = geometryOf(stateOf(THEATRE));
+  const room = g.room;
+  const DESKTOP = [758, 662] as const;
+  /** A seat's own eye, 1.15 m over its floor and 0.10 m behind it, and the way it steps back: the reverse of its facing. */
+  const ownEye = (id: string): Vector3 => {
+    const seat = seatOf(g, id);
+    return new Vector3(seat.x - seat.facing[0] * 0.1, seat.floor + 1.15, seat.z - seat.facing[1] * 0.1);
+  };
+  const awayOf = (id: string): Vector3 => new Vector3(-seatOf(g, id).facing[0], 0, -seatOf(g, id).facing[1]);
+  /** How far an eye stands back from a seat's own eye, along the ground. */
+  const backOf = (eye: Vector3, id: string): number => Math.hypot(eye.x - ownEye(id).x, eye.z - ownEye(id).z);
+  /** Whether an eye is inside the room, 0.5 m from its walls and under its ceiling by 0.5 m. */
+  const inRoom = (eye: Vector3): boolean => eye.x >= room.minX + 0.5 - 1e-9 && eye.x <= room.maxX - 0.5 + 1e-9 && eye.z >= room.minZ + 0.5 - 1e-9 && eye.z <= room.maxZ - 0.5 + 1e-9 && eye.y <= room.ceiling - 0.5 + 1e-9 && eye.y >= room.floor;
+  /** The view from a seat in the desktop frame, landed. */
+  async function fromSeat(id: string, size: readonly [number, number] = DESKTOP): Promise<Awaited<ReturnType<typeof mounted>>> {
+    const m = await mounted(THEATRE, { preset: 'desktop', size });
+    ended.push(() => m.view.dispose());
+    m.view.show('seat', id);
+    await m.advance(1600);
+    expect(m.view.inspect().mode).toBe('seat');
+    return m;
+  }
+  /** `count` steps of a zoom, each landed: the field of view and the eye after each. */
+  async function steps(m: Awaited<ReturnType<typeof mounted>>, count: number, step: () => void): Promise<{ fov: number; eye: Vector3 }[]> {
+    const path: { fov: number; eye: Vector3 }[] = [];
+    for (let k = 0; k < count; k += 1) {
+      step();
+      await m.advance(400);
+      path.push({ fov: m.camera().fov, eye: m.eye().clone() });
+    }
+    return path;
+  }
+
+  it("from Stalls Row A Seat 5 in the desktop frame, zoom-out steps widen the field of view to min(default × 1.5, 90°), then step the eye back along the reverse of the seat's facing, 1.5 m a step and 0.3 m up for each metre, monotonically, to the back wall's margin, 4.5 m back, inside the room; zoom-in steps bring it back to the seat's own eye exactly, then narrow to max(15°, default / 3)", async () => {
+    const m = await fromSeat('S1-A-5');
+    const own = ownEye('S1-A-5');
+    const away = awayOf('S1-A-5');
+    const fov0 = seatFov(DESKTOP[0] / DESKTOP[1]);
+    const [least, most] = [Math.max(15, fov0 / 3), Math.min(fov0 * 1.5, 90)];
+    expect([fov0, most].map((fov) => Number(fov.toFixed(1)))).toEqual([53.5, 80.3]);
+    expect(m.eye().toArray()).toEqual(own.toArray());
+    // The back wall stands 1.5 m behind the last row, at z 6.1: its margin comes before 6 m.
+    const wall = room.maxZ - 0.5 - own.z;
+    expect(wall).toBeCloseTo(4.5, 9);
+    const out = await steps(m, 8, () => m.view.zoom(-1));
+    // Two steps widen it, the eye at the seat: 53.5° to 72.2°, then the widest.
+    expect(out[0]?.fov).toBeCloseTo(fov0 * 1.35, 9);
+    expect(out[1]?.fov).toBeCloseTo(most, 9);
+    for (const { eye } of out.slice(0, 2)) expect(eye.toArray()).toEqual(own.toArray());
+    // Then the eye steps back, 1.5 m a step, at the widest: 1.5, 3 and 4.5 m, and there it stops.
+    const backs = out.slice(2).map(({ eye }) => backOf(eye, 'S1-A-5'));
+    expect(backs.map((back) => Number(back.toFixed(9)))).toEqual([1.5, 3, 4.5, 4.5, 4.5, 4.5]);
+    for (const { fov, eye } of out.slice(2)) {
+      expect(fov).toBeCloseTo(most, 9);
+      const back = backOf(eye, 'S1-A-5');
+      // Along the reverse of the seat's facing, and up 0.3 m for each metre.
+      expectAt(eye, own.clone().addScaledVector(away, back).add(new Vector3(0, 0.3 * back, 0)), 9);
+      expect(inRoom(eye), eye.toArray().join(', ')).toBe(true);
+    }
+    for (let k = 1; k < out.length; k += 1) {
+      const [before, after] = [out[k - 1], out[k]];
+      if (before === undefined || after === undefined) throw new Error('a step is missing');
+      expect(after.fov).toBeGreaterThanOrEqual(before.fov);
+      expect(after.eye.z).toBeGreaterThanOrEqual(before.eye.z);
+      expect(after.eye.y).toBeGreaterThanOrEqual(before.eye.y);
+    }
+    expect(out[out.length - 1]?.eye.z).toBeCloseTo(room.maxZ - 0.5, 9);
+    // In: the eye comes forward a step at a time, back to the seat's own eye exactly, and then the field of view narrows.
+    const back = await steps(m, 3, () => m.view.zoom(1));
+    expect(back.map(({ eye }) => Number(backOf(eye, 'S1-A-5').toFixed(9)))).toEqual([3, 1.5, 0]);
+    expect(back.map(({ fov }) => fov)).toEqual([most, most, most]);
+    expect(back[2]?.eye.toArray()).toEqual(own.toArray());
+    const narrow = await steps(m, 8, () => m.view.zoom(1));
+    for (const { eye } of narrow) expect(eye.toArray()).toEqual(own.toArray());
+    expect(narrow[0]?.fov).toBeCloseTo(most / 1.35, 9);
+    expect(narrow[narrow.length - 1]?.fov).toBeCloseTo(least, 9);
+  });
+
+  it("fully zoomed out from Stalls Row A Seat 5, the whole of the stage's front edge, at the deck, is drawn inside the rectangle the insets leave, where at the widest field of view from the seat its ends are not", async () => {
+    const m = await fromSeat('S1-A-5');
+    const stage = g.stage;
+    if (stage === null) throw new Error('no stage');
+    const [ax, az, bx, bz] = stage.front;
+    const edge = [0, 0.25, 0.5, 0.75, 1].map((t) => new Vector3(ax + (bx - ax) * t, stage.top, az + (bz - az) * t));
+    const inPicture = (point: Vector3): boolean => {
+      const seen = point.clone().project(m.camera());
+      const [x, y] = drawnAt(m.camera(), point, DESKTOP[0], DESKTOP[1]);
+      return seen.z > -1 && seen.z < 1 && x >= INSETS.desktop.left && x <= DESKTOP[0] - INSETS.desktop.right && y >= INSETS.desktop.top && y <= DESKTOP[1] - INSETS.desktop.bottom;
+    };
+    await steps(m, 2, () => m.view.zoom(-1));
+    expect(m.eye().toArray()).toEqual(ownEye('S1-A-5').toArray());
+    expect(edge.map(inPicture)).toEqual([false, true, true, true, false]);
+    await steps(m, 6, () => m.view.zoom(-1));
+    expect(edge.map(inPicture)).toEqual([true, true, true, true, true]);
+    expect(backOf(m.eye(), 'S1-A-5')).toBeCloseTo(4.5, 9);
+  });
+
+  it("Circle Row E Seat 5, near the back wall, steps back only as far as the wall's margin: 0.9 m", async () => {
+    const m = await fromSeat('S2-E-5');
+    const own = ownEye('S2-E-5');
+    const out = await steps(m, 6, () => m.view.zoom(-1));
+    const backs = out.map(({ eye }) => Number(backOf(eye, 'S2-E-5').toFixed(9)));
+    // Two steps widen it; the third steps back as far as the wall leaves, and the rest go no farther.
+    expect(backs).toEqual([0, 0, 0.9, 0.9, 0.9, 0.9]);
+    const last = out[out.length - 1]?.eye ?? new Vector3();
+    expect(last.z).toBeCloseTo(room.maxZ - 0.5, 9);
+    expect(last.y).toBeCloseTo(own.y + 0.3 * 0.9, 9);
+    expect(inRoom(last)).toBe(true);
+    // One step in brings it back to the seat.
+    m.view.zoom(1);
+    await m.advance(400);
+    expect(m.eye().toArray()).toEqual(own.toArray());
+  });
+
+  it("stepped back, it looks at the point the seat's view looks at, as the buyer turned it: the stage point its first look aims at, carried along the way the seat's view looks", async () => {
+    const m = await fromSeat('S1-A-5');
+    const stage = g.stage;
+    if (stage === null) throw new Error('no stage');
+    const own = ownEye('S1-A-5');
+    // Theatre-50's stage is less than 3 m deep: the seat's view first aims 1.2 m over its middle.
+    const ahead = own.distanceTo(new Vector3(stage.focus[0], stage.top + 1.2, stage.focus[1]));
+    key(m.view, 'ArrowLeft');
+    key(m.view, 'ArrowUp');
+    await m.advance(400);
+    const turned = m.view.inspect();
+    const target = own.clone().addScaledVector(m.camera().getWorldDirection(new Vector3()), ahead);
+    await steps(m, 8, () => m.view.zoom(-1));
+    expect(backOf(m.eye(), 'S1-A-5')).toBeCloseTo(4.5, 9);
+    // The turn and the tilt are the buyer's still, and the camera looks at that point from where it stepped to.
+    expect([m.view.inspect().yaw, m.view.inspect().pitch]).toEqual([turned.yaw, turned.pitch]);
+    const toward = target.clone().sub(m.eye()).normalize();
+    expect(m.camera().getWorldDirection(new Vector3()).angleTo(toward)).toBeLessThan(1e-6);
+    // No roll: the camera's right is level.
+    expect(new Vector3(1, 0, 0).applyQuaternion(m.camera().quaternion).y).toBeCloseTo(0, 9);
+  });
+
+  it("a flight to another seat starts that seat's view at its own eye and first field of view, and so does a flight back to a seat from the whole venue; the flight to the whole venue lands at its fit", async () => {
+    const m = await fromSeat('S1-A-5');
+    const fov0 = seatFov(DESKTOP[0] / DESKTOP[1]);
+    await steps(m, 8, () => m.view.zoom(-1));
+    expect(backOf(m.eye(), 'S1-A-5')).toBeCloseTo(4.5, 9);
+    m.view.show('seat', 'S1-A-6');
+    await m.advance(1600);
+    expect(m.eye().toArray()).toEqual(ownEye('S1-A-6').toArray());
+    expect(m.camera().fov).toBeCloseTo(fov0, 9);
+    await steps(m, 8, () => m.view.zoom(-1));
+    expect(backOf(m.eye(), 'S1-A-6')).toBeCloseTo(4.5, 9);
+    m.view.show('overview');
+    await m.advance(1600);
+    expect(m.view.inspect().mode).toBe('overview');
+    expectAt(m.eye(), orbitPose(fittedOf(stateOf(THEATRE), 'desktop', DESKTOP)).eye);
+    m.view.show('seat', 'S1-A-6');
+    await m.advance(1600);
+    expect(m.eye().toArray()).toEqual(ownEye('S1-A-6').toArray());
+    expect(m.camera().fov).toBeCloseTo(fov0, 9);
+  });
+
+  it('the keys + and - and the wheel zoom it by the same path as the buttons: out to the widest, then back to the wall\'s margin; in to the seat\'s own eye, then narrower', async () => {
+    const m = await fromSeat('S1-A-5');
+    const own = ownEye('S1-A-5');
+    const most = Math.min(seatFov(DESKTOP[0] / DESKTOP[1]) * 1.5, 90);
+    // The keys, as the buttons: two steps widen it, three step it back to the margin.
+    const keyed = await steps(m, 6, () => key(m.view, '-'));
+    expect(keyed.map(({ eye }) => Number(backOf(eye, 'S1-A-5').toFixed(9)))).toEqual([0, 0, 1.5, 3, 4.5, 4.5]);
+    expect(keyed[1]?.fov).toBeCloseTo(most, 9);
+    const keyedIn = await steps(m, 4, () => key(m.view, '+'));
+    expect(keyedIn.map(({ eye }) => Number(backOf(eye, 'S1-A-5').toFixed(9)))).toEqual([3, 1.5, 0, 0]);
+    expect(keyedIn[2]?.eye.toArray()).toEqual(own.toArray());
+    expect(keyedIn[3]?.fov).toBeCloseTo(most / 1.35, 9);
+    // A wheel's turn of 300 px is exp(0.45) of a zoom, 1.4995 of its steps: out, it widens to the widest, then steps
+    // back 1.5 m times that a turn, to the margin; in, it comes forward as far a turn, to the seat, and then narrows.
+    const [x, y] = [DESKTOP[0] / 2, DESKTOP[1] / 2];
+    const turn = (1.5 * 0.45) / Math.log(1.35);
+    expect(turn).toBeCloseTo(2.249216, 6);
+    const wheeled = await steps(m, 5, () => wheel(m.canvas, 300, x, y));
+    expect(wheeled[0]?.fov).toBeCloseTo(most, 9);
+    expect(wheeled.map(({ eye }) => Number(backOf(eye, 'S1-A-5').toFixed(9)))).toEqual([0, turn, 2 * turn, 4.5, 4.5].map((back) => Number(back.toFixed(9))));
+    const wheeledIn = await steps(m, 4, () => wheel(m.canvas, -300, x, y));
+    expect(wheeledIn.map(({ eye }) => Number(backOf(eye, 'S1-A-5').toFixed(9)))).toEqual([4.5 - turn, 4.5 - 2 * turn, 0, 0].map((back) => Number(back.toFixed(9))));
+    expect(wheeledIn[2]?.eye.toArray()).toEqual(own.toArray());
+    expect(wheeledIn[2]?.fov).toBeCloseTo(most, 9);
+    expect(wheeledIn[3]?.fov).toBeCloseTo(most * Math.exp(-0.45), 9);
+  });
+
+  it('a resize keeps the step back: the eye stays where it stepped to, at the widest field of view of the new picture, its first tilt found again until the buyer turns it', async () => {
+    const m = await fromSeat('S1-A-5');
+    /** The view moved to a picture of a size and placement, as a host moves it between its frame and its panel. */
+    const frame = (preset: CameraPreset, [w, h]: readonly [number, number], insets: VenueInsets): void => {
+      Object.defineProperty(m.view.element, 'clientWidth', { configurable: true, get: () => w });
+      Object.defineProperty(m.view.element, 'clientHeight', { configurable: true, get: () => h });
+      m.view.setPlacement({ preset, picking: preset !== 'panel', insets });
+    };
+    await steps(m, 8, () => m.view.zoom(-1));
+    const stepped = m.eye().clone();
+    expect(backOf(stepped, 'S1-A-5')).toBeCloseTo(4.5, 9);
+    frame('panel', [400, 240], INSETS.panel);
+    await m.advance(50);
+    expect(m.eye().toArray()).toEqual(stepped.toArray());
+    expect(m.camera().fov).toBeCloseTo(60, 9);
+    expect(m.view.inspect().pitch).toBeCloseTo(seatLook(seatOf(g, 'S1-A-5'), g, 400, 240, INSETS.panel).pitch, 12);
+    // The phone frame's widest is 90°, held there from 1.5 times its first 77.4°; back in the desktop frame, the widest
+    // there, 80.3°, and not 90° scaled by the two first fields of view, 62.2°.
+    frame('phone', [356, 494], INSETS.phone);
+    await m.advance(50);
+    expect(m.eye().toArray()).toEqual(stepped.toArray());
+    expect(m.camera().fov).toBeCloseTo(90, 9);
+    frame('desktop', DESKTOP, INSETS.desktop);
+    await m.advance(50);
+    expect(m.eye().toArray()).toEqual(stepped.toArray());
+    expect(m.camera().fov).toBeCloseTo(Math.min(seatFov(DESKTOP[0] / DESKTOP[1]) * 1.5, 90), 9);
+    expect(m.view.inspect().pitch).toBeCloseTo(seatLook(seatOf(g, 'S1-A-5'), g, DESKTOP[0], DESKTOP[1], INSETS.desktop).pitch, 12);
+    // One step in from there brings the eye 1.5 m forward, in either picture.
+    m.view.zoom(1);
+    await m.advance(400);
+    expect(backOf(m.eye(), 'S1-A-5')).toBeCloseTo(3, 9);
+  });
+});
+
+it("lookEye steps a seat's eye back along the way it is handed, 0.3 m up for each metre; backReach stops it at 6 m, or 0.5 m inside the room's walls and ceiling where that comes first", () => {
+  const eye = new Vector3(1, 1.2, 2);
+  const away: readonly [number, number] = [0.6, 0.8];
+  expectAt(lookEye({ eye, away, back: 0 }), eye, 12);
+  expectAt(lookEye({ eye, away, back: 2.5 }), new Vector3(1 + 0.6 * 2.5, 1.2 + 0.75, 2 + 0.8 * 2.5), 12);
+  const roomy = { minX: -20, maxX: 20, minZ: -20, maxZ: 20, floor: 0, ceiling: 12, pilasters: [] };
+  expect(backReach(eye, away, roomy)).toBe(6);
+  // The back wall: z 6.5 less 0.5 is 4 m along z, 5 m along the way.
+  expect(backReach(eye, away, { ...roomy, maxZ: 6.5 })).toBeCloseTo(5, 12);
+  // A side wall, the way pointing to the least x: x -2 plus 0.5 is 2.5 m along x, 2.5 / 0.6 along the way.
+  expect(backReach(eye, [-0.6, 0.8], { ...roomy, minX: -2 })).toBeCloseTo(2.5 / 0.6, 12);
+  // The ceiling: 2.7 less 0.5 is 1 m over the eye, 1 / 0.3 m back.
+  expect(backReach(eye, away, { ...roomy, ceiling: 2.7 })).toBeCloseTo(1 / 0.3, 12);
+  // An eye already at a wall's margin steps back nowhere.
+  expect(backReach(eye, away, { ...roomy, maxZ: 2.5 })).toBe(0);
+  expect(backReach(eye, away, { ...roomy, maxZ: 2.2 })).toBe(0);
 });

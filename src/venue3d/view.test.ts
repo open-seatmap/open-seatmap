@@ -993,6 +993,43 @@ describe('the view', () => {
     expect(drawnChairs().has('L-12-5')).toBe(true);
   });
 
+  it('in the view from a seat on the full tier, a zoom step that moves the eye back or forward leaves no chair in its picture undrawn at any frame, and sorts for the eye it lands at', async () => {
+    const chart = house(20, 10, 20, 50, 85);
+    const state = stateOf(chart);
+    const geometry = geometryOf(state);
+    const m = await mounted(chart, { preset: 'desktop', tier: 'full', state });
+    ended.push(() => m.view.dispose());
+    m.view.show('seat', 'C-15-10');
+    await m.advance(1600);
+    const drawnChairs = (): Set<string> => new Set(named(m.scene(), 'chairs:').flatMap((mesh) => instanceSeats(mesh, geometry).map((seat) => seat.id)));
+    const seen = (): string[] => {
+      const camera = m.camera();
+      const frustum = new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      return geometry.seats.filter((seat) => seat.id !== 'C-15-10' && frustum.intersectsSphere(new Sphere(new Vector3(seat.x, seat.floor + 0.5, seat.z), 0.7))).map((seat) => seat.id);
+    };
+    const own = m.eye().clone();
+    // Two steps out widen it to its widest, the eye at the seat; two more step it back, and two in bring it forward to
+    // the seat again: every chair in the picture is drawn at each frame of each step's flight.
+    for (const [k, direction] of ([-1, -1, -1, -1, 1, 1] as const).entries()) {
+      m.view.zoom(direction);
+      for (let at = 0; at < 300; at += 16) {
+        await m.advance(16);
+        const drawn = drawnChairs();
+        expect(seen().filter((id) => !drawn.has(id)), `${at + 16} ms into step ${k + 1}, ${direction < 0 ? 'out' : 'in'}`).toEqual([]);
+      }
+      await m.advance(400);
+      if (k === 1) {
+        // At its widest, from the seat: the chair right behind the eye is not drawn.
+        expect(m.eye().toArray()).toEqual(own.toArray());
+        expect(drawnChairs().has('C-16-10')).toBe(false);
+      }
+      if (k === 3) expect(m.eye().z - own.z).toBeCloseTo(3, 9);
+    }
+    // Back at the seat's eye and settled: sorted for it again, so that the chair right behind it is not drawn.
+    expect(m.eye().toArray()).toEqual(own.toArray());
+    expect(drawnChairs().has('C-16-10')).toBe(false);
+  });
+
   it("the programs a venue draws with are compiled, and each used once, before its first frame, and again for the venue built once a split chart's sections are read: on the full tier the shadow maps' too", async () => {
     for (const tier of ['lite', 'full'] as const) {
       const m = await mounted(THEATRE, { tier, state: split(THEATRE) });

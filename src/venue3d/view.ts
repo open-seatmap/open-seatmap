@@ -27,8 +27,9 @@
 //   through `update`, from the host's own subscription.
 // - A drag orbits the whole venue, or turns the view from a seat; two
 //   fingers, the right button or the shift key move the point it orbits; a
-//   pinch or a wheel dollies (about the floor under the pointer) or narrows
-//   the field of view, a wheel by exp(deltaY × 0.0015); a tap picks a seat
+//   pinch or a wheel dollies (about the floor under the pointer) or zooms the
+//   view from a seat (its field of view, and past its widest its eye's step
+//   back), a wheel by exp(deltaY × 0.0015); a tap picks a seat
 //   while picking is on and the whole venue is shown, or else a standing
 //   area, or else is told as a tap on the ground. Every pointer is ignored
 //   while the camera flies.
@@ -61,7 +62,7 @@
 import { Box3, MathUtils, PerspectiveCamera, Plane, Raycaster, Vector2, Vector3, WebGLRenderer, type InstancedMesh, type Material } from 'three';
 import { DOTS_FROM_PX, createGestures, seatStates, type CameraPreset, type PickerState, type PickerStore, type SeatDrawState, type VenueInsets, type VenueView, type VenueViewOptions } from '../picker/index';
 import { CHAIR_TOP } from './chair';
-import { NEAREST_M, centreLine, dollyRange, fitOrbit, fitPoints, fitSteps, heldLook, heldOrbit, lookPose, orbitPose, placeCamera, seatFov, seatLook, type Look, type Orbit, type Pose } from './camera';
+import { NEAREST_M, ZOOM_STEP, centreLine, dollyRange, fitOrbit, fitPoints, fitSteps, heldLook, heldOrbit, lookPose, orbitPose, placeCamera, seatFov, seatLook, zoomedLook, type Look, type Orbit, type Pose } from './camera';
 import { FLIGHT_MS, RAISE, easeInOut, easeOut, flight } from './flight';
 import { geometrySteps, type GeoSeat, type VenueGeometry } from './geometry';
 import { resolveHeights } from './heights';
@@ -82,9 +83,8 @@ const GPU_WAIT_MS = 1000;
 /** How many points of the places' rows are laid, and how many seats taken by their ids, between two steps of the view's own part of the build. */
 const POINT_STEP = 5000;
 const SEAT_STEP = 5000;
-/** The house lights' share in the view from a seat; a zoom step; a key's turn and tilt; the orbit's turn and tilt for each pixel dragged. */
+/** The house lights' share in the view from a seat; a key's turn and tilt; the orbit's turn and tilt for each pixel dragged. */
 const HOUSE_DOWN = 0.35;
-const STEP = 1.35;
 const KEY_TURN = MathUtils.degToRad(5);
 const KEY_TILT = MathUtils.degToRad(4);
 const ORBIT_TURN = 0.0055;
@@ -424,8 +424,8 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
 
   /**
    * A camera at the size and placement of now: the whole venue at the fit where the buyer has not moved it, and the
-   * view from a seat at the field of view of the picture's aspect, zoomed as the buyer zoomed it, with its first tilt
-   * for this picture where the buyer has not turned it.
+   * view from a seat at the field of view of the picture's aspect, zoomed as the buyer zoomed it (its eye stepped back
+   * as far, at the widest field of view), with its first tilt for this picture where the buyer has not turned it.
    */
   function current(c: Cam): Cam {
     if (c.mode === 'overview') return !moved && fitted !== null ? { mode: 'overview', orbit: fitted } : c;
@@ -548,10 +548,24 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     return dollyRange(o.fov, h, spacing, fitted?.dist ?? o.dist);
   }
 
-  /** Zooms by `factor`: the view from a seat narrows; the orbit dollies about the floor under (x, y), or about its point. */
+  /**
+   * Zooms by `factor`: the view from a seat narrows or widens, and past its widest steps its eye back, or comes back to
+   * the seat before it narrows; the orbit dollies about the floor under (x, y), or about its point.
+   */
   function zoomBy(factor: number, ms: number, x?: number, y?: number): void {
     if (cam === null) return;
-    if (cam.mode === 'seat') return move({ ...cam, look: heldLook({ ...cam.look, fov: cam.look.fov / factor }) }, ms);
+    if (cam.mode === 'seat') {
+      const look = zoomedLook(cam.look, factor);
+      // A step back sorts the chairs for the eye it goes to before it flies there, once: the picture from farther back
+      // holds what the eye sees on its way, where the chairs sorted for the eye it leaves would leave out those that come
+      // into the picture beside and behind that eye. A step forward keeps them sorted for the eye farther back until it
+      // lands.
+      if (scene !== null && look.back > cam.look.back) {
+        place(lookPose(look));
+        scene.rebucket(camera);
+      }
+      return move({ ...cam, look }, ms);
+    }
     const o = cam.orbit;
     const dist = heldOrbit({ ...o, dist: o.dist / factor }, dolly(o)).dist;
     place(orbitPose(o));
@@ -853,9 +867,9 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
         arrow !== undefined
           ? () => turn(arrow[0] * KEY_TURN, arrow[1] * KEY_TILT)
           : key === '+' || key === '='
-            ? () => zoomBy(STEP, FLIGHT_MS.step)
+            ? () => zoomBy(ZOOM_STEP, FLIGHT_MS.step)
             : key === '-'
-              ? () => zoomBy(1 / STEP, FLIGHT_MS.step)
+              ? () => zoomBy(1 / ZOOM_STEP, FLIGHT_MS.step)
               : key === 'Home'
                 ? refit
                 : key !== 'Escape'
@@ -908,7 +922,7 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     show,
     zoom(direction) {
       land();
-      zoomBy(direction > 0 ? STEP : 1 / STEP, FLIGHT_MS.step);
+      zoomBy(direction > 0 ? ZOOM_STEP : 1 / ZOOM_STEP, FLIGHT_MS.step);
     },
     refit,
     zoomToPitch(seatId, pitchPx) {

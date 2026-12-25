@@ -435,14 +435,14 @@ test('plaques show from a 10 px pitch and are gone in the view from a seat', asy
   expect(await seatView.count(FILL, 24, (point) => inside(boxes, point) || edge(point))).toBe(0);
 });
 
-test('after 20 wheel zooms each way the seat view stays between max(15°, default / 3) and default × 1.1, and yaw and pitch stay inside their limits after long drags', async ({ page }) => {
+test('after 20 wheel zooms each way the seat view stays between max(15°, default / 3) and min(default × 1.5, 90°), past which a zoom out steps the eye back, and yaw and pitch stay inside their limits after long drags', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await open(page, 'chart=theatre-50&tier=lite&view=venue3d');
   await settled(page);
   await hold(page, 'S1-C-5');
   await expect.poll(async () => (await inspect(page)).mode).toBe('seat');
   const fov0 = (await inspect(page)).fovDeg;
-  const [least, most] = [Math.max(15, fov0 / 3), fov0 * 1.1];
+  const [least, most] = [Math.max(15, fov0 / 3), Math.min(fov0 * 1.5, 90)];
   const box = await page.locator(`${VIEW} canvas`).boundingBox();
   if (box === null) throw new Error('the canvas has no box');
   const [cx, cy] = [box.x + box.width / 2, box.y + box.height / 2];
@@ -457,6 +457,16 @@ test('after 20 wheel zooms each way the seat view stays between max(15°, defaul
     }
     expect((await inspect(page)).fovDeg).toBeCloseTo(end, 6);
   }
+  // Past the widest, the turns out stepped the eye back: a turn in brings it forward, the field of view still the
+  // widest, so that the seat ahead is drawn elsewhere.
+  const ahead = (): Promise<Point | null> => page.evaluate(() => (window.demo as unknown as Demo).view()?.project('S1-B-5') ?? null);
+  const back = await ahead();
+  await page.mouse.wheel(0, -300);
+  const forward = await ahead();
+  expect((await inspect(page)).fovDeg).toBeCloseTo(most, 6);
+  expect(back).not.toBeNull();
+  expect(forward).not.toBeNull();
+  expect(forward).not.toEqual(back);
   // Long drags each way, far past the limits: the camera stops at each.
   const drag = async (dx: number, dy: number): Promise<Inspected> => {
     await page.mouse.move(cx, cy);

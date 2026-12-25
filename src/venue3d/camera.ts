@@ -23,15 +23,22 @@
 // that the stage itself is in the picture and not only the curtain over it.
 // Until the buyer turns it, that tilt is found again for each size and
 // placement of the picture.
-// It never moves: it turns, within ±1.25 rad of that way and between 0.55 rad
-// down and 0.45 rad up, with no roll, and zooms by narrowing its field of
-// view, which starts at the one that is 60° across, held to 40-78°, and goes
-// from max(15°, a third of that) to 1.1 times it.
+// It turns, within ±1.25 rad of that way and between 0.55 rad down and 0.45
+// rad up, with no roll. Its field of view starts at the one that is 60°
+// across, held to 40-78°, and a zoom in narrows it to max(15°, a third of
+// that). A zoom out widens it to min(1.5 times it, 90°), and then steps the
+// eye back from the seat, 1.5 m for each zoom step: along the reverse of the
+// seat's facing, rising 0.3 m for each metre so that it clears the rows
+// behind, at most 6 m, and never nearer than 0.5 m to the room's walls or its
+// ceiling. Stepped back, it looks at the point the seat's view looks at: the
+// stage point its first look aims at, as far ahead of the seat's eye along
+// the way the buyer turned it. A zoom in brings the eye back to the seat
+// before it narrows; a flight to a seat lands at the seat's own eye.
 
 import { Box3, MathUtils, Vector3, type PerspectiveCamera } from 'three';
 import type { CameraPreset, VenueInsets } from '../picker/index';
 import { CHAIR_TOP } from './chair';
-import type { GeoSeat, VenueGeometry } from './geometry';
+import type { GeoRoom, GeoSeat, VenueGeometry } from './geometry';
 import { stagePoint } from './labels';
 
 const { clamp, degToRad } = MathUtils;
@@ -49,6 +56,16 @@ export const NEAREST_M = 2.5;
 export const FARTHEST = 1.5;
 /** How far up the rectangle the insets leave the view from a seat first draws the middle of the stage's front edge, at the deck, at the least: a share of the rectangle's height, from its bottom. */
 export const EDGE_UP = 0.1;
+/** What a zoom step of a button or a key zooms by. */
+export const ZOOM_STEP = 1.35;
+/**
+ * How far the eye of the view from a seat steps back past its widest field of view, in metres: at most, and for each
+ * zoom step; how far it rises for each metre back; and how near it comes to the room's walls and ceiling, in metres.
+ */
+export const BACK_MOST = 6;
+export const BACK_STEP = 1.5;
+export const BACK_RISE = 0.3;
+export const BACK_MARGIN = 0.5;
 
 /** Where the camera is, what it looks at, and its vertical field of view in degrees. */
 export interface Pose {
@@ -68,9 +85,11 @@ export interface Orbit {
 }
 
 /**
- * The camera of the view from a seat: its eye, the way it first looks (`yaw0`), how far it has turned from there, its
- * tilt, its field of view now and at first, and whether the buyer has turned it (a drag or a key): until then its tilt
- * is its first, which a picture of another size or placement finds again.
+ * The camera of the view from a seat: the seat's own eye, the way it first looks (`yaw0`), how far it has turned from
+ * there, its tilt, its field of view now and at first, and whether the buyer has turned it (a drag or a key): until
+ * then its tilt is its first, which a picture of another size or placement finds again. Past its widest field of view
+ * its eye steps back from the seat's: `back` metres along `away`, a unit way along X and Z, the reverse of the seat's
+ * facing, up to `backMost`; stepped back, it looks at the point `ahead` metres from the seat's eye along its way.
  */
 export interface Look {
   eye: Vector3;
@@ -80,13 +99,17 @@ export interface Look {
   fov: number;
   fov0: number;
   turned: boolean;
+  ahead: number;
+  away: readonly [number, number];
+  back: number;
+  backMost: number;
 }
 
 /** The field of view, in degrees, that is 60° across at an aspect, held to 40-78°. */
 export const seatFov = (aspect: number): number => clamp(MathUtils.radToDeg(2 * Math.atan(Math.tan(Math.PI / 6) / aspect)), 40, 78);
 
 /** The narrowest and the widest the view from a seat zooms to, from its first field of view. */
-export const fovRange = (fov0: number): [number, number] => [Math.max(15, fov0 / 3), fov0 * 1.1];
+export const fovRange = (fov0: number): [number, number] => [Math.max(15, fov0 / 3), Math.min(fov0 * 1.5, 90)];
 
 /** The way an angle about Y points, along X and Z. */
 const way = (angle: number, length: number): Vector3 => new Vector3(Math.sin(angle) * length, 0, Math.cos(angle) * length);
@@ -97,10 +120,32 @@ export function orbitPose(o: Orbit): Pose {
   return { eye, at: o.at.clone(), fov: o.fov };
 }
 
+/** The eye of the view from a seat: the seat's own, `back` metres along `away` and `BACK_RISE` higher for each. */
+export const lookEye = (l: Pick<Look, 'eye' | 'away' | 'back'>): Vector3 => new Vector3(l.eye.x + l.away[0] * l.back, l.eye.y + BACK_RISE * l.back, l.eye.z + l.away[1] * l.back);
+
+/**
+ * How far the eye of the view from a seat may step back along `away`: `BACK_MOST`, or less where it would come nearer
+ * than `BACK_MARGIN` to a wall of the room or to its ceiling.
+ */
+export function backReach(eye: Vector3, away: readonly [number, number], room: GeoRoom): number {
+  let most = BACK_MOST;
+  const wall = (from: number, rate: number, least: number, greatest: number): void => {
+    if (rate > 0) most = Math.min(most, (greatest - BACK_MARGIN - from) / rate);
+    else if (rate < 0) most = Math.min(most, (least + BACK_MARGIN - from) / rate);
+  };
+  wall(eye.x, away[0], room.minX, room.maxX);
+  wall(eye.z, away[1], room.minZ, room.maxZ);
+  wall(eye.y, BACK_RISE, room.floor, room.ceiling);
+  return Math.max(0, most);
+}
+
 export function lookPose(l: Look): Pose {
-  const at = way(l.yaw0 + l.yaw, Math.cos(l.pitch)).add(l.eye);
-  at.y += Math.sin(l.pitch);
-  return { eye: l.eye.clone(), at, fov: l.fov };
+  const to = way(l.yaw0 + l.yaw, Math.cos(l.pitch));
+  to.y = Math.sin(l.pitch);
+  const eye = lookEye(l);
+  // Stepped back, the eye looks at the point the seat's view looks at, `ahead` metres from the seat's eye along its way.
+  if (l.back > 0) to.multiplyScalar(l.ahead).add(l.eye).sub(eye).normalize();
+  return { eye, at: to.add(eye), fov: l.fov };
 }
 
 /** Puts a camera at a pose, its picture `w` × `h` CSS pixels with the middle of what the insets leave as its middle. */
@@ -124,10 +169,22 @@ export function dollyRange(fov: number, h: number, spacing: number, fitted: numb
 /** An orbit with its angles held to their limits and its distance to `range`. */
 export const heldOrbit = (o: Orbit, range: readonly [number, number]): Orbit => ({ ...o, az: clamp(o.az, -AZIMUTH, AZIMUTH), polar: clamp(o.polar, POLAR[0], POLAR[1]), dist: clamp(o.dist, range[0], range[1]) });
 
-/** A look with its turn and tilt held to their limits and its field of view to its range. */
+/** A look with its turn and tilt held to their limits, its step back to its reach, and its field of view to its range: its widest while it is stepped back. */
 export function heldLook(l: Look): Look {
   const [least, most] = fovRange(l.fov0);
-  return { ...l, yaw: clamp(l.yaw, -YAW, YAW), pitch: clamp(l.pitch, PITCH[0], PITCH[1]), fov: clamp(l.fov, least, most) };
+  const back = clamp(l.back, 0, l.backMost);
+  return { ...l, yaw: clamp(l.yaw, -YAW, YAW), pitch: clamp(l.pitch, PITCH[0], PITCH[1]), back, fov: back > 0 ? most : clamp(l.fov, least, most) };
+}
+
+/**
+ * A look zoomed by `factor`, in where it is more than 1 and out where it is less: out, its field of view widens to its
+ * widest, and then its eye steps back, `BACK_STEP` for each zoom step; in, its eye comes back to the seat's, and then
+ * its field of view narrows.
+ */
+export function zoomedLook(l: Look, factor: number): Look {
+  const widest = fovRange(l.fov0)[1];
+  if (l.back > 0 || (factor < 1 && l.fov >= widest - 1e-9)) return heldLook({ ...l, back: l.back - (BACK_STEP * Math.log(factor)) / Math.log(ZOOM_STEP) });
+  return heldLook({ ...l, fov: l.fov / factor });
 }
 
 /** The angle about Y of the centre line, from the stage's focus through the middle of the points; straight down the chart's y with no stage. */
@@ -195,6 +252,7 @@ export function fitOrbit(points: Vector3[], line: number, preset: CameraPreset, 
  * The view from a seat, looking at the stage, in a picture `w` × `h` CSS pixels with the host's insets; where that look
  * draws the middle of the stage's front edge, at the deck, lower than `EDGE_UP` of the way up the rectangle the insets
  * leave, tilted down as far as draws it there, the picture's middle being that rectangle's as `placeCamera` places it.
+ * Its eye is the seat's own, not stepped back, and steps back at most as far as `backReach` leaves inside the room.
  */
 export function seatLook(seat: GeoSeat, g: VenueGeometry, w: number, h: number, insets: VenueInsets): Look {
   const [fx, fz] = seat.facing;
@@ -219,5 +277,7 @@ export function seatLook(seat: GeoSeat, g: VenueGeometry, w: number, h: number, 
     if (ahead > 0) edge = Math.atan2(stage.top - eye.y, ahead) + Math.atan((under / (h / 2)) * Math.tan(degToRad(fov) / 2));
   }
   const d = to.sub(eye);
-  return { eye, yaw0: Math.atan2(d.x, d.z), yaw: 0, pitch: clamp(Math.min(Math.atan2(d.y, Math.hypot(d.x, d.z)), edge), PITCH[0], PITCH[1]), fov, fov0: fov, turned: false };
+  // A seat's facing is a unit way: its eye steps back along its reverse.
+  const away: readonly [number, number] = [-fx, -fz];
+  return { eye, yaw0: Math.atan2(d.x, d.z), yaw: 0, pitch: clamp(Math.min(Math.atan2(d.y, Math.hypot(d.x, d.z)), edge), PITCH[0], PITCH[1]), fov, fov0: fov, turned: false, ahead: d.length(), away, back: 0, backMost: backReach(eye, away, g.room) };
 }
