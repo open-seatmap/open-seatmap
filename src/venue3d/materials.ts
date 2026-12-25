@@ -16,10 +16,13 @@
 //   riser        #141417, roughness 0.9, its nosing #2a2a2f
 //   walls        #1a1a1e, roughness 0.9, pilasters #202025
 //   stage deck   planks over #5a432e, roughness 0.55; its fascia, the
-//                proscenium and the masking #0f0f12, roughness 1
+//                proscenium and the masking #0f0f12, roughness 1. On the
+//                lite tier the deck glows by 0.1 of its own colour and
+//                planks, the rest by 0.8 of theirs, for the light the
+//                environment gives the stage on the full tier
 //   curtain      folds from #2a2420 to #4a403a, roughness 1: a warm dark
 //                grey-brown, never red, which would read as an alarm beside
-//                the seats
+//                the seats; on the lite tier glowing by 0.8 of its folds
 //   parapet      #2b2a31, roughness 0.8, its rail glowing #7c766d at 0.4
 //
 // The renderer maps tones with three's Neutral tone mapping at an exposure of
@@ -205,8 +208,8 @@ export function* venueMaterials(): Generator<
     nosing: standard(VENUE.nosing, 0.9),
     wall: standard(VENUE.wall, 0.9),
     pilaster: standard(VENUE.pilaster, 0.9),
-    deck: new MeshStandardMaterial({ color: VENUE.deck, roughness: 0.55, map: deckMap }),
-    dark: standard(VENUE.dark, 1),
+    deck: new MeshStandardMaterial({ color: VENUE.deck, roughness: 0.55, map: deckMap, emissive: VENUE.deck, emissiveMap: deckMap, emissiveIntensity: 0 }),
+    dark: new MeshStandardMaterial({ color: VENUE.dark, roughness: 1, emissive: VENUE.dark, emissiveIntensity: 0 }),
     parapet: standard(VENUE.parapet, 0.8),
     rail: new MeshStandardMaterial({ color: VENUE.parapet, roughness: 0.8, emissive: VENUE.rail, emissiveIntensity: 0.4 }),
     // A wheelchair space's tile takes each instance's colour; a seat whose state is not known, a plain plate.
@@ -226,7 +229,7 @@ export function* venueMaterials(): Generator<
       if (curtain === undefined) {
         const map = yield* curtainFolds();
         textures.push(map);
-        curtain = new MeshStandardMaterial({ color: VENUE.white, roughness: 1, map, side: DoubleSide });
+        curtain = new MeshStandardMaterial({ color: VENUE.white, roughness: 1, map, emissive: VENUE.white, emissiveMap: map, emissiveIntensity: 0, side: DoubleSide });
         all.push(curtain);
       }
       return curtain;

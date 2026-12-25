@@ -2,9 +2,11 @@
 // renderer in software that draws the same pixels on every machine (the
 // project `chromium-webgl`), on the page of the built site that shows it: the
 // colours and the contact shadows a buyer sees, the plaques, the limits of the
-// view from a seat, the stage's edge it shows above the frame's controls, the
-// frames it draws, its frame made shorter by the foot, a browser with no
-// WebGL, a context lost, the arena's build, what it draws, and what axe finds.
+// view from a seat, the stage's edge it shows above the frame's controls, how
+// bright the lite tier draws a phone's view from the front row beside the full
+// tier, the frames it draws, its frame made shorter by the foot, a browser
+// with no WebGL, a context lost, the arena's build, what it draws, and what
+// axe finds.
 // Every other project skips these tests: they read pixels.
 //
 // A pixel is read where the test's own camera draws a point of the venue: the
@@ -137,7 +139,7 @@ function overlays(page: Page, labels: boolean): Promise<(readonly [number, numbe
   );
 }
 
-const inside = (boxes: (readonly [number, number, number, number])[], point: Point): boolean => boxes.some(([left, top, right, bottom]) => point.x >= left && point.x <= right && point.y >= top && point.y <= bottom);
+const inside = (boxes: readonly (readonly [number, number, number, number])[], point: Point): boolean => boxes.some(([left, top, right, bottom]) => point.x >= left && point.x <= right && point.y >= top && point.y <= bottom);
 
 /**
  * The size of the view, and the bands of the frame the view is fitted inside, measured as the picker measures them: at
@@ -166,7 +168,7 @@ function frameOf(page: Page): Promise<{ w: number; h: number; insets: { top: num
  * size of the view and inside the bands the frame's bar, its foot and the view's controls take (`frameOf`); and whether
  * something lies over a point of the canvas. It first holds that this camera draws three seats where the view says it does.
  */
-async function cameraOf(page: Page, zoomedOut = 0, preset: CameraPreset = 'desktop'): Promise<{ g: VenueGeometry; at: (point: Vector3) => Point; covered: (point: Point) => boolean }> {
+async function cameraOf(page: Page, zoomedOut = 0, preset: CameraPreset = 'desktop'): Promise<{ g: VenueGeometry; at: (point: Vector3) => Point; covered: (point: Point) => boolean; camera: PerspectiveCamera; frame: { w: number; h: number } }> {
   const g = await geometryOf(page);
   const frame = await frameOf(page);
   const points = fitPoints(g, captionAnchors(g));
@@ -193,7 +195,7 @@ async function cameraOf(page: Page, zoomedOut = 0, preset: CameraPreset = 'deskt
     expect(Math.hypot(mine.x - (theirs?.x ?? NaN), mine.y - (theirs?.y ?? NaN)), `the test's camera draws ${seat.id} where the view does`).toBeLessThan(0.5);
   });
   const boxes = await overlays(page, true);
-  return { g, at, covered: (point) => inside(boxes, point) };
+  return { g, at, covered: (point) => inside(boxes, point), camera, frame };
 }
 
 /** The canvas as a screenshot shows it, read in the page: the colour of each point asked for, in CSS pixels, and how many pixels are near a colour. */
@@ -530,6 +532,149 @@ for (const [frame, preset, size] of [
     test.info().annotations.push({ type: 'edge', description: where });
   });
 }
+
+/** Hides what lies over the 3D view's canvas, or shows it again: the bar, the slot, the caption, the controls, the labels, the frame's foot and the picker's. */
+async function bare(page: Page, hidden: boolean): Promise<void> {
+  await page.evaluate((on) => {
+    document.getElementById('test-bare')?.remove();
+    if (!on) return;
+    const style = document.createElement('style');
+    style.id = 'test-bare';
+    style.textContent = '#picker .sp-overlay, #picker .sp-overlay-slot, #picker .sp-venue-caption, #picker .sp-venue-controls, #picker .sp-venue-labels, #picker .sp-venue-label, #picker .sp-venue-foot, #picker .sp-foot { visibility: hidden !important; }';
+    document.head.append(style);
+  }, hidden);
+}
+
+/**
+ * The pixels where a camera draws a grid of points 0.1 m apart inside an outline of X and Z pairs, at a height: once
+ * each, those in front of it, in its `w` × `h` picture and more than 16 px in from its edges.
+ */
+function gridPixels(camera: PerspectiveCamera, w: number, h: number, outline: readonly number[], y: number): Point[] {
+  const xs = outline.filter((_, k) => k % 2 === 0);
+  const zs = outline.filter((_, k) => k % 2 === 1);
+  const found = new Map<string, Point>();
+  for (let x = Math.min(...xs) + 0.05; x < Math.max(...xs); x += 0.1) {
+    for (let z = Math.min(...zs) + 0.05; z < Math.max(...zs); z += 0.1) {
+      let within = false;
+      for (let i = 0, j = outline.length - 2; i < outline.length; j = i, i += 2) {
+        const [xi, zi, xj, zj] = [outline[i] ?? 0, outline[i + 1] ?? 0, outline[j] ?? 0, outline[j + 1] ?? 0];
+        if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) within = !within;
+      }
+      const seen = new Vector3(x, y, z).project(camera);
+      const point = { x: Math.round(((seen.x + 1) / 2) * w), y: Math.round(((1 - seen.y) / 2) * h) };
+      if (within && seen.z < 1 && point.x > 16 && point.y > 16 && point.x < w - 16 && point.y < h - 16) found.set(`${point.x} ${point.y}`, point);
+    }
+  }
+  return [...found.values()];
+}
+
+type Box = readonly [number, number, number, number];
+/** A picture of the 3D view as its canvas shows it, with nothing over it: its size, the red, green and blue of each pixel, and the boxes of what lies over it. */
+type Picture = { w: number; h: number; rgb: Buffer; boxes: Box[] };
+
+/** The picture the 3D view shows now: its canvas read with all that lies over it hidden, and the boxes of what does, of the labels too where `labels`. */
+async function pictureOf(page: Page, labels: boolean): Promise<Picture> {
+  const boxes = await overlays(page, labels);
+  await bare(page, true);
+  await pixelsOf(page);
+  await bare(page, false);
+  const read = await page.evaluate(() => {
+    const shot = window.shot as ImageData;
+    let text = '';
+    for (let k = 0; k < shot.data.length; k += 4) text += String.fromCharCode(shot.data[k] ?? 0, shot.data[k + 1] ?? 0, shot.data[k + 2] ?? 0);
+    return { w: shot.width, h: shot.height, rgb: btoa(text) };
+  });
+  return { w: read.w, h: read.h, rgb: Buffer.from(read.rgb, 'base64'), boxes };
+}
+
+/** A pixel's Rec. 709 luma, of its sRGB values from 0 to 1, and its relative luminance. */
+function lumaAt(picture: Picture, x: number, y: number): [number, number] {
+  const k = (y * picture.w + x) * 3;
+  const [r, g, b] = [picture.rgb[k] ?? 0, picture.rgb[k + 1] ?? 0, picture.rgb[k + 2] ?? 0];
+  return [(0.2126 * r + 0.7152 * g + 0.0722 * b) / 255, luminance([r, g, b])];
+}
+
+/**
+ * The mean luma and the mean relative luminance of the pixels of a picture that lie more than 16 px in from its edges
+ * (where the page shows through the frame's rounded corners) and outside the boxes given.
+ */
+function seenOf(picture: Picture, boxes: readonly Box[]): { luma: number; luminance: number; pixels: number } {
+  let [luma, light, pixels] = [0, 0, 0];
+  for (let y = 17; y < picture.h - 16; y += 1) {
+    for (let x = 17; x < picture.w - 16; x += 1) {
+      if (inside(boxes, { x, y })) continue;
+      const [one, lit] = lumaAt(picture, x, y);
+      luma += one;
+      light += lit;
+      pixels += 1;
+    }
+  }
+  return { luma: luma / pixels, luminance: light / pixels, pixels };
+}
+
+/** The mean luma of a picture at a region's pixels. */
+const regionLuma = (picture: Picture, points: readonly Point[]): number => points.reduce((sum, point) => sum + lumaAt(picture, point.x, point.y)[0], 0) / points.length;
+
+/**
+ * Theatre-50 in the phone's frame on a tier, a seat of Row C taken, so that the frame's key says Taken from the
+ * first: the whole venue as it is fitted, with the pixels of its deck (inside the stage's outline) and of the stalls'
+ * floor in front of the front row (between the stage's front edge and the line 0.6 m in front of the row's seats,
+ * across the stage's width); then the view from Stalls Row A Seat 5, as a buyer who holds the seat sees it. From that
+ * seat no floor is in the picture, the deck's fascia filling it under the deck, so the deck and the floor are read over
+ * the whole venue.
+ */
+async function phoneFrontRow(page: Page, tier: 'full' | 'lite'): Promise<{ venue: Picture; seat: Picture; deck: Point[]; floor: Point[] }> {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 390, height: 760 });
+  await open(page, `chart=theatre-50&tier=${tier}&view=venue3d&taken=S1-C-9`);
+  await settled(page);
+  expect((await inspect(page)).tier).toBe(tier);
+  const g = await geometryOf(page);
+  const stage = g.stage;
+  if (stage === null) throw new Error('no stage');
+  const front = seatOf(g, 'S1-A-5');
+  const [ax, az, bx, bz] = stage.front;
+  const [ux, uz] = stage.upstage;
+  const toRow = (front.x - ax) * -ux + (front.z - az) * -uz - 0.6;
+  // The whole venue, through the test's camera of it, which first holds that it draws the seats where the view does.
+  const { camera, frame } = await cameraOf(page, 0, 'phone');
+  const deck = gridPixels(camera, frame.w, frame.h, stage.outline, stage.top);
+  const floor = gridPixels(camera, frame.w, frame.h, [ax, az, bx, bz, bx - ux * toRow, bz - uz * toRow, ax - ux * toRow, az - uz * toRow], g.room.floor);
+  const venue = await pictureOf(page, true);
+  // The view from the seat, as the view tilts it.
+  await hold(page, 'S1-A-5');
+  await expect.poll(async () => (await inspect(page)).mode).toBe('seat');
+  await settled(page);
+  const { w, h, insets } = await frameOf(page);
+  const look = seatLook(front, g, w, h, insets);
+  expect(Math.abs((await inspect(page)).pitch - look.pitch), 'the view tilts as the test does, with the same bands').toBeLessThan(1e-9);
+  const seat = await pictureOf(page, false);
+  expect((await inspect(page)).tier).toBe(tier);
+  return { venue, seat, deck, floor };
+}
+
+test("on the lite tier, a phone's view from Stalls Row A Seat 5 is about as bright as on the full tier: the mean luma of its picture within 15% of the full tier's, the whole venue no brighter than the full tier's, and its deck brighter than the stalls' floor", async ({ page }) => {
+  const full = await phoneFrontRow(page, 'full');
+  const lite = await phoneFrontRow(page, 'lite');
+  // From the seat, what the buyer sees of both tiers' pictures: the same pixels of each, outside what lies over either.
+  // Over the whole venue, the whole of each picture: its labels, which lie over the chairs, may stand elsewhere.
+  const over = [...full.seat.boxes, ...lite.seat.boxes];
+  const seen = {
+    seat: { full: seenOf(full.seat, over), lite: seenOf(lite.seat, over) },
+    venue: { full: seenOf(full.venue, []), lite: seenOf(lite.venue, []) },
+    deck: { full: regionLuma(full.venue, full.deck), lite: regionLuma(lite.venue, lite.deck), pixels: lite.deck.length },
+    floor: { full: regionLuma(full.venue, full.floor), lite: regionLuma(lite.venue, lite.floor), pixels: lite.floor.length },
+  };
+  const said = JSON.stringify(seen);
+  test.info().annotations.push({ type: 'luma', description: said });
+  console.log(`front row luma: ${said}`);
+  expect(seen.seat.full.pixels, said).toBeGreaterThan(30_000);
+  expect(seen.venue.full.pixels, said).toBeGreaterThan(30_000);
+  expect(Math.min(seen.deck.pixels, seen.floor.pixels), said).toBeGreaterThanOrEqual(30);
+  expect(Math.abs(seen.seat.lite.luma / seen.seat.full.luma - 1), said).toBeLessThanOrEqual(0.15);
+  expect(seen.venue.lite.luma, said).toBeLessThanOrEqual(seen.venue.full.luma);
+  expect(seen.deck.lite, said).toBeGreaterThan(seen.floor.lite);
+});
 
 test('no frame is drawn while idle, and under reduced motion the pulse ring adds none', async ({ page }) => {
   await open(page, 'chart=theatre-50&tier=lite&view=venue3d');

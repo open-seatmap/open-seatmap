@@ -129,8 +129,16 @@ const POINT_STEP = 500;
 const TABLE_STEP = 20;
 /** How many of the room's pilasters are made between two steps. */
 const PILASTER_STEP = 100;
-/** How much of its own colour the carpet glows by on the lite tier, for the light the full tier's environment gives the floor. */
+/**
+ * How much of its own colour the carpet glows by on the lite tier, for the light the full tier's environment gives the
+ * floor; and the stage's dressing, for the light it gives the stage: the deck, which the stage key lights already, a
+ * little, so that it keeps about 3 times the luminance of the stalls' floor, and the back curtain, the deck's fascia,
+ * the proscenium and the masking as much as the carpet. On theatre-50, in the phone's frame, the view from Stalls Row
+ * A Seat 5 on the lite tier then has 100% of the full tier's mean luma, where it had 61%.
+ */
 const LITE_FLOOR_GLOW = 0.8;
+const LITE_DECK_GLOW = 0.1;
+const LITE_DRESSING_GLOW = 0.8;
 const PLATE = 0;
 const CHAIR = 1;
 const TILE = 2;
@@ -353,6 +361,7 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
 
   // The stage: its deck, and for a stage at the end of the room its extension, proscenium, masking, curtain and lighting bar.
   const { stage } = geometry;
+  let backCurtain: MeshStandardMaterial | null = null;
   if (stage !== null) {
     const at = levelOf(stage.levelId);
     add(at, 'stage', prism(stage.outline, stage.base, stage.top), [materials.deck, materials.dark]);
@@ -380,11 +389,11 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
       }
       add(at, 'proscenium', mergeGeometries(parts), materials.dark);
       for (const part of parts) part.dispose();
-      const folds = yield* materials.curtain();
+      backCurtain = yield* materials.curtain();
       const [ex, ez, fx, fz] = arch.curtain;
       const span = Math.hypot(fx - ex, fz - ez);
       const curtain = new PlaneGeometry(span, arch.height).translate(0, arch.height / 2, 0).rotateY(angle).translate((ex + fx) / 2, stage.top, (ez + fz) / 2);
-      add(at, 'curtain', curtain, folds);
+      add(at, 'curtain', curtain, backCurtain);
     }
   }
 
@@ -840,8 +849,11 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
   function applyTier(next: Tier): void {
     tier = next;
     lights.setShadows(next === 'full', renderer);
-    // The lite tier has no environment, whose light lifts the floor on the full tier: the carpet glows instead.
+    // The lite tier has no environment, whose light lifts the floor and the stage on the full tier: the carpet and the
+    // stage's dressing glow instead.
     materials.carpet.emissiveIntensity = next === 'lite' ? LITE_FLOOR_GLOW : 0;
+    materials.deck.emissiveIntensity = next === 'lite' ? LITE_DECK_GLOW : 0;
+    for (const dressing of [materials.dark, backCurtain]) if (dressing !== null) dressing.emissiveIntensity = next === 'lite' ? LITE_DRESSING_GLOW : 0;
     const before = seatMaterial;
     seatMaterial = upholstery(next, house);
     for (const bucket of buckets) bucket.chairs.material = seatMaterial;

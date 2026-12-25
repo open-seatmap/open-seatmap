@@ -122,6 +122,40 @@ describe('the materials', () => {
     lite.scene.dispose();
   });
 
+  it("on the lite tier the stage's dressing glows by its own colour too, for the light the environment gives it on the full tier, where it does not glow: the deck by 0.1 of its colour and planks, the back curtain by 0.8 of its folds, and the fascia, the proscenium and the masking by 0.8 of theirs; a change of tier moves it", () => {
+    const full = lit('full');
+    const lite = lit('lite');
+    /** Each surface of the stage's dressing as it glows: its colour, whether it glows through its own map, and by how much. */
+    const glows = (r: Built): Record<string, [string, boolean, number]> => {
+      const found: Record<string, [string, boolean, number]> = {};
+      const look = (name: string, material: MeshStandardMaterial): void => {
+        found[name] = [`#${material.emissive.getHexString()}`, material.emissiveMap !== null && material.emissiveMap === material.map, material.emissiveIntensity];
+      };
+      const mesh = (name: string): Mesh => {
+        const one = r.scene.scene.getObjectByName(name);
+        if (one === undefined) throw new Error(`no ${name}`);
+        return one as Mesh;
+      };
+      const [deck, fascia] = mesh('stage').material as MeshStandardMaterial[];
+      if (deck === undefined || fascia === undefined) throw new Error('the stage has no deck or fascia');
+      look('deck', deck);
+      look('fascia', fascia);
+      look('curtain', mesh('curtain').material as MeshStandardMaterial);
+      look('proscenium', mesh('proscenium').material as MeshStandardMaterial);
+      return found;
+    };
+    const glowing = { deck: ['#5a432e', true, 0.1], fascia: ['#0f0f12', false, 0.8], curtain: ['#ffffff', true, 0.8], proscenium: ['#0f0f12', false, 0.8] };
+    const unlit = Object.fromEntries(Object.entries(glowing).map(([name, [colour, mapped]]) => [name, [colour, mapped, 0]]));
+    expect(glows(lite)).toEqual(glowing);
+    expect(glows(full)).toEqual(unlit);
+    full.scene.setTier('lite');
+    expect(glows(full)).toEqual(glowing);
+    lite.scene.setTier('full');
+    expect(glows(lite)).toEqual(unlit);
+    full.scene.dispose();
+    lite.scene.dispose();
+  });
+
   it('the curtain is drawn in folds from #2a2420 to #4a403a, warm dark grey-brown, never red', () => {
     const r = lit('full');
     const curtain = r.scene.scene.getObjectByName('curtain') as Mesh | undefined;
