@@ -77,7 +77,8 @@
 // chair and ring are not drawn while its eye is at the seat, where the camera
 // sits; stepped back from it, they are, in the seat's state, as every other
 // seat's: held, the yours colour, glowing 0.25, and the ring; releasing, free
-// or taken, as such. No plaque is.
+// or taken, as such. No plaque is: the view's pin, a label of the page, stands
+// over the chair of a seat held (`labels.ts`).
 
 import {
   BoxGeometry,
@@ -211,13 +212,16 @@ function widened(edges: Edges, degrees: number): Edges {
   return [turn(edges[0], -degrees), turn(edges[1], degrees), turn(edges[2], -degrees), turn(edges[3], degrees)];
 }
 
-/** Flat triangles, each with its normal, gathered into one geometry, a quad at a time. */
+/**
+ * Flat triangles, each with its normal, gathered into one geometry, a quad at a time: `quad` takes a quad a, b, c, d,
+ * wound to face `normal`, its UV where it is, in metres. (A comment on a method would be kept in the built file, which
+ * the size budget counts.)
+ */
 class Surfaces {
   private readonly points: number[] = [];
   private readonly normals: number[] = [];
   private readonly uvs: number[] = [];
 
-  /** A quad a, b, c, d, wound to face `normal`. Its UV is where it is, in metres. */
   quad(a: V3, b: V3, c: V3, d: V3, normal: V3): void {
     const u: V3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     const v: V3 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];

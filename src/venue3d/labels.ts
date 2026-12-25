@@ -1,7 +1,8 @@
 // The words over the venue: elements of the page in the view's own layer,
 // which is hidden from a screen reader (the list says the same), placed at
-// the point each names whenever a frame is drawn, and only over the whole
-// venue: none in the view from a seat.
+// the point each names whenever a frame is drawn, over the whole venue; in
+// the view from a seat, only the buyer's pins, and only while its eye is
+// stepped back from the seat's own, where the seat's own chair is drawn.
 //
 //   yours     the host's word for the buyer's seat, 1.05 m over its floor;
 //             of several that overlap, the most recently held one's
@@ -88,9 +89,11 @@ export interface LabelScene {
   /** The band highlighted (`PickerState.highlight`), and the band a place is sold in. */
   highlight: string | null;
   categoryOf: (placeId: string) => string | undefined;
+  /** Whether the view from a seat is stepped back: the pins alone, then. */
+  back?: boolean;
 }
 
-/** The labels to show over the whole venue, every one whose point is on the picture. */
+/** The labels to show over the whole venue, or the pins alone stepped back from a seat, every one whose point is on the picture. */
 export function labelSpots(s: LabelScene): LabelSpot[] {
   const spots: LabelSpot[] = [];
   const put = (key: string, kind: LabelKind, parts: readonly string[], point: Vector3, alpha = 1): void => {
@@ -102,6 +105,7 @@ export function labelSpots(s: LabelScene): LabelSpot[] {
     const point = over(s.seats.get(id), 1.05);
     if (point !== null) put(`yours:${id}`, 'yours', [s.words.yours], point);
   }
+  if (s.back) return spots;
   const hovered = s.hover === null ? null : over(s.seats.get(s.hover), 1.1);
   if (hovered !== null && s.hover !== null) put('tooltip', 'tooltip', [s.words.tooltip(s.hover)], hovered);
   const stage = s.g.stage;

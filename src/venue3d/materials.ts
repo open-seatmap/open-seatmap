@@ -200,6 +200,8 @@ export function* venueMaterials(): Generator<
   deckMap.repeat.set(0.25, 0.25);
   const radial = yield* radialSpot();
   const textures = [carpetMap, deckMap, radial];
+  // A wheelchair space's tile takes each instance's colour; a seat whose state is not known, a plain plate. (A comment
+  // among the properties below would be kept in the built file, which the size budget counts.)
   const made = {
     frame: standard(VENUE.frame, 0.55, 0.1),
     carpet: new MeshStandardMaterial({ color: VENUE.carpet, roughness: 0.95, map: carpetMap, emissive: VENUE.carpet, emissiveIntensity: 0 }),
@@ -212,7 +214,6 @@ export function* venueMaterials(): Generator<
     dark: new MeshStandardMaterial({ color: VENUE.dark, roughness: 1, emissive: VENUE.dark, emissiveIntensity: 0 }),
     parapet: standard(VENUE.parapet, 0.8),
     rail: new MeshStandardMaterial({ color: VENUE.parapet, roughness: 0.8, emissive: VENUE.rail, emissiveIntensity: 0.4 }),
-    // A wheelchair space's tile takes each instance's colour; a seat whose state is not known, a plain plate.
     tile: standard(VENUE.white, 0.9),
     plate: standard(VENUE.plate, 0.9),
     step: new MeshBasicMaterial({ color: VENUE.step }),

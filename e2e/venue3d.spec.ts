@@ -21,7 +21,7 @@ import { Box3, PerspectiveCamera, Vector3 } from 'three';
 import type { CameraPreset, Picker, PickerState, PickerView, VenueFailureCode, VenueStatus, VenueView } from '../src/picker/index';
 import { formatString, type StringKey } from '../src/picker/strings';
 import { CHAIR_TOP, chairFit } from '../src/venue3d/chair';
-import { centreLine, fitOrbit, fitPoints, lookPose, orbitPose, placeCamera, seatLook } from '../src/venue3d/camera';
+import { ZOOM_STEP, centreLine, fitOrbit, fitPoints, lookPose, orbitPose, placeCamera, seatLook, zoomedLook } from '../src/venue3d/camera';
 import { buildVenueGeometry, type GeoSeat, type VenueGeometry } from '../src/venue3d/geometry';
 import { resolveHeights } from '../src/venue3d/heights';
 import { captionAnchors } from '../src/venue3d/labels';
@@ -530,6 +530,75 @@ for (const [frame, preset, size] of [
     expect(edge.y, where).toBeGreaterThan(insets.top);
     for (const control of controls) expect(edge.y, `${control.name}: ${where}`).toBeLessThan(control.top);
     test.info().annotations.push({ type: 'edge', description: where });
+  });
+
+  test(`in ${frame}, stepped back from Stalls Row A Seat 5, held, the pin stands over the seat's own chair as over the whole venue, under the caption and the controls, and is gone at the seat's own eye`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.setViewportSize(size);
+    await open(page, 'chart=theatre-50&tier=lite&view=venue3d');
+    await settled(page);
+    await hold(page, 'S1-A-5');
+    await expect.poll(async () => (await inspect(page)).mode).toBe('seat');
+    await settled(page);
+    // The labels shown, each with its box on the view's canvas and the words it says.
+    const shown = (): Promise<{ kind: string; text: string; left: number; top: number; right: number; bottom: number }[]> =>
+      page.evaluate((selector) => {
+        const origin = (document.querySelector(selector) as HTMLElement).getBoundingClientRect();
+        return [...document.querySelectorAll<HTMLElement>('#picker .sp-venue-label')]
+          .filter((label) => label.style.getPropertyValue('visibility') === 'visible')
+          .map((label) => {
+            const box = label.getBoundingClientRect();
+            return { kind: label.className, text: label.textContent ?? '', left: box.left - origin.left, top: box.top - origin.top, right: box.right - origin.left, bottom: box.bottom - origin.top };
+          });
+      }, VIEW);
+    expect(await shown()).toEqual([]);
+    // Three steps out, by the key, as the walk took them: the eye steps back from the seat's.
+    await page.locator(VIEW).focus();
+    for (let press = 0; press < 3; press += 1) await page.keyboard.press('-');
+    await settled(page);
+    const g = await geometryOf(page);
+    const { w, h, insets } = await frameOf(page);
+    const seat = seatOf(g, 'S1-A-5');
+    let look = seatLook(seat, g, w, h, insets);
+    for (let press = 0; press < 3; press += 1) look = zoomedLook(look, 1 / ZOOM_STEP);
+    expect(look.back).toBeGreaterThan(0);
+    const camera = new PerspectiveCamera();
+    placeCamera(camera, lookPose(look), w, h, insets, 1000);
+    const seen = new Vector3(seat.x, seat.floor + 1.05, seat.z).project(camera);
+    const point = { x: ((seen.x + 1) / 2) * w, y: ((1 - seen.y) / 2) * h };
+    // The pin alone, its words the host's, its foot's middle, where its arrow points down from, at its point 1.05 m over
+    // the seat's floor, as over the whole venue.
+    const [pin, ...more] = await shown();
+    const where = JSON.stringify({ pin, point, w, h, insets });
+    expect(more, where).toEqual([]);
+    expect([pin?.kind, pin?.text], where).toEqual(['sp-venue-label sp-venue-label-yours', text('seat.yours')]);
+    expect(Math.abs(((pin?.left ?? NaN) + (pin?.right ?? NaN)) / 2 - point.x), where).toBeLessThan(1);
+    expect(Math.abs((pin?.bottom ?? NaN) - point.y), where).toBeLessThan(1);
+    test.info().annotations.push({ type: 'pin', description: where });
+    // The caption and the controls lie over the labels, as over the whole venue: the pin moved under the middle of each
+    // is not what the page finds there, either taking the pointer for the test (the caption and the labels take none).
+    const under = await page.evaluate(() => {
+      const label = [...document.querySelectorAll<HTMLElement>('#picker .sp-venue-label-yours')].find((one) => one.style.getPropertyValue('visibility') === 'visible');
+      const layer = label?.parentElement?.getBoundingClientRect();
+      if (label === undefined || layer === undefined) return null;
+      label.style.setProperty('pointer-events', 'auto');
+      return [...document.querySelectorAll<HTMLElement>('#picker .sp-venue-caption, #picker .sp-venue-controls button')]
+        .filter((part) => part.offsetParent !== null && getComputedStyle(part).visibility !== 'hidden')
+        .map((part) => {
+          part.style.setProperty('pointer-events', 'auto');
+          const box = part.getBoundingClientRect();
+          const [x, y] = [box.left + box.width / 2, box.top + box.height / 2];
+          label.style.setProperty('transform', `translate(${x - layer.left - label.offsetWidth / 2}px, ${y - layer.top - label.offsetHeight / 2}px)`);
+          const found = document.elementFromPoint(x, y);
+          return [part.className, found !== null && part.contains(found), found !== null && label.contains(found)] as const;
+        });
+    });
+    expect(under?.length).toBeGreaterThanOrEqual(3);
+    expect(under?.filter(([, covered, pinned]) => !covered || pinned)).toEqual([]);
+    // Three steps in bring the eye back to the seat's own: no label.
+    for (let press = 0; press < 3; press += 1) await page.keyboard.press('+');
+    await settled(page);
+    expect(await shown()).toEqual([]);
   });
 }
 

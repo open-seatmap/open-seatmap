@@ -53,7 +53,9 @@
 //   35%, fading over the flight in and back over the flight out. The seat's
 //   own chair is not drawn while the eye is at the seat; stepped back, from
 //   the first frame of the step out until a step in lands at the seat, it is,
-//   in the seat's state, with its ring where the seat is held.
+//   in the seat's state, with its ring where the seat is held, and the pin
+//   of each seat held stands over its chair as over the whole venue, at
+//   every frame, the only label of the view from a seat.
 // - While a band is highlighted, the captions of the places sold in another
 //   band are at 40%, and the chairs of the seats sold in another band are
 //   dimmed, by the map's rule: a place is sold in the band the map's overlay
@@ -459,7 +461,9 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     const stageLabel = stage ? state.index?.levels.find((level) => level.id === stage.levelId)?.shapes?.[stage.shapeIndex]?.label : undefined;
     const levels = shownLevels();
     const highlight = (state as Shown).highlight ?? null;
-    labels.draw(g !== null && labelled() ? labelSpots({ g, anchors, seats, words: options.words, camera, w, h, shown: (id) => levels.has(id), held, hover, stageLabel, highlight, categoryOf }) : []);
+    // Stepped back from a seat, the pins of the seats held, the seat's own among them, as the whole venue shows them.
+    const back = steppedBack();
+    labels.draw(g !== null && (back || labelled()) ? labelSpots({ g, anchors, seats, words: options.words, camera, w, h, shown: (id) => levels.has(id), held, hover, stageLabel, highlight, categoryOf, back }) : []);
     if (!ready) {
       ready = true;
       options.onReady();

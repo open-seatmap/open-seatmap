@@ -10,7 +10,7 @@ import { sample } from '../picker/rig.test';
 import { placeCamera } from './camera';
 import { LABELS_MOST, ROW_LETTERS_PX, captionAnchors, createLabels, labelSpots, stagePoint, type LabelSpot } from './labels';
 import { COLOURS, expectColour, instanceOf, seatOf, stateOf, type Built } from './scene-rig.test';
-import { WORDS, drag, drawnAt, expectAt, geometryOf, labelAt, mounted, shownLabels, wheel, type Mounted } from './view-rig.test';
+import { WORDS, drag, drawnAt, expectAt, geometryOf, key, labelAt, mounted, shownLabels, wheel, type Mounted } from './view-rig.test';
 
 vi.mock('three', async (importOriginal) => {
   const three = await importOriginal<typeof import('three')>();
@@ -236,6 +236,74 @@ describe('the labels', () => {
     expect([...layer.children].map((label) => (label as HTMLElement).style.getPropertyValue('transform'))).toEqual(['translate(560px, 10px)', 'translate(860px, 80px)', 'translate(260px, 80px)']);
     createLabels(layer).draw([{ key: 'tooltip', kind: 'tooltip', parts: ['Seat'], x: 300, y: 19 }]);
     expect((layer.lastElementChild as HTMLElement).style.getPropertyValue('transform')).toBe('translate(260px, 19px)');
+  });
+
+  it("stepped back, the view from a held seat shows the pin over the seat's own chair, as the whole venue does, at every frame as the eye moves, and nothing else; none at the seat's own eye, and none once a step in lands there: on theatre-50 at Stalls Row A Seat 5, in the desktop frame and the phone frame, with motion reduced and not", async () => {
+    for (const [preset, size] of [
+      ['desktop', [758, 662]],
+      ['phone', [356, 494]],
+    ] as const) {
+      for (const reduced of [false, true]) {
+        const what = `${preset}${reduced ? ', motion reduced' : ''}`;
+        const m = await mounted(THEATRE, { preset, size, held: ['S1-A-5'], reduced, state: stateOf(THEATRE) });
+        ended.push(() => m.view.dispose());
+        const seat = seatOf(geometryOf(m.state()), 'S1-A-5');
+        const own = new Vector3(seat.x - seat.facing[0] * 0.1, seat.floor + 1.15, seat.z - seat.facing[1] * 0.1);
+        // The pin's point, 1.05 m over the seat's floor, where the last frame's camera draws it; `null` off the picture.
+        const point = new Vector3(seat.x, seat.floor + 1.05, seat.z);
+        const drawn = (): [number, number] | null => {
+          const seen = point.clone().project(m.camera());
+          const [x, y] = drawnAt(m.camera(), point, size[0], size[1]);
+          return seen.z > -1 && seen.z < 1 && x >= 0 && x <= size[0] && y >= 0 && y <= size[1] ? [x, y] : null;
+        };
+        // What the labels say after a frame: the pin where its point is drawn, and nothing else, or nothing at all.
+        const pins = (): string => {
+          const shown = shownLabels(m.view);
+          const [pin, ...more] = shown;
+          if (pin === undefined) return 'none';
+          const [x, y] = labelAt(pin);
+          const at = drawn();
+          return more.length === 0 && pin.classList.contains('sp-venue-label-yours') && at !== null && Math.hypot(x - at[0], y - at[1]) < 0.01 ? 'pin' : `astray: ${shown.map((label) => label.className).join(', ')} at ${x}, ${y} for ${String(at)}`;
+        };
+        const stepped = (): boolean => m.eye().distanceTo(own) > 1e-6;
+        m.view.show('seat', 'S1-A-5');
+        await m.advance(1600);
+        expect([stepped(), pins()], what).toEqual([false, 'none']);
+        // Out, a step at a time, each landed, then frame by frame through the next: at the seat's own eye, no pin; once
+        // the eye leaves it, the pin, wherever its point is on the picture, at every frame.
+        const seen: string[] = [];
+        for (let press = 0; press < 4; press += 1) {
+          key(m.view, '-');
+          for (let t = 0; t < 400; t += 16) {
+            await m.advance(16);
+            const now = pins();
+            seen.push(now);
+            expect(now, `${what}: out ${press + 1}, ${t} ms`).toBe(stepped() ? (drawn() === null ? 'none' : 'pin') : 'none');
+          }
+        }
+        expect(stepped(), what).toBe(true);
+        expect(pins(), what).toBe('pin');
+        expect(seen.filter((one) => one === 'pin').length, what).toBeGreaterThan(reduced ? 20 : 40);
+        // A turn moves the eye, and the pin with it.
+        const before = labelAt(shownLabels(m.view, 'yours')[0] as HTMLElement);
+        key(m.view, 'ArrowLeft');
+        await m.advance(50);
+        expect(pins(), what).toBe('pin');
+        expect(labelAt(shownLabels(m.view, 'yours')[0] as HTMLElement)[0], what).toBeGreaterThan(before[0] + 1);
+        // In: the pin stays while the eye is away from the seat's own, on the way in too, and is gone once it lands there.
+        for (let press = 0; press < 4; press += 1) {
+          key(m.view, '+');
+          for (let t = 0; t < 400; t += 16) {
+            await m.advance(16);
+            expect(pins(), `${what}: in ${press + 1}, ${t} ms`).toBe(stepped() ? (drawn() === null ? 'none' : 'pin') : 'none');
+          }
+        }
+        expect([stepped(), pins()], what).toEqual([false, 'none']);
+        await m.advance(2000);
+        expect(pins(), what).toBe('none');
+        m.view.dispose();
+      }
+    }
   });
 
   it("under a band's highlight, every other band's captions are at 40%, by the category the map sells a place in, else the chart's; the pin, the stage and the rows' letters stay whole", async () => {
