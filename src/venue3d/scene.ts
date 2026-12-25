@@ -30,7 +30,9 @@
 // venue sorts nothing, and leaves no chair out until it lands.
 // On a flight from one seat to another, until it lands, no chair is left out:
 // each goes by its distance from the eye it left, the 1,200 nearest at most
-// in full detail.
+// in full detail; and on a venue built while the camera flies to a seat,
+// from another or from the whole venue, by the nearer of the eye drawn last
+// and the eye it goes to (`rebucket` with `all`).
 //
 // In the view from a seat on the lite tier, a chair within `LITE_NEAR` of the
 // eye goes by its distance, wherever it stands, behind the eye too; a farther
@@ -133,9 +135,10 @@ export interface VenueScene {
   /**
    * Puts each chair in the bucket of its distance from the camera, and the plaques at its pitch: when the camera settles,
    * not at each frame. In the view from a seat, by what the eye sees, and only where that changed; with `from`, the
-   * camera at the other end of a zoom's flight, by what either sees, for each frame of the flight between.
+   * camera at the other end of a flight within that view, by what either sees, for each frame of the flight between;
+   * and with `all`, on the way to another seat, by the nearer of their eyes, with no chair left out.
    */
-  rebucket(camera: PerspectiveCamera, from?: PerspectiveCamera): void;
+  rebucket(camera: PerspectiveCamera, from?: PerspectiveCamera, all?: boolean): void;
   /** In the view from a seat, while the camera turns: sorts the chairs again where the look left the margin they were sorted for; answers whether it did. */
   track(camera: PerspectiveCamera): boolean;
   /** The house lights' share: 1 normally, 0.35 in the view from a seat. */
@@ -1028,7 +1031,7 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
       for (const [id, group] of levels) group.visible = shown.has(id);
       assign();
     },
-    rebucket(camera, from) {
+    rebucket(camera, from, all) {
       eye = camera.getWorldPosition(new Vector3());
       camera.getWorldDirection(forward);
       focal = renderer.getSize(new Vector2()).y / 2 / Math.tan((camera.getEffectiveFOV() * Math.PI) / 360);
@@ -1038,6 +1041,7 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
         const kept = sight;
         if (!from && kept && !kept.from && edges.every((tangent, k) => Math.abs(tangent - (kept.edges[k] as number)) < 1e-9) && within(kept, camera)) return;
         sight = { ...sightOf(camera), from: from && sightOf(from) };
+        if (all) sight.wide = null;
       } else sight = null;
       assign();
     },

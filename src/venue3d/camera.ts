@@ -256,11 +256,8 @@ function solidsNear(g: VenueGeometry, [x0, z0, x1, z1]: readonly [number, number
   const unders = new Map(g.parapets.map((parapet) => [parapet.placeId, parapet.under]));
   for (const tread of g.treads) {
     const deep = Math.max(tread.front, tread.back, CHAIR_BEHIND);
-    let [a, b, c, d] = [Infinity, Infinity, -Infinity, -Infinity];
-    for (let k = 0; k + 1 < tread.path.length; k += 2) {
-      const [x, z] = [tread.path[k] ?? 0, tread.path[k + 1] ?? 0];
-      [a, b, c, d] = [Math.min(a, x), Math.min(b, z), Math.max(c, x), Math.max(d, z)];
-    }
+    // The box of the tread's line, as of a polygon's points.
+    const [a, b, c, d] = partOf(tread.path).box;
     if (a - deep > x1 || c + deep < x0 || b - deep > z1 || d + deep < z0) continue;
     const below = unders.get(tread.placeId);
     const under = below === undefined ? tread.bottom : below.kind === 'block' ? below.bottom : Math.min(tread.bottom, below.bottom);

@@ -6,7 +6,8 @@
 //   turn of the event loop between them, so that the page never waits long. It is built again,
 //   the same way, when the state has a section the built venue does not, as
 //   a split chart's does once a section is read; the old scene is drawn until
-//   the new one is done. The view from a seat the camera is at or flies to
+//   the new one is done, and a flight under way sorts the new one's chairs at
+//   its first frame on it. The view from a seat the camera is at or flies to
 //   then finds its way back again (`stepBack`), as a section read may stand
 //   behind it at a height of its own, which it does not have unread: where
 //   that moves the eye, or a zoom flies along the old way, the eye flies to
@@ -286,13 +287,13 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
    * lights' shares it goes between, for a flight within one seat's view that seat's eye (`within`), and the venue its
    * chairs were sorted on for it (`sorted`).
    */
-  let trip: { path: (share: number) => Pose; look: ((share: number) => Look) | null; at: number; t0: number; ms: number; to: Cam; lights: readonly [number, number] | null; within: Vector3 | null; sorted: VenueScene | null } | null = null;
+  let trip: { path: (share: number) => Pose; look: ((share: number) => Look) | null; at: number; t0: number; ms: number; to: Cam; lights: readonly [number, number] | null; within: Vector3 | false; sorted: VenueScene | false | null } | null = null;
   /**
    * A flight `halt` stopped: the pose it drew last, and the look where it was a zoom of the view from a seat, which the
    * move that stopped it flies on from; how long it had left, the house lights' share it went to, and the eye of the
    * seat whose view it flew within.
    */
-  let resume: { pose: Pose; look: Look | null; ms: number; lights: number | undefined; within: Vector3 | null } | null = null;
+  let resume: { pose: Pose; look: Look | null; ms: number; lights: number | undefined; within: Vector3 | false } | null = null;
   let wanted: { mode: 'overview' | 'seat'; id: string | undefined } | null = null;
   let house = 1;
   let hover: string | null = null;
@@ -411,19 +412,22 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
         // A flight's time runs from its first frame.
         if (flying.t0 < 0) flying.t0 = t;
         // A flight within one seat's view, a zoom step, a turn that stops one, a flight to a way back found again on a
-        // venue built since or a turn or a step that stops that one, sorts the chairs, once, before its first frame, and
-        // again on a venue built while it flies, for what the eye sees at either end of it, from the pose drawn last: the
-        // picture at each frame between holds no chair that both leave out, where the picture at one end alone, turned,
-        // left out those beside and behind the eye at the other end, a turn kept the sort of the step it stopped, and a
-        // venue built since, never sorted, drew every chair at the least detail until the flight landed. Every other
-        // flight leaves no chair out until it lands.
-        if (flying.within && flying.sorted !== scene) {
+        // venue built since or a turn or a step that stops that one, sorts the chairs, once, before its first frame, for
+        // what the eye sees at either end of it, from the pose drawn last: the picture at each frame between holds no chair
+        // that both leave out, where the picture at one end alone, turned, left out those beside and behind the eye at the
+        // other end, and a turn kept the sort of the step it stopped. Every other flight leaves no chair out until it
+        // lands. Every flight sorts them again, once, at its first frame on a venue built while it flies, which was never
+        // sorted and drew every chair at the least detail until the flight landed: a flight within one seat's view as at
+        // its start; one to another seat, from the whole venue too, by the nearer of the eye drawn last and the eye it
+        // goes to, as one from seat to seat goes by the eye it left, leaving none out; one to the whole venue by the
+        // distance from the eye drawn last, as the whole venue goes by its own.
+        if (flying.sorted !== scene) {
           flying.sorted = scene;
           paint();
           place(flying.path(flying.at));
           const at = camera.clone();
           place(poseOf(flying.to));
-          scene.rebucket(at, camera);
+          scene.rebucket(at, camera, !flying.within);
         }
         const share = flying.ms > 0 ? (t - flying.t0) / flying.ms : 1;
         flying.at = Math.min(1, share);
@@ -481,7 +485,7 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     const look = seat && start?.heights === to.look.heights ? lookFlight(start, to.look, ease) : null;
     const end = lights ?? from?.lights;
     const begin = from?.pose ?? poseOf(cam);
-    trip = { path: look === null ? flight(begin, poseOf(to), ease, raise) : (share) => lookPose(look(share)), look, at: 0, t0: -1, ms: options.reducedMotion() ? 0 : ms, to, lights: end === undefined ? null : [house, end], within: seat ? to.look.eye : null, sorted: null };
+    trip = { path: look === null ? flight(begin, poseOf(to), ease, raise) : (share) => lookPose(look(share)), look, at: 0, t0: -1, ms: options.reducedMotion() ? 0 : ms, to, lights: end === undefined ? null : [house, end], within: seat && to.look.eye, sorted: !seat && scene };
     tell();
     request();
   }

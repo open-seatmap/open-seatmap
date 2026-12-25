@@ -10,11 +10,14 @@ import type { PickerState } from '../picker/index';
 import { rig, sample } from '../picker/rig.test';
 import { generateArena } from '../samples/arena';
 import { lookEye, orbitPose, seatLook } from './camera';
+import { triangles } from './chair';
+import { FLIGHT_MS } from './flight';
 import type { VenueGeometry } from './geometry';
 import { PICTURE_DRAWS, gpu, lastRenderer } from './gl-rig.test';
 import { mountVenueView } from './index';
 import { COLOURS, expectColour, frontAndBack, house, instanceSeats, named, seatOf, stateOf } from './scene-rig.test';
 import { resolveHeights } from './heights';
+import { TRIANGLE_CAP } from './scene';
 import { INSETS, T0, WORDS, drag, expectAt, fittedOf, geometryOf, instancesOf, key, mounted, pointer, type Mounted } from './view-rig.test';
 import { sampleSteps } from './view';
 
@@ -765,6 +768,84 @@ describe('the view', () => {
           m.view.dispose();
         }
       }
+    }
+  });
+
+  it("a section read while the camera flies from the whole venue to a seat, from seat to seat, out to the whole venue or in the opening dolly draws the venue built then, from its first frame, by its distance from the frame drawn last and from the eye of the seat the flight goes to, leaving no chair out, and under the tier's cap, on either tier: on two sections of 15 seats behind a stage 6 m wide, the one behind raised 1.5 m and read 100 ms into each flight, no frame of the new venue draws every chair at the least detail or leaves out a chair in its picture; on the house of 3,200, its side blocks read 100 ms into a flight from Seat 20 to Seat 30 of the middle block's 20th row, none either, and each frame draws at most the tier's cap", async () => {
+    /** What the scene of the last frame draws, in the picture or not: each mesh shown, by its instances. */
+    const drawnTriangles = (m: Mounted): number => {
+      let sum = 0;
+      m.scene().traverseVisible((object) => {
+        if ((object as Mesh).isMesh) sum += triangles((object as Mesh).geometry) * ((object as Partial<{ count: number }>).count ?? 1);
+      });
+      return sum;
+    };
+    /** The level of detail each chair of the last frame is drawn at, by its seat's id, but `own`'s. */
+    const lodsNow = (m: Mounted, g: VenueGeometry, own: string | null): Map<string, string> =>
+      new Map(named(m.scene(), 'chairs:').filter((mesh) => mesh.visible).flatMap((mesh) => instanceSeats(mesh, g).filter((seat) => seat.id !== own).map((seat) => [seat.id, mesh.name.split(':')[2] as string] as const)));
+    /**
+     * Flies, has `chart` read whole 100 ms into the flight, and holds each frame of the venue built then until the flight
+     * lands; with `kept`, each frame of the venue before the read to the sort it had at rest, as no flight that leaves no
+     * chair out sorts them as it sets out.
+     */
+    const read = async (m: Mounted, chart: Chart, g: VenueGeometry, fly: () => void, ms: number, own: string | null, what: string, kept = false): Promise<number> => {
+      const old = m.scene();
+      const rest = lodsNow(m, g, own);
+      fly();
+      let [after, frames, most] = [0, 0, 0];
+      for (; after < ms + 32; after += 16) {
+        if (after === 80) m.update(stateOf(chart));
+        const drawn = m.gl.drawn.length;
+        await m.advance(16);
+        if (m.scene() === old && kept) expect(lodsNow(m, g, own), `${what}, ${after + 16} ms into the flight, before the read`).toEqual(rest);
+        if (m.scene() === old || m.gl.drawn.length === drawn || named(m.scene(), 'chairs:').length === 0) continue;
+        if (frames === 0) expect(after + 16, `${what}: the new venue's first frame`).toBeLessThanOrEqual(128);
+        frames += 1;
+        const lods = new Set(named(m.scene(), 'chairs:').filter((mesh) => mesh.visible && mesh.count > 0).map((mesh) => mesh.name.split(':')[2]));
+        expect([...lods].sort(), `${what}, ${after + 16} ms into the flight`).not.toEqual(['2']);
+        expect(undrawn(m, g, own), `${what}, ${after + 16} ms into the flight`).toEqual([]);
+        most = Math.max(most, drawnTriangles(m));
+      }
+      expect(frames, what).toBeGreaterThan(ms / 16 - 12);
+      return most;
+    };
+    const small = rowsChart([['F', 200, 3, 5], ['B', 470, 3, 5, 150]], 300);
+    const g = geometryOf(stateOf(small));
+    for (const tier of ['full', 'lite'] as const) {
+      const at = async (seat: string | null): Promise<Mounted> => {
+        const m = await mounted(small, { preset: 'desktop', size: [758, 662], state: split(small, ['F']), tier, run: 2000 });
+        ended.push(() => m.view.dispose());
+        if (seat !== null) {
+          m.view.show('seat', seat);
+          await m.advance(2000);
+        }
+        return m;
+      };
+      let m = await at(null);
+      await read(m, small, g, () => m.view.show('seat', 'F-2-3'), FLIGHT_MS.toSeat, 'F-2-3', `${tier}, from the whole venue to a seat`, true);
+      m = await at('F-2-1');
+      await read(m, small, g, () => m.view.show('seat', 'F-3-5'), FLIGHT_MS.seatToSeat, 'F-3-5', `${tier}, from seat to seat`);
+      m = await at('F-2-3');
+      await read(m, small, g, () => m.view.show('overview'), FLIGHT_MS.toVenue, null, `${tier}, out to the whole venue`);
+      // The opening dolly of a new page, the read landing 100 ms into it.
+      vi.resetModules();
+      const mount = (await import('./index')).mountVenueView;
+      m = await mounted(small, { preset: 'desktop', size: [758, 662], state: split(small, ['F']), tier, mount, run: 0, keepTimers: true });
+      ended.push(() => m.view.dispose());
+      // From its first frame of the venue, not of the room's environment the full tier draws as it builds.
+      for (let k = 0; (m.gl.drawn.length === 0 || named(m.scene(), 'chairs:').length === 0) && k < 1000; k += 1) await m.advance(1);
+      await read(m, small, g, () => undefined, FLIGHT_MS.intro, null, `${tier}, the opening dolly`);
+    }
+    const big = house(40, 20, 40, 48, 80);
+    const bigG = geometryOf(stateOf(big));
+    for (const tier of ['full', 'lite'] as const) {
+      const m = await mounted(big, { preset: 'desktop', size: [800, 600], tier, state: split(big, ['C']), run: 4000 });
+      ended.push(() => m.view.dispose());
+      m.view.show('seat', 'C-20-20');
+      await m.advance(2500);
+      const most = await read(m, big, bigG, () => m.view.show('seat', 'C-20-30'), FLIGHT_MS.seatToSeat, 'C-20-30', `${tier}, the house of 3,200 from seat to seat`);
+      expect(most, tier).toBeLessThanOrEqual(TRIANGLE_CAP[tier]);
+      expect(most, tier).toBeGreaterThan(TRIANGLE_CAP[tier] / 2);
     }
   });
 
