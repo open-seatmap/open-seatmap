@@ -2,9 +2,10 @@
 // renderer in software that draws the same pixels on every machine (the
 // project `chromium-webgl`), on the page of the built site that shows it: the
 // colours and the contact shadows a buyer sees, the plaques, the limits of the
-// view from a seat, the frames it draws, a browser with no WebGL, a context
-// lost, the arena's build, what it draws, and what axe finds. Every other
-// project skips these tests: they read pixels.
+// view from a seat, the frames it draws, its frame made shorter by the foot,
+// a browser with no WebGL, a context lost, the arena's build, what it draws,
+// and what axe finds. Every other project skips these tests: they read
+// pixels.
 //
 // A pixel is read where the test's own camera draws a point of the venue: the
 // camera of the whole venue, rebuilt from the venue's geometry, which is built
@@ -498,6 +499,61 @@ test('no frame is drawn while idle, and under reduced motion the pulse ring adds
   const pulsing = (await inspect(page)).frames;
   await page.waitForTimeout(1000);
   expect((await inspect(page)).frames - pulsing).toBeGreaterThan(5);
+});
+
+test("a frame a host makes shorter by the foot's height follows it down as the wheelchair question comes into the foot: the canvas is measured anew and the 3D key stays above the foot", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await open(page, 'chart=theatre-50&tier=lite&view=venue3d');
+  await settled(page);
+  // The host's box, of a height of its own, that scrolls; the frame as tall as the box less the foot, which has a line
+  // of 1px over it.
+  await page.addStyleTag({
+    content: [
+      '#picker { height: 620px; overflow: auto; container-type: size; }',
+      '#picker .sp-list .sp-venue { margin: 0; min-height: calc(100cqh - var(--sp-foot-height, 0px)); }',
+      '#picker .sp-list .sp-foot { border-top: 1px solid #d0d7de; }',
+    ].join('\n'),
+  });
+  const measure = (): Promise<{ footVar: number; footBox: number; footTop: number; frame: number; keyBottom: number; canvas: number; view: number }> =>
+    page.evaluate((selector) => {
+      const root = document.querySelector('#picker .sp-venue')?.closest('.sp-list') as HTMLElement;
+      const foot = root.querySelector(':scope > .sp-foot') as HTMLElement;
+      const view = document.querySelector(selector) as HTMLElement;
+      return {
+        footVar: Number.parseFloat(root.style.getPropertyValue('--sp-foot-height')),
+        footBox: foot.getBoundingClientRect().height,
+        footTop: foot.getBoundingClientRect().top,
+        frame: (document.querySelector('#picker .sp-venue') as HTMLElement).getBoundingClientRect().height,
+        keyBottom: (document.querySelector('#picker .sp-venue-foot .sp-legend') as HTMLElement).getBoundingClientRect().bottom,
+        canvas: (view.querySelector('canvas') as HTMLCanvasElement).clientHeight,
+        view: view.clientHeight,
+      };
+    }, VIEW);
+  // At rest: the foot is its line alone, and the frame the box's height less it.
+  await expect.poll(async () => (await measure()).frame).toBeCloseTo(619, 0);
+  const before = await measure();
+  expect(before.footVar).toBe(1);
+  expect(before.canvas).toBe(before.view);
+  // The host asks for the wheelchair space, and the picker asks its question in the foot.
+  await page.evaluate(() => (window.demo as unknown as Demo).pickers[0]?.toggleSeat('S1-A-1'));
+  await expect(page.locator('#picker .sp-foot .sp-question')).toBeVisible();
+  await expect.poll(async () => (await measure()).footVar).toBeGreaterThan(40);
+  // The foot's height, as the frame takes it, is its border box, its line counted; the frame follows it down, and the
+  // view measures itself anew.
+  await expect.poll(async () => {
+    const now = await measure();
+    return Math.abs(now.frame + now.footVar - 620);
+  }).toBeLessThanOrEqual(1);
+  const shorter = Math.round((await measure()).frame);
+  await expect.poll(async () => {
+    const now = await measure();
+    return [now.view, now.canvas];
+  }).toEqual([shorter, shorter]);
+  const after = await measure();
+  expect(after.canvas).toBeLessThan(before.canvas);
+  expect(after.footVar, JSON.stringify(after)).toBe(Math.ceil(after.footBox));
+  expect(after.keyBottom, JSON.stringify(after)).toBeLessThanOrEqual(after.footTop + 0.5);
+  test.info().annotations.push({ type: 'sizes', description: JSON.stringify({ before, after }) });
 });
 
 test('without WebGL the switch reads Map, List and nothing says so', async ({ browser, baseURL }) => {

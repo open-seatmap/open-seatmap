@@ -33,6 +33,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 - `closeBestAvailable()` on the picker and on the React component's handle: it closes the best-available form of the view shown where it is open, the map's or the 3D view's popover or the list's row, gives the focus back as the Escape key does, and turns `bestAvailableOpen` false, for a host's own control that closes it; it holds nothing, and does nothing where nothing is open.
 - `viewFromSeat(seatId)` on the picker and on the React component's handle: it brings the 3D view to the view from a seat of the hold, `seatId` or, with none, the most recent, for a host's own View from your seat: where the 3D view is shown it flies there, from the whole venue or from another seat, and else the 3D view is shown at that seat's view; it holds nothing, and does nothing with no seat of the hold to go to or no 3D view.
 - The 3D view's bar carries Best available seats at its end, which opens the best-available form in a popover as the map's bar does, with the same Escape key, focus, close on a hold and close at a press on what it lies over (the 3D view's stage), in place of the form under the 3D view's frame.
+- In the 3D view's frame, the view's canvas lies out of the flow, as the map's does (`picker.css`), so that the frame follows a host's height down as well as up: a frame a host makes as tall as what the foot leaves keeps its key and its controls above the foot as a message or the question about a wheelchair space comes into it, and the view measures itself anew. In a host's panel the canvas stays in the flow, so that a panel of no height of its own takes the canvas's.
 
 ### Changed
 
@@ -60,6 +61,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 ### Fixed
 
 - A second press of a seat's Remove in the cart, while its removal is on its way, no longer takes the removal back.
+- The foot's height, which the picker's controls keep as a scroll margin, counts a border or a padding a host gives the foot: the view takes the foot's border box as the page changes it, as it does when it draws the foot, where it took its content box then, which left out a host's line over the foot.
 
 ### New string keys
 

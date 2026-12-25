@@ -7,6 +7,8 @@
 // a 2D context (a recording one) and a WebGL2 context the probe asks for and
 // gives back.
 
+import { readFileSync } from 'node:fs';
+import { URL as NodeUrl } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMockService, type MockService } from '../../mock/index';
 import type { SeatingAdapter } from '../adapter';
@@ -1710,5 +1712,45 @@ describe('the 3D view inside the picker', () => {
     await r.advance();
     expect(last(two.view.shows)).toEqual(['seat', 'SL-B-2']);
     expect(keyOf(r.container)).toEqual([text('seat.yours'), text('seat.wheelchair'), text('seat.companion'), text('seat.restrictedView'), 'Stalls', 'Balcony']);
+  });
+
+  it("picker.css lays the 3D view's canvas out of the flow in the frame alone, as the map's: under the frame's stage, so that a host's panel, whose box carries .sp-list too, keeps its canvas in the flow", () => {
+    const source = readFileSync(new NodeUrl('../picker.css', import.meta.url), 'utf8');
+    const rules = [...source.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector = '', body = '']) => ({ selector: selector.trim(), body }));
+    const canvasRules = rules.filter((rule) => rule.selector.split(',').some((part) => /\.sp-venue-view\s*>\s*canvas/.test(part)));
+    expect(canvasRules.map((rule) => rule.selector)).toEqual(['.sp-list .sp-venue-stage .sp-venue-view > canvas']);
+    const declared = Object.fromEntries(
+      (canvasRules[0]?.body ?? '')
+        .split(';')
+        .map((declaration) => declaration.split(':').map((part) => part.trim()))
+        .filter(([name]) => name !== undefined && name !== ''),
+    );
+    expect(declared).toEqual({ position: 'absolute', top: '0', left: '0' });
+  });
+
+  it("with picker.css on the page, the view's canvas is out of the flow in the 3D view's frame, so that the frame follows a host's height down, and in the flow in a host's panel, where a panel of no height of its own takes the canvas's", async () => {
+    const sheet = document.createElement('style');
+    sheet.textContent = readFileSync(new NodeUrl('../picker.css', import.meta.url), 'utf8');
+    document.head.append(sheet);
+    try {
+      drawable();
+      const fake = fakeModule();
+      const { picker, container, advance } = await page({ venue3d: { load: fake.load }, initialView: 'venue3d' });
+      await advance();
+      const canvas = fake.view.element.querySelector('canvas');
+      if (canvas === null) throw new Error('no canvas');
+      expect(container.querySelector('.sp-venue-stage')?.contains(canvas)).toBe(true);
+      expect(getComputedStyle(canvas).position).toBe('absolute');
+      const panel = panelOf();
+      picker.setVenuePanel(panel);
+      picker.showView('map');
+      expect(panel.contains(canvas)).toBe(true);
+      expect(getComputedStyle(canvas).position).not.toBe('absolute');
+      picker.showView('venue3d');
+      expect(container.querySelector('.sp-venue-stage')?.contains(canvas)).toBe(true);
+      expect(getComputedStyle(canvas).position).toBe('absolute');
+    } finally {
+      sheet.remove();
+    }
   });
 });

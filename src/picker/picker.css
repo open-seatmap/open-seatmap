@@ -809,6 +809,19 @@
   height: 100%;
 }
 
+/*
+ * In the frame, the view's canvas lies out of the flow, as the map's does: the renderer sizes it in pixels, and in the
+ * flow that size would hold the stage, and the frame, at the height it last had, so that a frame a host makes shorter
+ * (by the foot's height, as a message comes into it) would stay as tall and its key would slide under the foot. Out of
+ * the flow, the frame follows the host's height down, and the view measures itself anew. In a host's panel, whose box
+ * carries .sp-list too, the canvas stays in the flow: a panel of no height of its own takes the canvas's.
+ */
+.sp-list .sp-venue-stage .sp-venue-view > canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
 /* The caption, at the top start, under the frame's bar; in a panel, 12px in. */
 .sp-list .sp-venue-caption {
   position: absolute;

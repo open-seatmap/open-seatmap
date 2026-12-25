@@ -275,7 +275,9 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
   // height: what does not fit scrolls inside it (`picker.css`). The picker's controls keep a scroll margin of its
   // height, so that a control the browser scrolls to for the keyboard is never under it. The height is taken as the
   // view draws the foot, and from an observer as the page changes it (its width, the size of text), which says so only
-  // at the next frame.
+  // at the next frame. Both take its border box, so that a border or a padding a host gives it counts: a frame a host
+  // makes shorter by this height then leaves room for all of it. A browser that tells no border box has the foot's box
+  // read as the view reads it.
   const footHeight = (height: number): void => {
     root.style.setProperty('--sp-foot-height', `${Math.ceil(Number.isFinite(height) ? height : 0)}px`);
   };
@@ -283,11 +285,11 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
   const footObserver =
     typeof Observer === 'function'
       ? new Observer((entries) => {
-          entries.forEach((entry) => footHeight(entry.contentRect.height));
+          entries.forEach((entry) => footHeight(entry.borderBoxSize?.[0]?.blockSize ?? entry.target.getBoundingClientRect().height));
           keepFootReachable();
         })
       : undefined;
-  footObserver?.observe(foot);
+  footObserver?.observe(foot, { box: 'border-box' });
   controller.signal.addEventListener(
     'abort',
     () => {

@@ -51,6 +51,8 @@ const realGetContext = HTMLCanvasElement.prototype.getContext;
 class StandInObserver {
   static made: StandInObserver[] = [];
   readonly targets = new Set<Element>();
+  /** The options each element is watched with: which of its boxes it is told of. */
+  readonly options = new Map<Element, ResizeObserverOptions | undefined>();
   disconnected = false;
   private readonly callback: ResizeObserverCallback;
 
@@ -59,12 +61,14 @@ class StandInObserver {
     StandInObserver.made.push(this);
   }
 
-  observe(target: Element): void {
+  observe(target: Element, options?: ResizeObserverOptions): void {
     this.targets.add(target);
+    this.options.set(target, options);
   }
 
   unobserve(target: Element): void {
     this.targets.delete(target);
+    this.options.delete(target);
   }
 
   disconnect(): void {
@@ -72,17 +76,38 @@ class StandInObserver {
     this.disconnected = true;
   }
 
-  /** Tells of a new size of what it watches: the CSS box, and the device pixels of it where a browser says. */
+  /**
+   * Tells of a new size of what it watches: the CSS box, its border box the same (no border or padding of its own), and
+   * the device pixels of it where a browser says.
+   */
   size(width: number, height: number, device?: [number, number]): void {
     for (const target of [...this.targets]) {
       const entry = {
         target,
         contentRect: { width, height, top: 0, left: 0, right: width, bottom: height, x: 0, y: 0 },
         contentBoxSize: [{ inlineSize: width, blockSize: height }],
+        borderBoxSize: [{ inlineSize: width, blockSize: height }],
         devicePixelContentBoxSize: device === undefined ? undefined : [{ inlineSize: device[0], blockSize: device[1] }],
       };
       this.callback([entry as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
     }
+  }
+
+  /**
+   * Tells of a new size of one element it watches whose border box is taller than its content box, by a border or a
+   * padding of its own: both heights, as a browser tells them, or the content box alone where `border` is undefined, as
+   * a browser that tells no border box does.
+   */
+  boxesOf(target: Element, width: number, content: number, border: number | undefined): void {
+    if (!this.targets.has(target)) return;
+    const entry = {
+      target,
+      contentRect: { width, height: content, top: 0, left: 0, right: width, bottom: content, x: 0, y: 0 },
+      contentBoxSize: [{ inlineSize: width, blockSize: content }],
+      ...(border === undefined ? {} : { borderBoxSize: [{ inlineSize: width, blockSize: border }] }),
+      devicePixelContentBoxSize: undefined,
+    };
+    this.callback([entry as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
   }
 
   /** Tells of a new size of one element it watches, and of no other: as a browser tells of the canvas alone, when only it changed. */
@@ -2341,6 +2366,30 @@ describe('the picker on a page', () => {
     const none = [...css.matchAll(/([^{}]+)\{\s*scroll-margin-bottom: 0;\s*\}/g)].map((rule) => (rule[1] ?? '').split(',').map((selector) => selector.trim()));
     expect(none).toHaveLength(1);
     expect(none[0]).toEqual(['.sp-list .sp-foot', '.sp-list .sp-foot button', '.sp-list .sp-foot input', '.sp-list .sp-foot select', '.sp-list .sp-foot [tabindex]']);
+  });
+
+  it("the foot's height its observer tells is its border box, a host's border or padding on it counted, as the view measures it when it draws the foot", async () => {
+    const { container, made } = await picker();
+    for (const view of ['view.map', 'view.list'] as const) {
+      viewButton(container, view).click();
+      const root = container.querySelector<HTMLElement>('.sp-view > .sp-list');
+      const foot = root?.querySelector<HTMLElement>('.sp-foot');
+      if (root === null || root === undefined || foot === null || foot === undefined) throw new Error('no view');
+      const observer = StandInObserver.made.find((made) => made.targets.has(foot));
+      if (observer === undefined) throw new Error('nothing observes the foot');
+      // Watched by its border box, so that a border a host gives it, as it shows something, is told too.
+      expect(observer.options.get(foot)).toEqual({ box: 'border-box' });
+      // A host's line of 1px over it: the browser tells a content box of 107 and a border box of 108, which the frame
+      // above it must leave room for.
+      foot.style.borderTop = '1px solid #D0D7DE';
+      observer.boxesOf(foot, 412, 107, 108);
+      expect(root.style.getPropertyValue('--sp-foot-height')).toBe('108px');
+      // A browser that tells no border box: the foot's box as the page lays it out, as the view measures it itself.
+      foot.getBoundingClientRect = () => ({ top: 600, bottom: 696.4, left: 0, right: 412, width: 412, height: 96.4, x: 0, y: 600, toJSON: () => ({}) }) as DOMRect;
+      observer.boxesOf(foot, 412, 95.4, undefined);
+      expect(root.style.getPropertyValue('--sp-foot-height')).toBe('97px');
+    }
+    made.destroy();
   });
 
   it("whether the foot is a stop of Tab follows what it holds as the observer reports its size, with no draw of the view", async () => {
