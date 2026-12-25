@@ -6,7 +6,7 @@ import type { AdapterResult, AvailabilityDocument, Hold, MapDocument, MapState, 
 import { clockBase, remainingAt, type ClockBase } from './countdown';
 import { newIdempotencyKey } from './ids';
 import { POLL_SECONDS, pollSecondsOf } from './polling';
-import { BALCONY, HALL, MIXED, T0S, THEATRE, copy, deferred, fresh, ids, ok, override, rig, tampering, without, type Rig } from './rig.test';
+import { BALCONY, HALL, MIXED, T0S, THEATRE, copy, deferred, fresh, ids, ok, override, rig, tampering, without, wrapped, type Rig } from './rig.test';
 import { READ_DEADLINE_MS, WRITE_DEADLINE_MS, type PickerState } from './store';
 import { defaultTheme } from './theme';
 
@@ -2112,6 +2112,126 @@ describe('the release\'s two answers', () => {
     await r.advance(2 * SECOND);
     expect(reads()).toEqual(['readAvailability', 'readSectionTaken']);
     expect(r.state().taken.S1?.has('S1-B-3')).toBe(true);
+  });
+
+  /** Whether S1-B-3 is shown taken at each of `polls` polls of 2 s. */
+  const watched = async (r: Rig, polls: number, seat = 'S1-B-3'): Promise<boolean[]> => {
+    const shown: boolean[] = [];
+    for (let k = 0; k < polls; k += 1) {
+      await r.advance(2 * SECOND);
+      shown.push(r.state().taken.S1?.has(seat) === true);
+    }
+    return shown;
+  };
+
+  /**
+   * A store whose stalls were read before S1-B-3 was held, and closed and opened again while it was, as a view does
+   * that moves: their document, asked for while availability still said what it said before the hold, lists the
+   * buyer's seat, with the v of the taken set that has it. The seat is given up before the next poll.
+   */
+  const reopened = async (): Promise<Rig> => {
+    const r = await rig();
+    r.store.openSection('S1');
+    await r.settle();
+    await r.advance(2 * SECOND);
+    r.store.toggleSeat('S1-B-3');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    r.store.closeSection('S1');
+    r.store.openSection('S1');
+    await r.settle();
+    expect(r.state().taken.S1?.has('S1-B-3')).toBe(true);
+    r.store.toggleSeat('S1-B-3');
+    await r.settle();
+    expect(r.state().hold).toBeNull();
+    expect(r.state().taken.S1?.has('S1-B-3')).toBe(false);
+    r.forget();
+    return r;
+  };
+
+  it("a seat the buyer gave up stays free where its section's document was asked for while availability said what it said before the hold: availability's v goes back to that after the release, which is not the v of the document that listed the seat, and nobody took it", async () => {
+    const r = await reopened();
+    const shown = await watched(r, 15);
+    expect(shown).toEqual(shown.map(() => false));
+    expect(methods(r.calls())).toContain('readAvailability');
+    // It is free at the service: another buyer can hold it.
+    ok(await r.direct(r.other.createHold({ seats: ['S1-B-3'] }, fresh())));
+  });
+
+  it('a seat the buyer gave up, its section closed and opened again while it was held, is held again by a tap after the next read of availability', async () => {
+    const r = await reopened();
+    await r.advance(2 * SECOND);
+    r.forget();
+    r.store.toggleSeat('S1-B-3');
+    await r.settle();
+    expect(r.calls('createHold')).toHaveLength(1);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+  });
+
+  it("a seat the buyer gave up stays free where availability was read before the hold landed and answered after it, and the document read for its answer lists the seat: availability's v after the release is what that read said, not the document's own", async () => {
+    /** While set, answers of readAvailability wait for it: the service reads availability when asked, as ever. */
+    let gate: Promise<unknown> | undefined;
+    const wrap = (inner: SeatingAdapter): SeatingAdapter =>
+      override(inner, {
+        readAvailability: async () => {
+          const answer = await inner.readAvailability();
+          await gate;
+          return answer;
+        },
+      });
+    const r = await rig({ wrap });
+    r.store.openSection('S1');
+    await r.settle();
+    await r.advance(2 * SECOND);
+    // Another buyer takes a seat of the stalls, so that the next read of availability finds them changed.
+    r.service.takeAsOther(['S1-C-1']);
+    const late = deferred<undefined>();
+    gate = late.promise;
+    await r.advance(2 * SECOND);
+    r.store.toggleSeat('S1-B-3');
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    gate = undefined;
+    late.resolve(undefined);
+    await r.settle();
+    // The stalls are read for that answer, after the hold landed: their document lists S1-C-1 and the buyer's seat.
+    expect([...(r.state().taken.S1 ?? [])].sort()).toEqual(['S1-B-3', 'S1-C-1']);
+    r.store.toggleSeat('S1-B-3');
+    await r.settle();
+    expect(r.state().hold).toBeNull();
+    r.forget();
+    const shown = await watched(r, 15);
+    expect(shown).toEqual(shown.map(() => false));
+    expect(r.state().taken.S1?.has('S1-C-1')).toBe(true);
+    ok(await r.direct(r.other.createHold({ seats: ['S1-B-3'] }, fresh())));
+  });
+
+  it('a seat the buyer gave up stays free until the next document of its section where the service gives no v, though the free counts are what they were when that document was asked for', async () => {
+    const strip = (value: Record<string, unknown>): unknown => {
+      const sections = value.sections as Record<string, Record<string, unknown>> | undefined;
+      if (sections !== undefined) for (const entry of Object.values(sections)) delete entry.v;
+      delete value.v;
+      return value;
+    };
+    const r = await rig({ wrap: wrapped(tampering('readAvailability', strip), tampering('readSectionTaken', strip)) });
+    r.store.openSection('S1');
+    await r.settle();
+    r.store.toggleSeat('S1-B-3');
+    await r.settle();
+    // The poll reads the stalls while the seat is held.
+    await r.advance(2 * SECOND);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    expect(r.state().taken.S1?.has('S1-B-3')).toBe(true);
+    r.store.toggleSeat('S1-B-3');
+    await r.settle();
+    expect(r.state().taken.S1?.has('S1-B-3')).toBe(false);
+    // Another buyer takes a seat of the same category: the stalls' free counts are what they were while it was held.
+    r.service.takeAsOther(['S1-C-5']);
+    r.forget();
+    const shown = await watched(r, 10);
+    expect(shown).toEqual(shown.map(() => false));
+    expect(methods(r.calls())).toContain('readAvailability');
+    ok(await r.direct(r.other.createHold({ seats: ['S1-B-3'] }, fresh())));
   });
 });
 

@@ -60,10 +60,12 @@ export interface Watch {
   track: Track;
   /** The taken seats its document listed, or `undefined` before the first one. */
   listed: ReadonlySet<string> | undefined;
+  /** The `v` its last document gave, or `undefined` where it gave none. */
+  v: string | undefined;
   /**
    * Seats `listed` has that the buyer gave up since, by an answer of the service, shown free, with this device's clock
-   * when each was: until a read of availability asked for after it finds the section's `v` what it was when its
-   * document was asked for, so that the document stands again, or until the next document.
+   * when each was: until a read of availability asked for after it gives the section the `v` of its document (`v`),
+   * so that the document stands again, or until the next document. Where either has no `v`, the next document decides.
    */
   freed: Map<string, number>;
   /** What availability said of it when its document was last asked for. */

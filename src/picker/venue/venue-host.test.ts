@@ -1876,6 +1876,47 @@ describe('the 3D view inside the picker', () => {
     expect(keyItems(plain.p.container)).not.toContain(text('seat.taken'));
   });
 
+  it("the 3D view is handed a seat the buyer gave up as free, its key lists no Taken, and a tap holds it again, where the view closed the seat's section and opened it again while it was held, before the next read of availability, so that the document read then lists it with the v of the hold, and nobody takes it: on theatre-50, split, Stalls Row A Seat 5", async () => {
+    drawable();
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d' }, THEATRE, true);
+    const drawn = (): string => {
+      const handed = fake.view.handed;
+      if (handed === undefined) throw new Error('the view was handed no state');
+      return seatStates(...handed)('S1-A-5');
+    };
+    fake.view.store.openSection('S1');
+    await p.advance(2000);
+    p.picker.toggleSeat('S1-A-5');
+    await p.advance(50);
+    expect(ids(p.picker.getState().hold)).toEqual(['S1-A-5']);
+    expect(last(fake.view.shows)).toEqual(['seat', 'S1-A-5']);
+    // The camera's flight to the seat closes the stalls and opens them again.
+    fake.view.store.closeSection('S1');
+    await p.advance(50);
+    fake.view.store.openSection('S1');
+    await p.advance(50);
+    expect(drawn()).toBe('yours');
+    expect(p.picker.getState().taken.S1?.has('S1-A-5')).toBe(true);
+    p.picker.toggleSeat('S1-A-5');
+    await p.advance(50);
+    expect(p.picker.getState().hold).toBeNull();
+    const states: string[] = [];
+    const keys = new Set<string>();
+    for (let k = 0; k < 15; k += 1) {
+      await p.advance(2000);
+      states.push(drawn());
+      keys.add(JSON.stringify(keyItems(p.container)));
+    }
+    expect(states).toEqual(states.map(() => 'free'));
+    expect([...keys].some((key) => key.includes(text('seat.taken'))), [...keys].join(' ')).toBe(false);
+    const creates = p.service.calls.filter((call) => call.method === 'createHold').length;
+    fake.view.tap('S1-A-5', 'mouse', 60);
+    await p.advance(500);
+    expect(p.service.calls.filter((call) => call.method === 'createHold')).toHaveLength(creates + 1);
+    expect(ids(p.picker.getState().hold)).toEqual(['S1-A-5']);
+  });
+
   it("the 3D key lists no Taken for a seat on its way into the buyer's hold that the section's document lists, read after the request reached the service and before its answer came, nor once the hold is answered; where the request is refused, the seat being another buyer's, it lists Taken after the next read: on theatre-50, split, Stalls Row A Seat 5", async () => {
     drawable();
     const keyed = async (gate: Promise<unknown>): Promise<Page> => {
