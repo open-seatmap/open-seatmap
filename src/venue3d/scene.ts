@@ -23,6 +23,13 @@
 // each goes by its distance from the eye it left, the 1,200 nearest at most
 // in full detail.
 //
+// In the view from a seat on the lite tier, a chair within `LITE_NEAR` of the
+// eye goes by its distance, wherever it stands, behind the eye too; a farther
+// one is drawn, by its distance, only where its reach meets the picture
+// widened by the same margin, sorted again on the same changes and turns; on
+// a flight from one seat to another, every chair by its distance. The
+// farthest, at LOD2, have no contact shadow there.
+//
 // States, as the map draws them (`seatStates`):
 //
 //   free         the category's colour (its twin, `VenueColours.chairs`);
@@ -106,10 +113,10 @@ export interface VenueScene {
   setView(mode: 'overview' | 'seat', viewedSeat: string | null, shownLevels: ReadonlySet<string>, steppedBack?: boolean): void;
   /**
    * Puts each chair in the bucket of its distance from the camera, and the plaques at its pitch: when the camera settles,
-   * not at each frame. In the view from a seat on the full tier, by what the eye sees, and only where that changed.
+   * not at each frame. In the view from a seat, by what the eye sees, and only where that changed.
    */
   rebucket(camera: PerspectiveCamera): void;
-  /** In the view from a seat on the full tier, while the camera turns: sorts the chairs again where the look left the margin they were sorted for; answers whether it did. */
+  /** In the view from a seat, while the camera turns: sorts the chairs again where the look left the margin they were sorted for; answers whether it did. */
   track(camera: PerspectiveCamera): boolean;
   /** The house lights' share: 1 normally, 0.35 in the view from a seat. */
   setHouseLights(share: number): void;
@@ -157,6 +164,8 @@ const NOSING = 0.02;
 /** How far past each edge of the picture the view from a seat on the full tier draws chairs, in degrees; how many of those, the nearest to the eye, take LOD0. */
 export const SEAT_VIEW_CULL_MARGIN_DEG = 10;
 export const SEAT_VIEW_LOD0_CAP = 1200;
+/** How near the eye of the view from a seat on the lite tier a chair is drawn by its distance alone, in metres: the nearest rows, wherever the buyer looks. */
+export const LITE_NEAR = 10;
 /** How far a chair reaches from the point 0.5 m over its floor, its contact shadow too, in metres. */
 const REACH = 0.7;
 
@@ -651,7 +660,7 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
   let aimed = -1;
   let ringCount = 0;
   /**
-   * What the chairs of the view from a seat on the full tier were sorted for: the eye, the edges of its picture and those
+   * What the chairs of the view from a seat were sorted for: the eye, the edges of its picture and those
    * edges widened by the margin, and the camera's inverse. `null` where the chairs go by their distance. On the way to
    * another seat, until the camera settles there, `wide` is `null`: no chair is left out, as the picture on the way is
    * not the one they were sorted for.
@@ -689,7 +698,8 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
    * LOD0 (LOD1 where seats stand too close for it, as `chairLod` says), and the rest LOD1, or LOD2 where the distance
    * rule gives them LOD2: an arena's far side, thousands of chairs a few pixels wide, would take the full tier past its
    * triangles at LOD1. On the way to another seat (`wide` `null`), every chair is drawn by the distance rule, of which
-   * the nearest 1,200 at most take LOD0.
+   * the nearest 1,200 at most take LOD0. On the lite tier, each chair drawn goes by the lite distance rule, and one
+   * within `LITE_NEAR` of the eye is drawn wherever it stands.
    */
   function seatLods(at: Sight): Int8Array {
     const lods = new Int8Array(count).fill(-1);
@@ -698,17 +708,19 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
     const [l, r, b, t] = at.wide ?? [-Infinity, Infinity, -Infinity, Infinity];
     const [nl, nr, nb, nt] = [l, r, b, t].map((tangent) => REACH * Math.hypot(1, tangent)) as [number, number, number, number];
     const point = new Vector3();
+    const lite = tier === 'lite';
     for (let i = 0; i < count; i += 1) {
       if (kinds[i] !== CHAIR || (i === viewed && !stepped)) continue;
       const seat = seats[i] as GeoSeat;
       point.set(seat.x, seat.floor + 0.5, seat.z).applyMatrix4(at.inverse);
       const depth = -point.z;
-      if (at.wide !== null && (depth < -REACH || r * depth - point.x < -nr || point.x - l * depth < -nl || t * depth - point.y < -nt || point.y - b * depth < -nb)) continue;
       const distance = Math.hypot(seat.x - at.eye.x, seat.floor - at.eye.y, seat.z - at.eye.z);
+      if (at.wide !== null && !(lite && distance <= LITE_NEAR) && (depth < -REACH || r * depth - point.x < -nr || point.x - l * depth < -nl || t * depth - point.y < -nt || point.y - b * depth < -nb)) continue;
       away[i] = distance;
-      lods[i] = 1;
+      lods[i] = lite ? chairLod(distance, tier, seat.spacing) : 1;
       near.push(distance);
     }
+    if (lite) return lods;
     // The distance of the last of the nearest in view, and how many at that distance still take LOD0.
     let last = Infinity;
     let ties = 0;
@@ -736,7 +748,7 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
   function assign(): void {
     for (const bucket of buckets) bucket.count = bucket.armCount = 0;
     const counts = { plates: new Uint32Array(levelIds.length), tiles: new Uint32Array(levelIds.length) };
-    const sorted = sight !== null && mode === 'seat' && tier === 'full' ? seatLods(sight) : null;
+    const sorted = sight !== null && mode === 'seat' ? seatLods(sight) : null;
     for (let i = 0; i < count; i += 1) {
       const seat = seats[i] as GeoSeat;
       const at = levelAt[i] as number;
@@ -768,8 +780,10 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
         }
       }
     }
+    // In the view from a seat on the lite tier, the farthest chairs, LOD2's, which have no frame, cast no contact shadow.
+    const bare = sorted !== null && tier === 'lite';
     for (const bucket of buckets) {
-      for (const mesh of [bucket.chairs, bucket.frame, bucket.shadows]) if (mesh !== null) drawCount(mesh, bucket.count);
+      for (const mesh of [bucket.chairs, bucket.frame, bucket.shadows]) if (mesh !== null) drawCount(mesh, bare && mesh === bucket.shadows && bucket.frame === null ? 0 : bucket.count);
       if (bucket.arms !== null) drawCount(bucket.arms, bucket.armCount);
       bucket.glow.needsUpdate = true;
     }
@@ -950,7 +964,7 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
       eye = camera.getWorldPosition(new Vector3());
       camera.getWorldDirection(forward);
       focal = renderer.getSize(new Vector2()).y / 2 / Math.tan((camera.getEffectiveFOV() * Math.PI) / 360);
-      if (mode === 'seat' && tier === 'full') {
+      if (mode === 'seat') {
         // Sorted for this eye, this zoom and this picture already, and still inside the margin: kept as they are.
         const edges = edgesOf(camera);
         const kept = sight;
@@ -960,7 +974,7 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
       assign();
     },
     track(camera) {
-      if (sight === null || mode !== 'seat' || tier !== 'full' || within(sight, camera)) return false;
+      if (sight === null || mode !== 'seat' || within(sight, camera)) return false;
       sight = sightOf(camera);
       eye = sight.eye.clone();
       camera.getWorldDirection(forward);

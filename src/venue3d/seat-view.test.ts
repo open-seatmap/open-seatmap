@@ -1,9 +1,12 @@
 // The chairs of the view from a seat on the full tier: those outside the
 // picture, widened by a margin on each side, are not drawn; of those in it,
 // the nearest to the eye take the most detail and the rest less; and they are
-// sorted again only when the look leaves the margin or the zoom changes. The
-// houses are proscenium houses of the format drawn at their seats' own
-// spacing, and the arena of 30,000 seats.
+// sorted again only when the look leaves the margin or the zoom changes. On
+// the lite tier, the chairs within 10 m of the eye go by their distance
+// wherever they stand, and the farther ones are drawn only inside that
+// widened picture, sorted again on the same turns and zooms. The houses are
+// proscenium houses of the format drawn at their seats' own spacing, and the
+// arena of 30,000 seats.
 
 import { Frustum, InstancedMesh, Line, MathUtils, Matrix4, Mesh, PerspectiveCamera, Points, Sphere, Vector3, type Object3D } from 'three';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -16,8 +19,9 @@ import type { GeoSeat } from './geometry';
 import { SEAT_VIEW_CULL_MARGIN_DEG, SEAT_VIEW_LOD0_CAP } from './scene';
 import { VIEW, built, chairsAt, drawnNow, house, instanceSeats, named, seatOf, show, type Built } from './scene-rig.test';
 
-/** The most triangles the full tier draws in one frame, and the most draw calls of a frame of the arena or a house of thousands of seats, as docs/benchmark.md gives them. */
+/** The most triangles the full tier and the lite tier draw in one frame, and the most draw calls of a frame of the arena or a house of thousands of seats, as docs/benchmark.md gives them. */
 const FULL_TRIANGLES = 1_500_000;
+const LITE_TRIANGLES = 600_000;
 const MOST_CALLS = 80;
 /** The reach of a chair from a point 0.5 m over its floor, as the scene measures it. */
 const REACH = 0.7;
@@ -156,10 +160,7 @@ describe('the view from a seat on the full tier', () => {
     }
   });
 
-  // The lite tier's triangles in the view from a seat are not held here: its chairs go by their distance from the eye,
-  // and from the seat itself, not stepped back, the dense house at C-20-20 draws 0.62 M and the arena's seats below up
-  // to 0.73 M, over the lite tier's 0.6 M.
-  it('stepped back as far as it goes, at its widest field of view, the view from a seat stays at most 1.5 M triangles on the full tier, in at most 80 draw calls on either tier: the dense house at C-20-20 and seats of the arena', () => {
+  it('at the seat and stepped back as far as it goes, at its widest field of view, the view from a seat stays at most 1.5 M triangles on the full tier and 0.6 M on the lite tier, in at most 80 draw calls on either tier: the dense house at C-20-20 and seats of the arena', () => {
     const cases: [() => Chart, string[]][] = [
       [HOUSES.dense, ['C-20-20']],
       [generateArena, ['S101-R8-11', 'S236-R3-11', 'S211-R15-11', 'S215-R15-1']],
@@ -170,29 +171,35 @@ describe('the view from a seat on the full tier', () => {
         const r = scene(chart(), tier);
         for (const id of ids) {
           for (const size of [{ w: 800, h: 600 }, { w: 390, h: 600 }]) {
-            const what = `${id} on ${tier} at ${size.w} × ${size.h}`;
             const first = seatLook(seatOf(r.geometry, id), r.geometry, size.w, size.h, INSETS);
-            const look = heldLook({ ...first, back: first.backMost });
-            expect(look.back, what).toBeGreaterThan(0.5);
-            expect(look.fov, what).toBeGreaterThan(first.fov);
-            const camera = new PerspectiveCamera();
-            placeCamera(camera, lookPose(look), size.w, size.h, INSETS, 2000);
-            camera.updateProjectionMatrix();
-            r.scene.setView('seat', id, new Set(r.geometry.seats.map((one) => one.levelId)), true);
-            r.scene.rebucket(camera);
-            const [triangles, calls] = [drawnTriangles(r.scene.scene, camera), drawCalls(r.scene.scene, camera)];
-            measured.push(`${what}: ${look.back.toFixed(2)} m back, ${triangles} triangles, ${calls} calls`);
-            if (tier === 'full') expect(triangles, what).toBeLessThanOrEqual(FULL_TRIANGLES);
-            expect(triangles, what).toBeGreaterThan(10_000);
-            expect(calls, what).toBeLessThanOrEqual(MOST_CALLS);
-            expect(calls, what).toBeGreaterThan(5);
+            const back = heldLook({ ...first, back: first.backMost });
+            expect(back.back, id).toBeGreaterThan(0.5);
+            expect(back.fov, id).toBeGreaterThan(first.fov);
+            for (const look of [first, back]) {
+              const what = `${id} on ${tier} at ${size.w} × ${size.h}, ${look.back.toFixed(2)} m back`;
+              const camera = new PerspectiveCamera();
+              placeCamera(camera, lookPose(look), size.w, size.h, INSETS, 2000);
+              camera.updateProjectionMatrix();
+              r.scene.setView('seat', id, new Set(r.geometry.seats.map((one) => one.levelId)), look.back > 0);
+              r.scene.rebucket(camera);
+              const [triangles, calls] = [drawnTriangles(r.scene.scene, camera), drawCalls(r.scene.scene, camera)];
+              measured.push(`${what}: ${triangles} triangles, ${calls} calls`);
+              expect(triangles, what).toBeLessThanOrEqual(tier === 'full' ? FULL_TRIANGLES : LITE_TRIANGLES);
+              expect(triangles, what).toBeGreaterThan(10_000);
+              expect(calls, what).toBeLessThanOrEqual(MOST_CALLS);
+              expect(calls, what).toBeGreaterThan(5);
+              // The farthest chairs, LOD2's, keep their contact shadows on the full tier, and have none on the lite tier.
+              const farthest = (prefix: string): number => named(r.scene.scene, prefix).filter((mesh) => mesh.name.endsWith(':2')).reduce((sum, mesh) => sum + mesh.count, 0);
+              expect(farthest('shadows:'), what).toBe(tier === 'full' ? farthest('chairs:') : 0);
+              if (id.startsWith('S')) expect(farthest('chairs:'), what).toBeGreaterThan(1000);
+            }
           }
         }
         r.scene.dispose();
         made.pop();
       }
     }
-    expect(measured.length).toBe(20);
+    expect(measured.length).toBe(40);
   });
 
   it('from the back row of the 1,440-seat 30 m house, every chair in view among the nearest 1,200 is LOD0', () => {
@@ -255,19 +262,31 @@ describe('the view from a seat on the full tier', () => {
     expect([chairsAt(r, 'C-11-20'), chairsAt(r, 'C-20-20'), chairsAt(r, 'C-9-20')]).toEqual([0, 0, 1]);
   });
 
-  it('the lite tier, the overview and the orbit keep the distance rule', () => {
-    // The lite tier's view from a seat draws the chair behind the eye, by its distance.
+  it('the lite tier draws every chair within 10 m of the eye of the view from a seat by its distance, and the farther ones in the picture widened by the margin, sorted again as the full tier sorts; the overview and the orbit keep the distance rule', () => {
+    // The lite tier's view from a seat draws the chairs behind the eye within 10 m, each by its distance, and leaves out
+    // the farther ones outside the widened picture: rows 21 to 32 behind C-20-20, 80 cm apart, are within 10 m.
     const lite = scene(HOUSES.dense(), 'lite');
     const camera = fromSeat(lite, 'C-20-20');
-    expect(chairsAt(lite, 'C-21-20')).toBe(1);
-    // A turn far past the margin sorts nothing on lite while the camera moves.
-    expect(lite.scene.track(seatCamera(lite, seatOf(lite.geometry, 'C-20-20'), { yaw: 0.6 }))).toBe(false);
     const eye = camera.getWorldPosition(new Vector3());
-    for (const [id, lod] of chairLods(lite)) {
+    const away = (seat: GeoSeat): number => eye.distanceTo(new Vector3(seat.x, seat.floor, seat.z));
+    expect([chairsAt(lite, 'C-21-20'), chairsAt(lite, 'C-32-20'), chairsAt(lite, 'C-34-20'), chairsAt(lite, 'C-40-20')]).toEqual([1, 1, 0, 0]);
+    const near = chairLods(lite);
+    for (const [id, lod] of near) {
       const seat = seatOf(lite.geometry, id);
-      expect(lod, id).toBe(chairLod(eye.distanceTo(new Vector3(seat.x, seat.floor, seat.z)), 'lite', seat.spacing));
+      expect(lod, id).toBe(chairLod(away(seat), 'lite', seat.spacing));
     }
-    // The full tier moved to lite in the view from a seat, as a slow device is: by distance from then on.
+    const chairs = lite.geometry.seats.filter((seat) => seat.id !== 'C-20-20' && !seat.flags.includes('wheelchair'));
+    expect(chairs.filter((seat) => away(seat) <= 10 && !near.has(seat.id)).map((seat) => seat.id)).toEqual([]);
+    expect(inView(lite, camera, 'C-20-20').filter((seat) => !near.has(seat.id)).map((seat) => seat.id)).toEqual([]);
+    expect(chairs.filter((seat) => away(seat) > 10 && !near.has(seat.id)).length).toBeGreaterThan(600);
+    // Turned past the margin, they are sorted again while the camera moves, as on the full tier; inside it, kept.
+    expect(lite.scene.track(seatCamera(lite, seatOf(lite.geometry, 'C-20-20'), { yaw: MathUtils.degToRad(6) }))).toBe(false);
+    const turned = seatCamera(lite, seatOf(lite.geometry, 'C-20-20'), { yaw: 0.6 });
+    expect(lite.scene.track(turned)).toBe(true);
+    const after = chairLods(lite);
+    expect(inView(lite, turned, 'C-20-20').filter((seat) => !after.has(seat.id)).map((seat) => seat.id)).toEqual([]);
+    expect([...after.keys()].sort()).not.toEqual([...near.keys()].sort());
+    // The full tier moved to lite in the view from a seat, as a slow device is: the chairs within 10 m by distance from then on.
     const moved = scene(HOUSES.dense());
     fromSeat(moved, 'C-20-20');
     expect(chairsAt(moved, 'C-21-20')).toBe(0);
