@@ -1155,6 +1155,45 @@ describe('the view', () => {
     expect(drawnChairs().has('C-16-10')).toBe(false);
   });
 
+  it('arrow keys pressed while a zoom step of the view from a seat flies leave no chair in its picture undrawn at any frame, on either tier: Seat 20 of the house of 3,200 in its 20th row, in a picture of 800 x 600, a step out and then the right or the left arrow every 32 ms, ten times', async () => {
+    const chart = house(40, 20, 40, 48, 80);
+    const state = stateOf(chart);
+    const geometry = geometryOf(state);
+    const id = 'C-20-20';
+    /** Points of a chair as the scene makes it: the middle and the corners of its pan, and the top of its back. */
+    const points = (seat: (typeof geometry.seats)[number]): Vector3[] => {
+      const [fx, fz] = seat.facing;
+      const at = (ahead: number, side: number, up: number): Vector3 => new Vector3(seat.x + fx * ahead - fz * side, seat.floor + up, seat.z + fz * ahead + fx * side);
+      return [at(0, 0, 0.45), at(0.2, 0.22, 0.45), at(0.2, -0.22, 0.45), at(-0.2, 0.22, 0.45), at(-0.2, -0.22, 0.45), at(-0.3, 0.22, 1), at(-0.3, -0.22, 1), at(-0.3, 0, 0.8)];
+    };
+    for (const tier of ['full', 'lite'] as const) {
+      const m = await mounted(chart, { preset: 'desktop', size: [800, 600], tier, state, run: 4000 });
+      ended.push(() => m.view.dispose());
+      /** The chairs with a point in the picture that are not drawn, but the seat's own. */
+      const missing = (): string[] => {
+        const camera = m.camera();
+        const frustum = new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+        const drawn = new Set(named(m.scene(), 'chairs:').filter((mesh) => mesh.visible).flatMap((mesh) => instanceSeats(mesh, geometry).map((seat) => seat.id)));
+        return geometry.seats.filter((seat) => seat.id !== id && !drawn.has(seat.id) && points(seat).some((point) => frustum.containsPoint(point))).map((seat) => seat.id);
+      };
+      for (const arrow of ['ArrowRight', 'ArrowLeft']) {
+        m.view.show('seat', id);
+        await m.advance(2500);
+        key(m.view, '-');
+        await m.advance(16);
+        for (let at = 0; at < 600; at += 16) {
+          if (at < 320 && at % 32 === 0) key(m.view, arrow);
+          await m.advance(16);
+          expect(missing(), `${tier}, ${arrow}, ${at + 16} ms after the step began`).toEqual([]);
+        }
+        expect(Math.abs(m.view.inspect().yaw)).toBeCloseTo(MathUtils.degToRad(50), 9);
+        m.view.show('overview');
+        await m.advance(2000);
+      }
+      m.view.dispose();
+    }
+  });
+
   it('in the view from a seat turned to its limit, a zoom step out or in leaves no chair in its picture undrawn at any frame, on either tier: Seat 20 of the front row of the house of 3,200, turned right as far as it goes, three steps out and three in', async () => {
     const chart = house(40, 20, 40, 48, 80);
     const state = stateOf(chart);

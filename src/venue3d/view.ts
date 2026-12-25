@@ -460,7 +460,19 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     const start = from === null ? (cam.mode === 'seat' ? cam.look : null) : from.look;
     const look = start !== null && to.mode === 'seat' && start.heights === to.look.heights ? lookFlight(start, to.look, ease) : null;
     const end = lights ?? from?.lights;
-    trip = { path: look === null ? flight(from?.pose ?? poseOf(cam), poseOf(to), ease, raise) : (share) => lookPose(look(share)), look, at: 0, t0: -1, ms: options.reducedMotion() ? 0 : ms, to, lights: end === undefined ? null : [house, end] };
+    const begin = from?.pose ?? poseOf(cam);
+    trip = { path: look === null ? flight(begin, poseOf(to), ease, raise) : (share) => lookPose(look(share)), look, at: 0, t0: -1, ms: options.reducedMotion() ? 0 : ms, to, lights: end === undefined ? null : [house, end] };
+    // A flight along the seat's way back, a zoom step or a turn that stops one, sorts the chairs, once, for what the eye
+    // sees at either end of it, from the pose drawn last: the picture at each frame between holds no chair that both
+    // leave out, where the picture at one end alone, turned, left out those beside and behind the eye at the other end,
+    // and a turn kept the sort of the step it stopped. Every other flight leaves no chair out until it lands.
+    if (look !== null && scene !== null) {
+      paint();
+      place(begin);
+      const at = camera.clone();
+      place(poseOf(to));
+      scene.rebucket(camera, at);
+    }
     tell();
     request();
   }
@@ -612,20 +624,7 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
    */
   function zoomBy(factor: number, ms: number, x?: number, y?: number): void {
     if (cam === null) return;
-    if (cam.mode === 'seat') {
-      const look = zoomedLook(cam.look, factor);
-      // A step's flight sorts the chairs, once, for what the eye sees at either end of it, from the pose drawn last where
-      // it flies on from a zoom stopped: the picture at each frame between holds no chair that both leave out, where
-      // the picture at one end alone, turned, left out those beside and behind the eye at the other end. One that stops a
-      // flight from another seat or from the whole venue flies straight, and leaves no chair out until it lands.
-      if (scene !== null && ms > 0 && resume?.look !== null) {
-        place(resume?.pose ?? poseOf(cam));
-        const from = camera.clone();
-        place(lookPose(look));
-        scene.rebucket(camera, from);
-      }
-      return move({ ...cam, look }, ms);
-    }
+    if (cam.mode === 'seat') return move({ ...cam, look: zoomedLook(cam.look, factor) }, ms);
     const o = cam.orbit;
     const dist = heldOrbit({ ...o, dist: o.dist / factor }, dolly(o)).dist;
     place(orbitPose(o));
