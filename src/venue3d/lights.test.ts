@@ -1,9 +1,89 @@
 // The lights: the house, the stage, and the follow spot on the buyer's seat.
 
-import { Box3, Color, HemisphereLight, Points, PointsMaterial, SpotLight, Vector3, type DirectionalLight, type Material } from 'three';
+import {
+  Box3,
+  Color,
+  DirectionalLight,
+  HemisphereLight,
+  Light,
+  Mesh,
+  MeshStandardMaterial,
+  PointLight,
+  Points,
+  PointsMaterial,
+  SpotLight,
+  Vector3,
+  type DataTexture,
+  type Material,
+} from 'three';
 import { describe, expect, it } from 'vitest';
 import { CHAIR_TOP } from './chair';
 import { behind, built, expectColour, named, sample, seatOf, show, type Built } from './scene-rig.test';
+
+const UP = new Vector3(0, 1, 0);
+
+/**
+ * The light a lamp lays on a point of a surface that faces `normal`, in lux, its colour left out, as three 0.186's
+ * shaders reckon it (`lights_pars_begin`, `RE_Direct_Physical`): a spot's or a point's intensity, in candela, over the
+ * distance raised to its decay (the lamps have no cut-off distance), a spot's also by the smoothstep from the cosine of
+ * its angle to the cosine of its angle less its penumbra's share, taken at the cosine of the angle off its axis; a
+ * directional light's intensity; each by the cosine of the angle it strikes the surface at. No shadow is reckoned.
+ */
+function lux(light: Light, point: Vector3, normal: Vector3): number {
+  const at = light.getWorldPosition(new Vector3());
+  if (light instanceof DirectionalLight) return light.intensity * Math.max(0, normal.dot(at.sub(light.target.getWorldPosition(new Vector3())).normalize()));
+  if (!(light instanceof SpotLight || light instanceof PointLight)) return 0;
+  const toLamp = at.clone().sub(point);
+  let share = 1 / Math.max(toLamp.length() ** light.decay, 0.01);
+  toLamp.normalize();
+  if (light instanceof SpotLight) {
+    const off = -toLamp.dot(light.target.getWorldPosition(new Vector3()).sub(at).normalize());
+    const [cone, full] = [Math.cos(light.angle), Math.cos(light.angle * (1 - light.penumbra))];
+    const t = Math.min(1, Math.max(0, (off - cone) / (full - cone)));
+    share *= t * t * (3 - 2 * t);
+  }
+  return light.intensity * share * Math.max(0, normal.dot(toLamp));
+}
+
+/**
+ * The light every lamp of a scene lays on a point of a surface that faces `normal`, by colour: each lamp's `lux` times
+ * its colour, and a hemisphere's ground and sky colours mixed by the normal's lean to the sky, times its intensity
+ * (`getHemisphereLightIrradiance`).
+ */
+function irradiance(r: Built, point: Vector3, normal: Vector3): Color {
+  const sum = new Color(0, 0, 0);
+  r.scene.scene.updateMatrixWorld(true);
+  r.scene.scene.traverse((object) => {
+    if (object instanceof HemisphereLight) sum.add(object.groundColor.clone().lerp(object.color, 0.5 * normal.dot(UP) + 0.5).multiplyScalar(object.intensity));
+    else if (object instanceof Light) sum.add(object.color.clone().multiplyScalar(lux(object, point, normal)));
+  });
+  return sum;
+}
+
+/** The light a matte surface of `material` sends back from `light` falling on it, by colour: its colour times the mean of its map, times the light, over π (`BRDF_Lambert`), and its glow. */
+function radiance(material: MeshStandardMaterial, light: Color): Color {
+  const map = material.map as DataTexture | null;
+  let mean = 1;
+  if (map !== null) {
+    const data = map.image.data as Uint8Array;
+    let sum = 0;
+    for (let k = 0; k < data.length; k += 4) sum += data[k] ?? 0;
+    mean = sum / (data.length / 4) / 255;
+  }
+  return material.color.clone().multiplyScalar(mean / Math.PI).multiply(light).add(material.emissive.clone().multiplyScalar(material.emissiveIntensity));
+}
+
+/** The luminance of a linear colour, by the weights of Rec. 709. */
+const luminance = (colour: Color): number => 0.2126 * colour.r + 0.7152 * colour.g + 0.0722 * colour.b;
+
+/** The material of the mesh of a scene named so, the first of its materials where it has several. */
+function materialOf(r: Built, name: string): MeshStandardMaterial {
+  const mesh = r.scene.scene.getObjectByName(name);
+  if (!(mesh instanceof Mesh)) throw new Error(`no ${name}`);
+  const material: unknown = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+  if (!(material instanceof MeshStandardMaterial)) throw new Error(`${name} is not standard`);
+  return material;
+}
 
 /** The share of the house lights the chairs' glow is drawn with: the uniform the upholstery hands its shader. */
 function chairsShare(r: Built): number {
@@ -84,6 +164,47 @@ describe('the lights', () => {
       r.scene.dispose();
     }
     expect(checked).toBe(6);
+  });
+
+  it("the stage key is aimed 1.2 m above the deck's middle, the point the view from a seat looks at: on theatre-50 it lays at least 1 lux on the back curtain's middle 1 m above the deck, which the front rows see, and keeps 95% of its strength on the deck's middle", () => {
+    const r = built(sample('theatre-50'));
+    show(r);
+    const key = r.scene.scene.getObjectByName('key');
+    const curtain = r.scene.scene.getObjectByName('curtain');
+    const { stage } = r.geometry;
+    if (!(key instanceof SpotLight) || !(curtain instanceof Mesh) || stage === null) throw new Error('no stage key or curtain');
+    r.scene.scene.updateMatrixWorld(true);
+    // The curtain as it is drawn: the middle of its width, 1 m above its foot on the deck, its face to the seats.
+    const drawn = new Box3().setFromObject(curtain);
+    const middle = drawn.getCenter(new Vector3()).setY(drawn.min.y + 1);
+    expect(drawn.min.y).toBeCloseTo(stage.top, 5);
+    const seats = new Vector3(-stage.upstage[0], 0, -stage.upstage[1]);
+    expect(lux(key, middle, seats)).toBeGreaterThanOrEqual(1);
+    // The deck's middle, where the key was aimed before, stays all but fully lit: the smoothstep there is 0.95 or more.
+    const deck = new Vector3(stage.focus[0], stage.top, stage.focus[1]);
+    const lamp = key.getWorldPosition(new Vector3());
+    const onAxis = (key.intensity / lamp.distanceToSquared(deck)) * UP.dot(lamp.sub(deck).normalize());
+    expect(lux(key, deck, UP) / onAxis).toBeGreaterThanOrEqual(0.95);
+    // Aimed where the view from a seat over a stage less than 3 m deep looks.
+    expect(key.target.getWorldPosition(new Vector3()).toArray()).toEqual([stage.focus[0], stage.top + 1.2, stage.focus[1]]);
+    r.scene.dispose();
+  });
+
+  it("the stage is the brightest place: on theatre-50, in the whole venue, the deck's middle has about 3 times the luminance of the stalls' floor, by three's light on each and what each surface sends back of it, on the lite tier, whose light is all in the scene, the carpet's glow for the environment among it", () => {
+    const r = built(sample('theatre-50'), { tier: 'lite' });
+    show(r);
+    const { stage } = r.geometry;
+    if (stage === null) throw new Error('no stage');
+    const deck = new Vector3(stage.focus[0], stage.top, stage.focus[1]);
+    // The stalls' floor: under the middle of the stalls' seats (Rows A to C), on their treads.
+    const stalls = r.geometry.seats.filter((seat) => seat.placeId === 'S1');
+    expect(stalls).toHaveLength(30);
+    const floor = stalls.reduce((sum, seat) => sum.add(new Vector3(seat.x, seat.floor, seat.z)), new Vector3()).divideScalar(stalls.length);
+    expect(materialOf(r, 'treads')).toBe(materialOf(r, 'floor'));
+    const ratio = luminance(radiance(materialOf(r, 'stage'), irradiance(r, deck, UP))) / luminance(radiance(materialOf(r, 'treads'), irradiance(r, floor, UP)));
+    expect(ratio).toBeGreaterThan(2.5);
+    expect(ratio).toBeLessThan(3.5);
+    r.scene.dispose();
   });
 
   it('the house lights fall to a share in the view from a seat; the stage lights do not', () => {

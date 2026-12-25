@@ -8,9 +8,11 @@
 //                  tier its 1024² shadow map is fitted to the seats, soft
 //                  (radius 4), bias −0.0005, normal bias 0.02
 //   stage key      a spot, #ffe2bd, 34°, penumbra 0.7, decay 2, 40 cd, from
-//                  the lighting bar to the stage's middle; a 512² shadow map
-//                  on the full tier, of the deck alone: its camera is fitted
-//                  to the deck, so that no chair is drawn into it
+//                  the lighting bar to 1.2 m above the stage's middle, where
+//                  the view from a seat looks, so that it lights the back
+//                  curtain the front rows see as well as the deck; a 512²
+//                  shadow map on the full tier, of the deck alone: its camera
+//                  is fitted to the deck, so that no chair is drawn into it
 //   apron fill     a point, #ffd7a8, decay 2, 6 cd, 1.4 m up and 1.4 m in
 //                  front of the stage's edge
 //   follow spot    a spot, #fff1dc, 6°, decay 2, from the lighting bar to the
@@ -57,6 +59,13 @@ const LIGHT = {
 const AMBIENT = 0.8;
 const HOUSE = 1.2;
 const KEY = 40;
+/**
+ * How far above the deck's middle the stage key is aimed: where the view from a seat looks over a stage less than 3 m
+ * deep (`seatLook`). On theatre-50, aimed at the deck itself, it gave the back curtain behind the deck, which the front
+ * rows look at, 0.3 lux 1 m above the deck and none 1.5 m above it; aimed here, it gives those points 1.4 and 1.2 lux,
+ * the deck's middle 99% of what it had and the middle of the stage's front edge 62%.
+ */
+const KEY_AIM = 1.2;
 const APRON = 6;
 /** The follow spot's illuminance at its seat, in lux, over what the seat has already: its intensity is this times the distance squared. */
 const FOLLOW_LUX = 0.9;
@@ -162,7 +171,7 @@ export function createLights(geometry: VenueGeometry, radial: Texture): VenueLig
     key = new SpotLight(LIGHT.key, KEY, 0, (34 * Math.PI) / 180, 0.7, 2);
     key.name = 'key';
     key.position.set(...hang);
-    key.target.position.set(stage.focus[0], stage.top, stage.focus[1]);
+    key.target.position.set(stage.focus[0], stage.top + KEY_AIM, stage.focus[1]);
     key.shadow.mapSize.set(512, 512);
     fitToDeck(key, [...stage.outline, ...(stage.extension ?? [])], stage.base, stage.top);
     const apron = new PointLight(LIGHT.apron, APRON, 0, 2);
