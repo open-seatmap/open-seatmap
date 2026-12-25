@@ -41,7 +41,7 @@
 // seat and at the start of every flight, holds what the scene draws to its
 // tier's cap (`TRIANGLE_CAP`): 1.5 M triangles on the full tier and 0.6 M on
 // the lite tier, the chairs' and all the rest's, counted whether in the
-// picture or not. While the chairs chosen come to more, one at a time goes
+// picture or not; a chair of a level hidden is neither drawn nor counted. While the chairs chosen come to more, one at a time goes
 // down a level of detail, those outside the picture (the lite tier's nearest,
 // behind the eye) before those in it and the farthest first, twice over; then
 // the farthest outside the picture are left out, which brings the near radius
@@ -745,8 +745,9 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
       return depth < -REACH || r * depth - point.x < -reach(r) || point.x - l * depth < -reach(l) || t * depth - point.y < -reach(t) || point.y - b * depth < -reach(b);
     };
     for (let i = 0; i < count; i += 1) {
-      if (kinds[i] !== CHAIR || (i === viewed && !stepped)) continue;
       const seat = seats[i] as GeoSeat;
+      // A chair of a level hidden is not drawn, and takes nothing of the cap.
+      if (kinds[i] !== CHAIR || (i === viewed && !stepped) || !shown.has(seat.levelId)) continue;
       // On a zoom's flight, by the nearer of its two eyes, and in either's picture.
       let distance = Infinity;
       for (const from of at === null ? [eye] : [at.eye, at.from?.eye]) if (from) distance = Math.min(distance, Math.hypot(seat.x - from.x, seat.floor - from.y, seat.z - from.z));

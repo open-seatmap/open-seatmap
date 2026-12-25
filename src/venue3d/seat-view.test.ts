@@ -10,12 +10,13 @@
 
 import { Frustum, InstancedMesh, Line, MathUtils, Matrix4, Mesh, PerspectiveCamera, Points, Sphere, Vector3, type Object3D } from 'three';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { Chart } from '../format/index';
+import { parseChartBytes, type Chart } from '../format/index';
 import { generateArena } from '../samples/arena';
 import { chairLod, triangles } from './chair';
-import { PITCH, YAW, fovRange, heldLook, lookPose, placeCamera, seatLook, type Look } from './camera';
+import { PITCH, YAW, centreLine, fitOrbit, fitPoints, fovRange, heldLook, lookPose, orbitPose, placeCamera, seatLook, type Look } from './camera';
 import { RAISE, easeInOut, flight } from './flight';
 import type { GeoSeat } from './geometry';
+import { captionAnchors } from './labels';
 import { SEAT_VIEW_CULL_MARGIN_DEG, SEAT_VIEW_LOD0_CAP, TRIANGLE_CAP } from './scene';
 import { VIEW, built, chairsAt, drawnNow, house, instanceSeats, named, seatOf, show, type Built } from './scene-rig.test';
 
@@ -473,6 +474,37 @@ describe('the triangle cap of each tier', () => {
       if (tier === 'lite') expect(most).toBeGreaterThan(0.99 * LITE_TRIANGLES);
     });
   }
+
+  it("over the whole venue, counts only the chairs of the levels shown: a level of 3,200 seats 4 m up, hidden above the level shown, takes no detail from the 3,200 chairs of that level, which are drawn as they are with no level above, on either tier", () => {
+    /** A level of 40 rows of 80 seats 48 cm apart, 80 cm from row to row, before a stage. */
+    const rows = (prefix: string): unknown[] =>
+      Array.from({ length: 40 }, (_, r) => ({ id: `${prefix}-${r + 1}`, label: String(r + 1), seats: Array.from({ length: 80 }, (_, s) => ({ id: `${prefix}-${r + 1}-${s + 1}`, label: String(s + 1), x: Math.round(-1896 + s * 48), y: 150 + r * 80, rank: 1, flags: [] })) }));
+    const chartOf = (two: boolean): Chart => {
+      const levels: unknown[] = [{ id: 'A', name: 'A', shapes: [{ kind: 'stage', points: [[-600, -650], [600, -650], [600, -50], [-600, -50]] }], sections: [{ id: 'SA', name: 'SA', defaultCategory: 'A', rows: rows('SA') }] }];
+      if (two) levels.push({ id: 'B', name: 'B', ext: { elevation: 400 }, sections: [{ id: 'SB', name: 'SB', defaultCategory: 'A', rows: rows('SB') }] });
+      const read = parseChartBytes(new TextEncoder().encode(JSON.stringify({ schemaVersion: 1, name: 'Two levels', units: 'cm', categories: [{ id: 'A', name: 'A', color: '#1F6FEB' }], levels })));
+      if (read.chart === null) throw new Error('not a chart');
+      return read.chart;
+    };
+    for (const tier of ['lite', 'full'] as const) {
+      const [one, two] = [scene(chartOf(false), tier), scene(chartOf(true), tier)];
+      const points = fitPoints(one.geometry, captionAnchors(one.geometry));
+      const fitted = fitOrbit(points, centreLine(one.geometry, points), 'desktop', 800, 600, INSETS, new PerspectiveCamera());
+      for (const [dist, polar, z] of [[2.5, 0.4, 4], [2.5, 1, 15], [5, 0.4, 4]] as const) {
+        const camera = new PerspectiveCamera();
+        placeCamera(camera, orbitPose({ ...fitted, at: new Vector3(0, 0, z), dist, polar }), 800, 600, INSETS, 3000);
+        camera.updateProjectionMatrix();
+        for (const r of [one, two]) {
+          r.scene.setView('overview', null, new Set(['A']));
+          r.scene.rebucket(camera);
+        }
+        const [alone, under] = [chairLods(one), chairLods(two)];
+        expect(alone.size, `${tier}, ${dist} m at ${polar} over ${z} m`).toBe(3200);
+        expect(under.size).toBe(3200);
+        expect([...alone].filter(([id, lod]) => under.get(id) !== lod).length, `${tier}, ${dist} m at ${polar} over ${z} m: chairs drawn otherwise under the hidden level`).toBe(0);
+      }
+    }
+  });
 
   it('holds each frame of a flight from seat to seat on the lite tier, where every chair is drawn until it lands: across the arena and across the house of 3,200', () => {
     for (const [chart, from, to] of [[generateArena(), 'S102-R7-3', 'S259-R8-1'], [HOUSES.dense(), 'C-14-39', 'C-24-27']] as const) {
