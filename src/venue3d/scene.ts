@@ -24,9 +24,10 @@
 // eye, so that no frame between leaves out a chair in its picture, however
 // the buyer turned, and so before a turn's flight that stops one, before
 // the flight to the seat's way back found again on a venue built since, and
-// before a turn's or a step's flight that stops that one; a step that stops
-// a flight from another seat or from the whole venue sorts nothing, and
-// leaves no chair out until it lands.
+// before a turn's or a step's flight that stops that one, and again, for
+// the pose drawn last and its end, on a venue built while such a flight
+// flies; a step that stops a flight from another seat or from the whole
+// venue sorts nothing, and leaves no chair out until it lands.
 // On a flight from one seat to another, until it lands, no chair is left out:
 // each goes by its distance from the eye it left, the 1,200 nearest at most
 // in full detail.
@@ -215,11 +216,11 @@ class Surfaces {
 
   /** A quad a, b, c, d, wound to face `normal`. Its UV is where it is, in metres. */
   quad(a: V3, b: V3, c: V3, d: V3, normal: V3): void {
-    const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    const v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-    const facing = (u[1] ?? 0) * (v[2] ?? 0) - (u[2] ?? 0) * (v[1] ?? 0);
-    const facingY = (u[2] ?? 0) * (v[0] ?? 0) - (u[0] ?? 0) * (v[2] ?? 0);
-    const facingZ = (u[0] ?? 0) * (v[1] ?? 0) - (u[1] ?? 0) * (v[0] ?? 0);
+    const u: V3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const v: V3 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    const facing = u[1] * v[2] - u[2] * v[1];
+    const facingY = u[2] * v[0] - u[0] * v[2];
+    const facingZ = u[0] * v[1] - u[1] * v[0];
     const corners = facing * normal[0] + facingY * normal[1] + facingZ * normal[2] < 0 ? [a, d, c, a, c, b] : [a, b, c, a, c, d];
     const flat = Math.abs(normal[1]) > 0.5;
     for (const [x, y, z] of corners) {

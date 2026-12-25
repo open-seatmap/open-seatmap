@@ -198,15 +198,15 @@ function gpuDone(gl: WebGL2RenderingContext, now: () => number): () => boolean {
       done = fence === null;
       return done;
     }
-    if (fence === null) return true;
-    // A lost context answers null, not unsignalled: the build goes on, and fails as the context is lost.
-    if (gl.getSyncParameter(fence, gl.SYNC_STATUS) !== gl.UNSIGNALED) done = true;
+    // A fence of null made the first answer yes, and every later one. A lost context answers null, not unsignalled: the
+    // build goes on, and fails as the context is lost.
+    if (gl.getSyncParameter(fence as WebGLSync, gl.SYNC_STATUS) !== gl.UNSIGNALED) done = true;
     else {
       const at = now();
       if (from === undefined) from = at;
       done = at - from >= GPU_WAIT_MS;
     }
-    if (done) gl.deleteSync(fence);
+    if (done) gl.deleteSync(fence as WebGLSync);
     return done;
   };
 }
@@ -283,9 +283,10 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
   /**
    * The flight under way: its pose at a share of its time, and for a zoom of the view from a seat its look (`look`);
    * the share of its last frame drawn (`at`), when its first was drawn, how long it takes, where it goes, the house
-   * lights' shares it goes between, and, for a flight within one seat's view, that seat's eye (`within`).
+   * lights' shares it goes between, for a flight within one seat's view that seat's eye (`within`), and the venue its
+   * chairs were sorted on for it (`sorted`).
    */
-  let trip: { path: (share: number) => Pose; look: ((share: number) => Look) | null; at: number; t0: number; ms: number; to: Cam; lights: readonly [number, number] | null; within: Vector3 | null } | null = null;
+  let trip: { path: (share: number) => Pose; look: ((share: number) => Look) | null; at: number; t0: number; ms: number; to: Cam; lights: readonly [number, number] | null; within: Vector3 | null; sorted: VenueScene | null } | null = null;
   /**
    * A flight `halt` stopped: the pose it drew last, and the look where it was a zoom of the view from a seat, which the
    * move that stopped it flies on from; how long it had left, the house lights' share it went to, and the eye of the
@@ -409,6 +410,21 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
       if (flying !== null) {
         // A flight's time runs from its first frame.
         if (flying.t0 < 0) flying.t0 = t;
+        // A flight within one seat's view, a zoom step, a turn that stops one, a flight to a way back found again on a
+        // venue built since or a turn or a step that stops that one, sorts the chairs, once, before its first frame, and
+        // again on a venue built while it flies, for what the eye sees at either end of it, from the pose drawn last: the
+        // picture at each frame between holds no chair that both leave out, where the picture at one end alone, turned,
+        // left out those beside and behind the eye at the other end, a turn kept the sort of the step it stopped, and a
+        // venue built since, never sorted, drew every chair at the least detail until the flight landed. Every other
+        // flight leaves no chair out until it lands.
+        if (flying.within && flying.sorted !== scene) {
+          flying.sorted = scene;
+          paint();
+          place(flying.path(flying.at));
+          const at = camera.clone();
+          place(poseOf(flying.to));
+          scene.rebucket(at, camera);
+        }
         const share = flying.ms > 0 ? (t - flying.t0) / flying.ms : 1;
         flying.at = Math.min(1, share);
         place(flying.path(share));
@@ -436,7 +452,7 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
       drawing = false;
     }
     const stage = g?.stage;
-    const stageLabel = stage === null || stage === undefined ? undefined : state.index?.levels.find((level) => level.id === stage.levelId)?.shapes?.[stage.shapeIndex]?.label;
+    const stageLabel = stage ? state.index?.levels.find((level) => level.id === stage.levelId)?.shapes?.[stage.shapeIndex]?.label : undefined;
     const levels = shownLevels();
     const highlight = (state as Shown).highlight ?? null;
     labels.draw(g !== null && labelled() ? labelSpots({ g, anchors, seats, words: options.words, camera, w, h, shown: (id) => levels.has(id), held, hover, stageLabel, highlight, categoryOf }) : []);
@@ -465,20 +481,7 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     const look = seat && start?.heights === to.look.heights ? lookFlight(start, to.look, ease) : null;
     const end = lights ?? from?.lights;
     const begin = from?.pose ?? poseOf(cam);
-    trip = { path: look === null ? flight(begin, poseOf(to), ease, raise) : (share) => lookPose(look(share)), look, at: 0, t0: -1, ms: options.reducedMotion() ? 0 : ms, to, lights: end === undefined ? null : [house, end], within: seat ? to.look.eye : null };
-    // A flight within one seat's view, a zoom step, a turn that stops one, a flight to a way back found again on a venue
-    // built since or a turn or a step that stops that one, sorts the chairs, once, for what the eye sees at either end of
-    // it, from the pose drawn last: the picture at each frame between holds no chair that both leave out, where the
-    // picture at one end alone, turned, left out those beside and behind the eye at the other end, a turn kept the sort of
-    // the step it stopped, a venue built since was not sorted at all, and a turn or a step that stopped the flight to the
-    // way found again on it flew on with that flight's sort. Every other flight leaves no chair out until it lands.
-    if (seat && scene !== null) {
-      paint();
-      place(begin);
-      const at = camera.clone();
-      place(poseOf(to));
-      scene.rebucket(camera, at);
-    }
+    trip = { path: look === null ? flight(begin, poseOf(to), ease, raise) : (share) => lookPose(look(share)), look, at: 0, t0: -1, ms: options.reducedMotion() ? 0 : ms, to, lights: end === undefined ? null : [house, end], within: seat ? to.look.eye : null, sorted: null };
     tell();
     request();
   }
@@ -818,7 +821,7 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
         cam = { mode: 'overview', orbit: { ...fitted, dist: fitted.dist * 1.15, az: fitted.az + 0.15 } };
         fly({ mode: 'overview', orbit: fitted }, FLIGHT_MS.intro, easeOut);
       }
-    } else if (cam?.mode === 'overview' && !moved && trip === null && fitted !== null) cam = { mode: 'overview', orbit: fitted };
+    } else if (cam?.mode === 'overview' && trip === null) cam = current(cam);
     tell();
     if (wanted !== null) show(wanted.mode, wanted.id);
     settle();

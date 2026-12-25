@@ -726,6 +726,48 @@ describe('the view', () => {
     }
   });
 
+  it("a second section read while the eye of the view from a seat flies to its way found again after a first draws the new venue's chairs by what the eye sees at each frame, on either tier: on a front section and two behind it, raised 1.5 m and 3.2 m, the nearer read 100 ms before the farther or the farther 30 ms before the nearer, once Seat 2 of the front row or Seat 1 of the third row stepped back 6 m, every chair of the front section is drawn at each frame in full detail or the next, three or more in full detail, where the new venue drew every chair at the least detail until the flight landed", async () => {
+    const chart = rowsChart([['F', 200, 3, 3], ['B1', 470, 2, 3, 150], ['B2', 700, 3, 3, 320]], 600);
+    const whole = stateOf(chart);
+    const g = geometryOf(whole);
+    const front = g.seats.filter((seat) => seat.placeId === 'F').map((seat) => seat.id).sort();
+    for (const tier of ['full', 'lite'] as const) {
+      for (const id of ['F-1-2', 'F-3-1']) {
+        for (const [first, wait] of [['B1', 100], ['B2', 30]] as const) {
+          const what = `${tier}, ${id}, ${first} read ${wait} ms before the other`;
+          const m = await mounted(chart, { preset: 'desktop', size: [758, 662], state: split(chart, ['F']), tier, run: 2000 });
+          ended.push(() => m.view.dispose());
+          m.view.show('seat', id);
+          await m.advance(1800);
+          for (let k = 0; k < 6; k += 1) {
+            m.view.zoom(-1);
+            await m.advance(400);
+          }
+          const scenes = new Set([m.scene()]);
+          m.update(split(chart, ['F', first]));
+          for (let at = 0; at < wait + 2000; at += 16) {
+            if (at < wait && at + 16 >= wait) m.update(whole);
+            await m.advance(16);
+            // A frame of the venue, not the room's environment the full tier draws as it builds.
+            if (named(m.scene(), 'chairs:').length === 0) continue;
+            scenes.add(m.scene());
+            const drawnIn = (lod: number): string[] => named(m.scene(), 'chairs:').filter((mesh) => mesh.visible && mesh.name.endsWith(`:${lod}`)).flatMap((mesh) => instanceSeats(mesh, g).map((seat) => seat.id));
+            const [fine, plain] = [drawnIn(0), drawnIn(1)];
+            expect(front.filter((one) => !fine.includes(one) && !plain.includes(one)), `${what}, ${at + 16} ms after the first read`).toEqual([]);
+            expect(front.filter((one) => fine.includes(one)).length, `${what}, ${at + 16} ms after the first read`).toBeGreaterThanOrEqual(3);
+          }
+          // Both reads built a venue of their own, and the eye flew to the way of the last, stepped back as far.
+          expect(scenes.size, what).toBe(3);
+          const look = seatLook(seatOf(g, id), g, 758, 662, INSETS.desktop);
+          const back = (m.eye().x - look.eye.x) * look.away[0] + (m.eye().z - look.eye.z) * look.away[1];
+          expect(back, what).toBeGreaterThan(5.8);
+          expect(m.eye().y, what).toBeCloseTo(lookEye({ ...look, back }).y, 6);
+          m.view.dispose();
+        }
+      }
+    }
+  });
+
   it('dispose frees the scene, then calls renderer.dispose() and forceContextLoss() once', async () => {
     const m = await mounted(THEATRE, { tier: 'full' });
     const log: string[] = [];
