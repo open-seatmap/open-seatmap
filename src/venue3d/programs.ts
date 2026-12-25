@@ -15,7 +15,7 @@
 //   then each program is used once, one at a time, so that the frame that
 //   first draws with it asks the GPU for nothing and waits for nothing.
 
-import { BackSide, DoubleSide, FrontSide, Group, InstancedMesh, Mesh, MeshDepthMaterial, WebGLRenderTarget, type Camera, type Material, type Scene, type Texture, type WebGLRenderer } from 'three';
+import { BackSide, DoubleSide, FrontSide, Group, InstancedMesh, Mesh, MeshDepthMaterial, WebGLRenderTarget, type Camera, type Material, type Scene, type Texture, type WebGLRenderer } from './three';
 
 export interface Programs {
   /** Settles once every program is compiled. */

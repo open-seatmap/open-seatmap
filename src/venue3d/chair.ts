@@ -20,9 +20,7 @@
 // 0.25) / 0.55)` of itself, and seats closer than 0.35 m, which a chart drawn
 // too tight has, take LOD1 where they would take LOD0.
 
-import { BoxGeometry, BufferAttribute, BufferGeometry, Euler, Matrix4, PlaneGeometry, Quaternion, Vector3 } from 'three';
-import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { BoxGeometry, BufferAttribute, BufferGeometry, Euler, Matrix4, mergeGeometries, PlaneGeometry, Quaternion, RoundedBoxGeometry, Vector3 } from './three';
 
 export type Lod = 0 | 1 | 2;
 export type Tier = 'full' | 'lite';

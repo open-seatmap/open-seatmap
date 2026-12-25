@@ -42,16 +42,16 @@ import {
   MeshPhysicalMaterial,
   MeshStandardMaterial,
   NeutralToneMapping,
-  PMREMGenerator,
   PerspectiveCamera,
+  PMREMGenerator,
   RepeatWrapping,
-  SRGBColorSpace,
+  RoomEnvironment,
   ShaderChunk,
+  SRGBColorSpace,
   WebGLRenderTarget,
   type Material,
   type WebGLRenderer,
-} from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+} from './three';
 import type { Tier } from './chair';
 import { useProgram } from './programs';
 

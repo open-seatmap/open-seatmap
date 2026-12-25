@@ -7,7 +7,7 @@
 // button's step 260 ms and a zoom about a tapped seat 380 ms, eased out.
 // Where motion is reduced, a flight is a cut: it lands at its first frame.
 
-import { MathUtils, QuadraticBezierCurve3 } from 'three';
+import { MathUtils, QuadraticBezierCurve3 } from './three';
 import type { Pose } from './camera';
 
 /** How long each flight takes, in milliseconds. */

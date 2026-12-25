@@ -69,7 +69,7 @@
 //   pointer, a key's turn, a wheel's notch) comes at the pace of the hand,
 //   and is not timed.
 
-import { Box3, MathUtils, PerspectiveCamera, Plane, Raycaster, Vector2, Vector3, WebGLRenderer, type InstancedMesh, type Material } from 'three';
+import { Box3, MathUtils, PerspectiveCamera, Plane, Raycaster, Vector2, Vector3, WebGLRenderer, type InstancedMesh, type Material } from './three';
 import { DOTS_FROM_PX, createGestures, seatStates, type CameraPreset, type PickerState, type PickerStore, type SeatDrawState, type VenueInsets, type VenueView, type VenueViewOptions } from '../picker/index';
 import { CHAIR_TOP } from './chair';
 import { NEAREST_M, ZOOM_STEP, centreLine, dollyRange, fitOrbit, fitPoints, fitSteps, heldLook, heldOrbit, lookEye, lookFlight, lookPose, orbitPose, placeCamera, seatFov, seatLook, stepBack, zoomedLook, type Look, type Orbit, type Pose } from './camera';

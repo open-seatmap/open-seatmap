@@ -43,7 +43,7 @@ import {
   Vector3,
   type Texture,
   type WebGLRenderer,
-} from 'three';
+} from './three';
 import type { GeoSeat, VenueGeometry } from './geometry';
 
 const LIGHT = {

@@ -11,7 +11,7 @@
 // flag's has both side by side from a pitch of 24 pixels, and the state's
 // alone below that.
 
-import { BufferAttribute, BufferGeometry, CanvasTexture, Points, SRGBColorSpace, ShaderMaterial, type Sphere, type Texture } from 'three';
+import { BufferAttribute, BufferGeometry, CanvasTexture, Points, SRGBColorSpace, ShaderMaterial, type Sphere, type Texture } from './three';
 import { drawMark, type MarkColours, type MarkState } from '../picker/index';
 import { VENUE } from './materials';
 

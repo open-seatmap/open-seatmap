@@ -47,7 +47,7 @@
 // eye back to the seat before it narrows, a zoom's flight keeping to the way
 // back; a flight to a seat lands at the seat's own eye.
 
-import { Box3, MathUtils, Vector3, type PerspectiveCamera } from 'three';
+import { Box3, MathUtils, Vector3, type PerspectiveCamera } from './three';
 import type { CameraPreset, VenueInsets } from '../picker/index';
 import { CHAIR_TOP } from './chair';
 import { along, type GeoRoom, type GeoSeat, type VenueGeometry } from './geometry';

@@ -7,7 +7,7 @@
 // beside it, in CSS pixels; for a seat with none near, from where a seat at
 // its own spacing beside it in its row would be.
 
-import { Box3, BoxGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, Raycaster, Sphere, Vector2, Vector3, type PerspectiveCamera } from 'three';
+import { Box3, BoxGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, Raycaster, Sphere, Vector2, Vector3, type PerspectiveCamera } from './three';
 import type { GeoSeat } from './geometry';
 
 /** How far from a seat's point a mouse's click still means it, and the least a finger's does, in CSS pixels. */

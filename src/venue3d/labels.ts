@@ -19,7 +19,7 @@
 // are. A label that gives way keeps its place and its size, hidden, so that
 // the host's style may fade it.
 
-import { Vector3, type PerspectiveCamera } from 'three';
+import { Vector3, type PerspectiveCamera } from './three';
 import type { VenueWords } from '../picker/index';
 import type { GeoSeat, GeoStage, VenueGeometry } from './geometry';
 import { screenOf } from './picking';

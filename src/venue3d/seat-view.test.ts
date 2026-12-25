@@ -13,15 +13,16 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { Chart } from '../format/index';
 import { generateArena } from '../samples/arena';
 import { chairLod, triangles } from './chair';
-import { heldLook, lookPose, placeCamera, seatLook, type Look } from './camera';
+import { PITCH, YAW, fovRange, heldLook, lookPose, placeCamera, seatLook, type Look } from './camera';
 import { RAISE, easeInOut, flight } from './flight';
 import type { GeoSeat } from './geometry';
-import { SEAT_VIEW_CULL_MARGIN_DEG, SEAT_VIEW_LOD0_CAP } from './scene';
+import { SEAT_VIEW_CULL_MARGIN_DEG, SEAT_VIEW_LOD0_CAP, TRIANGLE_CAP } from './scene';
 import { VIEW, built, chairsAt, drawnNow, house, instanceSeats, named, seatOf, show, type Built } from './scene-rig.test';
 
 /** The most triangles the full tier and the lite tier draw in one frame, and the most draw calls of a frame of the arena or a house of thousands of seats, as docs/benchmark.md gives them. */
 const FULL_TRIANGLES = 1_500_000;
 const LITE_TRIANGLES = 600_000;
+const CAPS = { full: FULL_TRIANGLES, lite: LITE_TRIANGLES } as const;
 const MOST_CALLS = 80;
 /** The reach of a chair from a point 0.5 m over its floor, as the scene measures it. */
 const REACH = 0.7;
@@ -89,6 +90,15 @@ function drawnTriangles(root: Object3D, camera: PerspectiveCamera): number {
     const range = object.geometry.drawRange.count;
     const own = Number.isFinite(range) ? Math.min(range / 3, triangles(object.geometry)) : triangles(object.geometry);
     sum += own * (instanced ? object.count : 1);
+  });
+  return sum;
+}
+
+/** The triangles of every mesh the scene draws, wherever the camera looks: what the scene holds to its tier's cap. */
+function sceneTriangles(r: Built): number {
+  let sum = 0;
+  r.scene.scene.traverseVisible((object) => {
+    if (object instanceof Mesh) sum += triangles(object.geometry) * object.count;
   });
   return sum;
 }
@@ -293,16 +303,27 @@ describe('the view from a seat on the full tier', () => {
     moved.scene.setTier('lite');
     expect(chairsAt(moved, 'C-21-20')).toBe(1);
     // The full tier's flight out of the view from a seat, the whole venue asked for and the camera not yet settled
-    // anywhere: every chair drawn but the seat's own, by its distance from the eye where it was.
+    // anywhere: every chair drawn, by its distance from the eye where it was, but that the farthest come down a level
+    // of detail, as many as hold the frame to the full tier's cap, every one of them farther than every chair kept.
     const full = scene(HOUSES.dense());
     const at = fromSeat(full, 'C-20-20').getWorldPosition(new Vector3());
     full.scene.setView('overview', null, new Set(['main']));
     expect(chairsAt(full, 'C-21-20')).toBe(1);
     expect(full.scene.track(seatCamera(full, seatOf(full.geometry, 'C-20-20'), { yaw: 0.6 }))).toBe(false);
-    for (const [id, lod] of chairLods(full)) {
+    const out = chairLods(full);
+    expect(out.size).toBe(full.geometry.seats.length);
+    const kept: number[] = [];
+    const lowered: number[] = [];
+    for (const [id, lod] of out) {
       const one = seatOf(full.geometry, id);
-      expect(lod, id).toBe(chairLod(at.distanceTo(new Vector3(one.x, one.floor, one.z)), 'full', one.spacing));
+      const distance = at.distanceTo(new Vector3(one.x, one.floor, one.z));
+      const own = chairLod(distance, 'full', one.spacing);
+      expect([own, own + 1], id).toContain(lod);
+      if (own < 2) (lod === own ? kept : lowered).push(distance);
     }
+    expect(lowered.length).toBeGreaterThan(100);
+    expect(Math.min(...lowered)).toBeGreaterThan(Math.max(...kept) - 1e-9);
+    expect(sceneTriangles(full)).toBeLessThanOrEqual(FULL_TRIANGLES);
     // The full tier's overview, from close behind a seat: every chair drawn, each by its distance.
     const seat = seatOf(full.geometry, 'C-20-20');
     const orbit = new PerspectiveCamera(30, VIEW.width / VIEW.height, 0.05, 2000);
@@ -401,5 +422,97 @@ describe('the view from a seat on the full tier', () => {
     expect(r.scene.track(at(10, fov0 / 2))).toBe(false);
     expect([...chairLods(r).keys()].sort()).toEqual([...zoomed.keys()].sort());
     expect(r.scene.track(at(30, fov0 / 2))).toBe(true);
+  });
+});
+
+describe('the triangle cap of each tier', () => {
+  it('is 1.5 M triangles on the full tier and 0.6 M on the lite tier', () => {
+    expect(TRIANGLE_CAP).toEqual(CAPS);
+  });
+
+  /**
+   * Every look of the sweep from each seat: at 800 × 600 and 390 × 600, its first look, its widest field of view and its
+   * full step back, each also turned and tilted to the limits, left and down and right and up.
+   */
+  function* sweep(r: Built, every: number): Generator<[string, PerspectiveCamera]> {
+    const levels = new Set(r.geometry.seats.map((seat) => seat.levelId));
+    for (const seat of r.geometry.seats.filter((_, k) => k % every === 0)) {
+      for (const [w, h] of [[800, 600], [390, 600]] as const) {
+        const first = seatLook(seat, r.geometry, w, h, INSETS);
+        for (const base of [first, heldLook({ ...first, fov: fovRange(first.fov0)[1] }), heldLook({ ...first, back: first.backMost })]) {
+          r.scene.setView('seat', seat.id, levels, base.back > 0);
+          for (const [yaw, pitch] of [[base.yaw, base.pitch], [-YAW, PITCH[0]], [YAW, PITCH[1]]] as const) {
+            const look = heldLook({ ...base, yaw, pitch, turned: true });
+            const camera = new PerspectiveCamera();
+            placeCamera(camera, lookPose(look), w, h, INSETS, 2000);
+            camera.updateProjectionMatrix();
+            r.scene.rebucket(camera);
+            yield [`${seat.id} at ${w} × ${h}, ${look.back.toFixed(2)} m back, ${look.fov.toFixed(1)}°, turned ${yaw.toFixed(2)}, tilted ${pitch.toFixed(2)}`, camera];
+          }
+        }
+      }
+    }
+  }
+
+  for (const tier of ['lite', 'full'] as const) {
+    it(`holds the view from a seat on the ${tier} tier, by three's own count: every 211th seat of the arena and every 97th of the house of 3,200, at 800 × 600 and 390 × 600, at its first look, its widest field of view and its full step back, turned and tilted to the limits`, () => {
+      let [looks, most] = [0, 0];
+      for (const [chart, every] of [[generateArena(), 211], [HOUSES.dense(), 97]] as const) {
+        const r = scene(chart, tier);
+        for (const [what, camera] of sweep(r, every)) {
+          const drawn = drawnTriangles(r.scene.scene, camera);
+          expect(drawn, what).toBeLessThanOrEqual(CAPS[tier]);
+          most = Math.max(most, drawn);
+          looks += 1;
+        }
+        r.scene.dispose();
+        made.pop();
+      }
+      expect(looks).toBe((143 + 33) * 2 * 9);
+      // The cap is met: the arena's seats came to more than it on the lite tier.
+      if (tier === 'lite') expect(most).toBeGreaterThan(0.99 * LITE_TRIANGLES);
+    });
+  }
+
+  it('holds each frame of a flight from seat to seat on the lite tier, where every chair is drawn until it lands: across the arena and across the house of 3,200', () => {
+    for (const [chart, from, to] of [[generateArena(), 'S102-R7-3', 'S259-R8-1'], [HOUSES.dense(), 'C-14-39', 'C-24-27']] as const) {
+      const r = scene(chart, 'lite');
+      const look = (id: string): Look => seatLook(seatOf(r.geometry, id), r.geometry, 800, 600, INSETS);
+      fromSeat(r, from, {}, { w: 800, h: 600 });
+      r.scene.setView('seat', to, new Set(r.geometry.seats.map((one) => one.levelId)));
+      expect(chairLods(r).size).toBe(r.geometry.seats.filter((one) => !one.flags.includes('wheelchair')).length - 1);
+      const path = flight(lookPose(look(from)), lookPose(look(to)), easeInOut, RAISE.seat);
+      for (let k = 0; k <= 20; k += 1) {
+        const camera = new PerspectiveCamera();
+        placeCamera(camera, path(k / 20), 800, 600, INSETS, 2000);
+        camera.updateProjectionMatrix();
+        expect(drawnTriangles(r.scene.scene, camera), `${from} to ${to} at ${k / 20} of the way`).toBeLessThanOrEqual(LITE_TRIANGLES);
+      }
+      r.scene.dispose();
+      made.pop();
+    }
+  });
+
+  it('keeps every chair in the picture at the detail its distance gives it where those outside it, near the eye, can give way: Section 245 Row 7 Seat 1 of the arena on the lite tier, at its widest field of view, which drew 643,960 triangles', () => {
+    const r = scene(generateArena(), 'lite');
+    const seat = seatOf(r.geometry, 'S245-R7-1');
+    const look = heldLook({ ...seatLook(seat, r.geometry, 800, 600, INSETS), fov: 90 });
+    const camera = new PerspectiveCamera();
+    placeCamera(camera, lookPose(look), 800, 600, INSETS, 2000);
+    camera.updateProjectionMatrix();
+    r.scene.setView('seat', seat.id, new Set(r.geometry.seats.map((one) => one.levelId)));
+    r.scene.rebucket(camera);
+    expect(sceneTriangles(r)).toBeLessThanOrEqual(LITE_TRIANGLES);
+    const eye = camera.getWorldPosition(new Vector3());
+    const lods = chairLods(r);
+    const seen = inView(r, camera, seat.id);
+    const own = (one: GeoSeat): number => chairLod(eye.distanceTo(new Vector3(one.x, one.floor, one.z)), 'lite', one.spacing);
+    // Every chair in the picture is drawn at the detail of its distance, the nearest rows' in the most.
+    expect(seen.length).toBeGreaterThan(5000);
+    expect(seen.filter((one) => lods.get(one.id) !== own(one)).map((one) => one.id)).toEqual([]);
+    expect(seen.slice(0, 30).map((one) => lods.get(one.id))).toEqual(Array.from({ length: 30 }, () => 0));
+    // Those outside it, within 10 m of the eye, gave way: a level of detail less, or left out.
+    const outside = r.geometry.seats.filter((one) => one.id !== seat.id && !one.flags.includes('wheelchair') && !seen.includes(one) && eye.distanceTo(new Vector3(one.x, one.floor, one.z)) <= 10);
+    expect(outside.filter((one) => (lods.get(one.id) ?? 3) > own(one)).length).toBeGreaterThan(50);
   });
 });
