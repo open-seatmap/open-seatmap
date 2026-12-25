@@ -295,7 +295,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
 
   function readAvailabilityNow(): void {
     const asked = generation;
-    ask(core.availabilityTrack, () => adapter.readAvailability(), (result) => {
+    ask(core.availabilityTrack, () => adapter.readAvailability(), (result, _sentAt, number) => {
       if (stale(asked, result)) return;
       const got = valueOf(result);
       const answer = got === undefined ? undefined : readAvailabilityDocument(got.value);
@@ -306,6 +306,11 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
       core.availabilityTrack.fails = 0;
       troubles.delete('availability');
       applyAvailability(answer.sections);
+      for (const watch of watches.values()) {
+        if (watch.own === undefined || watch.own[1] >= number) continue;
+        watch.seen = { free: watch.seen?.free ?? {}, v: watch.own[0] };
+        watch.own = undefined;
+      }
       checkSections();
     });
   }
@@ -368,7 +373,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
     const watch = watches.get(id);
     if (watch === undefined) return;
     const set = new Set(watch.listed);
-    for (const seat of watch.freed) set.delete(seat);
+    for (const seat of watch.freed.keys()) set.delete(seat);
     // By the section the seat was in when it was marked: its section may not be loaded now.
     for (const [seat, marked] of marks) if ((marked.sectionId ?? refs.get(seat)?.sectionId) === id) set.add(seat);
     if (watch.listed === undefined && set.size === 0) return;
@@ -382,10 +387,11 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
     if (noDocument.has(id) || watch.track.flying !== 0) return;
     watch.sentAt = deviceNow();
     watch.seen = entryOf(id);
+    watch.own = undefined;
     watch.again = false;
     const due = forced.get(id);
     if (due !== undefined && watch.sentAt >= due) forced.delete(id);
-    ask(watch.track, () => adapter.readSectionTaken(id), (result, sentAt) => {
+    ask(watch.track, () => adapter.readSectionTaken(id), (result, sentAt, number) => {
       // A section the buyer has left, or left and opened again: this answer is not for it.
       if (watches.get(id) !== watch) return;
       const got = valueOf(result);
@@ -409,7 +415,12 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
       }
       troubles.delete('section');
       watch.listed = new Set(answer.taken);
-      watch.freed.clear();
+      // A seat given up after this document was asked for stays free: the document may be of while it was held.
+      for (const [seat, asked] of watch.freed) if (asked < number) watch.freed.delete(seat);
+      // The section's own v, which availability's is compared with once a read of availability sent after this answer
+      // is answered: where a hold and its release bring availability's back to what it gave when this document was asked
+      // for, the two differ, and the section is read again.
+      watch.own = answer.v === undefined ? undefined : [answer.v, core.availabilityTrack.sent];
       // A seat a refusal named stays marked until a document that was asked for pollSeconds after the refusal: an
       // earlier one may be older than the refusal, and show the seat free.
       for (const [seat, marked] of marks) if (sentAt >= marked.at + pollMs() && (marked.sectionId ?? refs.get(seat)?.sectionId) === id) marks.delete(seat);
@@ -556,7 +567,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
     const place = places.get(sectionId);
     // A standing area has no seats to show and no document of taken seats.
     if (place === undefined || place.kind === 'area') return;
-    const watch: Watch = { track: track(), listed: undefined, freed: new Set(), seen: undefined, sentAt: -Infinity, again: false };
+    const watch: Watch = { track: track(), listed: undefined, freed: new Map(), seen: undefined, own: undefined, sentAt: -Infinity, again: false };
     watches.set(sectionId, watch);
     if (!core.whole && place.kind === 'section' && !own(core.state.sections, sectionId)) {
       if (noSection.has(sectionId)) {

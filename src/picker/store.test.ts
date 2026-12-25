@@ -7,7 +7,7 @@ import { clockBase, remainingAt, type ClockBase } from './countdown';
 import { newIdempotencyKey } from './ids';
 import { takenByOthers } from './list/key';
 import { POLL_SECONDS, pollSecondsOf } from './polling';
-import { BALCONY, HALL, MIXED, T0S, THEATRE, copy, deferred, fresh, ids, ok, override, rig, tampering, without, wrapped, type Rig } from './rig.test';
+import { BALCONY, FRESH, HALL, MIXED, T0S, THEATRE, copy, deferred, fresh, ids, ok, override, rig, tampering, without, wrapped, type Rig } from './rig.test';
 import { READ_DEADLINE_MS, WRITE_DEADLINE_MS, type PickerState } from './store';
 import { defaultTheme } from './theme';
 
@@ -651,6 +651,32 @@ describe('polling', () => {
     expect(plain.state().taken.S1?.has('S1-B-5')).toBe(true);
     await plain.advance(20 * SECOND);
     expect(plain.calls('readSectionTaken')).toHaveLength(2);
+  });
+
+  it("a section is read again where availability gives it a v other than its document's own: a document asked for while availability still said what it said before another buyer's hold, answered with that hold, is read again once the hold is given up and availability's v goes back to what it was when the document was asked for", async () => {
+    const r = await rig({ mock: { lifetimesMs: FRESH } });
+    r.store.openSection('S1');
+    await r.settle();
+    await r.advance(2 * SECOND);
+    // Another buyer holds a seat, and the stalls are closed and opened again before the next poll: their document is
+    // asked for while availability still gives the v of before that hold, and lists the seat.
+    const theirs = ok(await r.direct(r.other.createHold({ seats: ['S1-B-3'] }, fresh())));
+    r.store.closeSection('S1');
+    r.store.openSection('S1');
+    await r.settle();
+    expect(r.state().taken.S1?.has('S1-B-3')).toBe(true);
+    // The other buyer gives it up: availability's v is what it was when that document was asked for, and not the
+    // document's own.
+    ok(await r.direct(r.other.releaseHold(theirs.holdId, fresh())));
+    r.forget();
+    const shown: boolean[] = [];
+    for (let k = 0; k < 10; k += 1) {
+      await r.advance(2 * SECOND);
+      shown.push(r.state().taken.S1?.has('S1-B-3') === true);
+    }
+    expect(shown).toEqual(shown.map(() => false));
+    expect(r.calls('readSectionTaken')).toHaveLength(1);
+    ok(await r.direct(r.other.createHold({ seats: ['S1-B-3'] }, fresh())));
   });
 
   it('an availability answer that resolves after a newer one is dropped', async () => {
@@ -2102,10 +2128,12 @@ describe('the release\'s two answers', () => {
     late.resolve(undefined);
     await r.settle();
     expect(r.state().taken.S1?.has('S1-B-3')).toBe(false);
-    // The next read finds the v changed, and the document read for it lists the seat free.
+    // The read of the stalls owed since the release is made once that answer comes, and their document lists the seat
+    // free; the next poll's availability gives that document's own v, and they are not read again.
+    expect(reads()).toEqual(['readAvailability', 'readSectionTaken']);
     r.forget();
     await r.advance(2 * SECOND);
-    expect(reads()).toEqual(['readAvailability', 'readSectionTaken']);
+    expect(reads()).toEqual(['readAvailability']);
     expect(r.state().taken.S1?.has('S1-B-3')).toBe(false);
     // Another buyer takes it: the v changes again, and the next document lists it.
     r.service.takeAsOther(['S1-B-3']);
@@ -2411,6 +2439,102 @@ describe('the release\'s two answers', () => {
     r.store.toggleSeat('S1-B-3');
     await r.settle();
     expect(r.calls('createHold')).toEqual([]);
+  });
+
+  it("a seat the buyer gave up stays free in every state where a document of its section asked for before the release is answered after it, listing the seat: no key counts it as another's, it is free at each of 15 polls and a tap holds it again; with its stalls closed and opened again while it was held, and with availability read before the hold and answered after it, the stalls' document asked for then", async () => {
+    /**
+     * A store whose answers of the stalls' document and of availability wait while their gates are set, each the gate
+     * as it was when it was asked for; every place a key would count Taken for the seat from the release on, with its seats.
+     */
+    const gated = async (): Promise<{ r: Rig; gates: { taken?: Promise<unknown>; availability?: Promise<unknown> }; keyed: string[]; release: () => Promise<void> }> => {
+      const gates: { taken?: Promise<unknown>; availability?: Promise<unknown> } = {};
+      const r = await rig({
+        wrap: (inner) =>
+          override(inner, {
+            readSectionTaken: async (id) => {
+              const gate = gates.taken;
+              const answer = await inner.readSectionTaken(id);
+              await gate;
+              return answer;
+            },
+            readAvailability: async () => {
+              const gate = gates.availability;
+              const answer = await inner.readAvailability();
+              await gate;
+              return answer;
+            },
+          }),
+      });
+      const keyed: string[] = [];
+      let released = false;
+      r.store.subscribe(() => {
+        const state = r.state();
+        const held = new Set((state.hold?.seats ?? []).map((seat) => seat.seatId));
+        if (released && state.taken.S1?.has('S1-B-3') === true && takenByOthers(new Set(['S1-B-3']), held, state.pending.add)) keyed.push(`S1: ${[...state.taken.S1].join(' ')}`);
+      });
+      const release = async (): Promise<void> => {
+        released = true;
+        r.store.toggleSeat('S1-B-3');
+        await r.settle();
+        expect(r.state().hold).toBeNull();
+        expect(r.state().taken.S1?.has('S1-B-3') === true).toBe(false);
+      };
+      return { r, gates, keyed, release };
+    };
+    const after = async (r: Rig, keyed: string[]): Promise<void> => {
+      expect(r.state().taken.S1?.has('S1-B-3')).toBe(false);
+      const shown = await watched(r, 15);
+      expect(shown).toEqual(shown.map(() => false));
+      expect(keyed).toEqual([]);
+      r.forget();
+      r.store.toggleSeat('S1-B-3');
+      await r.settle();
+      expect(r.calls('createHold')).toHaveLength(1);
+      expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    };
+    // The stalls closed and opened again while the seat is held, their document held back until after the release.
+    const reopened = await gated();
+    reopened.r.store.openSection('S1');
+    await reopened.r.settle();
+    await reopened.r.advance(2 * SECOND);
+    reopened.r.store.toggleSeat('S1-B-3');
+    await reopened.r.settle();
+    expect(ids(reopened.r.state().hold)).toEqual(['S1-B-3']);
+    const late = deferred<undefined>();
+    reopened.gates.taken = late.promise;
+    reopened.r.store.closeSection('S1');
+    reopened.r.store.openSection('S1');
+    await reopened.r.settle();
+    reopened.gates.taken = undefined;
+    await reopened.release();
+    late.resolve(undefined);
+    await reopened.r.settle();
+    await after(reopened.r, reopened.keyed);
+    vi.useRealTimers();
+    // Availability read before the hold and answered after it, finding the stalls changed by another buyer: their
+    // document is asked for then, while the seat is held, and answered after the release.
+    const crossed = await gated();
+    crossed.r.store.openSection('S1');
+    await crossed.r.settle();
+    await crossed.r.advance(2 * SECOND);
+    crossed.r.service.takeAsOther(['S1-C-1']);
+    const lateAvailability = deferred<undefined>();
+    crossed.gates.availability = lateAvailability.promise;
+    await crossed.r.advance(2 * SECOND);
+    crossed.r.store.toggleSeat('S1-B-3');
+    await crossed.r.settle();
+    expect(ids(crossed.r.state().hold)).toEqual(['S1-B-3']);
+    const lateTaken = deferred<undefined>();
+    crossed.gates.taken = lateTaken.promise;
+    crossed.gates.availability = undefined;
+    lateAvailability.resolve(undefined);
+    await crossed.r.settle();
+    crossed.gates.taken = undefined;
+    await crossed.release();
+    lateTaken.resolve(undefined);
+    await crossed.r.settle();
+    expect(crossed.r.state().taken.S1?.has('S1-C-1')).toBe(true);
+    await after(crossed.r, crossed.keyed);
   });
 });
 

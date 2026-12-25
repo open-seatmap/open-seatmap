@@ -60,10 +60,19 @@ export interface Watch {
   track: Track;
   /** The taken seats its document listed, or `undefined` before the first one. */
   listed: ReadonlySet<string> | undefined;
-  /** Seats `listed` has that the buyer gave up since, by an answer of the service, shown free until the next document. */
-  freed: Set<string>;
-  /** What availability said of it when its document was last asked for. */
+  /**
+   * Seats the buyer gave up, by an answer of the service, shown free though `listed` has them, each with the number of the
+   * last document asked for then (`Track.sent`): until a document asked for after it, of a higher number, is answered.
+   */
+  freed: Map<string, number>;
+  /**
+   * What availability said of it when its document was last asked for; once a read of availability sent after that
+   * document was answered is answered, with the document's own `v` in place of availability's, where it gave one
+   * (`own`): the section is read again where availability gives another.
+   */
   seen: SectionSeen | undefined;
+  /** The `v` of the document last answered and the number of the last read of availability sent then, until `seen` takes it. */
+  own: readonly [string, number] | undefined;
   /** This device's clock when its document was last asked for. */
   sentAt: number;
   /** A read is owed at the next poll: the last one failed in a way that is worth another, or a seat of it was given up since that one was asked for. */
