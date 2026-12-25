@@ -39,7 +39,10 @@
 //   taken, so that a host's own handler of the key does nothing more. A key
 //   with Ctrl, Cmd or Alt is left to the page, and so is one a handler before
 //   the view's took already (its default prevented): a host's that closed a
-//   sheet of its own with the Escape key, say.
+//   sheet of its own with the Escape key, say. Any other key's move, and
+//   `show`, `zoom`, `refit` or `zoomToPitch`, while the camera flies goes
+//   where it would go from the flight's end, flying there from the pose the
+//   flight drew last (`halt`).
 // - Over the whole venue the levels above the one the state shows are
 //   hidden; the view from a seat shows them all, with the house lights at
 //   35%, fading over the flight in and back over the flight out. The seat's
@@ -273,7 +276,17 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
   let cam: Cam | null = null;
   let left: Orbit | null = null;
   let moved = false;
-  let trip: { path: (share: number) => Pose; t0: number; ms: number; to: Cam; lights: readonly [number, number] | null } | null = null;
+  /**
+   * The flight under way: its pose at a share of its time, and for a zoom of the view from a seat its look (`look`);
+   * the share of its last frame drawn (`at`), when its first was drawn, how long it takes, where it goes and the house
+   * lights' shares it goes between.
+   */
+  let trip: { path: (share: number) => Pose; look: ((share: number) => Look) | null; at: number; t0: number; ms: number; to: Cam; lights: readonly [number, number] | null } | null = null;
+  /**
+   * A flight `halt` stopped: the pose it drew last, and the look where it was a zoom of the view from a seat, which the
+   * move that stopped it flies on from; how long it had left, and the house lights' share it went to.
+   */
+  let resume: { pose: Pose; look: Look | null; ms: number; lights: number | undefined } | null = null;
   let wanted: { mode: 'overview' | 'seat'; id: string | undefined } | null = null;
   let house = 1;
   let hover: string | null = null;
@@ -392,8 +405,9 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
         // A flight's time runs from its first frame.
         if (flying.t0 < 0) flying.t0 = t;
         const share = flying.ms > 0 ? (t - flying.t0) / flying.ms : 1;
+        flying.at = Math.min(1, share);
         place(flying.path(share));
-        if (flying.lights !== null) scene.setHouseLights(flying.lights[0] + (flying.lights[1] - flying.lights[0]) * easeInOut(Math.min(1, share)));
+        if (flying.lights !== null) scene.setHouseLights((house = flying.lights[0] + (flying.lights[1] - flying.lights[0]) * easeInOut(flying.at)));
         if (share >= 1) land();
         else request();
       } else {
@@ -427,13 +441,22 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     }
   }
 
-  /** Flies the camera to `to`; with `lights`, the house lights go to that share over the flight. A cut where motion is reduced. */
+  /**
+   * Flies the camera to `to`; with `lights`, the house lights go to that share over the flight, from the share drawn
+   * last, and where it flies on from a flight `halt` stopped, to the share that one went to. A cut where motion is
+   * reduced.
+   */
   function fly(to: Cam, ms: number, ease: (t: number) => number, raise?: number, lights?: number): void {
     if (cam === null) return;
-    // A zoom of the view from a seat flies along the seat's way back, over the rows behind; every other flight, from pose to pose.
-    const path = cam.mode === 'seat' && to.mode === 'seat' && cam.id === to.id ? lookFlight(cam.look, to.look, ease) : flight(poseOf(cam), poseOf(to), ease, raise);
-    trip = { path, t0: -1, ms: options.reducedMotion() ? 0 : ms, to, lights: lights === undefined ? null : [house, lights] };
-    if (lights !== undefined) house = lights;
+    const from = resume;
+    resume = null;
+    // A zoom of the view from a seat flies along the seat's way back, over the rows behind, from the look drawn last where
+    // it flies on from a flight stopped; every other flight, from pose to pose, from the pose drawn last where it flies on
+    // from a flight stopped, and so does a flight from a way back found again on a venue built since.
+    const start = from === null ? (cam.mode === 'seat' ? cam.look : null) : from.look;
+    const look = start !== null && to.mode === 'seat' && start.heights === to.look.heights ? lookFlight(start, to.look, ease) : null;
+    const end = lights ?? from?.lights;
+    trip = { path: look === null ? flight(from?.pose ?? poseOf(cam), poseOf(to), ease, raise) : (share) => lookPose(look(share)), look, at: 0, t0: -1, ms: options.reducedMotion() ? 0 : ms, to, lights: end === undefined ? null : [house, end] };
     tell();
     request();
   }
@@ -459,9 +482,22 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     if (flying === null) return;
     trip = null;
     cam = current(flying.to);
-    if (flying.lights !== null) scene?.setHouseLights(flying.lights[1]);
+    if (flying.lights !== null) scene?.setHouseLights((house = flying.lights[1]));
     tell();
     settle();
+  }
+
+  /**
+   * Stops a flight for a move that starts while it flies: the camera where it was going, as `land` leaves it, which the
+   * move starts from, and the pose and the look it drew last kept for the move to fly on from (`resume`), so that no
+   * frame jumps to where it was going.
+   */
+  function halt(): void {
+    const flying = trip;
+    if (flying === null) return;
+    trip = null;
+    cam = current(flying.to);
+    resume = { pose: flying.path(flying.at), look: flying.look?.(flying.at) ?? null, ms: flying.ms * (1 - flying.at), lights: flying.lights?.[1] };
   }
 
   /** The camera, still: each chair in the bucket of its distance, and the sections in the picture opened. */
@@ -480,10 +516,10 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     request();
   }
 
-  /** A move of the buyer's: drawn at once, and settled once the camera is still. */
+  /** A move of the buyer's: drawn at once, and settled once the camera is still; one that stopped a flight flies on from the pose that one drew last, for as long as it had left. */
   function move(to: Cam, ms = 0): void {
     if (to.mode === 'overview') moved = true;
-    if (ms > 0) return fly(to, ms, easeOut);
+    if (ms > 0 || resume !== null) return fly(to, ms || (resume?.ms ?? 0), easeOut);
     cam = to;
     tell();
     request();
@@ -614,7 +650,7 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
       wanted = { mode, id };
       return;
     }
-    land();
+    halt();
     if (seat !== undefined && mode === 'seat') {
       const from = cam.mode;
       if (cam.mode === 'overview') left = cam.orbit;
@@ -623,7 +659,7 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
   }
 
   function refit(): void {
-    land();
+    halt();
     if (cam === null || fitted === null) return;
     const from = cam.mode;
     moved = false;
@@ -898,9 +934,10 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
                       ? () => show('overview')
                       : undefined;
       if (act === undefined) return;
-      // Taken, so that a host's own handler of the Escape key (a step back) does nothing more; a flight lands first.
+      // Taken, so that a host's own handler of the Escape key (a step back) does nothing more. The Escape key lands a
+      // flight; every other key's move starts from the pose the flight drew last.
       event.preventDefault();
-      land();
+      if (act !== land) halt();
       act();
     },
     on,
@@ -939,15 +976,16 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     },
     show,
     zoom(direction) {
-      land();
+      halt();
       zoomBy(direction > 0 ? ZOOM_STEP : 1 / ZOOM_STEP, FLIGHT_MS.step);
     },
     refit,
     zoomToPitch(seatId, pitchPx) {
       const seat = seats.get(seatId);
-      land();
-      if (seat === undefined || cam?.mode !== 'overview' || !(pitchPx > 0)) return;
-      const o = cam.orbit;
+      // From where the camera goes; a flight under way is stopped only for a zoom that starts.
+      const end = dest();
+      if (seat === undefined || end?.mode !== 'overview' || !(pitchPx > 0)) return;
+      const o = end.orbit;
       const about = seatPoint(seat);
       // Nearer than the buyer may dolly where it must be (never nearer than 2.5 m): where rows overlap on the screen,
       // the seats are drawn 48 px apart only nearer than where those under the point are 64 px apart.
@@ -962,6 +1000,7 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
         const dist = heldOrbit({ ...to, dist: (to.dist * pitch) / pitchPx }, range).dist;
         to = { ...o, dist, at: heldPoint(o.at.clone().sub(about).multiplyScalar(dist / o.dist).add(about)) };
       }
+      halt();
       move({ mode: 'overview', orbit: to }, FLIGHT_MS.tapZoom);
     },
     project(seatId) {

@@ -239,6 +239,68 @@ describe('the flights', () => {
     expectAt(first.eye(), orbitPose(fittedOf(state, 'panel', [480, 360])).eye);
   });
 
+  it('a move that starts while the camera flies starts from the pose drawn last, never where that flight was going: a step out, a step in and a flight from seat to seat, each 100 ms in, then a step either way by a key or a button, a turn, another seat, the whole venue and Home', async () => {
+    const m = await mounted(THEATRE, { preset: 'desktop', size: [758, 662] });
+    ended.push(() => m.view.dispose());
+    /** The eye, the way the camera looks and its field of view, of the frame drawn `back` frames before the last. */
+    const drawnPose = (back = 0): [Vector3, Vector3, number] => {
+      const frame = m.gl.drawn[m.gl.drawn.length - 1 - back];
+      if (frame === undefined) throw new Error('no frame');
+      return [frame.eye.clone(), frame.camera.getWorldDirection(new Vector3()), frame.fov];
+    };
+    /** At Stalls Row A Seat 5, its eye at the seat, at its widest field of view, and then `out` steps back, settled. */
+    const at = async (out: number): Promise<void> => {
+      m.view.show('overview');
+      await m.advance(1200);
+      m.view.show('seat', 'S1-A-5');
+      await m.advance(1600);
+      for (let k = 0; k < 2 + out; k += 1) {
+        m.view.zoom(-1);
+        await m.advance(400);
+      }
+    };
+    const moves: [string, () => unknown][] = [
+      ['the key -', () => key(m.view, '-')],
+      ['the key +', () => key(m.view, '+')],
+      ['a step out by the button', () => m.view.zoom(-1)],
+      ['a step in by the button', () => m.view.zoom(1)],
+      ['the left arrow', () => key(m.view, 'ArrowLeft')],
+      ['another seat', () => m.view.show('seat', 'S2-E-5')],
+      ['the whole venue', () => m.view.show('overview')],
+      ['Home', () => key(m.view, 'Home')],
+    ];
+    const flights: [string, number, () => void][] = [
+      ['a step out', 0, () => m.view.zoom(-1)],
+      ['a step in', 2, () => m.view.zoom(1)],
+      ['a flight to another seat', 0, () => m.view.show('seat', 'S1-C-5')],
+    ];
+    let cases = 0;
+    for (const [flown, out, go] of flights) {
+      for (const [what, then] of moves) {
+        await at(out);
+        go();
+        await m.advance(100);
+        const [eye, way, fov] = drawnPose();
+        // The flight drew frames up to here, and moved between the last two.
+        expect(drawnPose(1)[0].distanceTo(eye), `${flown}, then ${what}`).toBeGreaterThan(1e-3);
+        const before = m.gl.drawn.length;
+        then();
+        await m.advance(16);
+        expect(m.gl.drawn.length, `${flown}, then ${what}`).toBe(before + 1);
+        const [next, nextWay, nextFov] = drawnPose();
+        expect(next.distanceTo(eye), `${flown}, then ${what}: the eye of the first frame after it`).toBeLessThan(1e-9);
+        // A turn turns the camera at once, about its eye; every other move flies from the way it looked.
+        if (what !== 'the left arrow') {
+          expect(nextWay.angleTo(way), `${flown}, then ${what}: the way the first frame looks`).toBeLessThan(1e-6);
+          expect(nextFov, `${flown}, then ${what}: the first frame's field of view`).toBeCloseTo(fov, 9);
+        }
+        await m.advance(2000);
+        cases += 1;
+      }
+    }
+    expect(cases).toBe(24);
+  });
+
   it('the intro runs once per page session, and never with a seat held or under reduced motion', async () => {
     const session = async () => {
       vi.resetModules();

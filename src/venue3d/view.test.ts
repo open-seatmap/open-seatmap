@@ -283,7 +283,7 @@ describe('the view', () => {
     expect(frames()).toBe(seated);
   });
 
-  it('the house lights fall to 35% in the seat view and come back on the way out', async () => {
+  it('the house lights fall to 35% in the seat view and come back on the way out, and a move that stops either flight takes them on from where they are, to where it went', async () => {
     const m = await mounted(THEATRE, { preset: 'panel' });
     ended.push(() => m.view.dispose());
     const ambient = (): number => (m.scene().getObjectByProperty('type', 'HemisphereLight') as HemisphereLight).intensity;
@@ -301,6 +301,23 @@ describe('the view', () => {
     expect(ambient()).toBeLessThan(full);
     await m.advance(700);
     expect(ambient()).toBeCloseTo(full, 9);
+    // A step out 700 ms into the flight to the seat, and the whole venue asked for 550 ms into the flight back: from the
+    // share drawn last, with no jump, to the flight's own.
+    for (const [go, stop, share] of [
+      [() => m.view.show('seat', 'S1-C-5'), () => m.view.zoom(-1), 0.35],
+      [() => m.view.show('overview'), () => m.view.show('seat', 'S2-E-5'), 0.35],
+    ] as const) {
+      go();
+      await m.advance(550);
+      const drawn = ambient();
+      expect(drawn).toBeGreaterThan(full * 0.35 + 1e-3);
+      expect(drawn).toBeLessThan(full - 1e-3);
+      stop();
+      await m.advance(16);
+      expect(ambient()).toBeCloseTo(drawn, 9);
+      await m.advance(1600);
+      expect(ambient()).toBeCloseTo(full * share, 9);
+    }
     // Where motion is reduced, they fall at once.
     const cut = await mounted(THEATRE, { preset: 'panel', reduced: true, keepTimers: true });
     ended.push(() => cut.view.dispose());

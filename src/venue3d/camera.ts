@@ -371,17 +371,17 @@ export function lookPose(l: Look): Pose {
 }
 
 /**
- * A zoom's flight in the view from a seat, from one look to another of the same seat: its step back, field of view,
- * turn and tilt each move along the eased share, so that the eye keeps to the way back `stepBack` found, over the rows
- * behind, and never cuts across it.
+ * A zoom's flight in the view from a seat, from one look to another of the same seat and the same way back: the look at
+ * a share of its time, whose step back, field of view, turn and tilt each move along the eased share, so that the eye
+ * keeps to the way back `stepBack` found, over the rows behind, and never cuts across it.
  */
-export function lookFlight(from: Look, to: Look, ease: (t: number) => number): (share: number) => Pose {
+export function lookFlight(from: Look, to: Look, ease: (t: number) => number): (share: number) => Look {
   return (share) => {
     const s = ease(clamp(share, 0, 1));
-    if (s >= 1) return lookPose(to);
+    if (s >= 1) return to;
     const along = (a: number, b: number): number => a + (b - a) * s;
     // On the way in to the seat, the turn it had as it left the seat, which the look it goes to no longer has.
-    return lookPose({ ...to, aim: to.aim ?? from.aim, back: along(from.back, to.back), fov: along(from.fov, to.fov), yaw: along(from.yaw, to.yaw), pitch: along(from.pitch, to.pitch) });
+    return { ...to, aim: to.aim ?? from.aim, back: along(from.back, to.back), fov: along(from.fov, to.fov), yaw: along(from.yaw, to.yaw), pitch: along(from.pitch, to.pitch) };
   };
 }
 
