@@ -5,19 +5,20 @@
 // houses are proscenium houses of the format drawn at their seats' own
 // spacing, and the arena of 30,000 seats.
 
-import { Frustum, InstancedMesh, MathUtils, Matrix4, Mesh, PerspectiveCamera, Sphere, Vector3, type Object3D } from 'three';
+import { Frustum, InstancedMesh, Line, MathUtils, Matrix4, Mesh, PerspectiveCamera, Points, Sphere, Vector3, type Object3D } from 'three';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Chart } from '../format/index';
 import { generateArena } from '../samples/arena';
 import { chairLod, triangles } from './chair';
-import { lookPose, placeCamera, seatLook, type Look } from './camera';
+import { heldLook, lookPose, placeCamera, seatLook, type Look } from './camera';
 import { RAISE, easeInOut, flight } from './flight';
 import type { GeoSeat } from './geometry';
 import { SEAT_VIEW_CULL_MARGIN_DEG, SEAT_VIEW_LOD0_CAP } from './scene';
 import { VIEW, built, chairsAt, drawnNow, house, instanceSeats, named, seatOf, show, type Built } from './scene-rig.test';
 
-/** The most triangles the full tier draws in one frame. */
+/** The most triangles the full tier draws in one frame, and the most draw calls of a frame of the arena or a house of thousands of seats, as docs/benchmark.md gives them. */
 const FULL_TRIANGLES = 1_500_000;
+const MOST_CALLS = 80;
 /** The reach of a chair from a point 0.5 m over its floor, as the scene measures it. */
 const REACH = 0.7;
 const INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
@@ -88,6 +89,33 @@ function drawnTriangles(root: Object3D, camera: PerspectiveCamera): number {
   return sum;
 }
 
+/**
+ * The draw calls three makes in a frame, but for the shadow maps': one for each mesh, line or set of points drawn whose
+ * bounding sphere meets the picture and that draws something, and one for each group of a mesh of several materials.
+ */
+function drawCalls(root: Object3D, camera: PerspectiveCamera): number {
+  const frustum = frustumOf(camera);
+  let calls = 0;
+  root.updateMatrixWorld(true);
+  root.traverse((object) => {
+    if (!(object instanceof Mesh || object instanceof Line || object instanceof Points) || !drawnNow(object)) return;
+    if (object instanceof InstancedMesh && object.count === 0) return;
+    if (object.geometry.drawRange.count === 0) return;
+    let sphere: Sphere;
+    if (object instanceof InstancedMesh) {
+      if (object.boundingSphere === null) object.computeBoundingSphere();
+      sphere = (object.boundingSphere as Sphere).clone();
+    } else {
+      if (object.geometry.boundingSphere === null) object.geometry.computeBoundingSphere();
+      sphere = (object.geometry.boundingSphere as Sphere).clone();
+    }
+    sphere.applyMatrix4(object.matrixWorld);
+    if (object.frustumCulled && !frustum.intersectsSphere(sphere)) return;
+    calls += Array.isArray(object.material) ? Math.max(1, object.geometry.groups.length) : 1;
+  });
+  return calls;
+}
+
 /** Each chair drawn, by its seat's id, with its level of detail. */
 function chairLods(r: Built): Map<string, number> {
   const lods = new Map<string, number>();
@@ -126,6 +154,45 @@ describe('the view from a seat on the full tier', () => {
       r.scene.dispose();
       made.pop();
     }
+  });
+
+  // The lite tier's triangles in the view from a seat are not held here: its chairs go by their distance from the eye,
+  // and from the seat itself, not stepped back, the dense house at C-20-20 draws 0.62 M and the arena's seats below up
+  // to 0.73 M, over the lite tier's 0.6 M.
+  it('stepped back as far as it goes, at its widest field of view, the view from a seat stays at most 1.5 M triangles on the full tier, in at most 80 draw calls on either tier: the dense house at C-20-20 and seats of the arena', () => {
+    const cases: [() => Chart, string[]][] = [
+      [HOUSES.dense, ['C-20-20']],
+      [generateArena, ['S101-R8-11', 'S236-R3-11', 'S211-R15-11', 'S215-R15-1']],
+    ];
+    const measured: string[] = [];
+    for (const tier of ['full', 'lite'] as const) {
+      for (const [chart, ids] of cases) {
+        const r = scene(chart(), tier);
+        for (const id of ids) {
+          for (const size of [{ w: 800, h: 600 }, { w: 390, h: 600 }]) {
+            const what = `${id} on ${tier} at ${size.w} × ${size.h}`;
+            const first = seatLook(seatOf(r.geometry, id), r.geometry, size.w, size.h, INSETS);
+            const look = heldLook({ ...first, back: first.backMost });
+            expect(look.back, what).toBeGreaterThan(0.5);
+            expect(look.fov, what).toBeGreaterThan(first.fov);
+            const camera = new PerspectiveCamera();
+            placeCamera(camera, lookPose(look), size.w, size.h, INSETS, 2000);
+            camera.updateProjectionMatrix();
+            r.scene.setView('seat', id, new Set(r.geometry.seats.map((one) => one.levelId)), true);
+            r.scene.rebucket(camera);
+            const [triangles, calls] = [drawnTriangles(r.scene.scene, camera), drawCalls(r.scene.scene, camera)];
+            measured.push(`${what}: ${look.back.toFixed(2)} m back, ${triangles} triangles, ${calls} calls`);
+            if (tier === 'full') expect(triangles, what).toBeLessThanOrEqual(FULL_TRIANGLES);
+            expect(triangles, what).toBeGreaterThan(10_000);
+            expect(calls, what).toBeLessThanOrEqual(MOST_CALLS);
+            expect(calls, what).toBeGreaterThan(5);
+          }
+        }
+        r.scene.dispose();
+        made.pop();
+      }
+    }
+    expect(measured.length).toBe(20);
   });
 
   it('from the back row of the 1,440-seat 30 m house, every chair in view among the nearest 1,200 is LOD0', () => {
