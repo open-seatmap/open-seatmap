@@ -240,12 +240,12 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
 
   /**
    * Asks for a document, unless a read of it is in flight. `apply` is handed
-   * the answer and when it was asked for, unless a newer answer was applied
-   * before this one came. A read that takes longer than the deadline is
-   * answered as one that got no answer, and no longer stands in the way of
-   * the next one.
+   * the answer, when it was asked for and its number on the track, unless a
+   * newer answer was applied before this one came. A read that takes longer
+   * than the deadline is answered as one that got no answer, and no longer
+   * stands in the way of the next one.
    */
-  function ask(tracked: Track, call: () => Promise<AdapterResult<unknown>>, apply: (result: unknown, sentAt: number) => void): void {
+  function ask(tracked: Track, call: () => Promise<AdapterResult<unknown>>, apply: (result: unknown, sentAt: number, number: number) => void): void {
     if (tracked.flying !== 0) return;
     const number = (tracked.sent += 1);
     const mine = core.run;
@@ -255,7 +255,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
     const taken = (result: unknown): void => {
       if (mine !== core.run || number < tracked.applied) return;
       tracked.applied = number;
-      apply(result, sentAt);
+      apply(result, sentAt, number);
     };
     // At the deadline the read is what a read is that got no answer: counted, and asked for again. It stands in the
     // way of the next one no longer. Should its answer come after all, with no newer one applied, it is taken.
@@ -295,7 +295,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
 
   function readAvailabilityNow(): void {
     const asked = generation;
-    ask(core.availabilityTrack, () => adapter.readAvailability(), (result, sentAt) => {
+    ask(core.availabilityTrack, () => adapter.readAvailability(), (result, _sentAt, number) => {
       if (stale(asked, result)) return;
       const got = valueOf(result);
       const answer = got === undefined ? undefined : readAvailabilityDocument(got.value);
@@ -314,7 +314,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
         const v = entryOf(id)?.v;
         if (v === undefined || v !== watch.v) continue;
         const size = watch.freed.size;
-        for (const [seat, at] of watch.freed) if (at < sentAt) watch.freed.delete(seat);
+        for (const [seat, sent] of watch.freed) if (sent < number) watch.freed.delete(seat);
         if (watch.freed.size < size) rebuildTaken(id);
       }
       checkSections();

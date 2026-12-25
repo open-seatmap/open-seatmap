@@ -2206,6 +2206,27 @@ describe('the release\'s two answers', () => {
     ok(await r.direct(r.other.createHold({ seats: ['S1-B-3'] }, fresh())));
   });
 
+  it("a seat the buyer gave up that another buyer takes is taken from the next read of availability though this device's clock steps back 60 s right after the release: which read was asked for after it is the store's own count of the reads, not the clock", async () => {
+    let skew = 0;
+    const r = await rig({ picker: { now: () => Date.now() + skew } });
+    r.store.openSection('S1');
+    await r.settle();
+    r.store.toggleSeat('S1-B-3');
+    await r.settle();
+    await r.advance(2 * SECOND);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    expect(r.state().taken.S1?.has('S1-B-3')).toBe(true);
+    r.store.toggleSeat('S1-B-3');
+    await r.settle();
+    expect(r.state().taken.S1?.has('S1-B-3')).toBe(false);
+    r.service.takeAsOther(['S1-B-3']);
+    skew = -60 * SECOND;
+    r.forget();
+    const shown = await watched(r, 35);
+    expect(shown).toEqual(shown.map(() => true));
+    expect(r.calls('readSectionTaken')).toEqual([]);
+  });
+
   it('a seat the buyer gave up stays free until the next document of its section where the service gives no v, though the free counts are what they were when that document was asked for', async () => {
     const strip = (value: Record<string, unknown>): unknown => {
       const sections = value.sections as Record<string, Record<string, unknown>> | undefined;
