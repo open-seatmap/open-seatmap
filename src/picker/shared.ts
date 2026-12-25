@@ -73,7 +73,7 @@ export interface Watch {
   seen: SectionSeen | undefined;
   /** This device's clock when its document was last asked for. */
   sentAt: number;
-  /** The last read failed in a way that is worth another at the next poll. */
+  /** A read is owed at the next poll: the last one failed in a way that is worth another, or a seat of it was given up since that one was asked for. */
   again: boolean;
 }
 

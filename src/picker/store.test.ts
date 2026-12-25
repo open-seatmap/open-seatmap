@@ -2020,7 +2020,7 @@ describe('the release\'s two answers', () => {
     expect(r.state().taken.S1?.has('S1-B-4')).toBe(false);
   });
 
-  it("a seat the buyer gave up is free only until the next read of availability: another buyer takes it before that read, its section's v is what it was when its document listed the buyer's seat, the document is not read again, and the seat is taken; one nobody takes is free after that read", async () => {
+  it("a seat the buyer gave up is free only until the next read of availability: another buyer takes it before that read, its section's v is what it was when its document listed the buyer's seat, and the seat is taken; one nobody takes is free after that read; either way its section is read once, at the next poll after the release", async () => {
     /** A store with S1-B-3 held, whose section was read while it was held: its document lists the seat, as every one does. */
     const given = async (): Promise<Rig> => {
       const r = await rig();
@@ -2042,7 +2042,7 @@ describe('the release\'s two answers', () => {
     expect(methods(r.calls())).toContain('readAvailability');
     expect(r.state().taken.S1?.has('S1-B-3')).toBe(true);
     await r.advance(10 * SECOND);
-    expect(r.calls('readSectionTaken')).toEqual([]);
+    expect(r.calls('readSectionTaken')).toHaveLength(1);
     expect(r.state().taken.S1?.has('S1-B-3')).toBe(true);
     // Nobody takes it: its v changed, the section is read again, and its document says it is free.
     const plain = await given();
@@ -2066,7 +2066,7 @@ describe('the release\'s two answers', () => {
     removed.service.takeAsOther(['S1-B-3']);
     removed.forget();
     await removed.advance(2 * SECOND);
-    expect(removed.calls('readSectionTaken')).toEqual([]);
+    expect(removed.calls('readSectionTaken')).toHaveLength(1);
     expect(removed.state().taken.S1?.has('S1-B-3')).toBe(true);
   });
 
@@ -2225,7 +2225,7 @@ describe('the release\'s two answers', () => {
     r.forget();
     const shown = await watched(r, 35);
     expect(shown).toEqual(shown.map(() => true));
-    expect(r.calls('readSectionTaken')).toEqual([]);
+    expect(r.calls('readSectionTaken')).toHaveLength(1);
   });
 
   it("the seat of a hold that lapses is free from the answer that says so, as a released seat is: no state has it taken once the hold is gone, so that no key counts it as another's, and where another buyer takes it as it lapses it is taken from the next read of availability", async () => {
@@ -2276,8 +2276,9 @@ describe('the release\'s two answers', () => {
     expect(taken.r.calls('readAvailability')).toEqual([]);
     expect(taken.keyed).toEqual([]);
     await taken.r.advance(2 * SECOND);
-    // The stalls' v is that of their document, which listed the seat: it stands again, and the seat is taken.
-    expect(taken.r.calls('readSectionTaken')).toEqual([]);
+    // The stalls' v is that of their document, which listed the seat: it stands again, and the seat is taken. The stalls
+    // are read once, as after every seat given up.
+    expect(taken.r.calls('readSectionTaken')).toHaveLength(1);
     expect(taken.r.state().taken.S1?.has('S1-B-3')).toBe(true);
     expect(new Set(taken.keyed)).toEqual(new Set(['S1: S1-B-3']));
   });
@@ -2330,6 +2331,37 @@ describe('the release\'s two answers', () => {
     expect(shown).toEqual(shown.map(() => false));
     expect(methods(r.calls())).toContain('readAvailability');
     ok(await r.direct(r.other.createHold({ seats: ['S1-B-3'] }, fresh())));
+  });
+
+  it('where the service gives no v, a seat the buyer gave up that another buyer takes before the next poll is taken from that poll: its section is read at the next poll after the release, whatever the free counts say', async () => {
+    const strip = (value: Record<string, unknown>): unknown => {
+      const sections = value.sections as Record<string, Record<string, unknown>> | undefined;
+      if (sections !== undefined) for (const entry of Object.values(sections)) delete entry.v;
+      delete value.v;
+      return value;
+    };
+    const r = await rig({ wrap: wrapped(tampering('readAvailability', strip), tampering('readSectionTaken', strip)) });
+    r.store.openSection('S1');
+    await r.settle();
+    r.store.toggleSeat('S1-B-3');
+    await r.settle();
+    await r.advance(2 * SECOND);
+    expect(ids(r.state().hold)).toEqual(['S1-B-3']);
+    expect(r.state().taken.S1?.has('S1-B-3')).toBe(true);
+    r.store.toggleSeat('S1-B-3');
+    await r.settle();
+    expect(r.state().taken.S1?.has('S1-B-3')).toBe(false);
+    // The free counts after the other buyer's take are those of the document read while the buyer held it.
+    r.service.takeAsOther(['S1-B-3']);
+    r.forget();
+    const shown = await watched(r, 30);
+    expect(shown).toEqual(shown.map(() => true));
+    expect(r.calls('readSectionTaken')).toHaveLength(1);
+    // A tap on it sends nothing: it is shown taken.
+    r.forget();
+    r.store.toggleSeat('S1-B-3');
+    await r.settle();
+    expect(r.calls('createHold')).toEqual([]);
   });
 });
 
