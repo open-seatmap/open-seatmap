@@ -346,6 +346,12 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
   const levelButtons = new Map<string, HTMLButtonElement>();
   let levelsFrom: unknown;
   let legendFrom: unknown[] = [];
+  /**
+   * The places a taken seat not of the buyer's hold has been known in since the map was made (`takenByOthers`): the
+   * store forgets a place's taken seats as the map closes it, which it does as the buyer zooms and pans, and the key's
+   * Taken would come and go with them.
+   */
+  const takenKnown = new Set<string>();
   /** The key's entry for a seat on its way, while it has one: the bands are measured without it. */
   let keyPending: HTMLElement | undefined;
   /** The flags of the seats of each level the model has, made again when a section is added or the model made anew. */
@@ -1252,8 +1258,9 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
   }
 
   /**
-   * The key, in the map's foot: the buyer's mark, then the marks the shown level has (`KEY_MARKS`), Taken where a seat
-   * not of the buyer's hold is (`takenByOthers`), each drawn as the canvas draws it, of the colours it draws with; then
+   * The key, in the map's foot: the buyer's mark, then the marks the shown level has (`KEY_MARKS`), Taken once a seat
+   * of a place of it, not of the buyer's hold, has been known to be taken (`takenKnown`), so that the key does not change
+   * as the map opens and closes places, each drawn as the canvas draws it, of the colours it draws with; then
    * each category of the map with its colour, its name and its price, or, without the colours of categories, a free
    * seat's mark, unless the host draws the categories itself (`legendCategories`). Drawn again only when what it is
    * made of changed.
@@ -1263,8 +1270,9 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
     const theme = themeNow();
     const level = currentLevel();
     const plain = theme.noCategoryColors === true;
+    for (const [placeId, seats] of Object.entries(inputs.taken)) if (takenByOthers(seats, inputs.yours)) takenKnown.add(placeId);
     const has: KeyFacts = {
-      taken: level?.places.some((place) => takenByOthers(inputs.taken[place.id], inputs.yours)) === true,
+      taken: level?.places.some((place) => takenKnown.has(place.id)) === true,
       pending: state.pending.add.length > 0,
       flags: level === undefined ? 0 : levelFlags(level),
     };

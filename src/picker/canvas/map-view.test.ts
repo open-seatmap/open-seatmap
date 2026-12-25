@@ -787,6 +787,46 @@ describe('the frame', () => {
     expect(keyOf(given)).toContain(taken);
   });
 
+  it("the key keeps Taken once a taken seat of the shown level has been known, and each flag's mark once a section read has had it, as the map closes the section and opens it again, as a zoom in and back to the whole map does: on theatre-50, split, with a seat taken only in the circle, S2, and on balcony-2-levels, split, whose wheelchair space and companion seat stand in the stalls' left section, SL", async () => {
+    /** The keys while the map zooms in about a point of the chart, which closes `place`, and back to the whole map, which opens it again, `times` times. */
+    async function cycles(r: MapRig, at: [number, number], place: string, times: number): Promise<string[][]> {
+      const keys: string[][] = [];
+      for (let k = 0; k < times; k += 1) {
+        await r.pinch(...r.screen(...at), 8);
+        await r.advance(1000);
+        await r.frames(2);
+        // Closed: the store forgets its taken seats and, of a split chart, its seats.
+        expect([own(r.state().taken, place), own(r.state().sections, place)], `${place} closed`).toEqual([false, false]);
+        keys.push(keyOf(r));
+        r.button(text('map.fit')).click();
+        await r.advance(1000);
+        await r.settle();
+        await r.frames(2);
+        expect(own(r.state().taken, place), `${place} open`).toBe(true);
+        keys.push(keyOf(r));
+      }
+      return keys;
+    }
+    const r = await mapRig({ width: 1200, height: 300, mock: { split: true } });
+    r.service.takeAsOther(['S2-D-5']);
+    await r.advance(6_000);
+    await r.settle();
+    await r.frames(2);
+    expect(r.state().taken.S2?.has('S2-D-5')).toBe(true);
+    expect(keyOf(r)).toContain(taken);
+    // Zoomed in on the stalls' front row, the circle leaves the canvas and is closed; the whole map opens it again.
+    const over = [keyOf(r), ...(await cycles(r, [375, 100], 'S2', 2))];
+    expect(over.every((key) => key.includes(taken)), JSON.stringify(over)).toBe(true);
+    expect(new Set(over.map((key) => JSON.stringify(key))).size).toBe(1);
+    // The stalls' left section, with its wheelchair space and companion seat, leaves the canvas as the map zooms in on
+    // the right one: the map keeps the seats it has read, and the marks stay.
+    const two = await mapRig({ chart: BALCONY, width: 260, mock: { split: true } });
+    expect(Object.keys(two.state().sections).sort()).toEqual(['SL', 'SR']);
+    expect(keyOf(two)).toEqual([yours, wheelchair, companion, 'Stalls', 'Balcony']);
+    const flags = [keyOf(two), ...(await cycles(two, [840, 130], 'SL', 2))];
+    expect(new Set(flags.map((key) => JSON.stringify(key))).size, JSON.stringify(flags)).toBe(1);
+  });
+
   it('with legendCategories false the key lists the marks and no category', async () => {
     const r = await mapRig({ fine: true, width: 1200, height: 800, picker: { categoryText, legendCategories: false } });
     expect(keyOf(r)).toEqual([yours, wheelchair, companion]);
