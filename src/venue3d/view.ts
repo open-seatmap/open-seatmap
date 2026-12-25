@@ -615,9 +615,10 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     if (cam.mode === 'seat') {
       const look = zoomedLook(cam.look, factor);
       // A step's flight sorts the chairs, once, for what the eye sees at either end of it, from the pose drawn last where
-      // it flies on from a flight stopped: the picture at each frame between holds no chair that both leave out, where
-      // the picture at one end alone, turned, left out those beside and behind the eye at the other end.
-      if (scene !== null && ms > 0) {
+      // it flies on from a zoom stopped: the picture at each frame between holds no chair that both leave out, where
+      // the picture at one end alone, turned, left out those beside and behind the eye at the other end. One that stops a
+      // flight from another seat or from the whole venue flies straight, and leaves no chair out until it lands.
+      if (scene !== null && ms > 0 && resume?.look !== null) {
         place(resume?.pose ?? poseOf(cam));
         const from = camera.clone();
         place(lookPose(look));

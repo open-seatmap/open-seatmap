@@ -1079,6 +1079,45 @@ describe('the view', () => {
     expect(drawnChairs().has('L-12-5')).toBe(true);
   });
 
+  it('a zoom step pressed while the camera flies from seat to seat leaves no chair in its picture undrawn at any frame, on either tier: on the arena, in a phone frame of 390 x 600, the plus key 100 ms and 150 ms into the flight from Section 110 Row 1 Seat 1 to Section 130 Row 15 Seat 20', async () => {
+    const state = stateOf(ARENA);
+    const geometry = geometryOf(state);
+    const id = 'S130-R15-20';
+    /** Points of a chair as the scene makes it: the middle and the corners of its pan, and the top of its back. */
+    const points = (seat: (typeof geometry.seats)[number]): Vector3[] => {
+      const [fx, fz] = seat.facing;
+      const at = (ahead: number, side: number, up: number): Vector3 => new Vector3(seat.x + fx * ahead - fz * side, seat.floor + up, seat.z + fz * ahead + fx * side);
+      return [at(0, 0, 0.45), at(0.2, 0.22, 0.45), at(0.2, -0.22, 0.45), at(-0.2, 0.22, 0.45), at(-0.2, -0.22, 0.45), at(-0.3, 0.22, 1), at(-0.3, -0.22, 1), at(-0.3, 0, 0.8)];
+    };
+    for (const tier of ['lite', 'full'] as const) {
+      const m = await mounted(ARENA, { preset: 'phone', size: [390, 600], tier, state, run: 6000 });
+      ended.push(() => m.view.dispose());
+      /** The chairs with a point in the picture that are not drawn, but the seat's own. */
+      const missing = (): string[] => {
+        const camera = m.camera();
+        const frustum = new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+        const drawn = new Set(named(m.scene(), 'chairs:').filter((mesh) => mesh.visible).flatMap((mesh) => instanceSeats(mesh, geometry).map((seat) => seat.id)));
+        return geometry.seats.filter((seat) => seat.id !== id && !seat.flags.includes('wheelchair') && !drawn.has(seat.id) && points(seat).some((point) => frustum.containsPoint(point))).map((seat) => seat.id);
+      };
+      for (const after of [100, 150]) {
+        m.view.show('seat', 'S110-R1-1');
+        await m.advance(2500);
+        m.view.show('seat', id);
+        await m.advance(after);
+        key(m.view, '+');
+        const drawn = m.gl.drawn.length;
+        for (let at = 0; at < 600; at += 16) {
+          await m.advance(16);
+          expect(missing().length, `${tier}, the plus key ${after} ms in, ${at + 16} ms after it`).toBe(0);
+        }
+        // The step's flight drew a frame at most of those.
+        expect(m.gl.drawn.length - drawn).toBeGreaterThan(15);
+        await m.advance(600);
+      }
+      m.view.dispose();
+    }
+  });
+
   it('in the view from a seat on the full tier, a zoom step that moves the eye back or forward leaves no chair in its picture undrawn at any frame, and sorts for the eye it lands at', async () => {
     const chart = house(20, 10, 20, 50, 85);
     const state = stateOf(chart);
