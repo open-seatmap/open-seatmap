@@ -448,7 +448,9 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     const seat = seats.get(c.id);
     const first = !c.look.turned && seat !== undefined && g !== null ? seatLook(seat, g, w, h, placement.insets) : null;
     const fov0 = seatFov(w / h);
-    return { ...c, look: heldLook({ ...c.look, pitch: first?.pitch ?? c.look.pitch, fov: (c.look.fov * fov0) / c.look.fov0, fov0 }) };
+    // Unturned, stepped back, it looks at the point the seat's view looks at with that tilt.
+    const aim = first === null || c.look.aim === null ? c.look.aim : ([c.look.aim[0], first.pitch] as const);
+    return { ...c, look: heldLook({ ...c.look, pitch: first?.pitch ?? c.look.pitch, aim, fov: (c.look.fov * fov0) / c.look.fov0, fov0 }) };
   }
 
   /** Ends a flight where it goes, at once, at the size and placement of now: a resize or a placement in flight is not lost. */

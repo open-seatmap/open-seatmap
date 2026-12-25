@@ -762,6 +762,61 @@ describe('the view from a seat zooms out past its widest field of view by steppi
     expect(new Vector3(1, 0, 0).applyQuaternion(m.camera().quaternion).y).toBeCloseTo(0, 9);
   });
 
+  it('stepped back, a drag turns the camera about its own eye, by as much as the same drag turns it at the seat, up to the same limits; a step in lands at the seat\'s eye, turned as the buyer turned it', async () => {
+    const m = await fromSeat('S1-A-5');
+    await steps(m, 2, () => m.view.zoom(-1));
+    const direction = (): Vector3 => m.camera().getWorldDirection(new Vector3());
+    /** The way a direction points about Y, and how far it is tilted up, in radians. */
+    const angles = (v: Vector3): [number, number] => [Math.atan2(v.x, v.z), Math.atan2(v.y, Math.hypot(v.x, v.z))];
+    /** An angle about Y brought to ±π, so that a turn across the way back of the room counts as a small one. */
+    const wrap = (angle: number): number => Math.atan2(Math.sin(angle), Math.cos(angle));
+    /** How far a drag turns the camera and tilts it. */
+    async function turned(dx: number, dy: number): Promise<[number, number]> {
+      const before = angles(direction());
+      drag(m.canvas, dx, dy);
+      await m.advance(400);
+      const after = angles(direction());
+      return [wrap(after[0] - before[0]), after[1] - before[1]];
+    }
+    // At the seat, at its widest field of view: 100 px across, and 60 px down.
+    const [seatAcross, seatDown] = [await turned(100, 0), await turned(0, 60)];
+    await turned(-100, -60);
+    expect(Math.abs(seatAcross[0])).toBeGreaterThan(0.1);
+    expect(Math.abs(seatDown[1])).toBeGreaterThan(0.05);
+    await steps(m, 3, () => m.view.zoom(-1));
+    expect(backOf(m.eye(), 'S1-A-5')).toBeCloseTo(4.5, 9);
+    const [backAcross, backDown] = [await turned(100, 0), await turned(0, 60)];
+    expect(backAcross[0]).toBeCloseTo(seatAcross[0], 9);
+    expect(backAcross[1]).toBeCloseTo(0, 9);
+    expect(backDown[1]).toBeCloseTo(seatDown[1], 9);
+    expect(backDown[0]).toBeCloseTo(0, 9);
+    // Far past the limit one way: the camera has turned 1.25 rad from where the stepped-back eye first looked, as
+    // the view from the seat turns at most.
+    await turned(-100, -60);
+    const first = angles(direction());
+    for (let k = 0; k < 10; k += 1) await turned(-400, 0);
+    expect(m.view.inspect().yaw).toBeCloseTo(-1.25, 9);
+    expect(wrap(angles(direction())[0] - first[0])).toBeCloseTo(-1.25, 9);
+    // Turned back 100 px, and in to the seat: its eye, looking the way the buyer turned it.
+    await turned(100, 30);
+    const { yaw, pitch } = m.view.inspect();
+    // Each step's flight in starts where the camera looks, and keeps the turn as it goes, the last one too, to the
+    // seat, where the look it goes to keeps no turn from the eye's leaving the seat.
+    for (let k = 0; k < 3; k += 1) {
+      const before = direction();
+      m.view.zoom(1);
+      await m.advance(16);
+      expect(direction().angleTo(before), `step ${k + 1} in`).toBeLessThan(0.05);
+      await m.advance(400);
+    }
+    expect(m.eye().toArray()).toEqual(ownEye('S1-A-5').toArray());
+    expect([m.view.inspect().yaw, m.view.inspect().pitch]).toEqual([yaw, pitch]);
+    const look = seatLook(seatOf(g, 'S1-A-5'), g, DESKTOP[0], DESKTOP[1], INSETS.desktop);
+    const seen = angles(direction());
+    expect(wrap(seen[0] - look.yaw0 - yaw)).toBeCloseTo(0, 9);
+    expect(seen[1]).toBeCloseTo(pitch, 9);
+  });
+
   it("a flight to another seat starts that seat's view at its own eye and first field of view, and so does a flight back to a seat from the whole venue; the flight to the whole venue lands at its fit", async () => {
     const m = await fromSeat('S1-A-5');
     const fov0 = seatFov(DESKTOP[0] / DESKTOP[1]);
@@ -825,7 +880,11 @@ describe('the view from a seat zooms out past its widest field of view by steppi
     await m.advance(50);
     expect(m.eye().toArray()).toEqual(stepped.toArray());
     expect(m.camera().fov).toBeCloseTo(60, 9);
-    expect(m.view.inspect().pitch).toBeCloseTo(seatLook(seatOf(g, 'S1-A-5'), g, 400, 240, INSETS.panel).pitch, 12);
+    const panel = seatLook(seatOf(g, 'S1-A-5'), g, 400, 240, INSETS.panel);
+    expect(m.view.inspect().pitch).toBeCloseTo(panel.pitch, 12);
+    // Unturned, it looks at the point the seat's view looks at in the panel, with the panel's first tilt.
+    const aimed = new Vector3(Math.sin(panel.yaw0) * Math.cos(panel.pitch), Math.sin(panel.pitch), Math.cos(panel.yaw0) * Math.cos(panel.pitch)).multiplyScalar(panel.ahead).add(panel.eye);
+    expect(m.camera().getWorldDirection(new Vector3()).angleTo(aimed.sub(m.eye()))).toBeLessThan(1e-6);
     // The phone frame's widest is 90°, held there from 1.5 times its first 77.4°; back in the desktop frame, the widest
     // there, 80.3°, and not 90° scaled by the two first fields of view, 62.2°.
     frame('phone', [356, 494], INSETS.phone);

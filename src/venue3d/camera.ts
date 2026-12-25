@@ -37,7 +37,9 @@
 // more than 0.5 m under the underside of a floor over it, a balcony's soffit,
 // and 0.5 m off it along the ground. Stepped back, it looks at the point the
 // seat's view looks at: the stage point its first look aims at, as far ahead
-// of the seat's eye along the way the buyer turned it. A zoom in brings the
+// of the seat's eye along the way the buyer turned it as the eye left the
+// seat; a turn there turns it about its own eye, by as much as at the seat
+// and within the same limits, which hold the buyer's turn. A zoom in brings the
 // eye back to the seat before it narrows, a zoom's flight keeping to the way
 // back; a flight to a seat lands at the seat's own eye.
 
@@ -56,6 +58,8 @@ export const AZIMUTH = 1.15;
 export const POLAR: readonly [number, number] = [0.32, 1.22];
 export const YAW = 1.25;
 export const PITCH: readonly [number, number] = [-0.55, 0.45];
+/** How far up or down the stepped-back eye looks at most, in radians: short of straight, where its camera would have no way up. */
+const LEVEL_MOST = 1.5;
 /** The pitch of the seats under the orbit's point at its nearest, in CSS pixels; the nearest it comes in metres; and the farthest, as a share of the fitted distance. */
 export const NEAREST_PX = 64;
 export const NEAREST_M = 2.5;
@@ -125,6 +129,8 @@ export interface Look {
   backMost: number;
   /** The eye's height `k × BACK_SAMPLE` back from the seat's, for each `k` short of `backMost`, then at `backMost`: the seat's own eye's first. */
   heights: readonly number[];
+  /** Stepped back, the turn and the tilt it had as its eye left the seat's; `null` at the seat. */
+  aim: readonly [number, number] | null;
 }
 
 /** The field of view, in degrees, that is 60° across at an aspect, held to 40-78°. */
@@ -303,13 +309,22 @@ export function stepBack(eye: Vector3, away: readonly [number, number], g: Venue
   }
 }
 
+/** The way a turn about Y and a tilt point, a unit vector. */
+function pointing(yaw: number, pitch: number): Vector3 {
+  const to = way(yaw, Math.cos(pitch));
+  to.y = Math.sin(pitch);
+  return to;
+}
+
 export function lookPose(l: Look): Pose {
-  const to = way(l.yaw0 + l.yaw, Math.cos(l.pitch));
-  to.y = Math.sin(l.pitch);
   const eye = lookEye(l);
-  // Stepped back, the eye looks at the point the seat's view looks at, `ahead` metres from the seat's eye along its way.
-  if (l.back > 0) to.multiplyScalar(l.ahead).add(l.eye).sub(eye).normalize();
-  return { eye, at: to.add(eye), fov: l.fov };
+  if (l.back <= 0) return { eye, at: pointing(l.yaw0 + l.yaw, l.pitch).add(eye), fov: l.fov };
+  // Stepped back, the eye looks at the point the seat's view looked at as it left the seat, `ahead` metres from the
+  // seat's eye along the way it was turned then (`aim`), turned at its own eye as far as the buyer has turned since.
+  const [yaw, pitch] = l.aim ?? [l.yaw, l.pitch];
+  const to = pointing(l.yaw0 + yaw, pitch).multiplyScalar(l.ahead).add(l.eye).sub(eye);
+  const tilt = clamp(Math.atan2(to.y, Math.hypot(to.x, to.z)) + l.pitch - pitch, -LEVEL_MOST, LEVEL_MOST);
+  return { eye, at: pointing(Math.atan2(to.x, to.z) + l.yaw - yaw, tilt).add(eye), fov: l.fov };
 }
 
 /**
@@ -322,7 +337,8 @@ export function lookFlight(from: Look, to: Look, ease: (t: number) => number): (
     const s = ease(clamp(share, 0, 1));
     if (s >= 1) return lookPose(to);
     const along = (a: number, b: number): number => a + (b - a) * s;
-    return lookPose({ ...to, back: along(from.back, to.back), fov: along(from.fov, to.fov), yaw: along(from.yaw, to.yaw), pitch: along(from.pitch, to.pitch) });
+    // On the way in to the seat, the turn it had as it left the seat, which the look it goes to no longer has.
+    return lookPose({ ...to, aim: to.aim ?? from.aim, back: along(from.back, to.back), fov: along(from.fov, to.fov), yaw: along(from.yaw, to.yaw), pitch: along(from.pitch, to.pitch) });
   };
 }
 
@@ -356,7 +372,10 @@ export function heldLook(l: Look): Look {
   const [least, most] = fovRange(l.fov0);
   const held = clamp(l.back, 0, l.backMost);
   const back = held < BACK_SNAP ? 0 : held;
-  return { ...l, yaw: clamp(l.yaw, -YAW, YAW), pitch: clamp(l.pitch, PITCH[0], PITCH[1]), back, fov: back > 0 ? most : clamp(l.fov, least, most) };
+  const [yaw, pitch] = [clamp(l.yaw, -YAW, YAW), clamp(l.pitch, PITCH[0], PITCH[1])];
+  // The turn and tilt it had as it left the seat, which a step back keeps; none at the seat.
+  const aim = back > 0 ? (l.aim ?? [yaw, pitch]) : null;
+  return { ...l, yaw, pitch, back, aim, fov: back > 0 ? most : clamp(l.fov, least, most) };
 }
 
 /**
@@ -463,5 +482,5 @@ export function seatLook(seat: GeoSeat, g: VenueGeometry, w: number, h: number, 
   // A seat's facing is a unit way: its eye steps back along its reverse.
   const away: readonly [number, number] = [-fx, -fz];
   const { backMost, heights } = stepBack(eye, away, g);
-  return { eye, yaw0: Math.atan2(d.x, d.z), yaw: 0, pitch: clamp(Math.min(Math.atan2(d.y, Math.hypot(d.x, d.z)), edge), PITCH[0], PITCH[1]), fov, fov0: fov, turned: false, ahead: d.length(), away, back: 0, backMost, heights };
+  return { eye, yaw0: Math.atan2(d.x, d.z), yaw: 0, pitch: clamp(Math.min(Math.atan2(d.y, Math.hypot(d.x, d.z)), edge), PITCH[0], PITCH[1]), fov, fov0: fov, turned: false, ahead: d.length(), away, back: 0, backMost, heights, aim: null };
 }
