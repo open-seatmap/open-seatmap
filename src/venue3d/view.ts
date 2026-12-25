@@ -290,10 +290,10 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
   let trip: { path: (share: number) => Pose; look: ((share: number) => Look) | null; at: number; t0: number; ms: number; to: Cam; lights: readonly [number, number] | null; within: Vector3 | false; sorted: VenueScene | false | null } | null = null;
   /**
    * A flight `halt` stopped: the pose it drew last, and the look where it was a zoom of the view from a seat, which the
-   * move that stopped it flies on from; how long it had left, the house lights' share it went to, and the eye of the
-   * seat whose view it flew within.
+   * move that stopped it flies on from; how long it had left, the house lights' share it went to, the eye of the seat
+   * whose view it flew within, and the venue its chairs were sorted on for it.
    */
-  let resume: { pose: Pose; look: Look | null; ms: number; lights: number | undefined; within: Vector3 | false } | null = null;
+  let resume: { pose: Pose; look: Look | null; ms: number; lights: number | undefined; within: Vector3 | false; sorted: VenueScene | false | null } | null = null;
   let wanted: { mode: 'overview' | 'seat'; id: string | undefined } | null = null;
   let house = 1;
   let hover: string | null = null;
@@ -485,7 +485,11 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     const look = seat && start?.heights === to.look.heights ? lookFlight(start, to.look, ease) : null;
     const end = lights ?? from?.lights;
     const begin = from?.pose ?? poseOf(cam);
-    trip = { path: look === null ? flight(begin, poseOf(to), ease, raise) : (share) => lookPose(look(share)), look, at: 0, t0: -1, ms: options.reducedMotion() ? 0 : ms, to, lights: end === undefined ? null : [house, end], within: seat && to.look.eye, sorted: !seat && scene };
+    // A flight within one seat's view sorts the chairs at its first frame; any other sorts none as it sets out, but one
+    // that flies on from a flight stopped before its first frame on a venue built while it flew, by the build's own
+    // flight to the way back found again or by a move made before that frame, sorts them at its first frame, as the
+    // flight it stopped would have.
+    trip = { path: look === null ? flight(begin, poseOf(to), ease, raise) : (share) => lookPose(look(share)), look, at: 0, t0: -1, ms: options.reducedMotion() ? 0 : ms, to, lights: end === undefined ? null : [house, end], within: seat && to.look.eye, sorted: !seat && (from?.sorted || scene) };
     tell();
     request();
   }
@@ -526,7 +530,7 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     if (flying === null) return;
     trip = null;
     cam = current(flying.to);
-    resume = { pose: flying.path(flying.at), look: flying.look?.(flying.at) ?? null, ms: flying.ms * (1 - flying.at), lights: flying.lights?.[1], within: flying.within };
+    resume = { pose: flying.path(flying.at), look: flying.look?.(flying.at) ?? null, ms: flying.ms * (1 - flying.at), lights: flying.lights?.[1], within: flying.within, sorted: flying.sorted };
   }
 
   /** The camera, still: each chair in the bucket of its distance, and the sections in the picture opened. */

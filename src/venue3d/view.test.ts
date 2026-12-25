@@ -849,6 +849,81 @@ describe('the view', () => {
     }
   });
 
+  it("a flight that takes over from a flight to a seat stopped on a venue built while it flew sorts the new venue's chairs at its next frame, as the flight it stopped would have, on either tier: on a front section of 41 seats a row and a section behind it raised 1.5 m, only the front read, the flight to Seat 21 of the front row from Seat 10 or from the whole venue, stepped back by the minus key eight times 16 ms apart and the chart read whole 160 ms into it, which flies on to the way back found again, or the right arrow or the minus key pressed once the venue is built again and before the flight's next frame, draws no frame of the new venue with every chair of the front section at the least detail, and leaves no chair in its picture out", async () => {
+    const chart = rowsChart([['F', 200, 4, 41], ['B', 560, 6, 41, 150]]);
+    const whole = stateOf(chart);
+    const g = geometryOf(whole);
+    /** Whether the last frame draws every chair of the front section at the least detail. */
+    const least = (m: Mounted): boolean => {
+      const front = named(m.scene(), 'chairs:').filter((mesh) => mesh.visible).flatMap((mesh) => instanceSeats(mesh, g).filter((seat) => seat.placeId === 'F').map(() => mesh.name.split(':')[2]));
+      return front.length > 0 && front.every((lod) => lod === '2');
+    };
+    /** Mounts the front section alone read, the camera at Seat 10 of its first row or over the whole venue, and flies to Seat 21. */
+    const flying = async (tier: 'full' | 'lite', from: string | null): Promise<Mounted> => {
+      const m = await mounted(chart, { preset: 'desktop', size: [758, 662], state: split(chart, ['F']), tier, run: 2000 });
+      ended.push(() => m.view.dispose());
+      if (from !== null) {
+        m.view.show('seat', from);
+        await m.advance(2000);
+      }
+      m.view.show('seat', 'F-1-21');
+      return m;
+    };
+    /** Holds each frame of a venue other than `old` for `ms`, `each` called before each frame's 16 ms; answers how many there were. */
+    const frames = async (m: Mounted, old: Object3D, ms: number, what: string, each: (at: number) => void = () => undefined): Promise<number> => {
+      let count = 0;
+      for (let at = 0; at < ms; at += 16) {
+        each(at);
+        const drawn = m.gl.drawn.length;
+        await m.advance(16);
+        // A frame of the venue, not of the room's environment the full tier draws as it builds.
+        if (m.gl.drawn.length === drawn || m.scene() === old || named(m.scene(), 'chairs:').length === 0) continue;
+        count += 1;
+        expect(least(m), `${what}, ${at + 16} ms on`).toBe(false);
+        expect(undrawn(m, g, 'F-1-21'), `${what}, ${at + 16} ms on`).toEqual([]);
+      }
+      return count;
+    };
+    for (const tier of ['full', 'lite'] as const) {
+      for (const from of ['F-1-10', null]) {
+        const what = `${tier}, from ${from ?? 'the whole venue'}, the minus key eight times`;
+        const m = await flying(tier, from);
+        const old = m.scene();
+        let pressed = 0;
+        const count = await frames(m, old, 2400, what, (at) => {
+          if (at >= 16 && pressed < 8) pressed += Number(key(m.view, '-'));
+          if (at === 160) m.update(whole);
+        });
+        expect(pressed, what).toBe(8);
+        expect(count, what).toBeGreaterThan(15);
+        // The eye landed on the way back found again, eight steps back and over the parapet of the section behind.
+        expect(m.eye().y, what).toBeGreaterThan(3);
+        m.view.dispose();
+      }
+      for (const [from, name] of [['F-1-10', 'ArrowRight'], [null, 'ArrowRight'], ['F-1-10', '-']] as const) {
+        const what = `${tier}, from ${from ?? 'the whole venue'}, ${name} before the next frame`;
+        const m = await flying(tier, from);
+        await m.advance(160);
+        const old = m.scene();
+        // The old venue's chairs' material, freed as the venue built again is handed over.
+        let handed = false;
+        (named(old, 'chairs:')[0]?.material as Material).addEventListener('dispose', () => {
+          handed = true;
+        });
+        m.update(whole);
+        for (let k = 0; !handed && k < 500; k += 1) await m.advance(1);
+        const at = m.gl.drawn.length;
+        key(m.view, name);
+        const count = await frames(m, old, 1500, what);
+        // The key came between the hand-over and the new venue's first frame.
+        expect(handed, what).toBe(true);
+        expect(m.gl.drawn.slice(0, at).some((one) => one.scene === m.scene()), what).toBe(false);
+        expect(count, what).toBeGreaterThan(15);
+        m.view.dispose();
+      }
+    }
+  });
+
   it('dispose frees the scene, then calls renderer.dispose() and forceContextLoss() once', async () => {
     const m = await mounted(THEATRE, { tier: 'full' });
     const log: string[] = [];
