@@ -6,8 +6,9 @@
 //
 //   yours     the host's word for the buyer's seat, 1.05 m over its floor;
 //             of several that overlap, the most recently held one's; from
-//             a seat, none whose floor is above the eye, which from under
-//             it, as from the stalls under a balcony, sees the floor
+//             a seat, none on another level whose floor is above the eye,
+//             which from under it, as from the stalls under a balcony, sees
+//             the floor
 //   tooltip   what the host says of the seat under a mouse, over it, or
 //             under it near the picture's top edge
 //   stage     the host's word for the stage, at the top of its proscenium,
@@ -93,8 +94,8 @@ export interface LabelScene {
   /** The band highlighted (`PickerState.highlight`), and the band a place is sold in. */
   highlight: string | null;
   categoryOf: (placeId: string) => string | undefined;
-  /** Whether the view from a seat is stepped back: the pins alone, then. */
-  back?: boolean;
+  /** The seat whose view is stepped back from its own eye, where it is one: the pins alone, then. */
+  back?: string | false;
 }
 
 /** The labels to show over the whole venue, or the pins alone stepped back from a seat, every one whose point is on the picture. */
@@ -104,9 +105,9 @@ export function labelSpots(s: LabelScene): LabelSpot[] {
     const at = screenOf(point, s.camera, s.w, s.h);
     if (at !== null && at.x >= 0 && at.x <= s.w && at.y >= 0 && at.y <= s.h) spots.push({ key, kind, parts: parts.filter((part) => part !== ''), x: at.x, y: at.y, alpha });
   };
-  // Stepped back, a seat whose floor is above the eye is seen from under that floor, which hides it: a balcony's seat
-  // from the stalls under it.
-  const over = (seat: GeoSeat | undefined, up: number): Vector3 | null => (seat !== undefined && s.shown(seat.levelId) && (!s.back || seat.floor <= s.camera.position.y) ? new Vector3(seat.x, seat.floor + up, seat.z) : null);
+  // Stepped back, a seat on another level whose floor is above the eye is seen from under that floor, which hides it: a
+  // balcony's seat from the stalls under it. One on the seat's own level is not, as across an open bowl.
+  const over = (seat: GeoSeat | undefined, up: number): Vector3 | null => (seat !== undefined && s.shown(seat.levelId) && (!s.back || s.seats.get(s.back)?.levelId === seat.levelId || seat.floor <= s.camera.position.y) ? new Vector3(seat.x, seat.floor + up, seat.z) : null);
   for (const id of [...s.held].reverse()) {
     const point = over(s.seats.get(id), 1.05);
     if (point !== null) put(`yours:${id}`, 'yours', [s.words.yours], point);

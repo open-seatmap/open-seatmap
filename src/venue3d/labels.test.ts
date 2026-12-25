@@ -7,6 +7,7 @@ import { Color, PerspectiveCamera, Vector3 } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PickerState } from '../picker/index';
 import { sample } from '../picker/rig.test';
+import { generateArena } from '../samples/arena';
 import { placeCamera } from './camera';
 import { LABELS_MOST, ROW_LETTERS_PX, captionAnchors, createLabels, labelSpots, stagePoint, type LabelSpot } from './labels';
 import { COLOURS, drawnNow, expectColour, instanceOf, instanceSeats, named, seatOf, stateOf, type Built } from './scene-rig.test';
@@ -473,6 +474,54 @@ describe('the labels', () => {
     // Seats seen from under their floor, and seats of the other level seen from over it, were each on the picture.
     expect(below).toBeGreaterThan(50);
     expect(above).toBeGreaterThan(5);
+  });
+
+  it("stepped back from a seat, a held seat on the seat's own level keeps its pin wherever its point is on the picture, its floor above the eye or not: on the arena, one level, an open bowl with no floor over the eye, from Section 102 Row 1 Seat 1 and Section 119 Row 1 Seat 7 on its floor, with three seats across the bowl held, 3.1 m to 7.8 m up, one to four steps out, in frames of 758 x 662 and 358 x 554", async () => {
+    const ARENA = generateArena();
+    const state = stateOf(ARENA);
+    const g = geometryOf(state);
+    const cases: [string, string[]][] = [
+      ['S102-R1-1', ['S102-R1-1', 'S127-R13-8', 'S232-R15-7', 'S240-R15-20']],
+      ['S119-R1-7', ['S119-R1-7', 'S134-R13-1', 'S253-R9-5', 'S260-R15-20']],
+    ];
+    let above = 0;
+    for (const [preset, size] of [
+      ['desktop', [758, 662]],
+      ['phone', [358, 554]],
+    ] as const) {
+      for (const [from, held] of cases) {
+        const m = await mounted(ARENA, { preset, size, held, state });
+        ended.push(() => m.view.dispose());
+        m.view.show('seat', from);
+        await m.advance(2500);
+        for (let step = 1; step <= 4; step += 1) {
+          key(m.view, '-');
+          await m.advance(500);
+          const what = `${preset}, from ${from}, ${step} out`;
+          const eye = m.eye();
+          const own = seatOf(g, from);
+          const back = eye.distanceTo(new Vector3(own.x - own.facing[0] * 0.1, own.floor + 1.15, own.z - own.facing[1] * 0.1)) > 1e-6;
+          // Stepped back, every held seat whose pin's point is on the picture: all of one level, each shown.
+          const expected: [string, number, number][] = [];
+          for (const id of back ? held : []) {
+            const seat = seatOf(g, id);
+            expect(seat.levelId, what).toBe(own.levelId);
+            const point = new Vector3(seat.x, seat.floor + 1.05, seat.z);
+            const seen = point.clone().project(m.camera());
+            const [x, y] = drawnAt(m.camera(), point, size[0], size[1]);
+            if (!(seen.z > -1 && seen.z < 1 && x >= 0 && x <= size[0] && y >= 0 && y <= size[1])) continue;
+            if (seat.floor > eye.y) above += 1;
+            expected.push([id, x, y]);
+          }
+          const pins = shownLabels(m.view, 'yours').map(labelAt);
+          const whose = pins.map(([x, y]) => expected.find(([, ex, ey]) => Math.hypot(ex - x, ey - y) < 0.01)?.[0] ?? `astray at ${x}, ${y}`);
+          expect(whose.sort(), what).toEqual(expected.map(([id]) => id).sort());
+        }
+        m.view.dispose();
+      }
+    }
+    // Seats whose floors are above the stepped-back eye were on the picture: in each frame, from each seat, at each step back.
+    expect(above).toBeGreaterThan(20);
   });
 
   it("under a band's highlight, every other band's captions are at 40%, by the category the map sells a place in, else the chart's; the pin, the stage and the rows' letters stay whole", async () => {

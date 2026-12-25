@@ -374,14 +374,14 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
   }
 
   /**
-   * Whether the eye of the view from a seat is away from the seat's own: stepped back, flying to a step back, or, in a
-   * flight within the seat's view, drawn last away from it, until it lands there, though the steps pressed since go
-   * from the seat's own eye on. The scene draws the seat's own chair then, in the seat's state.
+   * The seat whose view's eye is away from the seat's own, where one's is, else false: stepped back, flying to a step
+   * back, or, in a flight within the seat's view, drawn last away from it, until it lands there, though the steps
+   * pressed since go from the seat's own eye on. The scene draws the seat's own chair then, in the seat's state.
    */
-  function steppedBack(): boolean {
+  function steppedBack(): string | false {
     const to = dest();
     if (to?.mode !== 'seat') return false;
-    return to.look.back > 0 || (!!trip?.within && trip.path(trip.at).eye.distanceTo(trip.within) > 1e-6);
+    return (to.look.back > 0 || (!!trip?.within && trip.path(trip.at).eye.distanceTo(trip.within) > 1e-6)) && to.id;
   }
 
   /** Hands the scene what it draws; answers whether a frame is owed. */
@@ -392,7 +392,7 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     const back = steppedBack();
     const key = `${to.mode} ${to.mode === 'seat' ? to.id : ''} ${back ? 'back' : ''} ${[...levels].join(' ')}`;
     const changed = key !== viewKey;
-    if (changed) scene.setView(to.mode, to.mode === 'seat' ? to.id : null, levels, back);
+    if (changed) scene.setView(to.mode, to.mode === 'seat' ? to.id : null, levels, !!back);
     viewKey = key;
     const shown = state as Shown;
     return scene.update(states, held, shown.highlight ?? null, shown.focused ?? null, hover, soldAs) || changed;
@@ -463,7 +463,8 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     const stageLabel = stage ? state.index?.levels.find((level) => level.id === stage.levelId)?.shapes?.[stage.shapeIndex]?.label : undefined;
     const levels = shownLevels();
     const highlight = (state as Shown).highlight ?? null;
-    // Stepped back from a seat, the pins of the seats held, the seat's own among them, as the whole venue shows them.
+    // Stepped back from a seat, the pins of the seats held, the seat's own among them, as the whole venue shows them, but
+    // over a seat on another level whose floor is above the eye.
     const back = steppedBack();
     labels.draw(g !== null && (back || labelled()) ? labelSpots({ g, anchors, seats, words: options.words, camera, w, h, shown: (id) => levels.has(id), held, hover, stageLabel, highlight, categoryOf, back }) : [], w);
     if (!ready) {
