@@ -2,10 +2,10 @@
 // renderer in software that draws the same pixels on every machine (the
 // project `chromium-webgl`), on the page of the built site that shows it: the
 // colours and the contact shadows a buyer sees, the plaques, the limits of the
-// view from a seat, the frames it draws, its frame made shorter by the foot,
-// a browser with no WebGL, a context lost, the arena's build, what it draws,
-// and what axe finds. Every other project skips these tests: they read
-// pixels.
+// view from a seat, the stage's edge it shows above the frame's controls, the
+// frames it draws, its frame made shorter by the foot, a browser with no
+// WebGL, a context lost, the arena's build, what it draws, and what axe finds.
+// Every other project skips these tests: they read pixels.
 //
 // A pixel is read where the test's own camera draws a point of the venue: the
 // camera of the whole venue, rebuilt from the venue's geometry, which is built
@@ -16,10 +16,10 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { Box3, PerspectiveCamera, Vector3 } from 'three';
-import type { Picker, PickerState, PickerView, VenueFailureCode, VenueStatus, VenueView } from '../src/picker/index';
+import type { CameraPreset, Picker, PickerState, PickerView, VenueFailureCode, VenueStatus, VenueView } from '../src/picker/index';
 import { formatString, type StringKey } from '../src/picker/strings';
 import { CHAIR_TOP, chairFit } from '../src/venue3d/chair';
-import { centreLine, fitOrbit, fitPoints, orbitPose, placeCamera } from '../src/venue3d/camera';
+import { centreLine, fitOrbit, fitPoints, lookPose, orbitPose, placeCamera, seatLook } from '../src/venue3d/camera';
 import { buildVenueGeometry, type GeoSeat, type VenueGeometry } from '../src/venue3d/geometry';
 import { resolveHeights } from '../src/venue3d/heights';
 import { captionAnchors } from '../src/venue3d/labels';
@@ -140,13 +140,12 @@ function overlays(page: Page, labels: boolean): Promise<(readonly [number, numbe
 const inside = (boxes: (readonly [number, number, number, number])[], point: Point): boolean => boxes.some(([left, top, right, bottom]) => point.x >= left && point.x <= right && point.y >= top && point.y <= bottom);
 
 /**
- * The test's camera of the whole venue: the venue fitted in the frame as the view fits it, at the size of the view and
- * inside the bands the frame's bar and foot take; and whether something lies over a point of the canvas. It first holds
- * that this camera draws three seats where the view says it does.
+ * The size of the view, and the bands of the frame the view is fitted inside, measured as the picker measures them: at
+ * the top, down to the foot of the bar, then the slot; at the bottom, the foot's, reaching up to the top of the toggle
+ * and the zoom buttons over it.
  */
-async function cameraOf(page: Page, zoomedOut = 0): Promise<{ g: VenueGeometry; at: (point: Vector3) => Point; covered: (point: Point) => boolean }> {
-  const g = await geometryOf(page);
-  const frame = await page.evaluate((selector) => {
+function frameOf(page: Page): Promise<{ w: number; h: number; insets: { top: number; right: number; bottom: number; left: number } }> {
+  return page.evaluate((selector) => {
     const view = document.querySelector(selector) as HTMLElement;
     const stage = (document.querySelector('#picker .sp-venue-stage') as HTMLElement).getBoundingClientRect();
     const below = (part: Element | null): number => {
@@ -154,12 +153,24 @@ async function cameraOf(page: Page, zoomedOut = 0): Promise<{ g: VenueGeometry; 
       return rect !== undefined && rect.height > 0 ? rect.bottom - stage.top : 0;
     };
     const foot = (document.querySelector('#picker .sp-venue-foot') as HTMLElement).getBoundingClientRect();
+    const controls = (document.querySelector('#picker .sp-venue-controls') as HTMLElement).getBoundingClientRect();
     const top = Math.max(0, Math.ceil(Math.max(below(document.querySelector('#picker .sp-venue .sp-overlay')), below(document.querySelector('#picker .sp-venue .sp-overlay-slot')))));
     const bottom = foot.height > 0 ? Math.max(0, Math.ceil(stage.bottom - foot.top)) : 0;
-    return { w: view.clientWidth, h: view.clientHeight, insets: { top, right: 0, bottom, left: 0 } };
+    const over = controls.height > 0 ? Math.ceil(stage.bottom - controls.top) : 0;
+    return { w: view.clientWidth, h: view.clientHeight, insets: { top, right: 0, bottom: Math.max(bottom, over), left: 0 } };
   }, VIEW);
+}
+
+/**
+ * The test's camera of the whole venue: the venue fitted in the frame as the view fits it, with a preset's pose, at the
+ * size of the view and inside the bands the frame's bar, its foot and the view's controls take (`frameOf`); and whether
+ * something lies over a point of the canvas. It first holds that this camera draws three seats where the view says it does.
+ */
+async function cameraOf(page: Page, zoomedOut = 0, preset: CameraPreset = 'desktop'): Promise<{ g: VenueGeometry; at: (point: Vector3) => Point; covered: (point: Point) => boolean }> {
+  const g = await geometryOf(page);
+  const frame = await frameOf(page);
   const points = fitPoints(g, captionAnchors(g));
-  const fitted = fitOrbit(points, centreLine(g, points), 'desktop', frame.w, frame.h, frame.insets, new PerspectiveCamera());
+  const fitted = fitOrbit(points, centreLine(g, points), preset, frame.w, frame.h, frame.insets, new PerspectiveCamera());
   // Zoomed out by the view's button, each step 1.35 times as far, to at most 1.5 times, about the orbit's point, which
   // the view holds in the box of the seats' floors, a metre wider each way, from a metre under to 3 m over.
   const floors = new Box3();
@@ -466,6 +477,49 @@ test('after 20 wheel zooms each way the seat view stays between max(15°, defaul
   // The view is still there: the drags were not judged too slow for the device.
   expect(await page.evaluate(() => (window.demo as unknown as Demo).statuses.map(([status]) => status))).not.toContain('failed');
 });
+
+for (const [frame, preset, size] of [
+  ['the phone frame', 'phone', { width: 390, height: 760 }],
+  ['the desktop frame', 'desktop', { width: 1280, height: 800 }],
+] as const) {
+  test(`in ${frame}, the view from Stalls Row A Seat 5 draws the middle of the stage's front edge, at the deck, above the toggle and the zoom buttons`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.setViewportSize(size);
+    await open(page, 'chart=theatre-50&tier=lite&view=venue3d');
+    await settled(page);
+    // The test's camera of the whole venue draws seats where the view does: its bands are the view's.
+    await cameraOf(page, 0, preset);
+    await hold(page, 'S1-A-5');
+    await expect.poll(async () => (await inspect(page)).mode).toBe('seat');
+    await settled(page);
+    const g = await geometryOf(page);
+    const { w, h, insets } = await frameOf(page);
+    const look = seatLook(seatOf(g, 'S1-A-5'), g, w, h, insets);
+    const now = await inspect(page);
+    expect([now.yaw, now.fovDeg]).toEqual([0, look.fov]);
+    expect(Math.abs(now.pitch - look.pitch), 'the view tilts as the test does, with the same bands').toBeLessThan(1e-9);
+    const camera = new PerspectiveCamera();
+    placeCamera(camera, lookPose(look), w, h, insets, 1000);
+    const stage = g.stage;
+    if (stage === null) throw new Error('no stage');
+    const seen = new Vector3((stage.front[0] + stage.front[2]) / 2, stage.top, (stage.front[1] + stage.front[3]) / 2).project(camera);
+    const edge = { x: ((seen.x + 1) / 2) * w, y: ((1 - seen.y) / 2) * h };
+    // The controls of the view, where they lie on its canvas.
+    const controls = await page.evaluate((selector) => {
+      const origin = (document.querySelector(selector) as HTMLElement).getBoundingClientRect();
+      return [...document.querySelectorAll<HTMLElement>('#picker .sp-venue-controls button')]
+        .filter((button) => button.offsetParent !== null && getComputedStyle(button).visibility !== 'hidden')
+        .map((button) => ({ name: button.textContent ?? '', top: button.getBoundingClientRect().top - origin.top }));
+    }, VIEW);
+    expect(controls.map(({ name }) => name)).toEqual([text('venue3d.wholeVenue'), text('map.zoomIn'), text('map.zoomOut')]);
+    const where = JSON.stringify({ edge, w, h, insets, controls });
+    expect(edge.x, where).toBeGreaterThan(0);
+    expect(edge.x, where).toBeLessThan(w);
+    expect(edge.y, where).toBeGreaterThan(insets.top);
+    for (const control of controls) expect(edge.y, `${control.name}: ${where}`).toBeLessThan(control.top);
+    test.info().annotations.push({ type: 'edge', description: where });
+  });
+}
 
 test('no frame is drawn while idle, and under reduced motion the pulse ring adds none', async ({ page }) => {
   await open(page, 'chart=theatre-50&tier=lite&view=venue3d');

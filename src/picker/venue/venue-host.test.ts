@@ -478,6 +478,69 @@ describe('the 3D view inside the picker', () => {
     expect([fake.mounts, fake.disposes]).toEqual([1, 0]);
   });
 
+  it("in the frame, the view's bottom band reaches up to the top of its toggle and zoom buttons, over the foot, measured again as they change their size; the controls themselves stay 12 px over the foot", async () => {
+    drawable();
+    /** A stand-in of the page's ResizeObserver: what it watches, and a new size of one element, told only where it is watched. */
+    const observers: { targets: Set<Element>; callback: ResizeObserverCallback }[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        readonly targets = new Set<Element>();
+        constructor(readonly callback: ResizeObserverCallback) {
+          observers.push(this);
+        }
+        observe(target: Element): void {
+          this.targets.add(target);
+        }
+        unobserve(target: Element): void {
+          this.targets.delete(target);
+        }
+        disconnect(): void {
+          this.targets.clear();
+        }
+      },
+    );
+    const resized = (target: Element): void => {
+      for (const one of observers) if (one.targets.has(target)) one.callback([{ target, contentRect: target.getBoundingClientRect() } as unknown as ResizeObserverEntry], one as unknown as ResizeObserver);
+    };
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load } });
+    p.picker.showView('venue3d');
+    const part = (selector: string): HTMLElement => {
+      const found = p.container.querySelector<HTMLElement>(selector);
+      if (found === null) throw new Error(`no ${selector}`);
+      return found;
+    };
+    /** Lays a part out, as the page would: its top and height in the page, the frame's width across. */
+    const lay = (element: HTMLElement, top: number, height: number): void => {
+      Object.defineProperty(element, 'getBoundingClientRect', { configurable: true, value: () => ({ x: 0, y: top, left: 0, top, right: 358, bottom: top + height, width: 358, height, toJSON: () => ({}) }) });
+    };
+    // A phone's frame, as a browser lays it out: the stage 554 px tall from 100 px down the page, the bar's foot 108 px
+    // under its top, the slot empty, the foot 68 px tall at its bottom, and the toggle and zoom buttons in a row 44 px
+    // tall, 12 px over the foot.
+    const [stage, bar, slot, foot, controls] = ['.sp-venue-stage', '.sp-venue .sp-overlay', '.sp-venue .sp-overlay-slot', '.sp-venue-foot', '.sp-venue-controls'].map(part);
+    if (stage === undefined || bar === undefined || slot === undefined || foot === undefined || controls === undefined) throw new Error('a part of the frame is missing');
+    lay(stage, 100, 554);
+    lay(bar, 100, 108);
+    lay(slot, 208, 0);
+    lay(foot, 654 - 68, 68);
+    lay(controls, 654 - 68 - 12 - 44, 44);
+    // The module comes, and the view is placed in the frame.
+    await p.advance();
+    const box = part('.sp-venue-box');
+    expect(last(fake.view.placements)).toEqual({ preset: 'desktop', picking: true, insets: { top: 108, right: 0, bottom: 124, left: 0 } });
+    expect([box.style.getPropertyValue('--sp-venue-top'), box.style.getPropertyValue('--sp-venue-bottom')]).toEqual(['108px', '68px']);
+    // The buttons wrap onto a second row, 8 px apart: the view is handed the taller band at once.
+    lay(controls, 654 - 68 - 12 - 96, 96);
+    resized(controls);
+    expect(last(fake.view.placements)?.insets).toEqual({ top: 108, right: 0, bottom: 176, left: 0 });
+    expect(box.style.getPropertyValue('--sp-venue-bottom')).toBe('68px');
+    // A host's style that takes the controls off the page: the foot's band alone.
+    lay(controls, 0, 0);
+    resized(controls);
+    expect(last(fake.view.placements)?.insets).toEqual({ top: 108, right: 0, bottom: 68, left: 0 });
+  });
+
   it('the 3D module is handed only openSection and closeSection, in a frozen object: nothing that holds, gives up or answers a question for the buyer', async () => {
     drawable();
     const fake = fakeModule();

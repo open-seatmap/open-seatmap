@@ -316,6 +316,17 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
     return { top, right: 0, bottom, left: 0 };
   }
 
+  /**
+   * What the view is fitted inside in the frame, and above whose bottom the view from a seat first shows the stage's
+   * front edge: the frame's bands, the bottom one reaching up to the top of the toggle and the zoom buttons, which lie
+   * over the foot. Measured once the controls are placed over the foot's band.
+   */
+  function viewInsets(bands: { top: number; right: number; bottom: number; left: number }): { top: number; right: number; bottom: number; left: number } {
+    const rect = controls.getBoundingClientRect();
+    const over = rect.height > 0 ? Math.ceil(stage.getBoundingClientRect().bottom - rect.top) : 0;
+    return { ...bands, bottom: Math.max(bands.bottom, over) };
+  }
+
   /** Puts the box where the view lies, the view placed for it, and asks for the module where it is needed. */
   function place(): void {
     if (gone || failed) return;
@@ -334,7 +345,7 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
       if (at !== null && waiting !== undefined) mount(waiting);
       return;
     }
-    if (at === 'frame') view.setPlacement({ preset: matches(PHONE_WINDOW) ? 'phone' : 'desktop', picking: true, insets });
+    if (at === 'frame') view.setPlacement({ preset: matches(PHONE_WINDOW) ? 'phone' : 'desktop', picking: true, insets: viewInsets(insets) });
     else if (at === 'panel') view.setPlacement({ preset: 'panel', picking: false, insets: { ...PANEL_INSETS } });
     activate();
   }
@@ -589,8 +600,8 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
     return svg;
   }
 
-  // Measured again as the frame's bar, slot and foot, and the box, change their size; and the popover placed again. Best
-  // available seats with no box is a button a host's style took off the page (`keepOpener`).
+  // Measured again as the frame's bar, slot and foot, the view's controls, and the box, change their size; and the
+  // popover placed again. Best available seats with no box is a button a host's style took off the page (`keepOpener`).
   const Observer = win?.ResizeObserver;
   const observer =
     typeof Observer === 'function'
@@ -602,7 +613,7 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
           else view.resize();
         })
       : undefined;
-  for (const part of [box, bar, slot, foot, best.opener]) observer?.observe(part);
+  for (const part of [box, bar, slot, foot, controls, best.opener]) observer?.observe(part);
   doc.addEventListener('visibilitychange', activate, { signal: ctx.signal });
   if (typeof win?.matchMedia === 'function') win.matchMedia(PHONE_WINDOW).addEventListener?.('change', place, { signal: ctx.signal });
   ctx.signal.addEventListener(
