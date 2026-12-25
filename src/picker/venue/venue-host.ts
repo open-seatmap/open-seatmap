@@ -569,7 +569,7 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
    * name and its price beside a chair in the colour the view draws its chairs.
    */
   function drawKey(now: PickerState): void {
-    for (const [placeId, taken] of Object.entries(now.taken)) if (takenByOthers(taken, held)) takenKnown.add(placeId);
+    for (const [placeId, taken] of Object.entries(now.taken)) if (takenByOthers(taken, held, now.pending.add)) takenKnown.add(placeId);
     const levels = now.levels.map((level) => level.id);
     const at = levels.indexOf(now.level ?? '');
     const shownLevels = new Set(mode === 'seat' || at < 0 ? levels : levels.slice(0, at + 1));

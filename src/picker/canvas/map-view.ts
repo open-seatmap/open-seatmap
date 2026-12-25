@@ -1270,7 +1270,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
     const theme = themeNow();
     const level = currentLevel();
     const plain = theme.noCategoryColors === true;
-    for (const [placeId, seats] of Object.entries(inputs.taken)) if (takenByOthers(seats, inputs.yours)) takenKnown.add(placeId);
+    for (const [placeId, seats] of Object.entries(inputs.taken)) if (takenByOthers(seats, inputs.yours, state.pending.add)) takenKnown.add(placeId);
     const has: KeyFacts = {
       taken: level?.places.some((place) => takenKnown.has(place.id)) === true,
       pending: state.pending.add.length > 0,

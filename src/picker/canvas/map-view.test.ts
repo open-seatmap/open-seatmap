@@ -13,7 +13,7 @@ import { generateArena } from '../../samples/arena';
 import type { PickerStore } from '../api';
 import { createPicker, type Picker } from '../create';
 import { formatString, type StringKey } from '../strings';
-import { BALCONY, FRESH, HALL, HOLD_READS_OFF, T0, THEATRE, deferred, ids, rig, type Rig, type RigOptions } from '../rig.test';
+import { BALCONY, FRESH, HALL, HOLD_READS_OFF, T0, THEATRE, deferred, heldBack, ids, rig, type Rig, type RigOptions } from '../rig.test';
 import { DOTS_FROM_PX, detailOf, lodFor, type Lod } from './lod';
 import { TAP_ZOOM_PITCH_PX, mountMap, mountMapView } from './map-view';
 import { markSvg, type MarkColours, type MarkSpec } from './marks';
@@ -785,6 +785,43 @@ describe('the frame', () => {
     await given.frames(2);
     expect([...(given.state().taken.S1 ?? [])]).toEqual(['S1-A-5']);
     expect(keyOf(given)).toContain(taken);
+  });
+
+  it("the key lists no Taken for a seat on its way into the buyer's hold that the section's document lists, read after the request reached the service and before its answer came, nor once the hold is answered; where the request is refused, the seat being another buyer's, it lists Taken after the next read: on theatre-50, split, Stalls Row A Seat 5", async () => {
+    const answer = deferred<undefined>();
+    const r = await mapRig({ mock: { split: true }, wrap: heldBack(answer.promise) });
+    r.store.toggleSeat('S1-A-5');
+    await r.advance(6_000);
+    await r.settle();
+    await r.frames(2);
+    expect(r.state().hold).toBeNull();
+    expect(r.state().pending.add).toEqual(['S1-A-5']);
+    expect([...(r.state().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+    expect(keyOf(r)).not.toContain(taken);
+    answer.resolve(undefined);
+    await r.settle();
+    await r.frames(2);
+    expect(ids(r.state().hold)).toEqual(['S1-A-5']);
+    expect(keyOf(r)).not.toContain(taken);
+    // Another buyer took the seat before the request reached the service, which refuses it.
+    const refusal = deferred<undefined>();
+    const lost = await mapRig({ mock: { split: true }, wrap: heldBack(refusal.promise) });
+    lost.service.takeAsOther(['S1-A-5']);
+    lost.store.toggleSeat('S1-A-5');
+    await lost.advance(6_000);
+    await lost.settle();
+    await lost.frames(2);
+    expect(lost.state().pending.add).toEqual(['S1-A-5']);
+    expect([...(lost.state().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+    expect(keyOf(lost)).not.toContain(taken);
+    refusal.resolve(undefined);
+    await lost.advance(6_000);
+    await lost.settle();
+    await lost.frames(2);
+    expect(lost.state().hold).toBeNull();
+    expect(lost.state().pending.add).toEqual([]);
+    expect([...(lost.state().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+    expect(keyOf(lost)).toContain(taken);
   });
 
   it("the key keeps Taken once a taken seat of the shown level has been known, and each flag's mark once a section read has had it, as the map closes the section and opens it again, as a zoom in and back to the whole map does: on theatre-50, split, with a seat taken only in the circle, S2, and on balcony-2-levels, split, whose wheelchair space and companion seat stand in the stalls' left section, SL", async () => {

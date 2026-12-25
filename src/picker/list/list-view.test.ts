@@ -14,7 +14,7 @@ import type { MockService } from '../../mock/index';
 import { markSvg, type MarkColours } from '../canvas/marks';
 import type { PickerState, PickerStore } from '../store';
 import { formatString, type StringKey } from '../strings';
-import { BALCONY, HALL, MIXED, T0S, THEATRE, deferred, failing, flagged, fresh, ids, ok, override, rig, sample } from '../rig.test';
+import { BALCONY, HALL, MIXED, T0S, THEATRE, deferred, failing, flagged, fresh, heldBack, ids, ok, override, rig, sample } from '../rig.test';
 import { applyTheme } from './apply-theme';
 import { cleanUp, heard, listRig, liveRegions, regionChanges, said, shown, type ListRig } from './list-rig.test';
 import { mountListView } from './list-view';
@@ -1577,6 +1577,45 @@ describe('the headers of the places, the seats and the top of the list', () => {
     await r.settle();
     expect(r.state().taken.S1?.has('S1-C-1')).toBe(true);
     expect(seen()).toContain(text('seat.taken'));
+  });
+
+  it("the key shows no Taken for a seat on its way into the buyer's hold that the section's document lists, read after the request reached the service and before its answer came, nor once the hold is answered; where the request is refused, the seat being another buyer's, it shows Taken after the next read: Stalls Row A Seat 5", async () => {
+    const keyNow = async (wrap: ReturnType<typeof heldBack>) => {
+      const r = await listRig({ wrap });
+      const items = [...(r.container.querySelector('.sp-list > .sp-legend')?.children ?? [])] as HTMLElement[];
+      await r.open('Stalls');
+      return { r, seen: (): string[] => items.filter((item) => !item.hidden && item.style.getPropertyValue('visibility') !== 'hidden').map((item) => item.textContent ?? '') };
+    };
+    const answer = deferred<undefined>();
+    const { r, seen } = await keyNow(heldBack(answer.promise));
+    r.store.toggleSeat('S1-A-5');
+    await r.advance(6000);
+    await r.settle();
+    expect(r.state().hold).toBeNull();
+    expect(r.state().pending.add).toEqual(['S1-A-5']);
+    expect([...(r.state().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+    expect(seen()).not.toContain(text('seat.taken'));
+    answer.resolve(undefined);
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-A-5']);
+    expect(seen()).not.toContain(text('seat.taken'));
+    // Another buyer took the seat before the request reached the service, which refuses it.
+    const refusal = deferred<undefined>();
+    const lost = await keyNow(heldBack(refusal.promise));
+    lost.r.service.takeAsOther(['S1-A-5']);
+    lost.r.store.toggleSeat('S1-A-5');
+    await lost.r.advance(6000);
+    await lost.r.settle();
+    expect(lost.r.state().pending.add).toEqual(['S1-A-5']);
+    expect([...(lost.r.state().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+    expect(lost.seen()).not.toContain(text('seat.taken'));
+    refusal.resolve(undefined);
+    await lost.r.advance(6000);
+    await lost.r.settle();
+    expect(lost.r.state().hold).toBeNull();
+    expect(lost.r.state().pending.add).toEqual([]);
+    expect([...(lost.r.state().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+    expect(lost.seen()).toContain(text('seat.taken'));
   });
 
   it('a standing area is a card with its summary line, the stepper and Reserve places; a table is a card of its seats', async () => {

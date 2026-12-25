@@ -16,7 +16,7 @@ import type { CameraPreset, PickerState, PickerStore, Venue3dModule, VenueFailur
 import { TAP_MS } from '../canvas/gestures';
 import { RecordingContext } from '../canvas/recording-context';
 import { createPicker, type AccessibleRequest, type Picker, type PickerOptions, type PickerView } from '../index';
-import { BALCONY, FRESH, T0, THEATRE, deferred, fresh, ids, ok, override } from '../rig.test';
+import { BALCONY, FRESH, T0, THEATRE, deferred, fresh, heldBack, ids, ok, override } from '../rig.test';
 import { formatString, type StringKey } from '../strings';
 import type { Chart } from '../../format/index';
 
@@ -1851,6 +1851,44 @@ describe('the 3D view inside the picker', () => {
     await p.advance(6000);
     expect([...(p.picker.getState().taken.S1 ?? [])]).toEqual(['S1-A-5']);
     expect(keyItems(p.container)).toContain(text('seat.taken'));
+  });
+
+  it("the 3D key lists no Taken for a seat on its way into the buyer's hold that the section's document lists, read after the request reached the service and before its answer came, nor once the hold is answered; where the request is refused, the seat being another buyer's, it lists Taken after the next read: on theatre-50, split, Stalls Row A Seat 5", async () => {
+    drawable();
+    const keyed = async (gate: Promise<unknown>): Promise<Page> => {
+      const fake = fakeModule();
+      const made = await page({ venue3d: { load: fake.load }, initialView: 'venue3d' }, THEATRE, true, heldBack(gate));
+      fake.view.store.openSection('S1');
+      await made.advance(1000);
+      return made;
+    };
+    const answer = deferred<undefined>();
+    const p = await keyed(answer.promise);
+    p.picker.toggleSeat('S1-A-5');
+    await p.advance(6000);
+    expect(p.picker.getState().hold).toBeNull();
+    expect(p.picker.getState().pending.add).toEqual(['S1-A-5']);
+    expect([...(p.picker.getState().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+    expect(keyItems(p.container)).not.toContain(text('seat.taken'));
+    answer.resolve(undefined);
+    await p.advance();
+    expect(ids(p.picker.getState().hold)).toEqual(['S1-A-5']);
+    expect(keyItems(p.container)).not.toContain(text('seat.taken'));
+    // Another buyer took the seat before the request reached the service, which refuses it.
+    const refusal = deferred<undefined>();
+    const lost = await keyed(refusal.promise);
+    lost.service.takeAsOther(['S1-A-5']);
+    lost.picker.toggleSeat('S1-A-5');
+    await lost.advance(6000);
+    expect(lost.picker.getState().pending.add).toEqual(['S1-A-5']);
+    expect([...(lost.picker.getState().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+    expect(keyItems(lost.container)).not.toContain(text('seat.taken'));
+    refusal.resolve(undefined);
+    await lost.advance(6000);
+    expect(lost.picker.getState().hold).toBeNull();
+    expect(lost.picker.getState().pending.add).toEqual([]);
+    expect([...(lost.picker.getState().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+    expect(keyItems(lost.container)).toContain(text('seat.taken'));
   });
 
   it("the 3D key keeps the mark of a wheelchair space, a companion seat and a restricted view once a seat with it has been known, as the view closes the section it is in and opens it again, over the whole venue and from a seat: on balcony-2-levels, split, whose flags stand in the stalls' left section, SL, and the balcony's, BL and BR", async () => {

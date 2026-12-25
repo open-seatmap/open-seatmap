@@ -34,11 +34,14 @@ export const KEY_MARKS: readonly { state: MarkState; flags: readonly SeatFlag[];
 ];
 
 /**
- * Whether a place's taken seats, as the store has them, hold one that is not of the buyer's hold, `held`, active or
- * locked: a section's document is public and lists the seats of every hold, the buyer's own among them, which are the
- * buyer's and never make a key say Taken.
+ * Whether a place's taken seats, as the store has them, hold one that is neither of the buyer's hold, `held`, active or
+ * locked, nor on its way into it, `coming` (`PickerState.pending.add`): a section's document is public and lists the
+ * seats of every hold, the buyer's own among them, which are the buyer's and never make a key say Taken, and a document
+ * read after a request reached the service and before its answer came lists the seat asked for. A seat the service then
+ * refuses, as another buyer's, is taken by others at the next read.
  */
-export const takenByOthers = (taken: ReadonlySet<string> | undefined, held: ReadonlySet<string>): boolean => [...(taken ?? [])].some((seatId) => !held.has(seatId));
+export const takenByOthers = (taken: ReadonlySet<string> | undefined, held: ReadonlySet<string>, coming: readonly string[]): boolean =>
+  [...(taken ?? [])].some((seatId) => !held.has(seatId) && !coming.includes(seatId));
 
 /** An item of the key: the mark the canvas draws, of these colours, and its words. */
 export function keyItem(doc: Document, mark: MarkState, flags: readonly SeatFlag[], words: string, colours: MarkColours): HTMLElement {

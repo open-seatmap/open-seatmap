@@ -375,7 +375,7 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
     if (state.index !== splitOf.index) {
       splitOf = { index: state.index, split: (state.index?.levels ?? []).some((level) => (level.sections ?? []).some((section) => state.sections[section.id] === undefined)) };
     }
-    const has = { taken: Object.values(state.taken).some((seats) => takenByOthers(seats, heldOf.seats)), pending: state.pending.add.length > 0, flags: locatorOf.flags };
+    const has = { taken: Object.values(state.taken).some((seats) => takenByOthers(seats, heldOf.seats, state.pending.add)), pending: state.pending.add.length > 0, flags: locatorOf.flags };
     KEY_MARKS.forEach((mark, index) => {
       const item = keyItems[index];
       if (item === undefined) return;
