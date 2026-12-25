@@ -411,11 +411,17 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     request();
   }
 
-  /** A camera at the size and placement of now: the whole venue at the fit where the buyer has not moved it, and the view from a seat at the field of view of the picture's aspect. */
+  /**
+   * A camera at the size and placement of now: the whole venue at the fit where the buyer has not moved it, and the
+   * view from a seat at the field of view of the picture's aspect, zoomed as the buyer zoomed it, with its first tilt
+   * for this picture where the buyer has not turned it.
+   */
   function current(c: Cam): Cam {
     if (c.mode === 'overview') return !moved && fitted !== null ? { mode: 'overview', orbit: fitted } : c;
+    const seat = seats.get(c.id);
+    const first = !c.look.turned && seat !== undefined && g !== null ? seatLook(seat, g, w, h, placement.insets) : null;
     const fov0 = seatFov(w / h);
-    return { ...c, look: heldLook({ ...c.look, fov: (c.look.fov * fov0) / c.look.fov0, fov0 }) };
+    return { ...c, look: heldLook({ ...c.look, pitch: first?.pitch ?? c.look.pitch, fov: (c.look.fov * fov0) / c.look.fov0, fov0 }) };
   }
 
   /** Ends a flight where it goes, at once, at the size and placement of now: a resize or a placement in flight is not lost. */
@@ -542,7 +548,7 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
   /** Turns the view from a seat, or orbits the whole venue, by angles in radians. */
   function turn(yaw: number, tilt: number): void {
     if (cam === null) return;
-    if (cam.mode === 'seat') move({ ...cam, look: heldLook({ ...cam.look, yaw: cam.look.yaw + yaw, pitch: cam.look.pitch + tilt }) });
+    if (cam.mode === 'seat') move({ ...cam, look: heldLook({ ...cam.look, yaw: cam.look.yaw + yaw, pitch: cam.look.pitch + tilt, turned: true }) });
     else move({ mode: 'overview', orbit: heldOrbit({ ...cam.orbit, az: cam.orbit.az - yaw, polar: cam.orbit.polar - tilt }, dolly(cam.orbit)) });
   }
 
@@ -566,7 +572,7 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     if (seat !== undefined && mode === 'seat') {
       const from = cam.mode;
       if (cam.mode === 'overview') left = cam.orbit;
-      fly({ mode: 'seat', look: seatLook(seat, g, w / h), id: seat.id }, from === 'seat' ? FLIGHT_MS.seatToSeat : FLIGHT_MS.toSeat, easeInOut, from === 'seat' ? RAISE.seat : RAISE.venue, HOUSE_DOWN);
+      fly({ mode: 'seat', look: seatLook(seat, g, w, h, placement.insets), id: seat.id }, from === 'seat' ? FLIGHT_MS.seatToSeat : FLIGHT_MS.toSeat, easeInOut, from === 'seat' ? RAISE.seat : RAISE.venue, HOUSE_DOWN);
     } else if (cam.mode === 'seat' && fitted !== null) fly({ mode: 'overview', orbit: moved && left !== null ? left : fitted }, FLIGHT_MS.toVenue, easeInOut, RAISE.venue, 1);
   }
 
@@ -690,7 +696,7 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
       introduced = true;
       const seat = wanted?.mode === 'seat' && wanted.id !== undefined ? seats.get(wanted.id) : undefined;
       if (seat !== undefined) {
-        cam = { mode: 'seat', look: seatLook(seat, b.geometry, w / h), id: seat.id };
+        cam = { mode: 'seat', look: seatLook(seat, b.geometry, w, h, placement.insets), id: seat.id };
         house = HOUSE_DOWN;
         b.made.setHouseLights(house);
         wanted = null;

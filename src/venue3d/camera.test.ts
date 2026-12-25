@@ -6,13 +6,14 @@
 
 import { Box3, MathUtils, PerspectiveCamera, Vector3 } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { CameraPreset } from '../picker/index';
-import { centreLine, dollyRange, fitOrbit, fitPoints, fitSteps, fovRange, orbitPose, seatFov, seatLook } from './camera';
+import type { CameraPreset, VenueInsets } from '../picker/index';
+import { centreLine, dollyRange, fitOrbit, fitPoints, fitSteps, fovRange, lookPose, orbitPose, placeCamera, seatFov, seatLook } from './camera';
 import { CHAIR_TOP } from './chair';
+import type { VenueGeometry } from './geometry';
 import { captionAnchors, stagePoint } from './labels';
 import { sample } from '../picker/rig.test';
 import { seatOf, stateOf } from './scene-rig.test';
-import { INSETS, SIZES, drag, drawnAt, expectAt, fittedOf, geometryOf, labelAt, mounted, pointer, shownLabels, wheel } from './view-rig.test';
+import { INSETS, SIZES, drag, drawnAt, expectAt, fittedOf, geometryOf, key, labelAt, mounted, pointer, shownLabels, wheel } from './view-rig.test';
 
 vi.mock('three', async (importOriginal) => {
   const three = await importOriginal<typeof import('three')>();
@@ -287,7 +288,7 @@ it("the fit holds each row's first, middle and last point and each seat at a tab
 it('the eye stands 1.25 m over a wheelchair space', () => {
   const g = geometryOf(stateOf(THEATRE));
   const space = seatOf(g, 'S1-A-1');
-  expect(seatLook(space, g, 4 / 3).eye.y).toBeCloseTo(space.floor + 1.25, 9);
+  expect(seatLook(space, g, 400, 300, INSETS.panel).eye.y).toBeCloseTo(space.floor + 1.25, 9);
 });
 
 // The fit, a step at a time.
@@ -389,7 +390,7 @@ it("each preset's pose of the whole venue is the spec's: desktop 0.30 rad from t
   }
 });
 
-it('the view from a seat looks 1.2 m over the deck: at the stage\'s middle where the stage is less than 3 m deep, else 1.5 m upstage of the middle of its front; with no stage 10 m ahead along its facing, level; a standing place\'s eye is 1.60 m over its floor', () => {
+it('the view from a seat looks 1.2 m over the deck: at the stage\'s middle where the stage is less than 3 m deep, else 1.5 m upstage of the middle of its front, where that look shows the stage\'s front edge, as from the back row in the desktop frame; with no stage 10 m ahead along its facing, level; a standing place\'s eye is 1.60 m over its floor', () => {
   const g = geometryOf(stateOf(THEATRE));
   const stage = g.stage;
   if (stage === null) throw new Error('no stage');
@@ -409,13 +410,134 @@ it('the view from a seat looks 1.2 m over the deck: at the stage\'s middle where
     [2.9, new Vector3(stage.focus[0], stage.top + 1.2, stage.focus[1])],
     [3.1, new Vector3(mx + ux * 1.5, stage.top + 1.2, mz + uz * 1.5)],
   ] as const) {
-    const look = seatLook(seat, { ...g, stage: { ...stage, outline: deck(deep) } }, 4 / 3);
+    const look = seatLook(seat, { ...g, stage: { ...stage, outline: deck(deep) } }, 758, 662, INSETS.desktop);
     expectAt(look.eye, eye);
     expect([look.yaw0, look.pitch].map((value) => Number(value.toFixed(9)))).toEqual(toward(at).map((value) => Number(value.toFixed(9))));
   }
-  const bare = seatLook(seat, { ...g, stage: null }, 4 / 3);
+  const bare = seatLook(seat, { ...g, stage: null }, 758, 662, INSETS.desktop);
   expect([bare.yaw0, bare.pitch].map((value) => Number(value.toFixed(9)))).toEqual(toward(new Vector3(eye.x + seat.facing[0] * 10, eye.y, eye.z + seat.facing[1] * 10)).map((value) => Number(value.toFixed(9))));
   expect(bare.pitch).toBe(0);
   // No seat of the geometry stands; the look of one that would is held to the spec all the same.
-  expect(seatLook({ ...seat, standing: true }, g, 4 / 3).eye.y).toBeCloseTo(seat.floor + 1.6, 9);
+  expect(seatLook({ ...seat, standing: true }, g, 758, 662, INSETS.desktop).eye.y).toBeCloseTo(seat.floor + 1.6, 9);
+});
+
+/**
+ * The pictures the view from a seat is shown in, each with its preset, its size and its insets: the host's panel, the
+ * desktop frame with the spec's bands and with the bands a host's bar and foot measured, and the phone frame.
+ */
+const FRAMES: [string, CameraPreset, readonly [number, number], VenueInsets][] = [
+  ['the panel', 'panel', [400, 240], INSETS.panel],
+  ['the desktop frame', 'desktop', [758, 662], INSETS.desktop],
+  ["the desktop frame, with a host's bands", 'desktop', [758, 662], { top: 112, right: 0, bottom: 41, left: 0 }],
+  ['the phone frame', 'phone', [356, 494], INSETS.phone],
+];
+
+/** The middle of the stage's front edge, at its deck. */
+function lipOf(g: VenueGeometry): Vector3 {
+  const stage = g.stage;
+  if (stage === null) throw new Error('no stage');
+  return new Vector3((stage.front[0] + stage.front[2]) / 2, stage.top, (stage.front[1] + stage.front[3]) / 2);
+}
+
+/** How far up the rectangle the insets leave a camera draws a point, as a share of its height (0 at its bottom, 1 at its top), the point expected inside it side to side. */
+function shareUp(camera: PerspectiveCamera, point: Vector3, [w, h]: readonly [number, number], insets: VenueInsets, what: string): number {
+  const [x, y] = drawnAt(camera, point, w, h);
+  expect(x, what).toBeGreaterThanOrEqual(insets.left);
+  expect(x, what).toBeLessThanOrEqual(w - insets.right);
+  return (h - insets.bottom - y) / (h - insets.top - insets.bottom);
+}
+
+describe("the view from a seat shows the stage's front edge", () => {
+  it("from the front row, the middle of the stage's front edge, at its deck, is drawn 10% of the way up the rectangle the insets leave, in the panel, the desktop frame and the phone frame", async () => {
+    const lip = lipOf(geometryOf(stateOf(THEATRE)));
+    for (const [what, preset, size, insets] of FRAMES) {
+      const m = await mounted(THEATRE, { preset, size });
+      ended.push(() => m.view.dispose());
+      m.view.setPlacement({ preset, picking: preset !== 'panel', insets });
+      m.view.show('seat', 'S1-A-5');
+      await m.advance(1600);
+      expect(m.view.inspect().mode, what).toBe('seat');
+      const share = shareUp(m.camera(), lip, size, insets, what);
+      expect(share, what).toBeGreaterThanOrEqual(0.1 - 1e-9);
+      expect(share, what).toBeCloseTo(0.1, 6);
+    }
+  });
+
+  it("every seat first tilts as it looks at the stage, or down as far as draws that middle 10% of the way up the rectangle; the back row, whose look at the stage shows it in the desktop and phone frames, keeps its tilt there", () => {
+    const g = geometryOf(stateOf(THEATRE));
+    const stage = g.stage;
+    if (stage === null) throw new Error('no stage');
+    const lip = lipOf(g);
+    // The look at the stage: theatre-50's stage is less than 3 m deep, so at its middle, 1.2 m over its deck.
+    const at = new Vector3(stage.focus[0], stage.top + 1.2, stage.focus[1]);
+    const ahead = (eye: Vector3): number => Math.atan2(at.y - eye.y, Math.hypot(at.x - eye.x, at.z - eye.z));
+    for (const [what, , size, insets] of FRAMES) {
+      for (const seat of g.seats) {
+        const look = seatLook(seat, g, size[0], size[1], insets);
+        const camera = new PerspectiveCamera();
+        placeCamera(camera, lookPose(look), size[0], size[1], insets, 1000);
+        const share = shareUp(camera, lip, size, insets, `${seat.id} in ${what}`);
+        expect(look.pitch, `${seat.id} in ${what}`).toBeLessThanOrEqual(ahead(look.eye) + 1e-12);
+        if (look.pitch < ahead(look.eye) - 1e-12) expect(share, `${seat.id} in ${what}`).toBeCloseTo(0.1, 6);
+        else expect(share, `${seat.id} in ${what}`).toBeGreaterThanOrEqual(0.1 - 1e-9);
+      }
+      if (what === 'the panel') continue;
+      const back = seatLook(seatOf(g, 'S2-E-5'), g, size[0], size[1], insets);
+      expect(Math.abs(back.pitch - ahead(back.eye)), what).toBeLessThan(MathUtils.degToRad(0.1));
+    }
+  });
+
+  it("the first tilt is found again for each size and placement of the picture until the buyer turns the view: moved from the desktop frame to the panel, the edge stays in the picture; once turned, the tilt is the buyer's; another seat's view is found again", async () => {
+    const lip = lipOf(geometryOf(stateOf(THEATRE)));
+    const m = await mounted(THEATRE, { preset: 'desktop', size: [758, 662] });
+    ended.push(() => m.view.dispose());
+    /** The view moved to a picture of a size and placement, as a host moves it between its frame and its panel. */
+    const frame = (preset: CameraPreset, [w, h]: readonly [number, number], insets: VenueInsets): void => {
+      Object.defineProperty(m.view.element, 'clientWidth', { configurable: true, get: () => w });
+      Object.defineProperty(m.view.element, 'clientHeight', { configurable: true, get: () => h });
+      m.view.setPlacement({ preset, picking: preset !== 'panel', insets });
+    };
+    m.view.show('seat', 'S1-A-5');
+    await m.advance(1600);
+    expect(shareUp(m.camera(), lip, [758, 662], INSETS.desktop, 'the desktop frame')).toBeCloseTo(0.1, 6);
+    // Into the panel with no drag between: its field of view, and the edge in its picture.
+    frame('panel', [400, 240], INSETS.panel);
+    await m.advance(50);
+    expect(m.camera().fov).toBeCloseTo(40, 6);
+    const share = shareUp(m.camera(), lip, [400, 240], INSETS.panel, 'the panel');
+    expect(share).toBeGreaterThanOrEqual(0.1 - 1e-9);
+    expect(share).toBeCloseTo(0.1, 6);
+    // Zoomed, not turned: back in the desktop frame the tilt is found again, at the zoom the buyer chose.
+    m.view.zoom(1);
+    await m.advance(400);
+    frame('desktop', [758, 662], INSETS.desktop);
+    await m.advance(50);
+    expect(m.camera().fov).toBeCloseTo(seatFov(758 / 662) / 1.35, 6);
+    m.view.zoom(-1);
+    await m.advance(400);
+    expect(shareUp(m.camera(), lip, [758, 662], INSETS.desktop, 'the desktop frame, zoomed back')).toBeCloseTo(0.1, 6);
+    // Turned by a drag: the turn and the tilt are the buyer's, in the panel too.
+    const first = m.view.inspect().pitch;
+    drag(m.canvas, 30, -40);
+    await m.advance(50);
+    const turned = m.view.inspect();
+    expect(turned.pitch).not.toBeCloseTo(first, 6);
+    frame('panel', [400, 240], INSETS.panel);
+    await m.advance(50);
+    expect([m.view.inspect().yaw, m.view.inspect().pitch]).toEqual([turned.yaw, turned.pitch]);
+    // By a key too.
+    expect(key(m.view, 'ArrowDown')).toBe(true);
+    await m.advance(50);
+    const keyed = m.view.inspect();
+    frame('desktop', [758, 662], INSETS.desktop);
+    await m.advance(50);
+    expect([m.view.inspect().yaw, m.view.inspect().pitch]).toEqual([keyed.yaw, keyed.pitch]);
+    // Another seat's view is its own, not turned: found again in the panel.
+    m.view.show('seat', 'S1-A-6');
+    await m.advance(1600);
+    frame('panel', [400, 240], INSETS.panel);
+    await m.advance(50);
+    expect(m.view.inspect().yaw).toBe(0);
+    expect(shareUp(m.camera(), lip, [400, 240], INSETS.panel, 'S1-A-6 in the panel')).toBeCloseTo(0.1, 6);
+  });
 });

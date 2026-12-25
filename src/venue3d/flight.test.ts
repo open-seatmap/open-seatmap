@@ -30,7 +30,7 @@ afterEach(() => {
 /** The eye of the view from a seat of the theatre in the panel. */
 const seatEye = (id: string): Vector3 => {
   const g = geometryOf(stateOf(THEATRE));
-  return lookPose(seatLook(seatOf(g, id), g, 400 / 300)).eye;
+  return lookPose(seatLook(seatOf(g, id), g, 400, 300, INSETS.panel)).eye;
 };
 
 /** The frames drawn from a time on. */

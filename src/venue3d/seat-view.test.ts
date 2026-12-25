@@ -44,7 +44,7 @@ function scene(chart: Chart, tier: 'full' | 'lite' = 'full'): Built {
 
 /** The camera of the view from a seat, as the view places it: its look turned and zoomed, at a picture's size. */
 function seatCamera(r: Built, seat: GeoSeat, change: Partial<Pick<Look, 'yaw' | 'pitch' | 'fov'>> = {}, size: { w: number; h: number } = { w: VIEW.width, h: VIEW.height }): PerspectiveCamera {
-  const look = { ...seatLook(seat, r.geometry, size.w / size.h), ...change };
+  const look = { ...seatLook(seat, r.geometry, size.w, size.h, INSETS), ...change };
   const camera = new PerspectiveCamera();
   placeCamera(camera, lookPose(look), size.w, size.h, INSETS, 2000);
   camera.updateProjectionMatrix();
@@ -252,7 +252,7 @@ describe('the view from a seat on the full tier', () => {
       const r = scene(chart);
       for (const size of [{ w: 800, h: 600 }, { w: 390, h: 600 }]) {
         const what = `${from} to ${to} at ${size.w} × ${size.h}`;
-        const look = (id: string): Look => seatLook(seatOf(r.geometry, id), r.geometry, size.w / size.h);
+        const look = (id: string): Look => seatLook(seatOf(r.geometry, id), r.geometry, size.w, size.h, INSETS);
         fromSeat(r, from, {}, size);
         // The flight's first frame asks for the seat it goes to; the camera settles there once it lands.
         r.scene.setView('seat', to, new Set(r.geometry.seats.map((one) => one.levelId)));
@@ -307,7 +307,7 @@ describe('the view from a seat on the full tier', () => {
     r.scene.rebucket(at(8));
     expect([...chairLods(r).keys()].sort()).toEqual(kept);
     // A zoom in, inside the margin as it is: sorted again, to the narrower picture.
-    const fov0 = seatLook(seatOf(r.geometry, 'C-20-20'), r.geometry, VIEW.width / VIEW.height).fov;
+    const fov0 = seatLook(seatOf(r.geometry, 'C-20-20'), r.geometry, VIEW.width, VIEW.height, INSETS).fov;
     r.scene.rebucket(at(8, fov0 / 2));
     const zoomed = chairLods(r);
     expect(zoomed.size).toBeLessThan(kept.length);

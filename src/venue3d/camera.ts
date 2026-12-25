@@ -17,6 +17,12 @@
 // the seat's floor (1.25 m in a wheelchair space, 1.60 m standing), 0.10 m
 // behind it, and looks 1.2 m over the stage's deck: at its middle where the
 // stage is less than 3 m deep, else 1.5 m upstage of the middle of its front.
+// Where that look draws the middle of the stage's front edge, at the deck,
+// lower than 10% of the way up the rectangle the insets leave, or not at all,
+// as from the front rows, it first tilts down as far as draws it there, so
+// that the stage itself is in the picture and not only the curtain over it.
+// Until the buyer turns it, that tilt is found again for each size and
+// placement of the picture.
 // It never moves: it turns, within ±1.25 rad of that way and between 0.55 rad
 // down and 0.45 rad up, with no roll, and zooms by narrowing its field of
 // view, which starts at the one that is 60° across, held to 40-78°, and goes
@@ -41,6 +47,8 @@ export const PITCH: readonly [number, number] = [-0.55, 0.45];
 export const NEAREST_PX = 64;
 export const NEAREST_M = 2.5;
 export const FARTHEST = 1.5;
+/** How far up the rectangle the insets leave the view from a seat first draws the middle of the stage's front edge, at the deck, at the least: a share of the rectangle's height, from its bottom. */
+export const EDGE_UP = 0.1;
 
 /** Where the camera is, what it looks at, and its vertical field of view in degrees. */
 export interface Pose {
@@ -59,7 +67,11 @@ export interface Orbit {
   fov: number;
 }
 
-/** The camera of the view from a seat: its eye, the way it first looks (`yaw0`), how far it has turned from there, its tilt, and its field of view now and at first. */
+/**
+ * The camera of the view from a seat: its eye, the way it first looks (`yaw0`), how far it has turned from there, its
+ * tilt, its field of view now and at first, and whether the buyer has turned it (a drag or a key): until then its tilt
+ * is its first, which a picture of another size or placement finds again.
+ */
 export interface Look {
   eye: Vector3;
   yaw0: number;
@@ -67,6 +79,7 @@ export interface Look {
   pitch: number;
   fov: number;
   fov0: number;
+  turned: boolean;
 }
 
 /** The field of view, in degrees, that is 60° across at an aspect, held to 40-78°. */
@@ -178,12 +191,18 @@ export function fitOrbit(points: Vector3[], line: number, preset: CameraPreset, 
   }
 }
 
-/** The view from a seat, looking at the stage, at the aspect of the picture. */
-export function seatLook(seat: GeoSeat, g: VenueGeometry, aspect: number): Look {
+/**
+ * The view from a seat, looking at the stage, in a picture `w` × `h` CSS pixels with the host's insets; where that look
+ * draws the middle of the stage's front edge, at the deck, lower than `EDGE_UP` of the way up the rectangle the insets
+ * leave, tilted down as far as draws it there, the picture's middle being that rectangle's as `placeCamera` places it.
+ */
+export function seatLook(seat: GeoSeat, g: VenueGeometry, w: number, h: number, insets: VenueInsets): Look {
   const [fx, fz] = seat.facing;
   const eye = new Vector3(seat.x - fx * 0.1, seat.floor + (seat.standing ? 1.6 : seat.flags.includes('wheelchair') ? 1.25 : 1.15), seat.z - fz * 0.1);
   const stage = g.stage;
+  const fov = seatFov(w / h);
   let to = new Vector3(eye.x + fx * 10, eye.y, eye.z + fz * 10);
+  let edge = Infinity;
   if (stage !== null) {
     const [ax, az, bx, bz] = stage.front;
     const [ux, uz] = stage.upstage;
@@ -191,8 +210,14 @@ export function seatLook(seat: GeoSeat, g: VenueGeometry, aspect: number): Look 
     let deep = 0;
     for (let k = 0; k + 1 < stage.outline.length; k += 2) deep = Math.max(deep, ((stage.outline[k] ?? 0) - mx) * ux + ((stage.outline[k + 1] ?? 0) - mz) * uz);
     to = deep < 3 ? new Vector3(stage.focus[0], stage.top + 1.2, stage.focus[1]) : new Vector3(mx + ux * 1.5, stage.top + 1.2, mz + uz * 1.5);
+    // The edge's middle, ahead of the eye along the way the view first looks, and how far under the picture's middle
+    // it is drawn: the picture's middle is `(insets.top - insets.bottom) / 2` below its centre, and a point at an
+    // angle `a` under the camera's axis is drawn `tan(a) / tan(fov / 2)` of the picture's half below that middle.
+    const yaw = Math.atan2(to.x - eye.x, to.z - eye.z);
+    const ahead = (mx - eye.x) * Math.sin(yaw) + (mz - eye.z) * Math.cos(yaw);
+    const under = h - insets.bottom - EDGE_UP * (h - insets.top - insets.bottom) - (h + insets.top - insets.bottom) / 2;
+    if (ahead > 0) edge = Math.atan2(stage.top - eye.y, ahead) + Math.atan((under / (h / 2)) * Math.tan(degToRad(fov) / 2));
   }
   const d = to.sub(eye);
-  const fov = seatFov(aspect);
-  return { eye, yaw0: Math.atan2(d.x, d.z), yaw: 0, pitch: clamp(Math.atan2(d.y, Math.hypot(d.x, d.z)), PITCH[0], PITCH[1]), fov, fov0: fov };
+  return { eye, yaw0: Math.atan2(d.x, d.z), yaw: 0, pitch: clamp(Math.min(Math.atan2(d.y, Math.hypot(d.x, d.z)), edge), PITCH[0], PITCH[1]), fov, fov0: fov, turned: false };
 }
