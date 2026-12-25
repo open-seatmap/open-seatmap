@@ -1030,10 +1030,13 @@ describe('the view', () => {
     expect(drawnChairs().has('C-16-10')).toBe(false);
   });
 
-  it("stepped back from the seat, the view from a seat draws the seat's own chair as the buyer's, in the yours colour, glowing 0.25, with its ring, held or not, from the step out's first frame until a step in lands at the seat, where it is hidden again", async () => {
+  it("stepped back from the seat, the view from a seat draws the seat's own chair in the seat's state, as the whole venue draws it: held, in the yours colour, glowing 0.25, with its ring; releasing, free or taken, as such, with no yours colour and a ring only where it is held; from the step out's first frame until a step in lands at the seat, where it is hidden again", async () => {
     const geometry = geometryOf(stateOf(THEATRE));
+    // S1-A-5 held; S1-A-7 held and on its way out of the hold; S1-B-3 free; S1-C-2 taken.
+    const base = stateOf(THEATRE, { taken: { S1: ['S1-C-2'] } });
+    const state: PickerState = { ...base, pending: { add: [], remove: ['S1-A-7'] } };
     for (const tier of ['lite', 'full'] as const) {
-      const m = await mounted(THEATRE, { preset: 'desktop', tier, held: ['S1-A-5'] });
+      const m = await mounted(THEATRE, { preset: 'desktop', tier, state, held: ['S1-A-5', 'S1-A-7'] });
       ended.push(() => m.view.dispose());
       /** The chair drawn at a seat, its colour and its glow; `null` where none is. */
       const chair = (id: string): { colour: Color; glow: number } | null => {
@@ -1047,19 +1050,33 @@ describe('the view', () => {
         return null;
       };
       const ringed = (): string[] => named(m.scene(), 'rings').flatMap((mesh) => instanceSeats(mesh, geometry).map((seat) => seat.id));
+      const ids = ['S1-A-5', 'S1-A-7', 'S1-B-3', 'S1-C-2'];
+      // Over the whole venue, each seat as its state draws it.
+      await m.advance(1600);
+      const overview = new Map(ids.map((id) => [id, { chair: chair(id), ringed: ringed().includes(id) }]));
+      expectColour(overview.get('S1-A-5')?.chair?.colour ?? new Color(), new Color(COLOURS.yours), `${tier}: the held seat's colour`);
+      expect(overview.get('S1-A-5')?.chair?.glow).toBeCloseTo(0.25, 6);
+      expect([...overview.values()].map((seen) => seen.ringed)).toEqual([true, true, false, false]);
+      for (const id of ['S1-A-7', 'S1-B-3', 'S1-C-2']) {
+        const seen = overview.get(id)?.chair;
+        expect(seen, `${tier}: ${id}`).not.toBeNull();
+        expect(seen?.glow, `${tier}: ${id}'s glow`).toBe(0);
+        expect(seen?.colour.equals(new Color(COLOURS.yours)), `${tier}: ${id} is not drawn as the buyer's`).toBe(false);
+      }
       const hidden = (id: string, when: string): void => {
         expect(chair(id), `${tier}, ${when}: ${id}'s chair`).toBeNull();
         expect(ringed(), `${tier}, ${when}: the rings`).not.toContain(id);
       };
-      const yours = (id: string, when: string): void => {
+      const asItIs = (id: string, when: string): void => {
         const drawn = chair(id);
+        const seen = overview.get(id);
         expect(drawn, `${tier}, ${when}: ${id}'s chair`).not.toBeNull();
-        expectColour(drawn?.colour ?? new Color(), new Color(COLOURS.yours), `${tier}, ${when}: ${id}'s colour`);
-        expect(drawn?.glow, `${tier}, ${when}: ${id}'s glow`).toBeCloseTo(0.25, 6);
-        expect(ringed(), `${tier}, ${when}: the rings`).toContain(id);
+        expectColour(drawn?.colour ?? new Color(), seen?.chair?.colour ?? new Color(), `${tier}, ${when}: ${id}'s colour`);
+        expect(drawn?.glow, `${tier}, ${when}: ${id}'s glow`).toBeCloseTo(seen?.chair?.glow ?? NaN, 6);
+        expect(ringed().includes(id), `${tier}, ${when}: ${id}'s ring`).toBe(seen?.ringed);
       };
-      for (const id of ['S1-A-5', 'S1-B-3']) {
-        // The buyer's held seat, then a free one: each from its own eye, then two steps out to the widest, from the seat.
+      for (const id of ids) {
+        // From its own eye, then two steps out to the widest, from the seat.
         m.view.show('seat', id);
         await m.advance(1600);
         expect(m.view.inspect().mode).toBe('seat');
@@ -1074,24 +1091,19 @@ describe('the view', () => {
         // A third steps the eye back: the chair is drawn from the step's first frame.
         m.view.zoom(-1);
         await m.advance(16);
-        yours(id, 'stepping back');
+        asItIs(id, 'stepping back');
         await m.advance(600);
         expect(m.eye().distanceTo(own)).toBeGreaterThan(1);
-        yours(id, 'stepped back');
+        asItIs(id, 'stepped back');
         // A step in brings the eye back to the seat: the chair is drawn on the way, and hidden once it lands.
         m.view.zoom(1);
         await m.advance(100);
         expect(m.eye().distanceTo(own)).toBeGreaterThan(0.05);
-        yours(id, 'on the way back');
+        asItIs(id, 'on the way back');
         await m.advance(600);
         expect(m.eye().toArray()).toEqual(own.toArray());
         hidden(id, 'back at the seat');
       }
-      // Over the whole venue, the free seat is drawn as it is: free, no ring.
-      m.view.show('overview');
-      await m.advance(1600);
-      expect(chair('S1-B-3')?.glow).toBe(0);
-      expect(ringed()).toEqual(['S1-A-5']);
     }
   });
 

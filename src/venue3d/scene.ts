@@ -47,8 +47,9 @@
 // only when something drawn changed, or while a held seat's ring pulses
 // (never where motion is reduced). In the view from a seat the seat's own
 // chair and ring are not drawn while its eye is at the seat, where the camera
-// sits; stepped back from it, they are, as the buyer's whatever the seat's
-// state: the yours colour, glowing 0.25, and the ring. No plaque is.
+// sits; stepped back from it, they are, in the seat's state, as every other
+// seat's: held, the yours colour, glowing 0.25, and the ring; releasing, free
+// or taken, as such. No plaque is.
 
 import {
   BoxGeometry,
@@ -100,7 +101,7 @@ export interface VenueScene {
   update(states: (seatId: string) => SeatDrawState, held: ReadonlySet<string>, highlight: string | null, focused: string | null, hover: string | null, bandOf?: (placeId: string, seatId: string) => string | undefined): boolean;
   /**
    * The whole venue, or the view from `viewedSeat`; the levels drawn; and, from a seat, whether its eye is away from the
-   * seat's own, stepped back, where the seat's own chair and ring are drawn as the buyer's.
+   * seat's own, stepped back, where the seat's own chair and ring are drawn, in the seat's state.
    */
   setView(mode: 'overview' | 'seat', viewedSeat: string | null, shownLevels: ReadonlySet<string>, steppedBack?: boolean): void;
   /**
@@ -298,7 +299,6 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
   const WHITE = new Color(VENUE.white);
   const CARPET = new Color(VENUE.carpet);
   const YOURS = new Color(colours.yours);
-  const yoursRgb = new Float32Array(YOURS.toArray());
   const twins = new Map<string, Color>();
   const twinOf = (category: string): Color => {
     let twin = twins.get(category);
@@ -639,7 +639,7 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
   let environment: WebGLRenderTarget | null = null;
   let mode: 'overview' | 'seat' = 'overview';
   let viewed = -1;
-  /** Whether the eye of the view from a seat is away from the seat's own: its chair and ring are drawn then, as the buyer's. */
+  /** Whether the eye of the view from a seat is away from the seat's own: its chair and ring are drawn then, in the seat's state. */
   let stepped = false;
   let shown: ReadonlySet<string> = new Set(levelIds);
   let eye: Vector3 | null = null;
@@ -731,7 +731,7 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
 
   /**
    * Puts each seat where its state and the camera say: a chair in a bucket, a plate or a tile; then the rings and the
-   * plaques. In the view from a seat, the seat's own chair is drawn only where its eye is stepped back, as the buyer's.
+   * plaques. In the view from a seat, the seat's own chair is drawn only where its eye is stepped back, in its state.
    */
   function assign(): void {
     for (const bucket of buckets) bucket.count = bucket.armCount = 0;
@@ -758,10 +758,9 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
         if (lod < 0) continue;
         const bucket = buckets[at * 3 + lod] as Bucket;
         const slot = bucket.count;
-        const own = mode === 'seat' && i === viewed;
         bucket.chairs.instanceMatrix.array.set(matrices.subarray(i * 16, i * 16 + 16), slot * 16);
-        bucket.chairs.instanceColor?.array.set(own ? yoursRgb : colour.subarray(i * 3, i * 3 + 3), slot * 3);
-        bucket.glow.array[slot] = own ? YOURS_GLOW : (glow[i] as number);
+        bucket.chairs.instanceColor?.array.set(colour.subarray(i * 3, i * 3 + 3), slot * 3);
+        bucket.glow.array[slot] = glow[i] as number;
         bucket.count = slot + 1;
         if (bucket.arms !== null && rightEnd[i] === 1) {
           bucket.arms.instanceMatrix.array.set(matrices.subarray(i * 16, i * 16 + 16), bucket.armCount * 16);
@@ -785,13 +784,12 @@ export function* sceneSteps(geometry: VenueGeometry, options: SceneOptions): Gen
 
   /**
    * The rings on the floor: one under each held seat that is drawn, at most `RINGS`, but in the view from a seat the
-   * seat's own, which would lie under the camera, until its eye steps back, when the seat's own has one, held or not;
-   * and the focused seat's. Only a ring drawn makes `update` owe frames.
+   * seat's own, which would lie under the camera, until its eye steps back; and the focused seat's. Only a ring drawn
+   * makes `update` owe frames.
    */
   function placeRings(): void {
     ringCount = 0;
-    const own = mode === 'seat' && stepped ? seats[viewed]?.id : undefined;
-    for (const id of own === undefined || held.has(own) ? held : [...held, own]) {
+    for (const id of held) {
       const i = indexOf.get(id);
       const seat = i === undefined ? undefined : seats[i];
       if (seat === undefined || i === undefined || kinds[i] === PLATE || !shown.has(seat.levelId) || (mode === 'seat' && i === viewed && !stepped) || ringCount >= RINGS) continue;
