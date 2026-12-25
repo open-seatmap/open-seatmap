@@ -78,7 +78,7 @@ import { DOTS_FROM_PX, createGestures, seatStates, type CameraPreset, type Picke
 import { CHAIR_TOP } from './chair';
 import { NEAREST_M, ZOOM_STEP, centreLine, dollyRange, fitOrbit, fitPoints, fitSteps, heldLook, heldOrbit, lookEye, lookFlight, lookPose, orbitPose, placeCamera, seatFov, seatLook, stepBack, zoomedLook, type Look, type Orbit, type Pose } from './camera';
 import { FLIGHT_MS, RAISE, easeInOut, easeOut, flight } from './flight';
-import { geometrySteps, type GeoSeat, type VenueGeometry } from './geometry';
+import { geometrySteps, inside, type GeoSeat, type VenueGeometry } from './geometry';
 import { resolveHeights } from './heights';
 import { captionAnchors, createLabels, labelSpots, type Anchor } from './labels';
 import { pickSeat, pitchOf, screenOf, seatBoxSteps, seatPoint } from './picking';
@@ -465,7 +465,7 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     const highlight = (state as Shown).highlight ?? null;
     // Stepped back from a seat, the pins of the seats held, the seat's own among them, as the whole venue shows them.
     const back = steppedBack();
-    labels.draw(g !== null && (back || labelled()) ? labelSpots({ g, anchors, seats, words: options.words, camera, w, h, shown: (id) => levels.has(id), held, hover, stageLabel, highlight, categoryOf, back }) : []);
+    labels.draw(g !== null && (back || labelled()) ? labelSpots({ g, anchors, seats, words: options.words, camera, w, h, shown: (id) => levels.has(id), held, hover, stageLabel, highlight, categoryOf, back }) : [], w);
     if (!ready) {
       ready = true;
       options.onReady();
@@ -846,18 +846,11 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     if (fresh()) build();
   }
 
-  /** The standing area under a point of the picture, of the levels shown. */
+  /** The standing area under a point of the picture, of the levels shown: the first whose outline holds the point of its floor under it. */
   function areaAt(x: number, y: number, levels: ReadonlySet<string>): string | null {
     for (const area of g?.areas ?? []) {
       const at = levels.has(area.levelId) ? floorAt(x, y, area.top) : null;
-      if (at === null) continue;
-      let inside = false;
-      const o = area.outline;
-      for (let i = 0, j = o.length - 2; i < o.length; j = i, i += 2) {
-        const [xi, zi, xj, zj] = [o[i] ?? 0, o[i + 1] ?? 0, o[j] ?? 0, o[j + 1] ?? 0];
-        if (zi > at.z !== zj > at.z && at.x < ((xj - xi) * (at.z - zi)) / (zj - zi) + xi) inside = !inside;
-      }
-      if (inside) return area.id;
+      if (at !== null && inside(at.x, at.z, area.outline)) return area.id;
     }
     return null;
   }

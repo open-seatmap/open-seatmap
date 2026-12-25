@@ -63,6 +63,7 @@ describe('the labels', () => {
     const layer = document.createElement('div');
     createLabels(layer).draw(
       (['yours', 'tooltip', 'stage', 'caption', 'row'] as const).map((kind, k) => ({ key: `${kind}:${k}`, kind, parts: [kind], x: 100 + k * 200, y: 100 })),
+      1280,
     );
     expect([...layer.children].map((label) => label.className)).toEqual(['yours', 'tooltip', 'stage', 'caption', 'row'].map((kind) => `sp-venue-label sp-venue-label-${kind}`));
   });
@@ -76,19 +77,19 @@ describe('the labels', () => {
       { key: 'caption:S1', kind: 'caption', parts: ['Stalls', 'Band · $25.00'], x: 100, y: 100 },
       { key: 'yours:S1-C-5', kind: 'yours', parts: ['Yours'], x: 120, y: 112 },
       { key: 'row:S1:A:0', kind: 'row', parts: ['A'], x: 400, y: 400 },
-    ]);
+    ], 1280);
     expect(visible(layer)).toEqual(['Yours', 'A']);
     // Apart, both are shown; the same label is kept, moved, and not made again.
     labels.draw([
       { key: 'caption:S1', kind: 'caption', parts: ['Stalls', 'Band · $25.00'], x: 100, y: 100 },
       { key: 'yours:S1-C-5', kind: 'yours', parts: ['Yours'], x: 300, y: 100 },
-    ]);
+    ], 1280);
     expect(visible(layer).sort()).toEqual(['StallsBand · $25.00', 'Yours']);
     expect(layer.children).toHaveLength(3);
     // A hundred letters, none overlapping: sixty are shown.
     const many: LabelSpot[] = Array.from({ length: 100 }, (_, k) => ({ key: `row:${k}`, kind: 'row', parts: [String(k)], x: (k % 10) * 100 + 50, y: Math.floor(k / 10) * 40 + 20 }));
     const grid = document.createElement('div');
-    createLabels(grid).draw(many);
+    createLabels(grid).draw(many, 1280);
     expect(LABELS_MOST).toBe(60);
     expect(visible(grid)).toHaveLength(60);
     vi.restoreAllMocks();
@@ -231,11 +232,69 @@ describe('the labels', () => {
       { key: 'tooltip', kind: 'tooltip', parts: ['Seat'], x: 300, y: 100 },
       { key: 'yours:a', kind: 'yours', parts: ['Yours'], x: 600, y: 10 },
       { key: 'yours:b', kind: 'yours', parts: ['Yours'], x: 900, y: 100 },
-    ]);
+    ], 1280);
     // (The layer holds them in the order of their kinds: the pins, then the tooltip.)
     expect([...layer.children].map((label) => (label as HTMLElement).style.getPropertyValue('transform'))).toEqual(['translate(560px, 10px)', 'translate(860px, 80px)', 'translate(260px, 80px)']);
-    createLabels(layer).draw([{ key: 'tooltip', kind: 'tooltip', parts: ['Seat'], x: 300, y: 19 }]);
+    createLabels(layer).draw([{ key: 'tooltip', kind: 'tooltip', parts: ['Seat'], x: 300, y: 19 }], 1280);
     expect((layer.lastElementChild as HTMLElement).style.getPropertyValue('transform')).toBe('translate(260px, 19px)');
+  });
+
+  it("a label is kept inside the picture's width, its box moved in from the edge it would cross, and a pin's arrow (`--sp-arrow`, from the box's left) stays on its point; one wider than the picture starts at its left edge", () => {
+    sized(80, 20);
+    const layer = document.createElement('div');
+    const at = (key: string): [string, string] => {
+      const label = [...layer.children].find((one) => one.textContent === key) as HTMLElement;
+      return [label.style.getPropertyValue('transform'), label.style.getPropertyValue('--sp-arrow')];
+    };
+    createLabels(layer).draw(
+      [
+        { key: 'yours:a', kind: 'yours', parts: ['a'], x: 30, y: 100 },
+        { key: 'yours:b', kind: 'yours', parts: ['b'], x: 590, y: 300 },
+        { key: 'yours:c', kind: 'yours', parts: ['c'], x: 300, y: 500 },
+        { key: 'tooltip', kind: 'tooltip', parts: ['t'], x: 600, y: 100 },
+        { key: 'caption:x', kind: 'caption', parts: ['x'], x: 0, y: 300 },
+        { key: 'row:y', kind: 'row', parts: ['y'], x: 575, y: 500 },
+      ],
+      600,
+    );
+    expect(at('a')).toEqual(['translate(0px, 80px)', '30px']);
+    expect(at('b')).toEqual(['translate(520px, 280px)', '70px']);
+    expect(at('c')).toEqual(['translate(260px, 480px)', '40px']);
+    expect(at('t')).toEqual(['translate(520px, 80px)', '80px']);
+    expect(at('x')[0]).toBe('translate(0px, 290px)');
+    expect(at('y')[0]).toBe('translate(520px, 490px)');
+    // A picture narrower than the label: at its left edge.
+    createLabels(layer).draw([{ key: 'yours:d', kind: 'yours', parts: ['d'], x: 30, y: 100 }], 50);
+    expect(at('d')).toEqual(['translate(0px, 80px)', '30px']);
+  });
+
+  it("stepped back from Stalls Row A Seat 10 at the side of theatre-50, in a phone frame of 358 x 554, the pin's box lies inside the picture, its arrow on the seat's point, where it ran 19 px past the right edge", async () => {
+    const m = await mounted(THEATRE, { preset: 'phone', size: [358, 554], held: ['S1-A-10'], state: stateOf(THEATRE) });
+    ended.push(() => m.view.dispose());
+    const seat = seatOf(geometryOf(m.state()), 'S1-A-10');
+    const point = new Vector3(seat.x, seat.floor + 1.05, seat.z);
+    m.view.show('seat', 'S1-A-10');
+    await m.advance(1600);
+    // The pin of a browser's layout: 56 x 25 CSS pixels.
+    sized(56, 25);
+    let near = 0;
+    for (let press = 1; press <= 4; press += 1) {
+      key(m.view, '-');
+      await m.advance(400);
+      const [x, y] = drawnAt(m.camera(), point, 358, 554);
+      const [pin] = shownLabels(m.view, 'yours');
+      if (pin === undefined) continue;
+      const [left, top] = labelAt(pin);
+      const arrow = Number.parseFloat(pin.style.getPropertyValue('--sp-arrow'));
+      const where = `${press} out: pin at ${left}, ${top}, arrow ${arrow}, point ${x}, ${y}`;
+      expect(left, where).toBeGreaterThanOrEqual(0);
+      expect(left + 56, where).toBeLessThanOrEqual(358);
+      expect(Math.abs(left + arrow - x), where).toBeLessThan(0.01);
+      expect(Math.abs(top + 25 - y), where).toBeLessThan(0.01);
+      if (x + 28 > 358) near += 1;
+    }
+    // The point stood nearer the right edge than half the pin at a step at least.
+    expect(near).toBeGreaterThan(0);
   });
 
   it("stepped back, the view from a held seat shows the pin over the seat's own chair, as the whole venue does, at every frame as the eye moves, and nothing else; none at the seat's own eye, and none once a step in lands there: on theatre-50 at Stalls Row A Seat 5, in the desktop frame and the phone frame, with motion reduced and not", async () => {

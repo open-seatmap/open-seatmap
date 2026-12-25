@@ -337,8 +337,8 @@ function centreOf(points: readonly Point[]): Point {
   return points.length === 0 ? [0, 0] : [sx / points.length, sy / points.length];
 }
 
-/** Whether a point lies inside a polygon given as X and Z pairs. */
-function inside(x: number, y: number, outline: readonly number[]): boolean {
+/** Whether a point lies inside a polygon given as X and Z pairs, by the even-odd rule. */
+export function inside(x: number, y: number, outline: readonly number[]): boolean {
   let within = false;
   const count = outline.length / 2;
   for (let i = 0, j = count - 1; i < count; j = i, i += 1) {

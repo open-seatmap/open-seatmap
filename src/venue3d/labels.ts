@@ -19,10 +19,12 @@
 //             drawn 18 px apart or more
 //
 // Where two overlap, the one higher in that list is shown, and at most 60
-// are. A label that gives way keeps its place and its size, hidden, so that
+// are. A label that would cross the picture's left or right edge is moved in
+// to it, a pin's arrow (`--sp-arrow`, from its box's left) still on its
+// point. A label that gives way keeps its place and its size, hidden, so that
 // the host's style may fade it.
 
-import { Vector3, type PerspectiveCamera } from './three';
+import { MathUtils, Vector3, type PerspectiveCamera } from './three';
 import type { VenueWords } from '../picker/index';
 import type { GeoSeat, GeoStage, VenueGeometry } from './geometry';
 import { screenOf } from './picking';
@@ -138,12 +140,12 @@ export function labelSpots(s: LabelScene): LabelSpot[] {
   return spots;
 }
 
-/** The layer's labels: `draw` shows the spots of a frame, the higher kinds first, and hides every other label. */
-export function createLabels(layer: HTMLElement): { draw(spots: readonly LabelSpot[]): void } {
+/** The layer's labels: `draw` shows the spots of a frame in a picture `width` CSS pixels wide, the higher kinds first, and hides every other label. */
+export function createLabels(layer: HTMLElement): { draw(spots: readonly LabelSpot[], width: number): void } {
   const made = new Map<string, { element: HTMLElement; text: string }>();
   const doc = layer.ownerDocument;
   return {
-    draw(spots) {
+    draw(spots, width) {
       const ordered = [...spots].sort((a, b) => RANKS.indexOf(a.kind) - RANKS.indexOf(b.kind));
       const placed = ordered.map((spot) => {
         let label = made.get(spot.key);
@@ -173,18 +175,21 @@ export function createLabels(layer: HTMLElement): { draw(spots: readonly LabelSp
         return { spot, element: label.element };
       });
       // Measured once all words are in, then placed: the buyer's seat and the tooltip over their point (under it where
-      // the top edge is too near), the others about it; each shown where it meets none shown before it.
+      // the top edge is too near), the others about it, each moved in from an edge of the picture it would cross; each
+      // shown where it meets none shown before it.
       const sized = placed.map(({ spot, element }) => ({ spot, element, w: element.offsetWidth, h: element.offsetHeight }));
       const kept: Box[] = [];
       const shown = new Set<HTMLElement>();
       for (const { spot, element, w, h } of sized) {
         const top = spot.kind === 'yours' || spot.kind === 'tooltip' ? (spot.y < h ? spot.y : spot.y - h) : spot.y - h / 2;
-        const box: Box = [spot.x - w / 2, top, spot.x + w / 2, top + h];
+        const left = MathUtils.clamp(spot.x - w / 2, 0, width - w);
+        const box: Box = [left, top, left + w, top + h];
         if (kept.length < LABELS_MOST && kept.every((other) => other[2] <= box[0] || other[0] >= box[2] || other[3] <= box[1] || other[1] >= box[3])) {
           kept.push(box);
           shown.add(element);
         }
-        element.style.setProperty('transform', `translate(${box[0]}px, ${box[1]}px)`);
+        element.style.setProperty('transform', `translate(${left}px, ${top}px)`);
+        element.style.setProperty('--sp-arrow', `${spot.x - left}px`);
         if ((spot.alpha ?? 1) < 1) element.style.setProperty('opacity', String(spot.alpha));
         else element.style.removeProperty('opacity');
       }

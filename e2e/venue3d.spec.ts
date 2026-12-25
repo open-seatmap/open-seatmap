@@ -600,6 +600,52 @@ for (const [frame, preset, size] of [
     await settled(page);
     expect(await shown()).toEqual([]);
   });
+
+  test(`in ${frame}, stepped back from Stalls Row A Seat 10, at the side, held, the pin's box lies inside the view at every step, its arrow's tip on the seat's point, where in the phone frame it ran past the view's right edge`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.setViewportSize(size);
+    await open(page, 'chart=theatre-50&tier=lite&view=venue3d');
+    await settled(page);
+    await hold(page, 'S1-A-10');
+    await expect.poll(async () => (await inspect(page)).mode).toBe('seat');
+    await settled(page);
+    await page.locator(VIEW).focus();
+    const g = await geometryOf(page);
+    const { w, h, insets } = await frameOf(page);
+    const seat = seatOf(g, 'S1-A-10');
+    let look = seatLook(seat, g, w, h, insets);
+    let moved = 0;
+    for (let press = 1; press <= 4; press += 1) {
+      await page.keyboard.press('-');
+      await settled(page);
+      look = zoomedLook(look, 1 / ZOOM_STEP, true);
+      if (look.back === 0) continue;
+      const camera = new PerspectiveCamera();
+      placeCamera(camera, lookPose(look), w, h, insets, 1000);
+      const seen = new Vector3(seat.x, seat.floor + 1.05, seat.z).project(camera);
+      const point = { x: ((seen.x + 1) / 2) * w, y: ((1 - seen.y) / 2) * h };
+      // The pin's box on the view's canvas, and its arrow's tip: the middle of its `::after`, which is 12 px wide.
+      const pin = await page.evaluate((selector) => {
+        const origin = (document.querySelector(selector) as HTMLElement).getBoundingClientRect();
+        const label = [...document.querySelectorAll<HTMLElement>('#picker .sp-venue-label-yours')].find((one) => one.style.getPropertyValue('visibility') === 'visible');
+        if (label === undefined) return null;
+        const box = label.getBoundingClientRect();
+        const arrow = getComputedStyle(label, '::after');
+        return { left: box.left - origin.left, right: box.right - origin.left, bottom: box.bottom - origin.top, tip: box.left - origin.left + Number.parseFloat(arrow.left) + Number.parseFloat(arrow.marginLeft) + 6 };
+      }, VIEW);
+      const where = JSON.stringify({ press, pin, point, w, h });
+      if (point.x < 0 || point.x > w || point.y < 0 || point.y > h) continue;
+      expect(pin, where).not.toBeNull();
+      expect(pin?.left ?? NaN, where).toBeGreaterThanOrEqual(-0.5);
+      expect(pin?.right ?? NaN, where).toBeLessThanOrEqual(w + 0.5);
+      expect(Math.abs((pin?.bottom ?? NaN) - point.y), where).toBeLessThan(1);
+      // On the point, but where the point is nearer the pin's side than half the arrow: there the arrow keeps inside it.
+      expect(Math.abs((pin?.tip ?? NaN) - Math.min(Math.max(point.x, (pin?.left ?? NaN) + 6), (pin?.right ?? NaN) - 6)), where).toBeLessThan(1);
+      if (Math.abs(((pin?.left ?? NaN) + (pin?.right ?? NaN)) / 2 - point.x) > 1) moved += 1;
+      test.info().annotations.push({ type: 'pin at the side', description: where });
+    }
+    if (preset === 'phone') expect(moved).toBeGreaterThan(0);
+  });
 }
 
 /** Hides what lies over the 3D view's canvas, or shows it again: the bar, the slot, the caption, the controls, the labels, the frame's foot and the picker's. */

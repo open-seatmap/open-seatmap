@@ -883,8 +883,10 @@
 /*
  * The labels over the 3D view, which the view places and shows (`.sp-venue-label`, each also `.sp-venue-label-<kind>`):
  * a place's caption and the stage's name in a pill of the venue's dark, the name first; a row's letter alone; the pin
- * over the buyer's seat in the buyer's colour, with an arrow 6 px tall down to the seat; the words of the seat under a
- * mouse in a white pill. Each part is a line, its words kept whole; a word wider than the label alone is broken.
+ * over the buyer's seat in the buyer's colour, with an arrow 6 px tall down to the seat, at the middle of its foot or,
+ * where the view moved the pin in from the edge of its picture, where the view says (`--sp-arrow`, from the pin's left),
+ * within the pin's width; the words of the seat under a mouse in a white pill. Each part is a line, its words kept
+ * whole; a word wider than the label alone is broken.
  */
 .sp-list .sp-venue-label {
   max-width: 240px;
@@ -934,7 +936,7 @@
   content: "";
   position: absolute;
   top: 100%;
-  left: 50%;
+  left: clamp(6px, var(--sp-arrow, 50%), calc(100% - 6px));
   margin-left: -6px;
   border: 6px solid transparent;
   border-top-color: var(--sp-seat-yours, #1A7F37);
