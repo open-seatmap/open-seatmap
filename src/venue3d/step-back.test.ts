@@ -4,11 +4,12 @@
 // parapet, wall, table and the room's walls and ceiling, as the scene draws
 // them, that clearance fading in from none at the seat's own eye over the
 // first 0.5 m, on charts whose rows rise faster than the eye's own 0.3 m a
-// metre (a balcony of eight rows, a level raked 35 or 60 cm a row) and under
-// a balcony low enough to meet; and past the first 0.5 m it climbs at most 1 m
-// a metre, so that a climb starts early and never hops. Those charts are the
-// format's samples, or copies of them with a key of the format set or rows
-// added.
+// metre (a balcony of eight rows, a level raked 35 or 60 cm a row), under
+// a balcony low enough to meet, and under a level above made only of a
+// standing area or a decoration, whose floor nothing holds up; and past the
+// first 0.5 m it climbs at most 1 m a metre, so that a climb starts early and
+// never hops. Those charts are the format's samples, or copies of them with a
+// key of the format set, rows added or a level added.
 
 import { describe, expect, it } from 'vitest';
 import type { Chart } from '../format/index';
@@ -61,6 +62,17 @@ function deepBalcony(): Chart {
   return copy;
 }
 
+/**
+ * theatre-50 with a level `upper` added, 2 m up, holding only `parts`: a standing area, or a decoration and a table
+ * away to the side, over the space between the stalls and the circle, which the stalls' eyes step back under.
+ */
+function withUpper(parts: Record<string, unknown>): Chart {
+  const copy = structuredClone(sample('theatre-50'));
+  copy.levels.push({ id: 'upper', name: 'Upper', ext: { elevation: 200 }, ...parts } as unknown as Chart['levels'][number]);
+  return copy;
+}
+const OVER: [number, number][] = [[100, 250], [650, 250], [650, 380], [100, 380]];
+
 /** How far a point is from a polygon of X and Z pairs, along the ground: 0 inside it. */
 function reachOf(x: number, z: number, ring: readonly number[]): number {
   let within = false;
@@ -111,8 +123,7 @@ function chairReach(x: number, z: number, seat: GeoSeat): number {
   return Math.hypot(over, along);
 }
 
-/** What the scene draws that an eye at (x, y, z) is nearer than `clear` to, by name; `null` for nothing. */
-/** What stands near a stretch of the ground: the room, and the seats, treads (as the scene draws their tops), parapets, walls and tables near it. */
+/** What stands near a stretch of the ground: the room, and the seats, treads (as the scene draws their tops), parapets, walls, tables, standing areas and decorations near it. */
 interface Near {
   room: VenueGeometry['room'];
   seats: GeoSeat[];
@@ -120,6 +131,8 @@ interface Near {
   parapets: VenueGeometry['parapets'];
   walls: VenueGeometry['walls'];
   tables: VenueGeometry['tables'];
+  /** Each standing area and decoration, from its floor to its top. */
+  floors: { name: string; outline: readonly number[]; floor: number; top: number }[];
 }
 
 /** What stands within 2 m of the box from (x0, z0) to (x1, z1), along the ground. */
@@ -138,9 +151,11 @@ function nearBox(g: VenueGeometry, quads: Map<GeoTread, number[][]>, [x0, z0, x1
     parapets: g.parapets.filter((parapet) => meets(parapet.under.outline) || meets(parapet.path)),
     walls: g.walls.filter((wall) => meets(wall.outline)),
     tables: g.tables.filter((table) => meets([...table.box])),
+    floors: [...g.areas.map((area) => ({ name: `the standing area ${area.id}`, outline: area.outline, floor: area.floor, top: area.top })), ...g.decor.map((decor) => ({ name: `the decoration of shape ${decor.shapeIndex}`, outline: decor.outline, floor: decor.base, top: decor.top }))].filter((one) => meets(one.outline)),
   };
 }
 
+/** What the scene draws that an eye at (x, y, z) is nearer than `clear` to, by name; `null` for nothing. */
 function obstacleAt(g: Near, x: number, y: number, z: number, clear: number): string | null {
   const r = g.room;
   // The room's walls and ceiling keep their own margin of 0.5 m.
@@ -166,6 +181,7 @@ function obstacleAt(g: Near, x: number, y: number, z: number, clear: number): st
     const [x0, z0, x1, z1] = table.box;
     if (y > table.floor - clear && y < table.top + clear && reachOf(x, z, [x0, z0, x1, z0, x1, z1, x0, z1]) < clear) return `the table ${table.id}`;
   }
+  for (const one of g.floors) if (y > one.floor - clear && y < one.top + clear && reachOf(x, z, one.outline) < clear) return `${one.name} (${(y - one.floor).toFixed(2)} m over its floor)`;
   return null;
 }
 
@@ -238,6 +254,38 @@ describe('the stepped-back eye of the view from a seat keeps clear of what the s
       const look = seatLook(seat, low, DESKTOP[0], DESKTOP[1], NO_INSETS);
       expect(look.backMost, id).toBeGreaterThan(1.5);
       expect(lookEye({ ...look, back: look.backMost }).y, id).toBeLessThanOrEqual(2.5 - 0.5 + 1e-9);
+    }
+  });
+
+  it('under a level 2 m up made only of a standing area, or only of a decoration, every seat: the stalls\' eyes stop 0.5 m under its floor, where all 30 rose up through it: Stalls Row A Seat 5 steps back 0.85 m, where it went 4.5 m, to 2.5 m up', () => {
+    for (const [what, parts] of [
+      ['a standing area', { areas: [{ id: 'UA', name: 'Upper standing', capacity: 50, defaultCategory: 'B', shape: OVER }] }],
+      // A level holds a section, an area or a table: this one a table of one seat, away to the side.
+      ['a decoration', { shapes: [{ kind: 'decor', points: OVER }], tables: [{ id: 'UT', name: 'Upper table', defaultCategory: 'B', seats: [{ id: 'UT-1', label: '1', x: 1000, y: 300, rank: 1, flags: [] }] }] }],
+    ] as const) {
+      const g = geometryOf(withUpper(parts));
+      const floor = [...g.areas, ...g.decor.map((decor) => ({ ...decor, floor: decor.base }))].find((one) => one.levelId === 'upper');
+      if (floor === undefined) throw new Error(`no ${what} on the upper level`);
+      expect(floor.floor, what).toBeCloseTo(2, 9);
+      expect(sweep(g), what).toEqual([]);
+      // No eye rises from under its floor to over it, and the stalls' front rows step back under it.
+      const through = g.seats.filter((seat) => {
+        const look = seatLook(seat, g, DESKTOP[0], DESKTOP[1], NO_INSETS);
+        let under = false;
+        for (let back = 0; back <= look.backMost + 1e-9; back += 0.01) {
+          const eye = lookEye({ ...look, back: Math.min(back, look.backMost) });
+          if (reachOf(eye.x, eye.z, floor.outline) > 0) continue;
+          if (eye.y < floor.floor) under = true;
+          else if (under) return true;
+        }
+        return false;
+      });
+      expect(through.map((seat) => seat.id), what).toEqual([]);
+      expect(reaches(g, ['S1-A-5', 'S1-B-5']), what).toEqual([0.85, 0.3]);
+      for (const id of ['S1-A-5', 'S1-B-5']) {
+        const look = seatLook(seatOf(g, id), g, DESKTOP[0], DESKTOP[1], NO_INSETS);
+        expect(lookEye({ ...look, back: look.backMost }).y, `${what}, ${id}`).toBeLessThan(floor.floor - 0.35);
+      }
     }
   });
 

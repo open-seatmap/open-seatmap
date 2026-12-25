@@ -30,15 +30,16 @@
 // eye back from the seat, 1.5 m for each zoom step: along the reverse of the
 // seat's facing, rising 0.3 m for each metre, or higher where that would not
 // clear what stands behind: 0.35 m over the top of each chair, tread, raised
-// floor, table or wall within 0.6 m of it along the ground whose underside is
-// lower than the eye, so that it follows the rows behind as they rise, and
+// floor, table, wall, standing area's floor or decoration within 0.6 m of it
+// along the ground whose underside is lower than the eye, so that it follows the rows behind as they rise, and
 // never lower than nearer the seat; that reach and clearance fade in over the
 // first 0.5 m, from none at the seat's own eye, and from there on it climbs at
 // most 1 m a metre, starting a climb earlier, never later (`stepBack`). It
 // goes at most 6 m, never nearer than 0.5 m to the room's walls or its
 // ceiling, and stops, on that way, while it is more than 0.5 m under the
-// underside of a floor over it, a balcony's soffit, and 0.5 m off it along
-// the ground. Stepped back, it looks at the point the
+// underside of a floor over it, a balcony's soffit or the floor of a standing
+// area or a decoration on a level above, which no row may hold up, and 0.5 m
+// off it along the ground. Stepped back, it looks at the point the
 // seat's view looks at: the stage point its first look aims at, as far ahead
 // of the seat's eye along the way the buyer turned it as the eye left the
 // seat; a turn there turns it about its own eye, by as much as at the seat
@@ -245,7 +246,8 @@ function treadParts(path: readonly number[], facing: readonly [number, number], 
  * What the scene draws that the stepped-back eye keeps clear of, near a box of the ground (the least X and Z, then the
  * most): each row's tread, as deep as its own reach or its chairs', and its chairs, the row's length (a row's chairs
  * stand on its tread whether its section is read or not); the floor under each parapet, with the parapet's top; each
- * table, the chairs at it, each wall and the stage's deck. A tread's underside is the ground where a block stands under
+ * table, the chairs at it, each wall, each standing area's floor and decoration, from their level's floor up, which
+ * no row may hold up on a level above, and the stage's deck. A tread's underside is the ground where a block stands under
  * its floor, the soffit's where one hangs under it, else its own foot, its section's floor. Only the parts whose boxes
  * meet the box are kept, and a tread whose path lies far from it is passed over before its parts are made.
  */
@@ -277,6 +279,9 @@ function solidsNear(g: VenueGeometry, [x0, z0, x1, z1]: readonly [number, number
     solids.push({ parts: [partOf([...corner(CHAIR_AHEAD, CHAIR_SIDE), ...corner(CHAIR_AHEAD, -CHAIR_SIDE), ...corner(-CHAIR_BEHIND, -CHAIR_SIDE), ...corner(-CHAIR_BEHIND, CHAIR_SIDE)])], top: seat.floor + CHAIR_TOP, under: seat.floor });
   }
   for (const wall of g.walls) solids.push({ parts: [partOf(wall.outline)], top: wall.top, under: wall.base });
+  // A standing area's floor and a decoration, which stand on a level's floor whether a row holds it up or not.
+  for (const area of g.areas) solids.push({ parts: [partOf(area.outline)], top: area.top, under: area.floor });
+  for (const decor of g.decor) solids.push({ parts: [partOf(decor.outline)], top: decor.top, under: decor.base });
   const stage = g.stage;
   if (stage !== null) solids.push({ parts: [stage.outline, ...(stage.extension === null ? [] : [stage.extension])].map(partOf), top: stage.top, under: stage.base });
   const near: { solid: Solid; rings: (readonly number[])[] }[] = [];
