@@ -86,7 +86,7 @@ import type { PickerOptions, PickerState, PickerStore } from '../api';
 import { createBestPop } from '../list/best-pop';
 import { button, label, make, setAttribute, setText, show, type ListContext } from '../list/dom';
 import { createAreaForm, type AreaForm } from '../list/forms';
-import { KEY_MARKS, keyItem, type KeyFacts } from '../list/key';
+import { KEY_MARKS, keyItem, takenByOthers, type KeyFacts } from '../list/key';
 import { mountView, type MountedView } from '../list/list-view';
 import { knownStatus, type Places } from '../list/section';
 import { defaultTheme, type PickerTheme } from '../theme';
@@ -1252,10 +1252,11 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
   }
 
   /**
-   * The key, in the map's foot: the buyer's mark, then the marks the shown level has (`KEY_MARKS`), each drawn as the
-   * canvas draws it, of the colours it draws with; then each category of the map with its colour, its name and its
-   * price, or, without the colours of categories, a free seat's mark, unless the host draws the categories itself
-   * (`legendCategories`). Drawn again only when what it is made of changed.
+   * The key, in the map's foot: the buyer's mark, then the marks the shown level has (`KEY_MARKS`), Taken where a seat
+   * not of the buyer's hold is (`takenByOthers`), each drawn as the canvas draws it, of the colours it draws with; then
+   * each category of the map with its colour, its name and its price, or, without the colours of categories, a free
+   * seat's mark, unless the host draws the categories itself (`legendCategories`). Drawn again only when what it is
+   * made of changed.
    */
   function drawLegend(): void {
     if (state === undefined) return;
@@ -1263,7 +1264,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
     const level = currentLevel();
     const plain = theme.noCategoryColors === true;
     const has: KeyFacts = {
-      taken: level?.places.some((place) => (inputs.taken[place.id]?.size ?? 0) > 0) === true,
+      taken: level?.places.some((place) => takenByOthers(inputs.taken[place.id], inputs.yours)) === true,
       pending: state.pending.add.length > 0,
       flags: level === undefined ? 0 : levelFlags(level),
     };

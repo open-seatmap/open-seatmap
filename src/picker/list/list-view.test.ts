@@ -1561,6 +1561,24 @@ describe('the headers of the places, the seats and the top of the list', () => {
     expect(wholeItems.filter((item) => !item.hidden).map((item) => item.textContent ?? '')).toEqual(every.slice(0, 5));
   });
 
+  it("the key shows no Taken where the only taken seat of the places read is the buyer's own, held, which the section's document lists, as every document does, and shows it once another's seat is taken", async () => {
+    const r = await listRig();
+    const items = [...(r.container.querySelector('.sp-list > .sp-legend')?.children ?? [])] as HTMLElement[];
+    const seen = (): string[] => items.filter((item) => !item.hidden && item.style.getPropertyValue('visibility') !== 'hidden').map((item) => item.textContent ?? '');
+    await r.open('Stalls');
+    await r.user.click(r.seat('S1-A-5'));
+    await r.advance(6000);
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-A-5']);
+    expect([...(r.state().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+    expect(seen()).not.toContain(text('seat.taken'));
+    r.service.takeAsOther(['S1-C-1']);
+    await r.advance(6000);
+    await r.settle();
+    expect(r.state().taken.S1?.has('S1-C-1')).toBe(true);
+    expect(seen()).toContain(text('seat.taken'));
+  });
+
   it('a standing area is a card with its summary line, the stepper and Reserve places; a table is a card of its seats', async () => {
     const r = await listRig({ chart: sample('club-12'), picker: { strings: { 'section.free': 'Free: {count}', 'area.submit': 'Reserve places' }, categoryText: { B: { price: 'CA$15.00' } } } });
     const area = r.container.querySelector<HTMLElement>('[data-area="GA1"]');

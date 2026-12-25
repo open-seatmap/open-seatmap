@@ -738,6 +738,55 @@ describe('the frame', () => {
     expect(keyOf(plain)).toEqual([yours, wheelchair, companion, text('seat.free')]);
   });
 
+  it("the key lists no Taken where the only taken seat of the shown level is the buyer's own, held, active or locked, which the section's document lists, as every document does; another's taken seat beside it is listed, and so is a seat the buyer gave up once another has taken it: on theatre-50, split", async () => {
+    const r = await mapRig({ mock: { split: true } });
+    r.store.toggleSeat('S1-A-5');
+    await r.advance(6_000);
+    await r.settle();
+    await r.frames(2);
+    expect(ids(r.state().hold)).toEqual(['S1-A-5']);
+    expect([...(r.state().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+    expect(keyOf(r)).not.toContain(taken);
+    // Locked, in payment, as a change refused with HOLD_LOCKED finds: still the buyer's.
+    r.service.lock(r.state().hold?.holdId ?? '');
+    r.store.toggleSeat('S1-A-6');
+    await r.advance(6_000);
+    await r.settle();
+    await r.frames(2);
+    expect(r.state().hold?.state).toBe('locked');
+    expect(ids(r.state().hold)).toEqual(['S1-A-5']);
+    expect([...(r.state().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+    expect(keyOf(r)).not.toContain(taken);
+    // Another buyer takes a seat of the stalls too: Taken.
+    r.service.takeAsOther(['S1-C-1']);
+    await r.advance(6_000);
+    await r.settle();
+    await r.frames(2);
+    expect(r.state().taken.S1?.has('S1-C-1')).toBe(true);
+    expect(keyOf(r)).toContain(taken);
+    // The buyer gives their seat up, and another takes it: it counts.
+    const given = await mapRig({ mock: { split: true } });
+    given.store.toggleSeat('S1-A-5');
+    await given.advance(6_000);
+    await given.settle();
+    await given.frames(2);
+    expect([...(given.state().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+    expect(keyOf(given)).not.toContain(taken);
+    given.store.toggleSeat('S1-A-5');
+    await given.advance(6_000);
+    await given.settle();
+    await given.frames(2);
+    expect(given.state().hold).toBeNull();
+    expect(given.state().taken.S1?.size).toBe(0);
+    expect(keyOf(given)).not.toContain(taken);
+    given.service.takeAsOther(['S1-A-5']);
+    await given.advance(6_000);
+    await given.settle();
+    await given.frames(2);
+    expect([...(given.state().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+    expect(keyOf(given)).toContain(taken);
+  });
+
   it('with legendCategories false the key lists the marks and no category', async () => {
     const r = await mapRig({ fine: true, width: 1200, height: 800, picker: { categoryText, legendCategories: false } });
     expect(keyOf(r)).toEqual([yours, wheelchair, companion]);

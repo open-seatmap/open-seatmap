@@ -12,7 +12,7 @@ import { label, make } from './dom';
 /** The side of a swatch of the key, in CSS pixels: drawn as the map draws a seat at this pitch. */
 export const KEY_SWATCH_PX = 16;
 
-/** What a key is drawn from: whether a seat shown is taken, whether a seat is on its way, and the bits of the flags of the seats shown (`flagBits`). */
+/** What a key is drawn from: whether a seat shown is taken (`takenByOthers`), whether a seat is on its way, and the bits of the flags of the seats shown (`flagBits`). */
 export interface KeyFacts {
   taken: boolean;
   pending: boolean;
@@ -21,8 +21,8 @@ export interface KeyFacts {
 
 /**
  * The marks of the key, in its order, with the texts of the list for them: the mark the canvas draws, and when the key
- * lists it. The buyer's seat always, so that a buyer knows the mark before choosing; a taken seat where one is shown;
- * a seat on its way while one is; each flag where a seat shown has it.
+ * lists it. The buyer's seat always, so that a buyer knows the mark before choosing; a taken seat where one is shown,
+ * never one of the buyer's own hold; a seat on its way while one is; each flag where a seat shown has it.
  */
 export const KEY_MARKS: readonly { state: MarkState; flags: readonly SeatFlag[]; key: StringKey; when: (has: KeyFacts) => boolean }[] = [
   { state: 'yours', flags: [], key: 'seat.yours', when: () => true },
@@ -32,6 +32,13 @@ export const KEY_MARKS: readonly { state: MarkState; flags: readonly SeatFlag[];
   { state: 'free', flags: ['companion'], key: 'seat.companion', when: (has) => (has.flags & COMPANION) !== 0 },
   { state: 'free', flags: ['restricted_view'], key: 'seat.restrictedView', when: (has) => (has.flags & RESTRICTED_VIEW) !== 0 },
 ];
+
+/**
+ * Whether a place's taken seats, as the store has them, hold one that is not of the buyer's hold, `held`, active or
+ * locked: a section's document is public and lists the seats of every hold, the buyer's own among them, which are the
+ * buyer's and never make a key say Taken.
+ */
+export const takenByOthers = (taken: ReadonlySet<string> | undefined, held: ReadonlySet<string>): boolean => [...(taken ?? [])].some((seatId) => !held.has(seatId));
 
 /** An item of the key: the mark the canvas draws, of these colours, and its words. */
 export function keyItem(doc: Document, mark: MarkState, flags: readonly SeatFlag[], words: string, colours: MarkColours): HTMLElement {

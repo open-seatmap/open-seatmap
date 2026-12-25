@@ -59,6 +59,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 - The list's top holds a row of Best available seats (`.sp-best-row`, a button that shows and hides the form under it) and a key of the marks the list shows (`.sp-legend`, hidden from a screen reader), before the places.
 - A seat's flag words in the list (`.sp-seat-flag`) are hidden from the eye, which sees the seat's mark instead; a screen reader still hears them in the seat's name.
 - The 3D view's module is given only the calls it needs: a picker hands `mountVenueView` only its store's `openSection` and `closeSection`, in a frozen object, and `Venue3dModule.mountVenueView` and `open-seatmap/venue3d`'s `mountVenueView` take `Pick<PickerStore, 'openSection' | 'closeSection'>`.
+- The keys of the map, the list and the 3D view never count a seat of the buyer's own hold, active or locked, as taken: a section's document is public and lists every held seat, the buyer's own among them (`docs/adapter.md`), so that a key said Taken where the only seat taken was the buyer's. Another buyer's held seats and those sold still count, and a seat the buyer gave up counts once a document lists it as taken again.
 - The Escape key in the question before a wheelchair space is held, while it is open, answers it as its second button does (`declineConfirmation()`), and is taken (`preventDefault`), so that a host's own use of the key, such as a step back, is left alone; nothing is held, and the host's own question is not asked.
 
 ### Fixed

@@ -47,7 +47,7 @@ import { applyTheme, keepTheme } from './apply-theme';
 import { createCart, createCartModel, createHoldSummary, createOtherHold } from './cart';
 import { button, clockValues, holdsFocus, label, listColours, make, setAttribute, setText, show, type ListContext } from './dom';
 import { createBestForm, createQuestion } from './forms';
-import { KEY_MARKS, keyItem } from './key';
+import { KEY_MARKS, keyItem, takenByOthers } from './key';
 import { removeSeat } from './remove-seat';
 import { createPlaces, type Places } from './section';
 
@@ -366,16 +366,16 @@ export function mountView(container: HTMLElement, store: PickerStore, options: P
 
   /**
    * The list's key: each mark of `KEY_MARKS` the list shows, the buyer's always; a flag's where a seat the store has
-   * read has it; a taken seat's where a place the store reads has one, and a seat's on its way while one is. An entry
-   * not shown is kept laid out and unseen, so that the key's height changes with no press of a seat: a flag's too on a
-   * split chart, whose next section read may bring the flag. A whole chart's flags are known with its index, and a
-   * flag's entry no seat of it has is left out.
+   * read has it; a taken seat's where a place the store reads has one not of the buyer's hold (`takenByOthers`), and a
+   * seat's on its way while one is. An entry not shown is kept laid out and unseen, so that the key's height changes
+   * with no press of a seat: a flag's too on a split chart, whose next section read may bring the flag. A whole chart's
+   * flags are known with its index, and a flag's entry no seat of it has is left out.
    */
   function drawKey(state: PickerState): void {
     if (state.index !== splitOf.index) {
       splitOf = { index: state.index, split: (state.index?.levels ?? []).some((level) => (level.sections ?? []).some((section) => state.sections[section.id] === undefined)) };
     }
-    const has = { taken: Object.values(state.taken).some((seats) => seats.size > 0), pending: state.pending.add.length > 0, flags: locatorOf.flags };
+    const has = { taken: Object.values(state.taken).some((seats) => takenByOthers(seats, heldOf.seats)), pending: state.pending.add.length > 0, flags: locatorOf.flags };
     KEY_MARKS.forEach((mark, index) => {
       const item = keyItems[index];
       if (item === undefined) return;

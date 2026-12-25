@@ -41,7 +41,7 @@ import { applyTheme } from '../list/apply-theme';
 import { createBestPop } from '../list/best-pop';
 import { button, label, make, setText, show, type ListContext } from '../list/dom';
 import { createAreaForm, type AreaForm } from '../list/forms';
-import { KEY_MARKS, keyItem } from '../list/key';
+import { KEY_MARKS, keyItem, takenByOthers } from '../list/key';
 import { mountView, type MountedView } from '../list/list-view';
 import type { Places } from '../list/section';
 import { formatString } from '../strings';
@@ -231,8 +231,9 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
   const levelFlags = new Map<string, number>();
   let keyFrom: unknown[] = [];
   /**
-   * The places a taken seat has been known in since the frame was made: the store forgets a section's taken seats as
-   * the view closes it, which it does as its camera moves, and the key's Taken would come and go with them.
+   * The places a taken seat not of the buyer's hold has been known in since the frame was made (`takenByOthers`): the
+   * store forgets a section's taken seats as the view closes it, which it does as its camera moves, and the key's Taken
+   * would come and go with them.
    */
   const takenKnown = new Set<string>();
 
@@ -562,13 +563,13 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
   /**
    * The key, in the frame's foot, as the map's: the marks of the levels the view shows (the shown level and those
    * under it over the whole venue, every level from a seat), as the view's plaques show them, the buyer's beside a
-   * held chair, Taken once a seat of a place of those levels has been known to be taken, and each flag's mark once a
-   * seat of those levels with that flag has been known, so that the key does not change as the view opens and closes
-   * places; then, unless the host draws them itself (`legendCategories`), each
-   * category with its name and its price beside a chair in the colour the view draws its chairs.
+   * held chair, Taken once a seat of a place of those levels, not of the buyer's hold, has been known to be taken, and
+   * each flag's mark once a seat of those levels with that flag has been known, so that the key does not change as the
+   * view opens and closes places; then, unless the host draws them itself (`legendCategories`), each category with its
+   * name and its price beside a chair in the colour the view draws its chairs.
    */
   function drawKey(now: PickerState): void {
-    for (const [placeId, taken] of Object.entries(now.taken)) if (taken.size > 0) takenKnown.add(placeId);
+    for (const [placeId, taken] of Object.entries(now.taken)) if (takenByOthers(taken, held)) takenKnown.add(placeId);
     const levels = now.levels.map((level) => level.id);
     const at = levels.indexOf(now.level ?? '');
     const shownLevels = new Set(mode === 'seat' || at < 0 ? levels : levels.slice(0, at + 1));
