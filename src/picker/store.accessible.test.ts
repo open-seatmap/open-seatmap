@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { validateChart, type Chart, type SectionDocument } from '../format/index';
 import type { AdapterResult, Hold, SeatingAdapter } from './adapter';
 import { wheelchairSpacesFor, type AccessibleRequest } from './index';
-import { HALL, MIXED, THEATRE, copy, flagged, fresh, ids, noting, ok, rig, tampering, type Rig } from './rig.test';
+import { HALL, MIXED, THEATRE, copy, flagged, fresh, ids, noting, ok, publicTaken, rig, tampering, type Rig } from './rig.test';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -674,7 +674,7 @@ describe('a companion seat is taken with a wheelchair space of its row or table'
 
     // The section's document lists the buyer's own space as taken, as every document does. It is theirs, and on its
     // way out: it can be chosen again.
-    const own = await holding(['S1-A-1', 'S1-B-1'], { mock: { latencyMs: 50 } });
+    const own = await holding(['S1-A-1', 'S1-B-1'], { mock: { latencyMs: 50 }, wrap: publicTaken });
     own.store.openSection('S1');
     await own.advance(200);
     expect(own.state().taken.S1?.has('S1-A-1')).toBe(true);

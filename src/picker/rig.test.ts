@@ -161,6 +161,13 @@ export function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => voi
 /** An adapter that is `inner` but for the methods given. */
 export const override = (inner: SeatingAdapter, methods: Partial<SeatingAdapter>): SeatingAdapter => ({ ...inner, ...methods });
 
+/**
+ * An adapter whose sections' taken seats are read as a service's public document is (docs/adapter.md, "The three
+ * documents"), by no buyer, so that it lists every held seat, the buyer's own among them: the mock leaves the seats of
+ * the reader's own live hold out of the document it reads.
+ */
+export const publicTaken = (inner: SeatingAdapter, service: MockService): SeatingAdapter => override(inner, { readSectionTaken: (sectionId) => service.adapter('no-buyer').readSectionTaken(sectionId) });
+
 /** An object without one of its keys. */
 export function without<T extends object, K extends keyof T>(value: T, key: K): Omit<T, K> {
   const rest = { ...value };

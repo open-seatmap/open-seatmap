@@ -6,7 +6,7 @@ import type { AdapterResult, AvailabilityDocument, Hold, MapDocument, MapState, 
 import { clockBase, remainingAt, type ClockBase } from './countdown';
 import { newIdempotencyKey } from './ids';
 import { POLL_SECONDS, pollSecondsOf } from './polling';
-import { BALCONY, HALL, MIXED, T0S, THEATRE, copy, deferred, fresh, ids, ok, override, rig, tampering, without, type Rig } from './rig.test';
+import { BALCONY, HALL, MIXED, T0S, THEATRE, copy, deferred, fresh, ids, ok, override, publicTaken, rig, tampering, without, type Rig } from './rig.test';
 import { READ_DEADLINE_MS, WRITE_DEADLINE_MS, type PickerState } from './store';
 import { defaultTheme } from './theme';
 
@@ -2004,7 +2004,7 @@ describe('the release\'s two answers', () => {
   });
 
   it('a seat the buyer gave up is shown as free at once, though the document read before still lists it', async () => {
-    const r = await rig({ mock: { lifetimesMs: { map: 0, availability: 0, section: 60_000 } } });
+    const r = await rig({ mock: { lifetimesMs: { map: 0, availability: 0, section: 60_000 } }, wrap: publicTaken });
     r.store.toggleSeat('S1-B-3');
     r.store.toggleSeat('S1-B-4');
     await r.settle();

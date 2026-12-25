@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MockService } from '../mock/index';
 import type { AdapterResult, AvailabilityDocument, Hold, SeatingAdapter, SectionTakenDocument } from './adapter';
-import { BALCONY, T0S, deferred, failing, fresh, ids, noting, ok, override, refusing, rig, tampering, wrapped, type Rig } from './rig.test';
+import { BALCONY, T0S, deferred, failing, fresh, ids, noting, ok, override, publicTaken, refusing, rig, tampering, wrapped, type Rig } from './rig.test';
 import { CURRENT_HOLD_DEADLINE_MS, HAND_OVER_MAX_AGE_SECONDS, HOLD_POLL_SECONDS, HOLD_POLL_SECONDS_MIN, SettleError } from './store';
 
 afterEach(() => {
@@ -324,7 +324,7 @@ describe('a new hold whose three sends got no answer', () => {
 
   it('without readCurrentHold: the seat that was asked for is shown as taken by the documents, and a tap on it is sent all the same', async () => {
     let lose = true;
-    const r = await rig({ wrap: lost(() => lose) });
+    const r = await rig({ wrap: (inner, service) => lost(() => lose)(publicTaken(inner, service)) });
     r.store.openSection('S1');
     await r.settle();
     r.forget();
@@ -385,7 +385,7 @@ describe('a new hold whose three sends got no answer', () => {
 
   it('a new hold whose answer cannot be read may have been made too: its seat is one that may be the buyer\'s, and the live hold is read where it can be', async () => {
     let on = true;
-    const r = await rig({ wrap: tampering('createHold', (value) => ({ ...value, version: 'none' }), () => on) });
+    const r = await rig({ wrap: (inner, service) => tampering('createHold', (value) => ({ ...value, version: 'none' }), () => on)(publicTaken(inner, service)) });
     r.store.openSection('S1');
     r.store.toggleSeat('S1-B-3');
     await r.advance(4000);
@@ -798,7 +798,7 @@ describe('a polled read that never answers', () => {
 
 describe('seats swapped while a write is in flight', () => {
   it('a seat given up by a release goes from on its way to free, and is never shown as the buyer\'s or as taken after the press, though the document read while it was held lists it', async () => {
-    const r = await rig({ mock: { latencyMs: 100, rules: { holdSeconds: 600, maxSeatsPerOrder: 1 } } });
+    const r = await rig({ mock: { latencyMs: 100, rules: { holdSeconds: 600, maxSeatsPerOrder: 1 } }, wrap: publicTaken });
     r.store.openSection('S1');
     /** What one seat is in each state the store publishes from now on, as a picker draws it, a run of the same once. */
     const following = (seat: string): (() => string[]) => {

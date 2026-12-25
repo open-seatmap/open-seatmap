@@ -279,6 +279,25 @@ async function page(options: Partial<PickerOptions> = {}, chart: Chart = THEATRE
   return { service, container, picker, advance };
 }
 
+/** What the 3D view's key lists, an item each. */
+const keyItems = (root: ParentNode): string[] => [...root.querySelectorAll('.sp-venue-foot .sp-legend li')].map((item) => item.textContent ?? '');
+
+/** The 3D view's keys while its view opens theatre-50's circle, S2, whose seat S2-D-5 is taken, and closes it again, `times` times. */
+async function circleCycles(p: Page, fake: Fake, times: number): Promise<string[][]> {
+  const keys: string[][] = [];
+  for (let k = 0; k < times; k += 1) {
+    fake.view.store.openSection('S2');
+    await p.advance(1000);
+    expect(p.picker.getState().taken.S2?.has('S2-D-5')).toBe(true);
+    keys.push(keyItems(p.container));
+    fake.view.store.closeSection('S2');
+    await p.advance(1000);
+    expect(p.picker.getState().taken.S2).toBeUndefined();
+    keys.push(keyItems(p.container));
+  }
+  return keys;
+}
+
 /** The buttons of the switch, in its order, and their words. */
 const switchOf = (container: HTMLElement): HTMLButtonElement[] => [...container.querySelectorAll<HTMLButtonElement>('.sp-views > button')];
 const labels = (container: HTMLElement): string[] => switchOf(container).map((button) => button.textContent ?? '');
@@ -1777,9 +1796,8 @@ describe('the 3D view inside the picker', () => {
     expect(keyOf(r.container)).toEqual([text('seat.yours'), text('seat.wheelchair'), text('seat.companion'), text('seat.restrictedView'), 'Stalls', 'Balcony']);
   });
 
-  it("the 3D key keeps Taken once a taken seat has been known, as the view closes the section it is in and opens it again, over the whole venue and from a seat: on theatre-50, split, with a seat taken only in the circle, S2, which the view opens and closes as its camera moves, as a step back and in does from Stalls Row A Seat 5", async () => {
+  it("the 3D key keeps Taken once a taken seat has been known, as the view closes the section it is in and opens it again, over the whole venue: on theatre-50, split, with a seat taken only in the circle, S2, which the view opens and closes as its camera moves", async () => {
     drawable();
-    const keyOf = (root: ParentNode): string[] => [...root.querySelectorAll('.sp-venue-foot .sp-legend li')].map((item) => item.textContent ?? '');
     const fake = fakeModule();
     const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d' }, THEATRE, true);
     p.service.takeAsOther(['S2-D-5']);
@@ -1787,30 +1805,29 @@ describe('the 3D view inside the picker', () => {
     // Over the whole venue the view has the stalls read, as the real one opens the places in its picture: none taken.
     fake.view.store.openSection('S1');
     await p.advance(1000);
-    expect(keyOf(p.container)).not.toContain(text('seat.taken'));
-    /** The keys while the view opens the circle and closes it again, `times` times. */
-    async function cycles(times: number): Promise<string[][]> {
-      const keys: string[][] = [];
-      for (let k = 0; k < times; k += 1) {
-        fake.view.store.openSection('S2');
-        await p.advance(1000);
-        expect(p.picker.getState().taken.S2?.has('S2-D-5')).toBe(true);
-        keys.push(keyOf(p.container));
-        fake.view.store.closeSection('S2');
-        await p.advance(1000);
-        expect(p.picker.getState().taken.S2).toBeUndefined();
-        keys.push(keyOf(p.container));
-      }
-      return keys;
-    }
-    const over = await cycles(2);
+    expect(keyItems(p.container)).not.toContain(text('seat.taken'));
+    const over = await circleCycles(p, fake, 2);
     expect(over.every((key) => key.includes(text('seat.taken'))), JSON.stringify(over)).toBe(true);
     expect(new Set(over.map((key) => JSON.stringify(key))).size).toBe(1);
-    // From Stalls Row A Seat 5, held: the key does not change as the circle is opened and closed.
+  });
+
+  it("the 3D key keeps Taken once a taken seat has been known from a seat, as the view closes the section it is in and opens it again, as a step back and in does, and shows none while the buyer's own seat is the only one held in the sections read: on theatre-50, split, from Stalls Row A Seat 5, held, with a seat taken only in the circle, S2", async () => {
+    drawable();
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d' }, THEATRE, true);
+    p.service.takeAsOther(['S2-D-5']);
+    await p.advance();
+    fake.view.store.openSection('S1');
+    await p.advance(1000);
     p.picker.toggleSeat('S1-A-5');
     await p.advance(1000);
     expect(last(fake.view.shows)).toEqual(['seat', 'S1-A-5']);
-    const seat = await cycles(3);
+    // The stalls read, the buyer's seat held in them, and the circle not yet: no seat is taken that the key knows of.
+    await p.advance(5000);
+    expect(p.picker.getState().taken.S1?.size).toBe(0);
+    expect(keyItems(p.container)).not.toContain(text('seat.taken'));
+    // From the seat, the key does not change as the circle is opened and closed.
+    const seat = await circleCycles(p, fake, 3);
     expect(seat.every((key) => key.includes(text('seat.taken'))), JSON.stringify(seat)).toBe(true);
     expect(new Set(seat.map((key) => JSON.stringify(key))).size).toBe(1);
   });
