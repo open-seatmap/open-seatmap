@@ -18,7 +18,7 @@ import { mountVenueView } from './index';
 import { COLOURS, expectColour, frontAndBack, house, instanceSeats, named, seatOf, stateOf } from './scene-rig.test';
 import { resolveHeights } from './heights';
 import { TRIANGLE_CAP } from './scene';
-import { INSETS, T0, WORDS, drag, expectAt, fittedOf, geometryOf, instancesOf, key, mounted, pointer, type Mounted } from './view-rig.test';
+import { INSETS, T0, WORDS, drag, expectAt, fittedOf, geometryOf, instancesOf, key, mounted, pointer, shownLabels, type Mounted } from './view-rig.test';
 import { sampleSteps } from './view';
 
 vi.mock('three', async (importOriginal) => {
@@ -1718,6 +1718,38 @@ describe('the view', () => {
         await m.advance(600);
         expect(m.eye().toArray()).toEqual(own.toArray());
         hidden(id, 'back at the seat');
+      }
+    }
+  });
+
+  it("a zoom step at the seat's own eye that the venue built once a section is read stops flies on straight to the new way's look, its eye at the seat's own but for the arithmetic's last bits, and draws neither the seat's own chair nor its pin at any frame: on the two sections in a row, the one behind raised 1.5 m and read 16 ms into a step in or out, at Seat 2 of the front section's first and second rows, Seat 3 of its third and Seat 1 of its fourth, held", async () => {
+    const chart = frontAndBack(150);
+    const whole = stateOf(chart);
+    const g = geometryOf(whole);
+    for (const id of ['F-1-2', 'F-2-2', 'F-3-3', 'F-4-1']) {
+      for (const direction of [1, -1] as const) {
+        const what = `${id}, zoom(${direction})`;
+        const m = await mounted(chart, { preset: 'desktop', size: [758, 662], state: split(chart, ['F']), held: [id] });
+        ended.push(() => m.view.dispose());
+        m.view.show('seat', id);
+        await m.advance(1600);
+        const own = m.eye().clone();
+        const old = m.scene();
+        m.view.zoom(direction);
+        await m.advance(16);
+        m.update(whole);
+        const fovs = new Set<number>();
+        for (let at = 0; at < 600; at += 16) {
+          await m.advance(16);
+          if (m.scene() === old) continue;
+          fovs.add(m.camera().fov);
+          expect(m.eye().distanceTo(own), what).toBeLessThan(1e-12);
+          expect(named(m.scene(), 'chairs:').some((mesh) => mesh.visible && instanceSeats(mesh, g).some((seat) => seat.id === id)), what).toBe(false);
+          expect(shownLabels(m.view, 'yours'), what).toEqual([]);
+        }
+        // The step flew on over the new venue's frames, its field of view moving.
+        expect(fovs.size, what).toBeGreaterThan(5);
+        m.view.dispose();
       }
     }
   });

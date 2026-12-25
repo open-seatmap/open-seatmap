@@ -9,7 +9,7 @@ import type { PickerState } from '../picker/index';
 import { sample } from '../picker/rig.test';
 import { placeCamera } from './camera';
 import { LABELS_MOST, ROW_LETTERS_PX, captionAnchors, createLabels, labelSpots, stagePoint, type LabelSpot } from './labels';
-import { COLOURS, expectColour, instanceOf, seatOf, stateOf, type Built } from './scene-rig.test';
+import { COLOURS, drawnNow, expectColour, instanceOf, instanceSeats, named, seatOf, stateOf, type Built } from './scene-rig.test';
 import { WORDS, drag, drawnAt, expectAt, geometryOf, key, labelAt, mounted, shownLabels, wheel, type Mounted } from './view-rig.test';
 
 vi.mock('three', async (importOriginal) => {
@@ -302,6 +302,59 @@ describe('the labels', () => {
         await m.advance(2000);
         expect(pins(), what).toBe('none');
         m.view.dispose();
+      }
+    }
+  });
+
+  it("steps in pressed faster than a step flies (a held key's repeat), each flying on from the frame drawn last, keep the pin over the seat's own chair, and the chair, at every frame the eye is still away from the seat's own, though the step pressed last goes from the seat's own eye on, and neither once it lands there: on theatre-50 at Stalls Row A Seat 5, held, 3 to 5 steps out, each landed, then one more step in, 33 or 100 ms apart, in frames of 758 x 662, 358 x 554 and 384 x 352", async () => {
+    for (const [preset, size] of [
+      ['desktop', [758, 662]],
+      ['phone', [358, 554]],
+      ['panel', [384, 352]],
+    ] as const) {
+      for (const outs of [3, 4, 5]) {
+        for (const gap of [33, 100]) {
+          const what = `${preset}, ${outs} out, in every ${gap} ms`;
+          const m = await mounted(THEATRE, { preset, size, held: ['S1-A-5'], state: stateOf(THEATRE) });
+          ended.push(() => m.view.dispose());
+          const g = geometryOf(m.state());
+          const seat = seatOf(g, 'S1-A-5');
+          const own = new Vector3(seat.x - seat.facing[0] * 0.1, seat.floor + 1.15, seat.z - seat.facing[1] * 0.1);
+          const point = new Vector3(seat.x, seat.floor + 1.05, seat.z);
+          /** Where the last frame draws the pin's point; `null` off the picture. */
+          const drawn = (): [number, number] | null => {
+            const seen = point.clone().project(m.camera());
+            const [x, y] = drawnAt(m.camera(), point, size[0], size[1]);
+            return seen.z > -1 && seen.z < 1 && x >= 0 && x <= size[0] && y >= 0 && y <= size[1] ? [x, y] : null;
+          };
+          const chair = (): boolean => named(m.scene(), 'chairs:').some((mesh) => drawnNow(mesh) && instanceSeats(mesh, g).some((one) => one.id === 'S1-A-5'));
+          m.view.show('seat', 'S1-A-5');
+          await m.advance(1600);
+          for (let press = 0; press < outs; press += 1) {
+            key(m.view, '-');
+            await m.advance(400);
+          }
+          let away = 0;
+          for (let press = 0; press <= outs; press += 1) {
+            key(m.view, '+');
+            for (let t = 0; t < gap; t += 16) {
+              await m.advance(Math.min(16, gap - t));
+              const back = m.eye().distanceTo(own) > 1e-6;
+              const at = drawn();
+              // The labels shown: the pin alone, where its point is drawn, or none.
+              const shown = shownLabels(m.view).map((label) => [label.className, ...labelAt(label)] as const);
+              const pins = shown.map(([kind, x, y]) => (kind.endsWith('yours') && at !== null && Math.hypot(x - at[0], y - at[1]) < 0.01 ? 'pin' : `${kind} at ${x}, ${y}`));
+              const when = `${what}: in ${press + 1}, ${t} ms, ${m.eye().distanceTo(own).toFixed(3)} m back`;
+              expect(pins, when).toEqual(back && at !== null ? ['pin'] : []);
+              expect(chair(), when).toBe(back);
+              if (back && at !== null) away += 1;
+            }
+          }
+          expect(away, what).toBeGreaterThan(4);
+          await m.advance(800);
+          expect([m.eye().distanceTo(own), shownLabels(m.view).length, chair()], what).toEqual([0, 0, false]);
+          m.view.dispose();
+        }
       }
     }
   });

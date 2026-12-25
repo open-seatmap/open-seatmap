@@ -52,10 +52,11 @@
 //   hidden; the view from a seat shows them all, with the house lights at
 //   35%, fading over the flight in and back over the flight out. The seat's
 //   own chair is not drawn while the eye is at the seat; stepped back, from
-//   the first frame of the step out until a step in lands at the seat, it is,
-//   in the seat's state, with its ring where the seat is held, and the pin
-//   of each seat held stands over its chair as over the whole venue, at
-//   every frame, the only label of the view from a seat.
+//   the first frame of the step out until the eye drawn lands at the seat,
+//   steps in pressed before the step before lands too, it is, in the seat's
+//   state, with its ring where the seat is held, and the pin of each seat
+//   held stands over its chair as over the whole venue, at every frame, the
+//   only label of the view from a seat.
 // - While a band is highlighted, the captions of the places sold in another
 //   band are at 40%, and the chairs of the seats sold in another band are
 //   dimmed, by the map's rule: a place is sold in the band the map's overlay
@@ -373,13 +374,14 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
   }
 
   /**
-   * Whether the eye of the view from a seat is away from the seat's own: stepped back, flying to a step back, or flying
-   * from one to the seat's own eye, until it lands there. The scene draws the seat's own chair then, in the seat's state.
+   * Whether the eye of the view from a seat is away from the seat's own: stepped back, flying to a step back, or, in a
+   * flight within the seat's view, drawn last away from it, until it lands there, though the steps pressed since go
+   * from the seat's own eye on. The scene draws the seat's own chair then, in the seat's state.
    */
   function steppedBack(): boolean {
     const to = dest();
     if (to?.mode !== 'seat') return false;
-    return to.look.back > 0 || (trip !== null && cam?.mode === 'seat' && cam.id === to.id && cam.look.back > 0);
+    return to.look.back > 0 || (!!trip?.within && trip.path(trip.at).eye.distanceTo(trip.within) > 1e-6);
   }
 
   /** Hands the scene what it draws; answers whether a frame is owed. */
