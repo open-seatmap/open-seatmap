@@ -15,6 +15,7 @@ import type { SeatingAdapter } from '../adapter';
 import type { CameraPreset, PickerState, PickerStore, Venue3dModule, VenueFailureCode, VenueInsets, VenueView, VenueViewOptions } from '../api';
 import { TAP_MS } from '../canvas/gestures';
 import { RecordingContext } from '../canvas/recording-context';
+import { seatStates } from '../canvas/seat-states';
 import { createPicker, type AccessibleRequest, type Picker, type PickerOptions, type PickerView } from '../index';
 import { BALCONY, FRESH, T0, THEATRE, deferred, fresh, heldBack, ids, ok, override } from '../rig.test';
 import { formatString, type StringKey } from '../strings';
@@ -82,6 +83,8 @@ interface FakeView extends VenueView {
   readonly zooms: [string, number][];
   readonly calls: string[];
   updates: number;
+  /** What the last `update()` handed the view: the state and the buyer's seats it draws its chairs from. */
+  handed: [PickerState, ReadonlySet<string>] | undefined;
   active: boolean | undefined;
   disposed: number;
   /** A tap on a seat, as the view reports one. */
@@ -178,10 +181,12 @@ function fakeModule(defer = false): Fake {
         zooms: [],
         calls: [],
         updates: 0,
+        handed: undefined,
         active: undefined,
         disposed: 0,
-        update: (state) => {
+        update: (state, held) => {
           view.updates += 1;
+          view.handed = [state, held];
           if (!defer) return;
           latest = state;
           const had = built;
@@ -1832,25 +1837,43 @@ describe('the 3D view inside the picker', () => {
     expect(new Set(seat.map((key) => JSON.stringify(key))).size).toBe(1);
   });
 
-  it("the 3D key lists Taken for a seat the buyer gave up once another has taken it: on theatre-50, split, Stalls Row A Seat 5", async () => {
+  it("the 3D key lists Taken for a seat the buyer gave up that another takes before the next read of availability, from that read, and the view is handed it as taken, the section's v being what it was when its document listed the buyer's seat; one nobody takes is handed as free after that read: on theatre-50, split, Stalls Row A Seat 5", async () => {
     drawable();
-    const fake = fakeModule();
-    const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d' }, THEATRE, true);
-    fake.view.store.openSection('S1');
-    await p.advance(1000);
-    p.picker.toggleSeat('S1-A-5');
-    await p.advance(6000);
-    expect([...(p.picker.getState().taken.S1 ?? [])]).toEqual(['S1-A-5']);
-    expect(keyItems(p.container)).not.toContain(text('seat.taken'));
-    p.picker.toggleSeat('S1-A-5');
-    await p.advance(6000);
-    expect(p.picker.getState().hold).toBeNull();
-    expect(p.picker.getState().taken.S1?.size).toBe(0);
-    expect(keyItems(p.container)).not.toContain(text('seat.taken'));
-    p.service.takeAsOther(['S1-A-5']);
-    await p.advance(6000);
-    expect([...(p.picker.getState().taken.S1 ?? [])]).toEqual(['S1-A-5']);
-    expect(keyItems(p.container)).toContain(text('seat.taken'));
+    /** A frame with Stalls Row A Seat 5 held, the stalls read while it was, and given up; and how its view draws the seat. */
+    const givenUp = async (): Promise<{ p: Page; drawn: () => string }> => {
+      const fake = fakeModule();
+      const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d' }, THEATRE, true);
+      const drawn = (): string => {
+        const handed = fake.view.handed;
+        if (handed === undefined) throw new Error('the view was handed no state');
+        return seatStates(...handed)('S1-A-5');
+      };
+      fake.view.store.openSection('S1');
+      await p.advance(1000);
+      p.picker.toggleSeat('S1-A-5');
+      await p.advance(6000);
+      expect([...(p.picker.getState().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+      expect(keyItems(p.container)).not.toContain(text('seat.taken'));
+      p.picker.toggleSeat('S1-A-5');
+      await p.advance();
+      expect(p.picker.getState().hold).toBeNull();
+      expect(p.picker.getState().taken.S1?.size).toBe(0);
+      expect(drawn()).toBe('free');
+      expect(keyItems(p.container)).not.toContain(text('seat.taken'));
+      return { p, drawn };
+    };
+    const given = await givenUp();
+    given.p.service.takeAsOther(['S1-A-5']);
+    await given.p.advance(2000);
+    expect([...(given.p.picker.getState().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+    expect(given.drawn()).toBe('taken');
+    expect(keyItems(given.p.container)).toContain(text('seat.taken'));
+    // Nobody takes it.
+    const plain = await givenUp();
+    await plain.p.advance(2000);
+    expect(plain.p.picker.getState().taken.S1?.size).toBe(0);
+    expect(plain.drawn()).toBe('free');
+    expect(keyItems(plain.p.container)).not.toContain(text('seat.taken'));
   });
 
   it("the 3D key lists no Taken for a seat on its way into the buyer's hold that the section's document lists, read after the request reached the service and before its answer came, nor once the hold is answered; where the request is refused, the seat being another buyer's, it lists Taken after the next read: on theatre-50, split, Stalls Row A Seat 5", async () => {

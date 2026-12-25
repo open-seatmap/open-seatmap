@@ -295,7 +295,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
 
   function readAvailabilityNow(): void {
     const asked = generation;
-    ask(core.availabilityTrack, () => adapter.readAvailability(), (result) => {
+    ask(core.availabilityTrack, () => adapter.readAvailability(), (result, sentAt) => {
       if (stale(asked, result)) return;
       const got = valueOf(result);
       const answer = got === undefined ? undefined : readAvailabilityDocument(got.value);
@@ -306,6 +306,16 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
       core.availabilityTrack.fails = 0;
       troubles.delete('availability');
       applyAvailability(answer.sections);
+      // A seat given up before this read was asked for is free no longer where its section's v is what it was when its
+      // document was asked for: the taken set is as that document lists it, the seat another buyer's, or still the
+      // buyer's where the release did not land. Where it changed, the document read for that decides. This comes before
+      // the sections are read again, which sets the v each is seen with from then on.
+      for (const [id, watch] of watches) {
+        if (sectionChanged(watch.seen, entryOf(id))) continue;
+        const size = watch.freed.size;
+        for (const [seat, at] of watch.freed) if (at < sentAt) watch.freed.delete(seat);
+        if (watch.freed.size < size) rebuildTaken(id);
+      }
       checkSections();
     });
   }
@@ -363,11 +373,12 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
 
   const entryOf = (id: string): SectionSeen | undefined => (own(core.availability, id) ? core.availability[id] : undefined);
 
-  /** The taken seats of a section as the picker shows them: what its document listed, and the seats a refusal named. */
+  /** The taken seats of a section as the picker shows them: what its document listed, but the seats given up, and the seats a refusal named. */
   function rebuildTaken(id: string): void {
     const watch = watches.get(id);
     if (watch === undefined) return;
     const set = new Set(watch.listed);
+    for (const seat of watch.freed.keys()) set.delete(seat);
     // By the section the seat was in when it was marked: its section may not be loaded now.
     for (const [seat, marked] of marks) if ((marked.sectionId ?? refs.get(seat)?.sectionId) === id) set.add(seat);
     if (watch.listed === undefined && set.size === 0) return;
@@ -408,6 +419,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
       }
       troubles.delete('section');
       watch.listed = new Set(answer.taken);
+      watch.freed.clear();
       // A seat a refusal named stays marked until a document that was asked for pollSeconds after the refusal: an
       // earlier one may be older than the refusal, and show the seat free.
       for (const [seat, marked] of marks) if (sentAt >= marked.at + pollMs() && (marked.sectionId ?? refs.get(seat)?.sectionId) === id) marks.delete(seat);
@@ -553,7 +565,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
     const place = places.get(sectionId);
     // A standing area has no seats to show and no document of taken seats.
     if (place === undefined || place.kind === 'area') return;
-    const watch: Watch = { track: track(), listed: undefined, seen: undefined, sentAt: -Infinity, again: false };
+    const watch: Watch = { track: track(), listed: undefined, freed: new Map(), seen: undefined, sentAt: -Infinity, again: false };
     watches.set(sectionId, watch);
     if (!core.whole && place.kind === 'section' && !own(core.state.sections, sectionId)) {
       if (noSection.has(sectionId)) {

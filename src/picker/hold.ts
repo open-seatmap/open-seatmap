@@ -99,23 +99,21 @@ export function holdPart(core: Core): Pick<Core, 'locate' | 'dropHold' | 'takeHo
     for (const sectionId of touched) core.rebuildTaken(sectionId);
   }
 
-  /** Seats the buyer gave up, by an answer of the service: free at once, though the document read before lists them. */
+  /**
+   * Seats the buyer gave up, by an answer of the service: free at once, though the document read before lists them,
+   * until the next read of availability (`Watch.freed`), which finds whether another buyer took them meanwhile.
+   */
   function freed(seats: Iterable<string>): void {
-    const changed = new Map<string, Set<string>>();
+    const now = deviceNow();
+    const changed = new Set<string>();
     for (const seat of seats) {
       const sectionId = refs.get(seat)?.sectionId;
       const watch = sectionId === undefined ? undefined : watches.get(sectionId);
       if (sectionId === undefined || watch?.listed === undefined || !watch.listed.has(seat)) continue;
-      // One copy of a section's set, however many of its seats were given up.
-      let listed = changed.get(sectionId);
-      if (listed === undefined) {
-        listed = new Set(watch.listed);
-        changed.set(sectionId, listed);
-        watch.listed = listed;
-      }
-      listed.delete(seat);
+      watch.freed.set(seat, now);
+      changed.add(sectionId);
     }
-    for (const sectionId of changed.keys()) core.rebuildTaken(sectionId);
+    for (const sectionId of changed) core.rebuildTaken(sectionId);
   }
 
   /** A hold the service answered, which holds its seats: it is the buyer's hold from now. `sentAt`: when its request was sent. */

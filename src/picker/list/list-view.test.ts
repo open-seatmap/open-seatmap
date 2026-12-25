@@ -1618,6 +1618,33 @@ describe('the headers of the places, the seats and the top of the list', () => {
     expect(lost.seen()).toContain(text('seat.taken'));
   });
 
+  it("a seat the buyer gave up that another buyer takes before the next read of availability is shown taken from that read, the section's v being what it was when its document listed the buyer's seat; one nobody takes is shown free after it: Stalls Row A Seat 5", async () => {
+    /** A list with Stalls Row A Seat 5 held, the stalls read while it was, and given up. */
+    const givenUp = async (): Promise<ListRig> => {
+      const made = await listRig();
+      await made.open('Stalls');
+      made.store.toggleSeat('S1-A-5');
+      await made.advance(6000);
+      await made.settle();
+      expect([...(made.state().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+      made.store.toggleSeat('S1-A-5');
+      await made.settle();
+      expect(made.state().hold).toBeNull();
+      expect(made.seat('S1-A-5').classList.contains('sp-seat--free')).toBe(true);
+      return made;
+    };
+    const r = await givenUp();
+    r.service.takeAsOther(['S1-A-5']);
+    await r.advance(2000);
+    expect(r.state().taken.S1?.has('S1-A-5')).toBe(true);
+    expect(r.seat('S1-A-5').classList.contains('sp-seat--taken')).toBe(true);
+    // Nobody takes it.
+    const plain = await givenUp();
+    await plain.advance(2000);
+    expect(plain.state().taken.S1?.has('S1-A-5')).toBe(false);
+    expect(plain.seat('S1-A-5').classList.contains('sp-seat--free')).toBe(true);
+  });
+
   it('a standing area is a card with its summary line, the stepper and Reserve places; a table is a card of its seats', async () => {
     const r = await listRig({ chart: sample('club-12'), picker: { strings: { 'section.free': 'Free: {count}', 'area.submit': 'Reserve places' }, categoryText: { B: { price: 'CA$15.00' } } } });
     const area = r.container.querySelector<HTMLElement>('[data-area="GA1"]');

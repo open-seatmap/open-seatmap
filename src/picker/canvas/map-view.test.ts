@@ -419,6 +419,15 @@ function bandsOf(r: MapRig): [number, number] {
 /** The words of each item of the map's key, in order. */
 const keyOf = (r: MapRig): string[] => [...r.container.querySelectorAll('.sp-map-foot .sp-legend li')].map((item) => item.textContent ?? '');
 
+/** How the last draw drew a seat of a place, by the states it was handed, as the renderer reads them. */
+function drawnAs(r: MapRig, seatId: string, placeId: string): string {
+  const { state } = r.last();
+  if (state.pending.has(seatId)) return 'pending';
+  if (state.releasing.has(seatId)) return 'releasing';
+  if (state.yours.has(seatId)) return 'yours';
+  return state.taken[placeId]?.has(seatId) === true ? 'taken' : 'free';
+}
+
 describe('the frame', () => {
   const yours = text('seat.yours');
   const taken = text('seat.taken');
@@ -738,7 +747,7 @@ describe('the frame', () => {
     expect(keyOf(plain)).toEqual([yours, wheelchair, companion, text('seat.free')]);
   });
 
-  it("the key lists no Taken where the only taken seat of the shown level is the buyer's own, held, active or locked, which the section's document lists, as every document does; another's taken seat beside it is listed, and so is a seat the buyer gave up once another has taken it: on theatre-50, split", async () => {
+  it("the key lists no Taken where the only taken seat of the shown level is the buyer's own, held, active or locked, which the section's document lists, as every document does; another's taken seat beside it is listed, and so is a seat the buyer gave up that another takes before the next read of availability, from that read, which draws it taken, the section's v being what it was when its document listed the buyer's seat; one nobody takes is drawn free after that read: on theatre-50, split", async () => {
     const r = await mapRig({ mock: { split: true } });
     r.store.toggleSeat('S1-A-5');
     await r.advance(6_000);
@@ -764,27 +773,41 @@ describe('the frame', () => {
     await r.frames(2);
     expect(r.state().taken.S1?.has('S1-C-1')).toBe(true);
     expect(keyOf(r)).toContain(taken);
-    // The buyer gives their seat up, and another takes it: it counts.
-    const given = await mapRig({ mock: { split: true } });
-    given.store.toggleSeat('S1-A-5');
-    await given.advance(6_000);
-    await given.settle();
-    await given.frames(2);
-    expect([...(given.state().taken.S1 ?? [])]).toEqual(['S1-A-5']);
-    expect(keyOf(given)).not.toContain(taken);
-    given.store.toggleSeat('S1-A-5');
-    await given.advance(6_000);
-    await given.settle();
-    await given.frames(2);
-    expect(given.state().hold).toBeNull();
-    expect(given.state().taken.S1?.size).toBe(0);
-    expect(keyOf(given)).not.toContain(taken);
+    // The buyer gives their seat up, and another takes it before the next read of availability: it counts from that read.
+    /** A map with Stalls Row A Seat 5 held, the stalls read while it was, and given up. */
+    const givenUp = async (): Promise<MapRig> => {
+      const made = await mapRig({ mock: { split: true } });
+      made.store.toggleSeat('S1-A-5');
+      await made.advance(6_000);
+      await made.settle();
+      await made.frames(2);
+      expect([...(made.state().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+      expect(keyOf(made)).not.toContain(taken);
+      made.store.toggleSeat('S1-A-5');
+      await made.settle();
+      await made.frames(2);
+      expect(made.state().hold).toBeNull();
+      expect(made.state().taken.S1?.size).toBe(0);
+      expect(drawnAs(made, 'S1-A-5', 'S1')).toBe('free');
+      expect(keyOf(made)).not.toContain(taken);
+      return made;
+    };
+    const given = await givenUp();
     given.service.takeAsOther(['S1-A-5']);
-    await given.advance(6_000);
+    await given.advance(2_000);
     await given.settle();
     await given.frames(2);
     expect([...(given.state().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+    expect(drawnAs(given, 'S1-A-5', 'S1')).toBe('taken');
     expect(keyOf(given)).toContain(taken);
+    // Nobody takes it.
+    const plain = await givenUp();
+    await plain.advance(2_000);
+    await plain.settle();
+    await plain.frames(2);
+    expect(plain.state().taken.S1?.size).toBe(0);
+    expect(drawnAs(plain, 'S1-A-5', 'S1')).toBe('free');
+    expect(keyOf(plain)).not.toContain(taken);
   });
 
   it("the key lists no Taken for a seat on its way into the buyer's hold that the section's document lists, read after the request reached the service and before its answer came, nor once the hold is answered; where the request is refused, the seat being another buyer's, it lists Taken after the next read: on theatre-50, split, Stalls Row A Seat 5", async () => {

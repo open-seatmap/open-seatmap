@@ -67,6 +67,7 @@ A release that redraws the map, adds a third view and a 3D view of the venue, an
 ### Fixed
 
 - A second press of a seat's Remove in the cart, while its removal is on its way, no longer takes the removal back.
+- A seat the buyer gives up, by a release or a change, is shown free only until the next read of availability, or the next document of its section: where that read finds the section's `v` what it was when its document was read, while the buyer held the seat, that document stands again and the seat is taken, where it was shown free for as long as the `v` stayed the same, which it does when another buyer takes the seat before that read; where the `v` changed, the section's new document says.
 - The foot's height, which the picker's controls keep as a scroll margin, counts a border or a padding a host gives the foot: the view takes the foot's border box as the page changes it, as it does when it draws the foot, where it took its content box then, which left out a host's line over the foot.
 
 ### New string keys
