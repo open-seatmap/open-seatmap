@@ -820,14 +820,16 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
   /**
    * The seat under a mouse over the canvas with no button held, hovered: the point is read against where the canvas
    * is in the page now, which a resize may have moved under a still mouse, as a click's is, so that the seat hovered
-   * is the seat a click there takes.
+   * is the seat a click there takes. A point that a canvas shrinking under the mouse left outside its `w` × `h` hovers
+   * nothing: a ray cast there, or the nearest seat drawn, would name a seat off the canvas.
    */
   function rehover(): void {
     win.cancelAnimationFrame(hoverFrame);
     hoverFrame = 0;
     if (mouse === null || mouse.pressed) return;
     const box = canvas.getBoundingClientRect();
-    hovered(picked(mouse.x - box.left, mouse.y - box.top, false, false)?.seat.id ?? null);
+    const [x, y] = [mouse.x - box.left, mouse.y - box.top];
+    hovered(x < 0 || y < 0 || x > w || y > h ? null : (picked(x, y, false, false)?.seat.id ?? null));
   }
   function hovered(id: string | null): void {
     hoverFrame = 0;

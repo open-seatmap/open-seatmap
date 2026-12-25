@@ -185,6 +185,51 @@ describe('picking', () => {
     expect([hovered(), clicked(...point)]).toEqual(['S1-C-6', 'S1-C-6']);
   });
 
+  it('a still mouse that a canvas shrinking under it leaves outside the canvas hovers nothing, though a seat is drawn past the edge at its point', async () => {
+    const state = stateOf(THEATRE);
+    const g = geometryOf(state);
+    const m = await mounted(THEATRE, { preset: 'desktop', state });
+    ended.push(() => m.view.dispose());
+    let box = new DOMRect(0, 0, 1280, 800);
+    const rect = vi.spyOn(m.canvas, 'getBoundingClientRect').mockImplementation(() => box);
+    ended.push(() => rect.mockRestore());
+    const sized = (width: number): void => {
+      box = new DOMRect(0, 0, width, 800);
+      Object.defineProperty(m.view.element, 'clientWidth', { configurable: true, get: () => width });
+    };
+    const hovered = (): string | null => m.heard.hovers[m.heard.hovers.length - 1] ?? null;
+    // Zoomed in three steps and moved 400 px to the right, so that the seats reach past the canvas's right edge and a
+    // resize keeps the camera where it is.
+    for (let k = 0; k < 3; k += 1) {
+      key(m.view, '+');
+      await m.advance(400);
+    }
+    drag(m.canvas, 400, 0, { shiftKey: true });
+    await m.advance(400);
+    // At 1,100 px wide, the seat drawn nearest past the right edge, inside the canvas top to bottom.
+    sized(1100);
+    m.view.resize();
+    await m.advance(50);
+    const past = g.seats
+      .map((seat) => ({ seat, at: drawnAt(m.camera(), seatPoint(seat), 1100, 800) }))
+      .filter(({ at: [x, y] }) => x > 1100 && y > 0 && y < 800)
+      .sort((a, b) => a.at[0] - b.at[0])[0];
+    if (past === undefined) throw new Error('no seat is drawn past the right edge');
+    // A ray cast there, as the view casts a click's, meets a seat's box: that seat's, or one behind it.
+    expect(pickSeat(past.at[0], past.at[1], false, m.camera(), 1100, 800, g.seats, seatBoxes(g.seats), () => true)?.seat.rowId).toMatch(/^S1-[AB]$/);
+    // Back at 1,280 px, the mouse comes to that point, inside the canvas, and stays there.
+    sized(1280);
+    m.view.resize();
+    await m.advance(50);
+    pointer(m.canvas, 'pointermove', 3, past.at[0], past.at[1], { pointerType: 'mouse', buttons: 0 });
+    await m.advance(50);
+    // The canvas shrinks to 1,100 px under it: the mouse is outside it, and hovers nothing.
+    sized(1100);
+    m.view.resize();
+    await m.advance(50);
+    expect(hovered()).toBeNull();
+  });
+
   it('with no box hit, a mouse means the nearest seat within 20 px and a finger the nearest within max(22 px, half the pitch)', async () => {
     const state = stateOf(THEATRE);
     const g = geometryOf(state);
