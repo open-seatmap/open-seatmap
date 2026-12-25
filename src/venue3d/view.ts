@@ -534,10 +534,15 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     request();
   }
 
-  /** A move of the buyer's: drawn at once, and settled once the camera is still; one that stopped a flight flies on from the pose that one drew last, for as long as it had left. */
+  /**
+   * A move of the buyer's: drawn at once, and settled once the camera is still. One that stopped a flight flies on from
+   * the pose that one drew last: a turn for as long as it had left, and a step for its own time where it stopped a zoom
+   * of the view from a seat, so that steps made quickly add up, and else for as long as that flight had left where that
+   * is longer, so that the rest of a long flight is not flown in a step's time.
+   */
   function move(to: Cam, ms = 0): void {
     if (to.mode === 'overview') moved = true;
-    if (ms > 0 || resume !== null) return fly(to, ms || (resume?.ms ?? 0), easeOut);
+    if (ms > 0 || resume !== null) return fly(to, resume?.look && ms ? ms : Math.max(ms, resume?.ms ?? 0), easeOut);
     cam = to;
     tell();
     request();

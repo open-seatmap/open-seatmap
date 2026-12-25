@@ -7,6 +7,7 @@
 import { QuadraticBezierCurve3, Vector3 } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sample } from '../picker/rig.test';
+import { generateArena } from '../samples/arena';
 import { lookPose, orbitPose, seatLook, type Pose } from './camera';
 import { FLIGHT_MS, RAISE, easeInOut, easeOut, flight } from './flight';
 import type { FakeGl } from './gl-rig.test';
@@ -299,6 +300,36 @@ describe('the flights', () => {
       }
     }
     expect(cases).toBe(24);
+  });
+
+  it('a zoom step that stops a flight from the whole venue to a seat flies the rest of the way for as long as that flight had left, and no frame of it moves farther than 1.1 times the farthest of that flight flown alone: the plus key 100 ms in, on theatre-50 to Stalls Row C Seat 5 and on the arena to Section 121 Row 8 Seat 11', async () => {
+    for (const [chart, id, preset, size] of [
+      [THEATRE, 'S1-C-5', 'desktop', [758, 662]],
+      [generateArena(), 'S121-R8-11', 'phone', [390, 600]],
+    ] as const) {
+      const m = await mounted(chart, { preset, size, run: 6000 });
+      ended.push(() => m.view.dispose());
+      /** How far each frame's eye is from the one before, from the frame before the flight on, the plus key pressed 100 ms in where `step`. */
+      const steps = async (step: boolean): Promise<number[]> => {
+        m.view.show('overview');
+        await m.advance(1500);
+        const from = m.gl.drawn.length - 1;
+        m.view.show('seat', id);
+        if (step) {
+          await m.advance(100);
+          key(m.view, '+');
+        }
+        await m.advance(2000);
+        const eyes = m.gl.drawn.slice(from).map((frame) => frame.eye);
+        return eyes.slice(1).map((eye, k) => eye.distanceTo(eyes[k] as Vector3));
+      };
+      const alone = Math.max(...(await steps(false)));
+      const stepped = await steps(true);
+      expect(Math.max(...stepped), `${id}: the farthest frame, where the flight alone moved at most ${alone.toFixed(2)} m`).toBeLessThan(1.1 * alone);
+      // It flew on for the 1,300 ms that flight had left, not a step's 260.
+      expect(stepped.filter((one) => one > 0).length, id).toBeGreaterThan(FLIGHT_MS.toSeat / 16 - 4);
+      m.view.dispose();
+    }
   });
 
   it('the intro runs once per page session, and never with a seat held or under reduced motion', async () => {
