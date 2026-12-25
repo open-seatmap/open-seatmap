@@ -295,7 +295,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
 
   function readAvailabilityNow(): void {
     const asked = generation;
-    ask(core.availabilityTrack, () => adapter.readAvailability(), (result, _sentAt, number) => {
+    ask(core.availabilityTrack, () => adapter.readAvailability(), (result) => {
       if (stale(asked, result)) return;
       const got = valueOf(result);
       const answer = got === undefined ? undefined : readAvailabilityDocument(got.value);
@@ -306,17 +306,6 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
       core.availabilityTrack.fails = 0;
       troubles.delete('availability');
       applyAvailability(answer.sections);
-      // A seat given up before this read was asked for is free no longer where availability gives its section the v of
-      // the document that listed it, the document's own: the taken set is the one that document lists, the seat another
-      // buyer's, or still the buyer's where the release did not land. Where the two differ, or either has none, the
-      // seat stays free until the next document of its section, which a changed section is read for.
-      for (const [id, watch] of watches) {
-        const v = entryOf(id)?.v;
-        if (v === undefined || v !== watch.v) continue;
-        const size = watch.freed.size;
-        for (const [seat, sent] of watch.freed) if (sent < number) watch.freed.delete(seat);
-        if (watch.freed.size < size) rebuildTaken(id);
-      }
       checkSections();
     });
   }
@@ -379,7 +368,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
     const watch = watches.get(id);
     if (watch === undefined) return;
     const set = new Set(watch.listed);
-    for (const seat of watch.freed.keys()) set.delete(seat);
+    for (const seat of watch.freed) set.delete(seat);
     // By the section the seat was in when it was marked: its section may not be loaded now.
     for (const [seat, marked] of marks) if ((marked.sectionId ?? refs.get(seat)?.sectionId) === id) set.add(seat);
     if (watch.listed === undefined && set.size === 0) return;
@@ -420,7 +409,6 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
       }
       troubles.delete('section');
       watch.listed = new Set(answer.taken);
-      watch.v = answer.v;
       watch.freed.clear();
       // A seat a refusal named stays marked until a document that was asked for pollSeconds after the refusal: an
       // earlier one may be older than the refusal, and show the seat free.
@@ -443,7 +431,8 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
       // An open section of a split chart whose seats could not be had yet, and that is not being read, is read again
       // with one send, once its wait is over.
       if (unread(id) && now >= (sectionWaits.get(id)?.at ?? -Infinity)) readSection(id, false);
-      if (now - watch.sentAt < pollMs()) continue;
+      // Never sooner than pollSeconds after its last read by this device's clock, but where the clock was set back since.
+      if (now >= watch.sentAt && now - watch.sentAt < pollMs()) continue;
       const due = forced.get(id);
       if (watch.sentAt === -Infinity || watch.again || (due !== undefined && now >= due) || sectionChanged(watch.seen, entryOf(id))) readTaken(id, watch);
     }
@@ -567,7 +556,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
     const place = places.get(sectionId);
     // A standing area has no seats to show and no document of taken seats.
     if (place === undefined || place.kind === 'area') return;
-    const watch: Watch = { track: track(), listed: undefined, v: undefined, freed: new Map(), seen: undefined, sentAt: -Infinity, again: false };
+    const watch: Watch = { track: track(), listed: undefined, freed: new Set(), seen: undefined, sentAt: -Infinity, again: false };
     watches.set(sectionId, watch);
     if (!core.whole && place.kind === 'section' && !own(core.state.sections, sectionId)) {
       if (noSection.has(sectionId)) {

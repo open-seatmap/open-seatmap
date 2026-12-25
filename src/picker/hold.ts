@@ -106,13 +106,12 @@ export function holdPart(core: Core): Pick<Core, 'locate' | 'dropHold' | 'takeHo
 
   /**
    * Seats the buyer gave up, by an answer of the service: free at once, though the document read before lists them,
-   * until the next read of availability (`Watch.freed`), which finds whether another buyer took them meanwhile. That
-   * read is known by the store's count of the reads of availability sent, which no clock of this device moves. Their
-   * section's document is read at the next poll (`Watch.again`), whatever availability says of it: the same free
-   * counts, which are all a service with no `v` gives, do not say that nobody took them.
+   * until the next document of their section (`Watch.freed`), which is read at the next poll (`Watch.again`), whatever
+   * availability says of it. Availability alone never makes them taken again: it may be served from a document built
+   * while they were held, with the `v` of the document that listed them; and the same free counts, which are all a
+   * service with no `v` gives, do not say that nobody took them.
    */
   function freed(seats: Iterable<string>): void {
-    const sent = core.availabilityTrack.sent;
     const changed = new Set<string>();
     for (const seat of seats) {
       const sectionId = refs.get(seat)?.sectionId;
@@ -120,7 +119,7 @@ export function holdPart(core: Core): Pick<Core, 'locate' | 'dropHold' | 'takeHo
       if (sectionId === undefined || watch === undefined) continue;
       watch.again = true;
       if (watch.listed?.has(seat) !== true) continue;
-      watch.freed.set(seat, sent);
+      watch.freed.add(seat);
       changed.add(sectionId);
     }
     for (const sectionId of changed) core.rebuildTaken(sectionId);

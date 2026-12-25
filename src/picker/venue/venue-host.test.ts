@@ -1837,7 +1837,7 @@ describe('the 3D view inside the picker', () => {
     expect(new Set(seat.map((key) => JSON.stringify(key))).size).toBe(1);
   });
 
-  it("the 3D key lists Taken for a seat the buyer gave up that another takes before the next read of availability, from that read, and the view is handed it as taken, the section's v being what it was when its document listed the buyer's seat; one nobody takes is handed as free after that read: on theatre-50, split, Stalls Row A Seat 5", async () => {
+  it("the 3D key lists Taken for a seat the buyer gave up that another takes before the next poll, from that poll, which reads its section, and the view is handed it as taken, though the section's v is what it was when its document listed the buyer's seat; one nobody takes is handed as free after it: on theatre-50, split, Stalls Row A Seat 5", async () => {
     drawable();
     /** A frame with Stalls Row A Seat 5 held, the stalls read while it was, and given up; and how its view draws the seat. */
     const givenUp = async (): Promise<{ p: Page; drawn: () => string }> => {
@@ -1876,7 +1876,7 @@ describe('the 3D view inside the picker', () => {
     expect(keyItems(plain.p.container)).not.toContain(text('seat.taken'));
   });
 
-  it("the 3D view is handed a seat the buyer gave up as free, its key lists no Taken, and a tap holds it again, where the view closed the seat's section and opened it again while it was held, before the next read of availability, so that the document read then lists it with the v of the hold, and nobody takes it: on theatre-50, split, Stalls Row A Seat 5", async () => {
+  it("the 3D view is handed a seat the buyer gave up as free, its key lists no Taken, and a tap holds it again, where the view closed the seat's section and opened it again while it was held, before the next read of availability, so that the document read then lists it with the v of the hold, and nobody takes it: the document read at the next poll after the release lists it free; on theatre-50, split, Stalls Row A Seat 5", async () => {
     drawable();
     const fake = fakeModule();
     const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d' }, THEATRE, true);

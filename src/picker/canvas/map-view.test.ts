@@ -747,7 +747,7 @@ describe('the frame', () => {
     expect(keyOf(plain)).toEqual([yours, wheelchair, companion, text('seat.free')]);
   });
 
-  it("the key lists no Taken where the only taken seat of the shown level is the buyer's own, held, active or locked, which the section's document lists, as every document does; another's taken seat beside it is listed, and so is a seat the buyer gave up that another takes before the next read of availability, from that read, which draws it taken, the section's v being what it was when its document listed the buyer's seat; one nobody takes is drawn free after that read: on theatre-50, split", async () => {
+  it("the key lists no Taken where the only taken seat of the shown level is the buyer's own, held, active or locked, which the section's document lists, as every document does; another's taken seat beside it is listed, and so is a seat the buyer gave up that another takes before the next poll, from that poll, whose read of the section draws it taken, though the section's v is what it was when its document listed the buyer's seat; one nobody takes is drawn free after it: on theatre-50, split", async () => {
     const r = await mapRig({ mock: { split: true } });
     r.store.toggleSeat('S1-A-5');
     await r.advance(6_000);
@@ -773,7 +773,7 @@ describe('the frame', () => {
     await r.frames(2);
     expect(r.state().taken.S1?.has('S1-C-1')).toBe(true);
     expect(keyOf(r)).toContain(taken);
-    // The buyer gives their seat up, and another takes it before the next read of availability: it counts from that read.
+    // The buyer gives their seat up, and another takes it before the next poll: it counts from that poll, which reads the stalls.
     /** A map with Stalls Row A Seat 5 held, the stalls read while it was, and given up. */
     const givenUp = async (): Promise<MapRig> => {
       const made = await mapRig({ mock: { split: true } });

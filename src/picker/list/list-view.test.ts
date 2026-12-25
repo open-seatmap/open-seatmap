@@ -1618,7 +1618,7 @@ describe('the headers of the places, the seats and the top of the list', () => {
     expect(lost.seen()).toContain(text('seat.taken'));
   });
 
-  it("a seat the buyer gave up that another buyer takes before the next read of availability is shown taken from that read, the section's v being what it was when its document listed the buyer's seat; one nobody takes is shown free after it: Stalls Row A Seat 5", async () => {
+  it("a seat the buyer gave up that another buyer takes before the next poll is shown taken from that poll, which reads its section, though the section's v is what it was when its document listed the buyer's seat; one nobody takes is shown free after it: Stalls Row A Seat 5", async () => {
     /** A list with Stalls Row A Seat 5 held, the stalls read while it was, and given up. */
     const givenUp = async (): Promise<ListRig> => {
       const made = await listRig();
