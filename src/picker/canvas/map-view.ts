@@ -347,9 +347,9 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
   let levelsFrom: unknown;
   let legendFrom: unknown[] = [];
   /**
-   * The places a taken seat not of the buyer's hold has been known in since the map was made (`takenByOthers`): the
-   * store forgets a place's taken seats as the map closes it, which it does as the buyer zooms and pans, and the key's
-   * Taken would come and go with them.
+   * The places a taken seat not of the buyer's hold has been known in since the map was made, or since the chart it
+   * has came (`takenByOthers`): the store forgets a place's taken seats as the map closes it, which it does as the
+   * buyer zooms and pans, and the key's Taken would come and go with them.
    */
   const takenKnown = new Set<string>();
   /** The key's entry for a seat on its way, while it has one: the bands are measured without it. */
@@ -836,6 +836,7 @@ function createMap(ctx: ListContext, tap: (seatId: string) => void): Places {
     levelOfPlace.clear();
     added.clear();
     seats.clear();
+    takenKnown.clear();
     views.clear();
     lods.clear();
     numberedOf.clear();

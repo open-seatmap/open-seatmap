@@ -221,8 +221,9 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
   let focusTap: { id: string; at: number } | undefined;
   /**
    * The seats and rows of the loaded chart and the level of each place, made again when the chart or a section comes;
-   * and the bits of the flags of each level's seats known since the frame was made: the store forgets a section as the
-   * view closes it, which it does as its camera moves, and the key's flag marks would come and go with it.
+   * and the bits of the flags of each level's seats known since the frame was made, or since the chart it has came:
+   * the store forgets a section as the view closes it, which it does as its camera moves, and the key's flag marks
+   * would come and go with it.
    */
   let learnedFrom: unknown[] = [];
   const seats = new Map<string, SeatInfo>();
@@ -231,9 +232,9 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
   const levelFlags = new Map<string, number>();
   let keyFrom: unknown[] = [];
   /**
-   * The places a taken seat not of the buyer's hold has been known in since the frame was made (`takenByOthers`): the
-   * store forgets a section's taken seats as the view closes it, which it does as its camera moves, and the key's Taken
-   * would come and go with them.
+   * The places a taken seat not of the buyer's hold has been known in since the frame was made, or since the chart it
+   * has came (`takenByOthers`): the store forgets a section's taken seats as the view closes it, which it does as its
+   * camera moves, and the key's Taken would come and go with them.
    */
   const takenKnown = new Set<string>();
 
@@ -243,6 +244,11 @@ function createVenue(ctx: ListContext, tap: (seatId: string) => void, load: () =
   function learn(now: PickerState): void {
     const from = [now.index, now.sections];
     if (from.every((value, index) => value === learnedFrom[index])) return;
+    // Another chart: what was known of the one before is not of it.
+    if (now.index !== learnedFrom[0]) {
+      levelFlags.clear();
+      takenKnown.clear();
+    }
     learnedFrom = from;
     seats.clear();
     rows.clear();

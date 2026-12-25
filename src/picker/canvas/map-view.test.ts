@@ -13,7 +13,7 @@ import { generateArena } from '../../samples/arena';
 import type { PickerStore } from '../api';
 import { createPicker, type Picker } from '../create';
 import { formatString, type StringKey } from '../strings';
-import { BALCONY, FRESH, HALL, HOLD_READS_OFF, T0, THEATRE, deferred, heldBack, ids, rig, type Rig, type RigOptions } from '../rig.test';
+import { BALCONY, FRESH, HALL, HOLD_READS_OFF, T0, THEATRE, copy, deferred, fresh, heldBack, ids, ok, override, rig, type Rig, type RigOptions } from '../rig.test';
 import { DOTS_FROM_PX, detailOf, lodFor, type Lod } from './lod';
 import { TAP_ZOOM_PITCH_PX, mountMap, mountMapView } from './map-view';
 import { markSvg, type MarkColours, type MarkSpec } from './marks';
@@ -885,6 +885,36 @@ describe('the frame', () => {
     expect(keyOf(two)).toEqual([yours, wheelchair, companion, 'Stalls', 'Balcony']);
     const flags = [keyOf(two), ...(await cycles(two, [840, 130], 'SL', 2))];
     expect(new Set(flags.map((key) => JSON.stringify(key))).size, JSON.stringify(flags)).toBe(1);
+  });
+
+  it("the key forgets the taken seats it has known once the map names another chart: on theatre-50, with another buyer's seat held in the circle, given up as the new chart comes", async () => {
+    let changed = false;
+    const r = await mapRig({
+      width: 1200,
+      height: 800,
+      wrap: (inner) =>
+        override(inner, {
+          readMap: async () => {
+            const result = await inner.readMap();
+            return result.ok && changed ? { ok: true, value: { ...result.value, chartHash: 'f'.repeat(64) } } : result;
+          },
+          readChart: async (map) => (changed ? { ok: true, value: copy(THEATRE) } : inner.readChart(map)),
+        }),
+    });
+    const hold = ok(await r.direct(r.other.createHold({ seats: ['S2-D-5'] }, fresh())));
+    await r.advance(6_000);
+    await r.settle();
+    await r.frames(2);
+    expect(r.state().taken.S2?.has('S2-D-5')).toBe(true);
+    expect(keyOf(r)).toContain(taken);
+    changed = true;
+    ok(await r.direct(r.other.releaseHold(hold.holdId, fresh())));
+    await r.advance(12_000);
+    await r.settle();
+    await r.frames(2);
+    expect(r.state().map?.chartHash).toBe('f'.repeat(64));
+    expect(r.state().taken.S2?.size).toBe(0);
+    expect(keyOf(r)).not.toContain(taken);
   });
 
   it('with legendCategories false the key lists the marks and no category', async () => {

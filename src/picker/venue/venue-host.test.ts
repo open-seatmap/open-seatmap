@@ -17,7 +17,7 @@ import { TAP_MS } from '../canvas/gestures';
 import { RecordingContext } from '../canvas/recording-context';
 import { seatStates } from '../canvas/seat-states';
 import { createPicker, type AccessibleRequest, type Picker, type PickerOptions, type PickerView } from '../index';
-import { BALCONY, FRESH, T0, THEATRE, deferred, fresh, heldBack, ids, ok, override } from '../rig.test';
+import { BALCONY, FRESH, T0, THEATRE, deferred, flagged, fresh, heldBack, ids, ok, override } from '../rig.test';
 import { formatString, type StringKey } from '../strings';
 import type { Chart } from '../../format/index';
 
@@ -1993,6 +1993,42 @@ describe('the 3D view inside the picker', () => {
     const seat = await cycles(['SL', 'BL', 'BR'], 3);
     expect(seat.map(flagsIn), JSON.stringify(seat)).toEqual(seat.map(() => flags));
     expect(new Set(seat.map((key) => JSON.stringify(key))).size).toBe(1);
+  });
+
+  it("the 3D key forgets the flags and the taken seats it has known once the map names another chart: on balcony-2-levels, whole, with another buyer's seat held in the stalls' right section, the new chart has no flagged seat and the seat is given up", async () => {
+    drawable();
+    const plain = flagged(BALCONY, { 'SL-A-1': [], 'SL-A-2': [], 'BL-B-6': [], 'BR-B-1': [] });
+    let changed = false;
+    const adapt = (inner: SeatingAdapter): SeatingAdapter =>
+      override(inner, {
+        readMap: async () => {
+          const result = await inner.readMap();
+          return result.ok && changed ? { ok: true, value: { ...result.value, chartHash: 'f'.repeat(64) } } : result;
+        },
+        readChart: async (map) => (changed ? { ok: true, value: plain } : inner.readChart(map)),
+      });
+    const fake = fakeModule();
+    const p = await page({ venue3d: { load: fake.load }, initialView: 'venue3d' }, BALCONY, false, adapt);
+    const other = p.service.adapter('buyer-2');
+    const asked = other.createHold({ seats: ['SR-A-3'] }, fresh());
+    await p.advance();
+    const hold = ok(await asked);
+    fake.view.store.openSection('SR');
+    await p.advance(2000);
+    expect(keyItems(p.container)).toEqual(expect.arrayContaining([text('seat.taken'), text('seat.wheelchair'), text('seat.companion')]));
+    changed = true;
+    const released = other.releaseHold(hold.holdId, fresh());
+    await p.advance();
+    ok(await released);
+    await p.advance(12_000);
+    const state = p.picker.getState();
+    expect(state.map?.chartHash).toBe('f'.repeat(64));
+    const sections = Object.values(state.sections).flatMap((section) => (section === undefined ? [] : [section]));
+    expect(sections.map((section) => section.id).sort()).toEqual(['BL', 'BR', 'SL', 'SR']);
+    expect(sections.flatMap((section) => section.rows.flatMap((row) => row.seats)).filter((seat) => (seat.flags ?? []).length > 0)).toEqual([]);
+    expect(state.taken.SR?.size).toBe(0);
+    const key = keyItems(p.container);
+    for (const gone of [text('seat.taken'), text('seat.wheelchair'), text('seat.companion'), text('seat.restrictedView')]) expect(key, JSON.stringify(key)).not.toContain(gone);
   });
 
   it("picker.css lays the 3D view's canvas out of the flow in the frame alone, as the map's: under the frame's stage, so that a host's panel, whose box carries .sp-list too, keeps its canvas in the flow", () => {
