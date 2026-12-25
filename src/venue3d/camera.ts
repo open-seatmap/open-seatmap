@@ -232,22 +232,25 @@ function treadParts(path: readonly number[], facing: readonly [number, number], 
   return parts;
 }
 
-/** What the scene draws that the stepped-back eye keeps clear of, made once for each geometry. */
-const solidsMade = new WeakMap<VenueGeometry, Solid[]>();
-
 /**
- * What the scene draws that the stepped-back eye keeps clear of: each row's tread, as deep as its own reach or its
- * chairs', and its chairs, the row's length (a row's chairs stand on its tread whether its section is read or not);
- * the floor under each parapet, with the parapet's top; each table, the chairs at it, each wall and the stage's deck.
- * A tread's underside is the ground where a block stands under its floor, the soffit's where one hangs under it, else
- * its own foot, its section's floor.
+ * What the scene draws that the stepped-back eye keeps clear of, near a box of the ground (the least X and Z, then the
+ * most): each row's tread, as deep as its own reach or its chairs', and its chairs, the row's length (a row's chairs
+ * stand on its tread whether its section is read or not); the floor under each parapet, with the parapet's top; each
+ * table, the chairs at it, each wall and the stage's deck. A tread's underside is the ground where a block stands under
+ * its floor, the soffit's where one hangs under it, else its own foot, its section's floor. Only the parts whose boxes
+ * meet the box are kept, and a tread whose path lies far from it is passed over before its parts are made.
  */
-function solidsOf(g: VenueGeometry): Solid[] {
-  const made = solidsMade.get(g);
-  if (made !== undefined) return made;
+function solidsNear(g: VenueGeometry, [x0, z0, x1, z1]: readonly [number, number, number, number]): { solid: Solid; rings: (readonly number[])[] }[] {
   const solids: Solid[] = [];
   const unders = new Map(g.parapets.map((parapet) => [parapet.placeId, parapet.under]));
   for (const tread of g.treads) {
+    const deep = Math.max(tread.front, tread.back, CHAIR_BEHIND);
+    let [a, b, c, d] = [Infinity, Infinity, -Infinity, -Infinity];
+    for (let k = 0; k + 1 < tread.path.length; k += 2) {
+      const [x, z] = [tread.path[k] ?? 0, tread.path[k + 1] ?? 0];
+      [a, b, c, d] = [Math.min(a, x), Math.min(b, z), Math.max(c, x), Math.max(d, z)];
+    }
+    if (a - deep > x1 || c + deep < x0 || b - deep > z1 || d + deep < z0) continue;
     const below = unders.get(tread.placeId);
     const under = below === undefined ? tread.bottom : below.kind === 'block' ? below.bottom : Math.min(tread.bottom, below.bottom);
     solids.push({ parts: treadParts(tread.path, tread.facing, Math.max(tread.back, CHAIR_BEHIND), Math.max(tread.front, CHAIR_AHEAD)), top: tread.top, under });
@@ -255,11 +258,11 @@ function solidsOf(g: VenueGeometry): Solid[] {
   }
   for (const parapet of g.parapets) solids.push({ parts: [partOf(parapet.under.outline)], top: parapet.top, under: parapet.under.bottom });
   for (const table of g.tables) {
-    const [x0, z0, x1, z1] = table.box;
-    solids.push({ parts: [partOf([x0, z0, x1, z0, x1, z1, x0, z1])], top: table.top, under: table.floor });
+    const [tx0, tz0, tx1, tz1] = table.box;
+    solids.push({ parts: [partOf([tx0, tz0, tx1, tz0, tx1, tz1, tx0, tz1])], top: table.top, under: table.floor });
   }
   for (const seat of g.seats) {
-    if (seat.rowId !== null || seat.standing) continue;
+    if (seat.rowId !== null || seat.standing || seat.x < x0 - 1 || seat.x > x1 + 1 || seat.z < z0 - 1 || seat.z > z1 + 1) continue;
     const [fx, fz] = seat.facing;
     const corner = (ahead: number, side: number): [number, number] => [seat.x + fx * ahead - fz * side, seat.z + fz * ahead + fx * side];
     solids.push({ parts: [partOf([...corner(CHAIR_AHEAD, CHAIR_SIDE), ...corner(CHAIR_AHEAD, -CHAIR_SIDE), ...corner(-CHAIR_BEHIND, -CHAIR_SIDE), ...corner(-CHAIR_BEHIND, CHAIR_SIDE)])], top: seat.floor + CHAIR_TOP, under: seat.floor });
@@ -267,8 +270,12 @@ function solidsOf(g: VenueGeometry): Solid[] {
   for (const wall of g.walls) solids.push({ parts: [partOf(wall.outline)], top: wall.top, under: wall.base });
   const stage = g.stage;
   if (stage !== null) solids.push({ parts: [stage.outline, ...(stage.extension === null ? [] : [stage.extension])].map(partOf), top: stage.top, under: stage.base });
-  solidsMade.set(g, solids);
-  return solids;
+  const near: { solid: Solid; rings: (readonly number[])[] }[] = [];
+  for (const solid of solids) {
+    const rings = solid.parts.filter(({ box }) => box[0] <= x1 && box[2] >= x0 && box[1] <= z1 && box[3] >= z0).map(({ ring }) => ring);
+    if (rings.length > 0) near.push({ solid, rings });
+  }
+  return near;
 }
 
 /**
@@ -288,12 +295,7 @@ export function stepBack(eye: Vector3, away: readonly [number, number], g: Venue
   if (!(reach > 0)) return { backMost: 0, heights };
   // What lies near the way back: the parts whose boxes come within `BACK_REACH` of its box.
   const [ex, ez] = [eye.x + away[0] * reach, eye.z + away[1] * reach];
-  const [x0, z0, x1, z1] = [Math.min(eye.x, ex) - BACK_REACH, Math.min(eye.z, ez) - BACK_REACH, Math.max(eye.x, ex) + BACK_REACH, Math.max(eye.z, ez) + BACK_REACH];
-  const near: { solid: Solid; rings: (readonly number[])[] }[] = [];
-  for (const solid of solidsOf(g)) {
-    const rings = solid.parts.filter(({ box }) => box[0] <= x1 && box[2] >= x0 && box[1] <= z1 && box[3] >= z0).map(({ ring }) => ring);
-    if (rings.length > 0) near.push({ solid, rings });
-  }
+  const near = solidsNear(g, [Math.min(eye.x, ex) - BACK_REACH, Math.min(eye.z, ez) - BACK_REACH, Math.max(eye.x, ex) + BACK_REACH, Math.max(eye.z, ez) + BACK_REACH]);
   const within = (rings: (readonly number[])[], x: number, z: number, most: number): boolean => rings.some((ring) => reachOf(x, z, ring) <= most);
   let y = eye.y;
   for (let k = 1; ; k += 1) {
