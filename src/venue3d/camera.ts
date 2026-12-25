@@ -29,8 +29,10 @@
 // that); a step of the buttons or the keys that crosses that first field of
 // view, either way, stops at it, so that as many steps in as steps out that
 // moved the view come back to it, where a wheel's or a pinch's turn goes
-// through it. A zoom out widens it to min(1.5 times it, 90°), and then steps the
-// eye back from the seat, 1.5 m for each zoom step: along the reverse of the
+// through it, and one that starts within 7.5% of it where such a turn left
+// the view starts from it, a whole step. A zoom out widens it to min(1.5
+// times it, 90°), and then steps the eye back from the seat, 1.5 m for each
+// zoom step: along the reverse of the
 // seat's facing, rising 0.3 m for each metre, or higher where that would not
 // clear what stands behind: 0.35 m over the top of each chair, tread, raised
 // floor, table, wall, standing area's floor or decoration within 0.6 m of it
@@ -144,6 +146,8 @@ export interface Look {
   heights: readonly number[];
   /** Stepped back, the turn and the tilt it had as its eye left the seat's; `null` at the seat. */
   aim: readonly [number, number] | null;
+  /** Whether a turn of a wheel or a pinch moved its field of view last, where a step of the buttons or the keys did, or nothing. */
+  loose?: boolean;
 }
 
 /** The field of view, in degrees, that is 60° across at an aspect, held to 40-78°. */
@@ -424,16 +428,19 @@ export function heldLook(l: Look): Look {
 /**
  * A look zoomed by `factor`, in where it is more than 1 and out where it is less: out, its field of view widens to its
  * widest, and then its eye steps back, `BACK_STEP` for each zoom step; in, its eye comes back to the seat's, and then
- * its field of view narrows. A step of the buttons or the keys (`step`) that reaches or crosses the first field of view,
- * either way, stops at it, so that as many steps in as steps out that moved the view bring it back to its first; a
- * wheel's or a pinch's turn goes through it.
+ * its field of view narrows. A step of the buttons or the keys (`step`) starts from the first field of view where it
+ * starts at it, or within 7.5% of it (about a quarter of a step either way) where a wheel's or a pinch's turn moved the
+ * view last (`loose`); else, where it reaches or crosses the first, either way, it stops at it, so that as many steps
+ * in as steps out that moved the view bring it back to its first, though a step in from 90° may land within 7.5% of it;
+ * a wheel's or a pinch's turn goes through it.
  */
 export function zoomedLook(l: Look, factor: number, step?: boolean): Look {
   const widest = fovRange(l.fov0)[1];
   if (l.back > 0 || (factor < 1 && l.fov >= widest - 1e-9)) return heldLook({ ...l, back: l.back - (BACK_STEP * Math.log(factor)) / Math.log(ZOOM_STEP) });
   const off = l.fov - l.fov0;
-  const fov = l.fov / factor;
-  return heldLook({ ...l, fov: step && Math.abs(off) > 1e-9 && (fov - l.fov0) * Math.sign(off) < 1e-9 ? l.fov0 : fov });
+  const near = step && Math.abs(off) < (l.loose ? 0.075 * l.fov0 : 1e-9);
+  const fov = (near ? l.fov0 : l.fov) / factor;
+  return heldLook({ ...l, loose: !step, fov: step && !near && (fov - l.fov0) * off < 1e-9 ? l.fov0 : fov });
 }
 
 /** The angle about Y of the centre line, from the stage's focus through the middle of the points; straight down the chart's y with no stage. */

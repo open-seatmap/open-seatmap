@@ -965,6 +965,75 @@ describe('the view from a seat zooms out past its widest field of view by steppi
     });
   });
 
+  it("a step of the buttons or the keys that starts within 7.5% of the seat's first field of view, where a turn of a wheel or a pinch left it, starts from the first, and takes a whole step from there, where it stopped at the first and moved the view about 0.4° in 260 ms; from farther, a step that crosses the first still stops at it, and so does one from a step's landing within 7.5% of it, so that steps alone come back to it as before: on theatre-50 at Stalls Row A Seat 5, in frames of 758 x 662, 358 x 554 and 400 x 433, where a step in from 90° lands 4.2% wider than the first, 64.0°", async () => {
+    for (const [preset, size] of [
+      ['desktop', DESKTOP],
+      ['phone', [358, 554]],
+      ['panel', [400, 433]],
+    ] as const) {
+      const m = await mounted(THEATRE, { preset, size });
+      ended.push(() => m.view.dispose());
+      const fov0 = seatFov(size[0] / size[1]);
+      const most = Math.min(fov0 * 1.5, 90);
+      /** The view from the seat at its first field of view, flown to from the whole venue. */
+      const first = async (): Promise<void> => {
+        m.view.show('overview');
+        await m.advance(1200);
+        m.view.show('seat', 'S1-A-5');
+        await m.advance(1600);
+        expect(m.camera().fov, preset).toBe(fov0);
+      };
+      /** The field of view after a turn of the wheel of `delta` px from the seat's first, then a step, each landed. */
+      const after = async (delta: number, step: () => unknown): Promise<[number, number]> => {
+        await first();
+        wheel(m.canvas, delta, size[0] / 2, size[1] / 2);
+        await m.advance(400);
+        const wheeled = m.camera().fov;
+        step();
+        await m.advance(400);
+        return [wheeled, m.camera().fov];
+      };
+      for (const [delta, direction, via] of [
+        [5, 1, 'button'],
+        [-5, -1, 'button'],
+        [5, -1, 'key'],
+        [-5, 1, 'key'],
+        [45, 1, 'button'],
+        [-45, -1, 'key'],
+      ] as const) {
+        const what = `${preset}: a turn of ${delta} px, then a step ${direction > 0 ? 'in' : 'out'} by the ${via}`;
+        const [wheeled, stepped] = await after(delta, () => (via === 'key' ? key(m.view, direction > 0 ? '+' : '-') : m.view.zoom(direction)));
+        // The turn moved the view, within 7.5% of its first field of view; the step goes a whole step from the first.
+        expect(wheeled, what).toBeCloseTo(fov0 / Math.exp(-delta * 0.0015), 9);
+        expect(Math.abs(wheeled / fov0 - 1), what).toBeLessThan(0.075);
+        expect(stepped, what).toBeCloseTo(direction > 0 ? fov0 / 1.35 : Math.min(fov0 * 1.35, most), 9);
+      }
+      // From farther than 7.5%, a step toward the first that crosses it stops at it, as before.
+      for (const [delta, direction] of [
+        [60, 1],
+        [-60, -1],
+      ] as const) {
+        const what = `${preset}: a turn of ${delta} px, then a step ${direction > 0 ? 'in' : 'out'}`;
+        const [wheeled, stepped] = await after(delta, () => m.view.zoom(direction));
+        expect(Math.abs(wheeled / fov0 - 1), what).toBeGreaterThan(0.075);
+        expect(stepped, what).toBe(fov0);
+      }
+      // Steps alone, as many in as out, come back to the first exactly, a step in from the widest too, though at
+      // 400 x 433 it lands within 7.5% of the first.
+      for (const out of [1, 2, 3]) {
+        await first();
+        const path: number[] = [];
+        for (const direction of [...Array<-1>(out).fill(-1), ...Array<1>(out).fill(1)]) {
+          m.view.zoom(direction);
+          await m.advance(400);
+          path.push(m.camera().fov);
+        }
+        expect(path[path.length - 1], `${preset}: ${out} out and in, ${path.map((fov) => fov.toFixed(2)).join(' ')}`).toBe(fov0);
+      }
+      m.view.dispose();
+    }
+  });
+
   it('a resize keeps the step back: the eye stays where it stepped to, at the widest field of view of the new picture, its first tilt found again until the buyer turns it', async () => {
     const m = await fromSeat('S1-A-5');
     /** The view moved to a picture of a size and placement, as a host moves it between its frame and its panel. */
