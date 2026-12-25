@@ -359,6 +359,63 @@ describe('the labels', () => {
     }
   });
 
+  it("stepped back from a seat, a held seat's pin is shown only where its floor is not above the eye, which from under it, as from the stalls under a balcony, sees the floor and not the seat: on balcony-2-levels, from Stalls Left Row A Seat 5 and Seat 2 and Stalls Right Row A Seat 5 with a stalls seat and balcony seats held, and from Balcony Left Row B Seat 3 and Balcony Right Row A Seat 4 with stalls seats held, one to five steps out, in frames of 758 x 662 and 358 x 554", async () => {
+    const BALCONY = sample('balcony-2-levels');
+    const state = stateOf(BALCONY);
+    const g = geometryOf(state);
+    const balcony = g.seats.filter((seat) => seat.levelId === 'balcony').map((seat) => seat.id);
+    const cases: [string, string[]][] = [
+      ['SL-A-5', ['SL-A-5', 'BR-A-1']],
+      ['SL-A-2', ['SL-A-2', 'SR-A-3', ...balcony]],
+      ['SR-A-5', ['SR-A-5', ...balcony]],
+      ['BL-B-3', ['BL-B-3', 'SL-A-5', 'SR-A-2', 'SR-B-4']],
+      ['BR-A-4', ['BR-A-4', 'SL-B-3', 'SR-A-5']],
+    ];
+    let below = 0;
+    let above = 0;
+    for (const [preset, size] of [
+      ['desktop', [758, 662]],
+      ['phone', [358, 554]],
+    ] as const) {
+      for (const [from, held] of cases) {
+        const m = await mounted(BALCONY, { preset, size, held, state });
+        ended.push(() => m.view.dispose());
+        m.view.show('seat', from);
+        await m.advance(1600);
+        for (let step = 1; step <= 5; step += 1) {
+          key(m.view, '-');
+          await m.advance(400);
+          const what = `${preset}, from ${from}, ${step} out`;
+          const eye = m.eye();
+          const own = seatOf(g, from);
+          const back = eye.distanceTo(new Vector3(own.x - own.facing[0] * 0.1, own.floor + 1.15, own.z - own.facing[1] * 0.1)) > 1e-6;
+          // Stepped back, the held seats whose pins' points are on the picture: shown where the floor is not above the eye.
+          const expected: [string, number, number][] = [];
+          for (const id of back ? held : []) {
+            const seat = seatOf(g, id);
+            const point = new Vector3(seat.x, seat.floor + 1.05, seat.z);
+            const seen = point.clone().project(m.camera());
+            const [x, y] = drawnAt(m.camera(), point, size[0], size[1]);
+            if (!(seen.z > -1 && seen.z < 1 && x >= 0 && x <= size[0] && y >= 0 && y <= size[1])) continue;
+            if (seat.floor > eye.y) below += 1;
+            else {
+              if (seat.levelId !== seatOf(g, from).levelId) above += 1;
+              expected.push([id, x, y]);
+            }
+          }
+          // Each pin shown stands at the point of a seat expected, and each seat expected has one.
+          const pins = shownLabels(m.view, 'yours').map(labelAt);
+          const whose = pins.map(([x, y]) => expected.find(([, ex, ey]) => Math.hypot(ex - x, ey - y) < 0.01)?.[0] ?? `astray at ${x}, ${y}`);
+          expect(whose.sort(), what).toEqual(expected.map(([id]) => id).sort());
+        }
+        m.view.dispose();
+      }
+    }
+    // Seats seen from under their floor, and seats of the other level seen from over it, were each on the picture.
+    expect(below).toBeGreaterThan(50);
+    expect(above).toBeGreaterThan(5);
+  });
+
   it("under a band's highlight, every other band's captions are at 40%, by the category the map sells a place in, else the chart's; the pin, the stage and the rows' letters stay whole", async () => {
     // mixed-floor: the rows of S1 in band A, the standing area GA1 in band C.
     const MIXED = sample('mixed-floor');

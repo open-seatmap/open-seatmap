@@ -5,7 +5,9 @@
 // stepped back from the seat's own, where the seat's own chair is drawn.
 //
 //   yours     the host's word for the buyer's seat, 1.05 m over its floor;
-//             of several that overlap, the most recently held one's
+//             of several that overlap, the most recently held one's; from
+//             a seat, none whose floor is above the eye, which from under
+//             it, as from the stalls under a balcony, sees the floor
 //   tooltip   what the host says of the seat under a mouse, over it, or
 //             under it near the picture's top edge
 //   stage     the host's word for the stage, at the top of its proscenium,
@@ -100,7 +102,9 @@ export function labelSpots(s: LabelScene): LabelSpot[] {
     const at = screenOf(point, s.camera, s.w, s.h);
     if (at !== null && at.x >= 0 && at.x <= s.w && at.y >= 0 && at.y <= s.h) spots.push({ key, kind, parts: parts.filter((part) => part !== ''), x: at.x, y: at.y, alpha });
   };
-  const over = (seat: GeoSeat | undefined, up: number): Vector3 | null => (seat !== undefined && s.shown(seat.levelId) ? new Vector3(seat.x, seat.floor + up, seat.z) : null);
+  // Stepped back, a seat whose floor is above the eye is seen from under that floor, which hides it: a balcony's seat
+  // from the stalls under it.
+  const over = (seat: GeoSeat | undefined, up: number): Vector3 | null => (seat !== undefined && s.shown(seat.levelId) && (!s.back || seat.floor <= s.camera.position.y) ? new Vector3(seat.x, seat.floor + up, seat.z) : null);
   for (const id of [...s.held].reverse()) {
     const point = over(s.seats.get(id), 1.05);
     if (point !== null) put(`yours:${id}`, 'yours', [s.words.yours], point);
