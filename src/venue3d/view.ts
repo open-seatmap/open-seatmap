@@ -274,7 +274,8 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
   let wanted: { mode: 'overview' | 'seat'; id: string | undefined } | null = null;
   let house = 1;
   let hover: string | null = null;
-  let hoverAt: [number, number] = [0, 0];
+  /** Where the mouse is in the page while it is over the canvas, and whether a button of it is held; `null` while it is not over it. */
+  let mouse: { x: number; y: number; pressed: boolean } | null = null;
   let active = true;
   let seen = true;
   let gone = false;
@@ -450,6 +451,9 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     clearTimeout(settleTimer);
     if (scene === null || cam === null || trip !== null) return;
     place(poseOf(cam));
+    // Under a still mouse, a resize, a placement, a landing or a build moves what is under it: the seat a click there
+    // takes is hovered now, not at the mouse's next move.
+    rehover();
     // The scene is handed the camera's view before its chairs are sorted for it: the view from a seat sorts them by
     // what the eye sees, and a flight that is a cut, where motion is reduced, lands before a frame has handed it over.
     paint();
@@ -790,24 +794,41 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
   }, { buttons: 'any' });
   canvas.addEventListener('wheel', () => (wheelTurn = undefined), on);
   for (const lifted of ['pointerup', 'pointercancel'] as const) canvas.addEventListener(lifted, () => (gesturing = false), on);
+  /** Where a mouse over the canvas is in the page, and whether a button of it is held. */
+  const tracked = (event: PointerEvent): void => {
+    if (event.pointerType === 'mouse') mouse = { x: event.clientX, y: event.clientY, pressed: event.buttons !== 0 };
+  };
+  for (const type of ['pointerenter', 'pointerdown', 'pointerup'] as const) canvas.addEventListener(type, tracked, on);
   canvas.addEventListener(
     'pointermove',
     (event) => {
+      tracked(event);
       if (event.pointerType !== 'mouse' || event.buttons !== 0) return;
-      const box = canvas.getBoundingClientRect();
-      hoverAt = [event.clientX - box.left, event.clientY - box.top];
-      if (hoverFrame === 0) hoverFrame = win.requestAnimationFrame(() => hovered(picked(...hoverAt, false, false)?.seat.id ?? null));
+      if (hoverFrame === 0) hoverFrame = win.requestAnimationFrame(rehover);
     },
     on,
   );
   canvas.addEventListener(
     'pointerleave',
     () => {
+      mouse = null;
       win.cancelAnimationFrame(hoverFrame);
       hovered(null);
     },
     on,
   );
+  /**
+   * The seat under a mouse over the canvas with no button held, hovered: the point is read against where the canvas
+   * is in the page now, which a resize may have moved under a still mouse, as a click's is, so that the seat hovered
+   * is the seat a click there takes.
+   */
+  function rehover(): void {
+    win.cancelAnimationFrame(hoverFrame);
+    hoverFrame = 0;
+    if (mouse === null || mouse.pressed) return;
+    const box = canvas.getBoundingClientRect();
+    hovered(picked(mouse.x - box.left, mouse.y - box.top, false, false)?.seat.id ?? null);
+  }
   function hovered(id: string | null): void {
     hoverFrame = 0;
     if (id === hover) return;

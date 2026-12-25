@@ -10,7 +10,7 @@ import { generateArena } from '../samples/arena';
 import { orbitPose } from './camera';
 import { pickSeat, pitchOf, seatBoxSteps, seatBoxes, seatPoint } from './picking';
 import { seatOf, stateOf } from './scene-rig.test';
-import { drag, drawnAt, fittedOf, geometryOf, mounted, pointer, tap } from './view-rig.test';
+import { drag, drawnAt, fittedOf, geometryOf, key, mounted, pointer, tap } from './view-rig.test';
 
 vi.mock('three', async (importOriginal) => {
   const three = await importOriginal<typeof import('three')>();
@@ -107,6 +107,82 @@ describe('picking', () => {
     pointer(m.canvas, 'pointermove', 3, at.x + 1, at.y, { pointerType: 'mouse', buttons: 0 });
     await m.advance(50);
     expect(m.heard.hovers).toEqual(['S1-C-5']);
+  });
+
+  it('under a still mouse, a resize, a placement and a camera that settles hover again the seat a click at that point takes, read against where the canvas is in the page now; a mouse gone from the canvas, or with a button held, hovers nothing anew', async () => {
+    const state = stateOf(THEATRE);
+    const g = geometryOf(state);
+    const m = await mounted(THEATRE, { preset: 'desktop', state });
+    ended.push(() => m.view.dispose());
+    // Where the canvas is in the page, and its size, as a host's frame places it.
+    let box = new DOMRect(0, 0, 1280, 800);
+    const rect = vi.spyOn(m.canvas, 'getBoundingClientRect').mockImplementation(() => box);
+    ended.push(() => rect.mockRestore());
+    const sized = (width: number, left: number): void => {
+      box = new DOMRect(left, 0, width, 800);
+      Object.defineProperty(m.view.element, 'clientWidth', { configurable: true, get: () => width });
+    };
+    const hovered = (): string | null => m.heard.hovers[m.heard.hovers.length - 1] ?? null;
+    /** The seat a click of the mouse at a point of the page takes, `null` for none. */
+    const clicked = (x: number, y: number): string | null => {
+      const before = m.heard.taps.length;
+      tap(m.canvas, x, y, 'mouse');
+      return m.heard.taps.length > before ? (m.heard.taps[m.heard.taps.length - 1]?.[0] ?? null) : null;
+    };
+    const desktop = { preset: 'desktop', insets: { top: 128, right: 24, bottom: 64, left: 24 } } as const;
+    const at = m.view.project('S1-C-5');
+    if (at === null) throw new Error('S1-C-5 is off the screen');
+    // The mouse, still from here on but for its button, over Row C Seat 5.
+    const point: [number, number] = [at.x, at.y];
+    pointer(m.canvas, 'pointermove', 3, ...point, { pointerType: 'mouse', buttons: 0 });
+    await m.advance(50);
+    expect([m.heard.hovers, clicked(...point)]).toEqual([['S1-C-5'], 'S1-C-5']);
+    // The frame narrows to 1,100 px and the canvas moves 40 px to the right in the page: the venue is fitted again,
+    // and the mouse is over Seat 6, which a click there takes. Where the mouse was in the canvas before is Seat 7 now.
+    sized(1100, 40);
+    m.view.resize();
+    await m.advance(50);
+    expect([hovered(), clicked(...point)]).toEqual(['S1-C-6', 'S1-C-6']);
+    expect(pickSeat(at.x, at.y, false, m.camera(), 1100, 800, g.seats, seatBoxes(g.seats), () => true)?.seat.id).toBe('S1-C-7');
+    // With picking off a click takes no seat, and none is hovered; with it on again, Seat 6 is.
+    m.view.setPlacement({ ...desktop, picking: false });
+    await m.advance(50);
+    expect([hovered(), clicked(...point)]).toEqual([null, null]);
+    m.view.setPlacement({ ...desktop, picking: true });
+    await m.advance(50);
+    expect(hovered()).toBe('S1-C-6');
+    // A zoom by a key, once its flight lands and the camera settles: the seat under the mouse then, Row B Seat 6; and
+    // Seat 6 of Row C again once the view flies back to the fit.
+    key(m.view, '+');
+    await m.advance(500);
+    expect([hovered(), clicked(...point)]).toEqual(['S1-B-6', 'S1-B-6']);
+    key(m.view, 'Home');
+    await m.advance(1000);
+    expect([hovered(), clicked(...point)]).toEqual(['S1-C-6', 'S1-C-6']);
+    // A mouse gone from the canvas hovers nothing, and a resize hovers nothing anew.
+    m.canvas.dispatchEvent(new PointerEvent('pointerleave', { pointerId: 3, pointerType: 'mouse', clientX: 1400, clientY: 400 }));
+    expect(hovered()).toBeNull();
+    const gone = m.heard.hovers.length;
+    sized(1280, 0);
+    m.view.resize();
+    await m.advance(50);
+    expect(m.heard.hovers).toHaveLength(gone);
+    // Back over the canvas, the next resize hovers the seat under it; with its button held, as in a drag, a resize
+    // hovers nothing anew until it is lifted.
+    m.canvas.dispatchEvent(new PointerEvent('pointerenter', { pointerId: 3, pointerType: 'mouse', clientX: point[0], clientY: point[1] }));
+    m.view.resize();
+    await m.advance(50);
+    expect([hovered(), clicked(...point)]).toEqual(['S1-C-5', 'S1-C-5']);
+    pointer(m.canvas, 'pointerdown', 3, ...point, { pointerType: 'mouse', buttons: 1 });
+    const pressed = m.heard.hovers.length;
+    sized(1100, 40);
+    m.view.resize();
+    await m.advance(50);
+    expect(m.heard.hovers).toHaveLength(pressed);
+    pointer(m.canvas, 'pointerup', 3, ...point, { pointerType: 'mouse', buttons: 0 });
+    m.view.resize();
+    await m.advance(50);
+    expect([hovered(), clicked(...point)]).toEqual(['S1-C-6', 'S1-C-6']);
   });
 
   it('with no box hit, a mouse means the nearest seat within 20 px and a finger the nearest within max(22 px, half the pitch)', async () => {
