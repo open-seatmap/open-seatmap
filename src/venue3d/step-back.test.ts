@@ -18,7 +18,7 @@ import { lookEye, seatLook } from './camera';
 import { CHAIR_TOP } from './chair';
 import { buildVenueGeometry, type GeoSeat, type GeoTread, type VenueGeometry } from './geometry';
 import { resolveHeights } from './heights';
-import { sample, seatOf, stateOf } from './scene-rig.test';
+import { frontAndBack, sample, seatOf, stateOf } from './scene-rig.test';
 
 /** How clear of everything the eye keeps, from 0.5 m back on; nearer the seat, that share of it the way back has come of 0.5 m. */
 const CLEAR = 0.3;
@@ -287,6 +287,30 @@ describe('the stepped-back eye of the view from a seat keeps clear of what the s
         expect(lookEye({ ...look, back: look.backMost }).y, `${what}, ${id}`).toBeLessThan(floor.floor - 0.35);
       }
     }
+  });
+
+  it("on two sections in a row, the one behind raised 1.5 m on its own, every seat, the front section's eyes over its parapet and rows; read before that section is, its way went through that parapet, and the view finds it again once the section is read (view.test.ts); where it stands at its level's floor, as every section of the arena does, a section read changes no seat's way", () => {
+    const whole = stateOf(frontAndBack(150));
+    const g = buildVenueGeometry(whole, resolveHeights(whole));
+    expect(sweep(g)).toEqual([]);
+    const ways = (state: typeof whole, ids: (id: string) => boolean): string[] => {
+      const built = buildVenueGeometry(state, resolveHeights(state));
+      return built.seats.filter((seat) => ids(seat.id)).map((seat) => {
+        const look = seatLook(seat, built, DESKTOP[0], DESKTOP[1], NO_INSETS);
+        return `${seat.id} ${look.backMost} ${look.heights.join(' ')}`;
+      });
+    };
+    const front = (state: typeof whole): typeof whole => ({ ...state, sections: { F: state.sections.F } });
+    expect(ways(front(whole), (id) => id.startsWith('F-'))).not.toEqual(ways(whole, (id) => id.startsWith('F-')));
+    const flat = stateOf(frontAndBack());
+    expect(ways(front(flat), (id) => id.startsWith('F-'))).toEqual(ways(flat, (id) => id.startsWith('F-')));
+    const arena = stateOf(generateArena());
+    const read = Object.keys(arena.sections).filter((_, k) => k % 2 === 0);
+    const some = (id: string): boolean => read.some((section) => id.startsWith(`${section}-`)) && Number(id.replace(/\D/g, '')) % 53 === 0;
+    const half = { ...arena, sections: Object.fromEntries(read.map((id) => [id, arena.sections[id]])) };
+    const unread = ways(half, some);
+    expect(unread.length).toBeGreaterThan(100);
+    expect(unread).toEqual(ways(arena, some));
   });
 
   it('on the other samples, every seat, and on the arena, a seat in every 97, each eye climbing at most 1 m a metre from the seat on', () => {

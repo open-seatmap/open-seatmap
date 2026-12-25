@@ -8,10 +8,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PickerState } from '../picker/index';
 import { rig, sample } from '../picker/rig.test';
 import { generateArena } from '../samples/arena';
-import { orbitPose } from './camera';
+import { lookEye, orbitPose, seatLook } from './camera';
 import { PICTURE_DRAWS, gpu, lastRenderer } from './gl-rig.test';
 import { mountVenueView } from './index';
-import { COLOURS, expectColour, house, instanceSeats, named, stateOf } from './scene-rig.test';
+import { COLOURS, expectColour, frontAndBack, house, instanceSeats, named, seatOf, stateOf } from './scene-rig.test';
 import { resolveHeights } from './heights';
 import { INSETS, T0, WORDS, drag, expectAt, fittedOf, geometryOf, instancesOf, key, mounted, pointer, type Mounted } from './view-rig.test';
 import { sampleSteps } from './view';
@@ -515,6 +515,75 @@ describe('the view', () => {
     expect(m.view.inspect().mode).toBe('seat');
     await m.advance(1000);
     expect(m.view.inspect().mode).toBe('overview');
+  });
+
+  it("the view from a seat finds its way back again on the venue built once a section behind it is read: section B, raised 1.5 m on its own, read after Seat 2 of section F's first row stepped back 6 m, the eye flies up to the new way from the frame drawn last, with no jump, and keeps to it on the way in, where it kept the way found before, which went through B's parapet 2.55 m back; with B at its level's floor, the read moves the eye not at all", async () => {
+    for (const elevation of [150, undefined]) {
+      const chart = frontAndBack(elevation);
+      const whole = stateOf(chart);
+      const g = geometryOf(whole);
+      const look = seatLook(seatOf(g, 'F-1-2'), g, 758, 662, INSETS.desktop);
+      const before = seatLook(seatOf(geometryOf(split(chart, ['F'])), 'F-1-2'), geometryOf(split(chart, ['F'])), 758, 662, INSETS.desktop);
+      expect(look.backMost).toBe(6);
+      const m = await mounted(chart, { preset: 'desktop', size: [758, 662], state: split(chart, ['F']) });
+      ended.push(() => m.view.dispose());
+      m.view.show('seat', 'F-1-2');
+      await m.advance(1600);
+      for (let k = 0; k < 6; k += 1) {
+        m.view.zoom(-1);
+        await m.advance(400);
+      }
+      // 6 m back on the way found with B unread.
+      expectAt(m.eye(), lookEye({ ...before, back: 6 }));
+      const from = m.gl.drawn.length;
+      m.update(whole);
+      await m.advance(3000);
+      // On the way found again: 0.28 m higher with B raised, where it is through B's rows; each frame on the way to it
+      // no farther than 2 cm from the one before, the first from the last before the build.
+      expectAt(m.eye(), lookEye({ ...look, back: 6 }));
+      const eyes = m.gl.drawn.slice(from - 1).map((frame) => frame.eye);
+      const steps = eyes.slice(1).map((eye, k) => eye.distanceTo(eyes[k] as Vector3));
+      expect(Math.max(...steps), `B raised ${elevation ?? 0} cm`).toBeLessThan(elevation === undefined ? 1e-12 : 0.05);
+      expect(lookEye({ ...look, back: 6 }).y - lookEye({ ...before, back: 6 }).y).toBeCloseTo(elevation === undefined ? 0 : 0.28, 2);
+      // Back in to the seat, a step at a time: every frame on that way.
+      for (let k = 0; k < 4; k += 1) {
+        m.view.zoom(1);
+        for (let at = 0; at < 400; at += 16) {
+          await m.advance(16);
+          const eye = m.eye();
+          const back = (eye.x - look.eye.x) * look.away[0] + (eye.z - look.eye.z) * look.away[1];
+          expect(Math.abs(eye.y - lookEye({ ...look, back }).y), `${back.toFixed(2)} m back, B raised ${elevation ?? 0} cm`).toBeLessThan(1e-9);
+        }
+      }
+      expectAt(m.eye(), look.eye);
+      m.view.dispose();
+    }
+    // Built again while a step flies in along the way found before, to Seat 2 of F's second row from 1.5 m back, where
+    // the two ways part from the seat on: from the frame drawn last before the build, on a straight line to the seat's
+    // eye, never on along the way found before.
+    const chart = frontAndBack(150);
+    const g = geometryOf(stateOf(chart));
+    const m = await mounted(chart, { preset: 'desktop', size: [758, 662], state: split(chart, ['F']) });
+    ended.push(() => m.view.dispose());
+    m.view.show('seat', 'F-2-2');
+    await m.advance(1600);
+    for (let k = 0; k < 3; k += 1) {
+      m.view.zoom(-1);
+      await m.advance(400);
+    }
+    const old = m.scene();
+    m.view.zoom(1);
+    await m.advance(64);
+    m.update(stateOf(chart));
+    await m.advance(600);
+    const frames = m.gl.drawn;
+    const last = frames.map((frame) => frame.scene).lastIndexOf(old);
+    const [from, to] = [frames[last]?.eye ?? new Vector3(), seatLook(seatOf(g, 'F-2-2'), g, 758, 662, INSETS.desktop).eye];
+    const after = frames.slice(last + 1).map((frame) => frame.eye);
+    expect(after.length).toBeGreaterThan(5);
+    expect(from.distanceTo(to)).toBeGreaterThan(0.5);
+    for (const eye of after) expect(eye.clone().sub(from).cross(to.clone().sub(from)).length() / to.distanceTo(from), eye.toArray().join(' ')).toBeLessThan(1e-9);
+    expectAt(m.eye(), to);
   });
 
   it('dispose frees the scene, then calls renderer.dispose() and forceContextLoss() once', async () => {

@@ -6,8 +6,12 @@
 //   turn of the event loop between them, so that the page never waits long. It is built again,
 //   the same way, when the state has a section the built venue does not, as
 //   a split chart's does once a section is read; the old scene is drawn until
-//   the new one is done. Nothing is thrown at the host: a build that fails is
-//   `onFailure('BUILD_FAILED')`.
+//   the new one is done. The view from a seat the camera is at or flies to
+//   then finds its way back again (`stepBack`), as a section read may stand
+//   behind it at a height of its own, which it does not have unread: where
+//   that moves the eye, or a zoom flies along the old way, the eye flies to
+//   the new way from the frame drawn last. Nothing is thrown at the host: a
+//   build that fails is `onFailure('BUILD_FAILED')`.
 // - A frame is drawn only when something drawn changed, the camera moved, a
 //   flight runs or a held seat's ring pulses, while a drag or a pinch is
 //   under way and the frame watch still judges the device (below), or, while
@@ -68,7 +72,7 @@
 import { Box3, MathUtils, PerspectiveCamera, Plane, Raycaster, Vector2, Vector3, WebGLRenderer, type InstancedMesh, type Material } from 'three';
 import { DOTS_FROM_PX, createGestures, seatStates, type CameraPreset, type PickerState, type PickerStore, type SeatDrawState, type VenueInsets, type VenueView, type VenueViewOptions } from '../picker/index';
 import { CHAIR_TOP } from './chair';
-import { NEAREST_M, ZOOM_STEP, centreLine, dollyRange, fitOrbit, fitPoints, fitSteps, heldLook, heldOrbit, lookFlight, lookPose, orbitPose, placeCamera, seatFov, seatLook, zoomedLook, type Look, type Orbit, type Pose } from './camera';
+import { NEAREST_M, ZOOM_STEP, centreLine, dollyRange, fitOrbit, fitPoints, fitSteps, heldLook, heldOrbit, lookEye, lookFlight, lookPose, orbitPose, placeCamera, seatFov, seatLook, stepBack, zoomedLook, type Look, type Orbit, type Pose } from './camera';
 import { FLIGHT_MS, RAISE, easeInOut, easeOut, flight } from './flight';
 import { geometrySteps, type GeoSeat, type VenueGeometry } from './geometry';
 import { resolveHeights } from './heights';
@@ -772,6 +776,21 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     viewKey = '';
     // The fit the build made, unless the view's size or placement changed since.
     fitted = b.fit.w === w && b.fit.h === h && b.fit.placement === placement ? b.fit.orbit : fit();
+    // The view from a seat the camera is at or flies to finds its way back again on the venue built now, where a section
+    // read since stands behind it at a height of its own, which it did not have unread: where that moves the eye, or a
+    // zoom flies along the way found before, the eye flies to the new way from the frame drawn last, its step back held
+    // to the new reach; else the new way is kept for its next step.
+    const to = dest();
+    if (to?.mode === 'seat') {
+      const next: Cam = { ...to, look: heldLook({ ...to.look, ...stepBack(to.look.eye, to.look.away, b.geometry) }) };
+      if (`${next.look.backMost}${next.look.heights}` !== `${to.look.backMost}${to.look.heights}`) {
+        if (trip?.look || !lookEye(next.look).equals(lookEye(to.look))) {
+          halt();
+          fly(next, FLIGHT_MS.step, easeOut);
+        } else if (trip !== null) trip.to = next;
+        else cam = next;
+      }
+    }
     if (cam === null && fitted !== null) {
       cam = { mode: 'overview', orbit: fitted };
       const first = !introduced;

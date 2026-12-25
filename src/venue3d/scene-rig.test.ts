@@ -64,6 +64,36 @@ export function house(rows: number, side: number, centre: number, pitch: number,
 }
 
 /**
+ * Two sections in a row, read as a reader reads a chart: a stage 12 m wide, then section `F` of 4 rows and behind it
+ * section `B` of 6, each row of 3 seats 55 cm apart (`F-<row>-<seat>`, `B-<row>-<seat>`), the rows 90 cm apart; `B`
+ * raised `elevation` cm on its own, where it is given, so that it stands at its level's floor until it is read.
+ */
+export function frontAndBack(elevation?: number): Chart {
+  const rows = (id: string, from: number, count: number) =>
+    Array.from({ length: count }, (_, r) => ({ id: `${id}-${r + 1}`, label: String(r + 1), seats: [-55, 0, 55].map((x, s) => ({ id: `${id}-${r + 1}-${s + 1}`, label: String(s + 1), x, y: from + r * 90, rank: 1, flags: [] })) }));
+  const json = {
+    schemaVersion: 1,
+    name: 'Front and back',
+    units: 'cm',
+    categories: [{ id: 'A', name: 'A', color: '#1F6FEB' }],
+    levels: [
+      {
+        id: 'main',
+        name: 'Main',
+        shapes: [{ kind: 'stage', points: [[-600, -650], [600, -650], [600, -50], [-600, -50]] }],
+        sections: [
+          { id: 'F', name: 'Front', defaultCategory: 'A', rows: rows('F', 200, 4) },
+          { id: 'B', name: 'Back', defaultCategory: 'A', ...(elevation === undefined ? {} : { ext: { elevation } }), rows: rows('B', 560, 6) },
+        ],
+      },
+    ],
+  };
+  const read = parseChartBytes(new TextEncoder().encode(JSON.stringify(json)));
+  if (read.chart === null) throw new Error('the two sections are not a valid chart');
+  return read.chart;
+}
+
+/**
  * The state of a store that has read every section of a chart: every section and table has its own entry in
  * `taken`, the seats `taken` names for it or none, but for the places `unknown` names, which have none.
  */
