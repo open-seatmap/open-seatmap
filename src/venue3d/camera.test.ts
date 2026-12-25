@@ -12,7 +12,7 @@ import { CHAIR_TOP } from './chair';
 import type { VenueGeometry } from './geometry';
 import { captionAnchors, stagePoint } from './labels';
 import { sample } from '../picker/rig.test';
-import { seatOf, stateOf } from './scene-rig.test';
+import { instanceSeats, named, seatOf, stateOf } from './scene-rig.test';
 import { INSETS, SIZES, drag, drawnAt, expectAt, fittedOf, geometryOf, key, labelAt, mounted, pointer, shownLabels, wheel } from './view-rig.test';
 
 vi.mock('three', async (importOriginal) => {
@@ -702,6 +702,42 @@ describe('the view from a seat zooms out past its widest field of view by steppi
     }
     expect(frames).toBeGreaterThan(60);
     expect(m.eye().toArray()).toEqual(look.eye.toArray());
+  });
+
+  it('as many turns of the wheel in as out, past the widest field of view, bring the eye back to the seat\'s own exactly: the seat\'s own chair hidden again, the next turn in narrowing the view, and no frame drawn while it is idle, 1, 2, 3 and 5 turns of 100 px and of 48', async () => {
+    const own = ownEye('S1-A-5');
+    const [x, y] = [DESKTOP[0] / 2, DESKTOP[1] / 2];
+    for (const delta of [100, 48]) {
+      for (const turns of [1, 2, 3, 5]) {
+        const what = `${turns} turns of ${delta} px`;
+        const m = await mounted(THEATRE, { preset: 'desktop', size: DESKTOP, held: ['S1-A-5'] });
+        ended.push(() => m.view.dispose());
+        m.view.show('seat', 'S1-A-5');
+        await m.advance(1600);
+        await steps(m, 2, () => m.view.zoom(-1));
+        const widest = m.camera().fov;
+        for (let k = 0; k < turns; k += 1) {
+          wheel(m.canvas, delta, x, y);
+          await m.advance(400);
+        }
+        expect(backOf(m.eye(), 'S1-A-5'), what).toBeGreaterThan(0.3);
+        for (let k = 0; k < turns; k += 1) {
+          wheel(m.canvas, -delta, x, y);
+          await m.advance(400);
+        }
+        await m.advance(1000);
+        expect(m.eye().toArray(), what).toEqual(own.toArray());
+        // At the seat's own eye, the seat's own chair is left out again, and so is its ring, which pulses.
+        expect(named(m.scene(), 'chairs:').flatMap((mesh) => instanceSeats(mesh, g)).map((seat) => seat.id), what).not.toContain('S1-A-5');
+        const frames = m.view.inspect().frames;
+        await m.advance(2000);
+        expect(m.view.inspect().frames - frames, what).toBe(0);
+        wheel(m.canvas, -delta, x, y);
+        await m.advance(400);
+        expect(m.camera().fov, what).toBeLessThan(widest - 1);
+        m.view.dispose();
+      }
+    }
   });
 
   it("stepped back, it looks at the point the seat's view looks at, as the buyer turned it: the stage point its first look aims at, carried along the way the seat's view looks", async () => {

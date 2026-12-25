@@ -79,6 +79,8 @@ export const BACK_MARGIN = 0.5;
 export const BACK_REACH = 0.6;
 export const BACK_CLEAR = 0.35;
 export const BACK_SAMPLE = 0.05;
+/** The least step back that is one, in metres. */
+export const BACK_SNAP = 1e-6;
 /** A chair as `chair.ts` makes it, from the middle of its pan: how far it reaches behind its seat, ahead of it and to either side, in metres. */
 const CHAIR_BEHIND = 0.45;
 const CHAIR_AHEAD = 0.25;
@@ -345,10 +347,15 @@ export function dollyRange(fov: number, h: number, spacing: number, fitted: numb
 /** An orbit with its angles held to their limits and its distance to `range`. */
 export const heldOrbit = (o: Orbit, range: readonly [number, number]): Orbit => ({ ...o, az: clamp(o.az, -AZIMUTH, AZIMUTH), polar: clamp(o.polar, POLAR[0], POLAR[1]), dist: clamp(o.dist, range[0], range[1]) });
 
-/** A look with its turn and tilt held to their limits, its step back to its reach, and its field of view to its range: its widest while it is stepped back. */
+/**
+ * A look with its turn and tilt held to their limits, its step back to its reach, and its field of view to its range:
+ * its widest while it is stepped back. A step back of less than `BACK_SNAP` is none: as many turns of a wheel in as
+ * out leave a remainder of the order of 1e-16 m, which would keep the eye off the seat's own.
+ */
 export function heldLook(l: Look): Look {
   const [least, most] = fovRange(l.fov0);
-  const back = clamp(l.back, 0, l.backMost);
+  const held = clamp(l.back, 0, l.backMost);
+  const back = held < BACK_SNAP ? 0 : held;
   return { ...l, yaw: clamp(l.yaw, -YAW, YAW), pitch: clamp(l.pitch, PITCH[0], PITCH[1]), back, fov: back > 0 ? most : clamp(l.fov, least, most) };
 }
 
