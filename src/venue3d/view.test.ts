@@ -237,6 +237,52 @@ describe('the view', () => {
     expect(m.gl.drawn.length).toBeGreaterThan(drawn);
   });
 
+  it("over the whole venue, a state handed over draws a frame only where something a label says comes from changed: none for the hold's clock (the time left, busy), one for what is free, the map or a question of the host's; none in the view from a seat", async () => {
+    const held = ['S1-C-5'];
+    const m = await mounted(THEATRE, { preset: 'panel', reduced: true, held });
+    ended.push(() => m.view.dispose());
+    const frames = (): number => m.view.inspect().frames;
+    // Where motion is reduced the held seat's ring does not pulse: idle, the view draws nothing.
+    await m.advance(1000);
+    const idle = frames();
+    await m.advance(2000);
+    expect(frames()).toBe(idle);
+    // The hold's clock: a state a second, each with only the time left and busy changed.
+    const base: PickerState = { ...m.state(), remainingSeconds: 300, busy: false };
+    for (const [remainingSeconds, busy] of [
+      [300, false],
+      [299, true],
+      [298, false],
+      [297, false],
+    ] as const) {
+      m.update({ ...base, remainingSeconds, busy }, held);
+      await m.advance(1000);
+    }
+    expect(frames()).toBe(idle);
+    // What a caption says is free: one frame.
+    m.update({ ...base, remainingSeconds: 296, free: { S1: { standard: 4 } } }, held);
+    await m.advance(1000);
+    expect(frames()).toBe(idle + 1);
+    const free = m.state().free;
+    // The map, whose overlay sells S2 in another band (no band is highlighted, so no chair changes), and a question of
+    // the host's about a seat (the tooltip leaves out the seat's state while it is open): one frame each.
+    const map = { state: 'on_sale', chartHash: '', chartPath: '/chart.json', categories: {}, rules: { holdSeconds: 600, maxSeatsPerOrder: 10 }, overlay: { sections: { S2: 'C' } } } as unknown as PickerState['map'];
+    m.update({ ...base, free, map }, held);
+    await m.advance(1000);
+    expect(frames()).toBe(idle + 2);
+    m.update({ ...base, free, map, awaitingHost: { kind: 'seat', seatId: 'S1-C-6', flags: [], rule: 'reserved' } }, held);
+    await m.advance(1000);
+    expect(frames()).toBe(idle + 3);
+    // From a seat no label is shown: what is free draws nothing there.
+    m.view.show('seat', 'S1-C-5');
+    await m.advance(1000);
+    expect(m.view.inspect().mode).toBe('seat');
+    const seated = frames();
+    m.update({ ...m.state(), free: { S1: { standard: 3 } } }, held);
+    await m.advance(1000);
+    expect(frames()).toBe(seated);
+  });
+
   it('the house lights fall to 35% in the seat view and come back on the way out', async () => {
     const m = await mounted(THEATRE, { preset: 'panel' });
     ended.push(() => m.view.dispose());

@@ -64,9 +64,9 @@ async function open(page: Page, query: string): Promise<void> {
 
 /**
  * Waits for the 3D view's first frame, then until its camera stands still: the same mode, field of view, turn and tilt,
- * and the same place on the screen for the chart's first seat, for a second, and then for a frame or two more. With a
- * hold, the time left changes the state every second, and the labels are drawn again for it: frames come, the camera
- * does not move.
+ * and the same place on the screen for the chart's first seat, for a second, and then for a frame or two more. It waits
+ * on the camera, not on the frames: over the whole venue a frame still comes for a state that changes what a label
+ * says (what is free), and the camera does not move for it.
  */
 async function settled(page: Page): Promise<void> {
   await expect(page.locator(`${VIEW}[data-ready]`)).toBeVisible({ timeout: 30_000 });
@@ -473,7 +473,8 @@ test('no frame is drawn while idle, and under reduced motion the pulse ring adds
   await page.waitForTimeout(1000);
   expect((await inspect(page)).frames).toBe(idle);
   // A seat held, over the whole venue, its ring on the floor: under reduced motion, a frame only for a change of the
-  // state (the labels' words, the time left), none for the ring.
+  // state that changes what a label says (what is free), none for the ring and none for the time left, which changes the
+  // state every second.
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await hold(page, 'S1-C-5');
   await page.evaluate(() => (window.demo as unknown as Demo).view()?.show('overview'));

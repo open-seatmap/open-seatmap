@@ -11,9 +11,11 @@
 // - A frame is drawn only when something drawn changed, the camera moved, a
 //   flight runs or a held seat's ring pulses, while a drag or a pinch is
 //   under way and the frame watch still judges the device (below), or, while
-//   the labels are shown, when the host hands over a state (a caption's words
-//   come from it); none while the view is inactive, off the screen or in a
-//   hidden tab. `onReady()` follows the first frame drawn.
+//   the labels are shown, when the host hands over a state in which what
+//   their words come from changed (what is free, the map, the chart, the
+//   categories), never for the time left alone; none while idle, while the
+//   view is inactive, off the screen or in a hidden tab. `onReady()` follows
+//   the first frame drawn.
 // - It opens, through the store it is handed, each section and table that is
 //   in the picture, at its floor or at its chairs' tops, where its seats are
 //   drawn `DOTS_FROM_PX` apart or more, and in the view from a seat each one
@@ -96,6 +98,14 @@ const HEIGHTS = [0, CHAIR_TOP] as const;
 const NEAR_M = 5;
 /** What each arrow key turns by: a turn left and a tilt up. */
 const ARROWS: Readonly<Record<string, readonly [number, number]>> = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
+/**
+ * The fields of the state the labels' words and places come from, which may change no chair: the chart's index (the
+ * places, the stage's name), the map (its overlay's bands), what is free, the categories' names and prices, the
+ * sections read (their rows' letters), the level shown, the band highlighted (the captions of the others are faint,
+ * where every chair may be taken) and a question of the host's (the tooltip leaves out its seat's state while it is
+ * open). The store keeps each the same while it does not change; no label says the time left.
+ */
+const LABELLED_FROM = ['index', 'map', 'free', 'categories', 'sections', 'level', 'highlight', 'awaitingHost'] as const satisfies readonly (keyof PickerState)[];
 
 type Cam = { mode: 'overview'; orbit: Orbit } | { mode: 'seat'; look: Look; id: string };
 type Shown = PickerState & { highlight?: string | null; focused?: string | null };
@@ -852,6 +862,7 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
     element: root,
     update(next, nextHeld) {
       const before = [...shownLevels()].join(' ');
+      const was = state;
       state = next;
       held = nextHeld;
       states = seatStates(next, nextHeld);
@@ -861,9 +872,11 @@ export function createVenueView(element: HTMLElement, store: Pick<PickerStore, '
         place(poseOf(cam));
         sync();
       }
-      // While the labels are shown, every state is a frame owed: a caption's words (what is free, a price) and its
-      // place's band come from the state, and change no chair.
-      if (paint() || labelled()) request();
+      // While the labels are shown, a frame is owed too for a change of what their words and places come from, which
+      // changes no chair: a caption's words (what is free, a price) and its place's band. None for the hold's clock,
+      // whose state a second changes only the time left, which no label says.
+      const said = labelled() && LABELLED_FROM.some((field) => next[field] !== was[field]);
+      if (paint() || said) request();
     },
     setPlacement(next) {
       placement = next;
