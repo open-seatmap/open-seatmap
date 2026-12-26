@@ -66,11 +66,15 @@ const CUSTOM: readonly (readonly [keyof PickerTheme, string])[] = [
   ['seatPending', '--sp-seat-pending'],
   ['sectionStroke', '--sp-section-stroke'],
   ['focusRing', '--sp-focus-ring'],
+  ['textMuted', '--sp-text-muted'],
+  ['seatTakenFill', '--sp-seat-taken-fill'],
+  ['stageFill', '--sp-stage-fill'],
+  ['stageText', '--sp-stage-text'],
   ['font', '--sp-font'],
 ];
 
 /** The colours the picker's map draws in under forced colours: the system's, which tell every state by its shape. */
-const SYSTEM_COLOURS: Readonly<Pick<PickerTheme, 'background' | 'text' | 'seatFree' | 'seatTaken' | 'seatYours' | 'seatPending' | 'sectionStroke' | 'focusRing'>> = Object.freeze({
+const SYSTEM_COLOURS: Readonly<Pick<PickerTheme, 'background' | 'text' | 'seatFree' | 'seatTaken' | 'seatYours' | 'seatPending' | 'sectionStroke' | 'focusRing' | 'textMuted' | 'seatTakenFill' | 'stageFill' | 'stageText'>> = Object.freeze({
   background: 'Canvas',
   text: 'CanvasText',
   seatFree: 'CanvasText',
@@ -79,14 +83,18 @@ const SYSTEM_COLOURS: Readonly<Pick<PickerTheme, 'background' | 'text' | 'seatFr
   seatPending: 'Highlight',
   sectionStroke: 'CanvasText',
   focusRing: 'Highlight',
+  textMuted: 'CanvasText',
+  seatTakenFill: 'Canvas',
+  stageFill: 'Canvas',
+  stageText: 'CanvasText',
 });
 export const FORCED_COLOURS = '(forced-colors: active)';
 
 /**
- * The theme the canvas draws in, as the picker's map makes it. Under forced colours: the system's colours, and no
- * colours of categories. Otherwise: the picker's default theme, with each colour and the font a custom property of the
- * page sets on the canvas, as `picker.css` reads them. A colour is handed to the renderer as the page computes it
- * (`resolve`), so that one the canvas cannot read, such as a system colour, is drawn as the page shows it.
+ * The theme the canvas draws in, as the picker's map makes it. Under forced colours: the system's colours, no colours
+ * of categories, and no plates. Otherwise: the picker's default theme, with each colour and the font a custom property
+ * of the page sets on the canvas, as `picker.css` reads them. A colour is handed to the renderer as the page computes
+ * it (`resolve`), so that one the canvas cannot read, such as a system colour, is drawn as the page shows it.
  */
 function themeOf(element: Element, forced: boolean, resolve: (colour: string) => string): PickerTheme {
   const theme: PickerTheme = { ...defaultTheme };
@@ -94,6 +102,7 @@ function themeOf(element: Element, forced: boolean, resolve: (colour: string) =>
   if (forced) {
     for (const [key, colour] of Object.entries(SYSTEM_COLOURS)) colours[key] = resolve(colour);
     theme.noCategoryColors = true;
+    theme.plateAlpha = 0;
     return theme;
   }
   try {
@@ -244,7 +253,7 @@ export function Canvas(props: CanvasProps): ReactElement {
     const before = state.lods.get(level.id);
     draw(context, level, viewport, { free: {}, taken: drawing.taken, yours: NONE, pending: NONE, releasing: NONE, categoryColors: {}, theme: state.theme, dpr: state.size.ratio, ...(before === undefined ? {} : { lods: before }) });
     const after: Record<string, Lod> = {};
-    for (const place of level.places) after[place.id] = detailOf(place, viewport.scale, drawing.taken, before).lod;
+    for (const place of level.places) after[place.id] = detailOf(place, viewport.scale, drawing.taken, before, defaultTheme.seatRadius).lod;
     state.lods.set(level.id, after);
     const toX = (x: number): number => (x - viewport.x) * viewport.scale;
     const toY = (y: number): number => (y - viewport.y) * viewport.scale;
@@ -313,7 +322,8 @@ export function Canvas(props: CanvasProps): ReactElement {
     if (level === undefined || viewport === undefined) return null;
     const { taken } = latest.current.drawing;
     const lods = held.current.lods.get(level.id);
-    const seat = seatAt(level, viewport, px, py, lods === undefined ? { taken } : { taken, lods });
+    // At the share of the pitch the renderer draws with where the draw is handed none: the default theme's.
+    const seat = seatAt(level, viewport, px, py, lods === undefined ? { taken } : { taken, lods }, undefined, defaultTheme.seatRadius);
     if (seat !== null) return { kind: 'seat', id: seat };
     const place = sectionAt(level, viewport, px, py);
     if (place !== null) return { kind: 'place', id: place };

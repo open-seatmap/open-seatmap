@@ -9,15 +9,73 @@ import { act, cleanup, render } from '@testing-library/react';
 import { createRef, StrictMode, useLayoutEffect, useRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMockService, type MockService } from '../mock/index';
-import { SettleError, formatString, type Hold, type PickerState } from '../picker/index';
+import { RecordingContext } from '../picker/canvas/recording-context';
+import { SettleError, formatString, type Hold, type PickerState, type PickerView, type Venue3dModule, type VenueViewOptions } from '../picker/index';
 import { FRESH, T0, THEATRE, ids } from '../picker/rig.test';
 import { SeatPicker, type SeatPickerHandle } from './index';
 
+const realGetContext = HTMLCanvasElement.prototype.getContext;
+
 afterEach(() => {
   cleanup();
+  HTMLCanvasElement.prototype.getContext = realGetContext;
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
+
+/**
+ * Gives the page a 2D context, a recording one, so that a picker made after it draws the map beside the list; with
+ * `webgl2`, a WebGL2 context too, which the probe of the 3D view asks for and gives back.
+ */
+function drawable(webgl2 = false): void {
+  HTMLCanvasElement.prototype.getContext = function getContext(kind: string) {
+    if (kind === 'webgl2' && webgl2) return { getParameter: () => 16384, getExtension: () => ({ loseContext: () => undefined }) };
+    return kind === '2d' ? new RecordingContext() : null;
+  } as unknown as typeof realGetContext;
+  vi.stubGlobal('CanvasRenderingContext2D', function CanvasRenderingContext2D() {});
+}
+
+/** A loader of a stand-in 3D module, whose views count their mounts and disposes, note where they were asked to show, and can fail. */
+function fakeVenue(): { load: () => Promise<Venue3dModule>; mounts: number; disposes: number; shows: string[][]; fail: (code: 'WEBGL_CONTEXT_LOST') => void } {
+  const heard: VenueViewOptions[] = [];
+  const module: Venue3dModule = {
+    mountVenueView(host, _store, options) {
+      fake.mounts += 1;
+      heard.push(options);
+      const element = document.createElement('div');
+      element.className = 'fake-venue';
+      host.append(element);
+      const nothing = (): void => undefined;
+      return {
+        element,
+        update: nothing,
+        setPlacement: nothing,
+        show: (to, seatId) => {
+          fake.shows.push(seatId === undefined ? [to] : [to, seatId]);
+        },
+        zoom: nothing,
+        refit: nothing,
+        zoomToPitch: nothing,
+        project: () => null,
+        inspect: () => ({ mode: 'overview', fovDeg: 50, yaw: 0, pitch: 0, frames: 0, drawCalls: 0, triangles: 0, tier: options.tier }),
+        setActive: nothing,
+        resize: nothing,
+        dispose: () => {
+          fake.disposes += 1;
+          element.remove();
+        },
+      };
+    },
+  };
+  const fake = {
+    mounts: 0,
+    disposes: 0,
+    shows: [] as string[][],
+    load: () => Promise.resolve(module),
+    fail: (code: 'WEBGL_CONTEXT_LOST') => heard[heard.length - 1]?.onFailure(code),
+  };
+  return fake;
+}
 
 /** Lets every answer that is due arrive, and moves the clock by `ms`. */
 const advance = (ms = 0): Promise<void> =>
@@ -32,7 +90,7 @@ function mock(): MockService {
 
 /** Opens the first section with a click on its heading button, and presses a seat of it. */
 async function hold(container: HTMLElement, seatId: string): Promise<void> {
-  container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click();
+  container.querySelector<HTMLButtonElement>('button[data-place]')?.click();
   await advance();
   const seat = container.querySelector<HTMLButtonElement>(`button[data-seat="${seatId}"]`);
   if (seat === null) throw new Error(`no button for the seat ${seatId}`);
@@ -51,7 +109,7 @@ describe('SeatPicker', () => {
     // which a page's content security policy refuses where a server wrote it.
     expect(box?.classList.contains('sp-picker')).toBe(true);
     expect(box?.getAttribute('style')).toBeNull();
-    expect([...(box?.querySelectorAll('button[aria-expanded]') ?? [])].map((button) => button.getAttribute('aria-label')?.split(', ')[0])).toEqual(['Stalls', 'Circle']);
+    expect([...(box?.querySelectorAll('button[data-place]') ?? [])].map((button) => button.getAttribute('aria-label')?.split(', ')[0])).toEqual(['Stalls', 'Circle']);
   });
 
   it('under StrictMode no timer is left after unmount', async () => {
@@ -129,7 +187,7 @@ describe('SeatPicker, the options that change', () => {
     const created = service.calls.find((call) => call.method === 'createHold');
     expect((created?.args[1] as { idempotencyKey?: string } | undefined)?.idempotencyKey).toMatch(/^host-key-/);
     // A seat of the circle, another category: not sent, and said why.
-    const circle = [...view.container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]')][1];
+    const circle = [...view.container.querySelectorAll<HTMLButtonElement>('button[data-place]')][1];
     circle?.click();
     await advance();
     view.container.querySelector<HTMLButtonElement>('button[data-seat="S2-D-1"]')?.click();
@@ -176,8 +234,9 @@ describe('the package', () => {
   };
 
   it('React is an optional peer dependency, of the version the tests run', () => {
-    expect(manifest.peerDependencies).toEqual({ react: '^19.0.0', 'react-dom': '^19.0.0' });
-    expect(manifest.peerDependenciesMeta).toEqual({ react: { optional: true }, 'react-dom': { optional: true } });
+    // three is the other optional peer, of the 3D view's entry alone.
+    expect(manifest.peerDependencies).toEqual({ react: '^19.0.0', 'react-dom': '^19.0.0', three: '>=0.186.0 <0.190.0' });
+    expect(manifest.peerDependenciesMeta).toEqual({ react: { optional: true }, 'react-dom': { optional: true }, three: { optional: true } });
   });
 
   it('publishes the built code and the format, and neither the site nor the browser tests', () => {
@@ -488,7 +547,7 @@ describe('the state through the handle', () => {
     const view = render(<SeatPicker adapter={adapter} />);
     await advance();
     view.rerender(<SeatPicker adapter={adapter} confirmAccessibleRequest={gate} />);
-    view.container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click();
+    view.container.querySelector<HTMLButtonElement>('button[data-place]')?.click();
     await advance();
     view.container.querySelector<HTMLButtonElement>('button[data-seat="S1-A-1"]')?.click();
     await advance();
@@ -496,6 +555,222 @@ describe('the state through the handle', () => {
     await advance();
     expect(gate).toHaveBeenCalledWith({ kind: 'seat', seatId: 'S1-A-1', flags: ['wheelchair'], rule: 'reserved' });
     expect(service.calls.filter((call) => call.method === 'createHold')).toEqual([]);
+  });
+
+  it('an overlay given through the handle before strict mode made the picker twice is used by the picker that runs', async () => {
+    drawable();
+    const service = mock();
+    const mine = document.createElement('div');
+    mine.className = 'host-chips';
+    const box: { handle: SeatPickerHandle | null } = { handle: null };
+    function Host() {
+      const ref = useRef<SeatPickerHandle>(null);
+      // A layout effect runs before the component's own effect has made its picker, and strict mode runs both twice.
+      useLayoutEffect(() => {
+        box.handle = ref.current;
+        ref.current?.setOverlay(mine);
+        // Before there is a picker the others do nothing, and the view is the one the picker will show first.
+        ref.current?.toggleSeat('S1-B-3');
+        ref.current?.showView('list');
+        expect(ref.current?.getView()).toBe('map');
+      }, []);
+      return <SeatPicker ref={ref} adapter={service.adapter('buyer-1')} />;
+    }
+    const view = render(<StrictMode><Host /></StrictMode>);
+    await advance();
+    // One picker runs, and its map's slot holds the element.
+    expect(view.container.querySelectorAll('.sp-map-view')).toHaveLength(1);
+    expect(mine.parentElement).toBe(view.container.querySelector('.sp-map-view .sp-overlay-slot'));
+    expect(box.handle?.getView()).toBe('map');
+    expect(service.calls.filter((call) => call.method === 'createHold')).toEqual([]);
+    // Taken back through the handle: out of the slot.
+    act(() => box.handle?.setOverlay(null));
+    expect(mine.parentNode).toBeNull();
+  });
+
+  it('onViewChange passes through setOptions', async () => {
+    drawable();
+    const service = mock();
+    const first: PickerView[] = [];
+    const second: PickerView[] = [];
+    const ref = createRef<SeatPickerHandle>();
+    const adapter = service.adapter('buyer-1');
+    const view = render(<SeatPicker ref={ref} adapter={adapter} onViewChange={(shown) => first.push(shown)} />);
+    await advance();
+    view.rerender(<SeatPicker ref={ref} adapter={adapter} onViewChange={(shown) => second.push(shown)} />);
+    act(() => ref.current?.showView('list'));
+    expect(ref.current?.getView()).toBe('list');
+    expect(first).toEqual([]);
+    expect(second).toEqual(['list']);
+    // Taken away by a drawing without it.
+    view.rerender(<SeatPicker ref={ref} adapter={adapter} />);
+    act(() => ref.current?.showView('map'));
+    expect(second).toEqual(['list']);
+  });
+
+  it('a panel given through the handle before strict mode made the picker twice is used by the picker that runs', async () => {
+    drawable(true);
+    const service = mock();
+    const venue = fakeVenue();
+    const panel = document.createElement('div');
+    document.body.append(panel);
+    const box: { handle: SeatPickerHandle | null } = { handle: null };
+    function Host() {
+      const ref = useRef<SeatPickerHandle>(null);
+      // A layout effect runs before the component's own effect has made its picker, and strict mode runs both twice.
+      useLayoutEffect(() => {
+        box.handle = ref.current;
+        ref.current?.setVenuePanel(panel);
+      }, []);
+      return <SeatPicker ref={ref} adapter={service.adapter('buyer-1')} venue3d={{ load: venue.load }} />;
+    }
+    const view = render(<StrictMode><Host /></StrictMode>);
+    await advance();
+    // One picker runs, and one view of the venue lies in the panel: the first picker was destroyed before its module came.
+    expect(view.container.querySelectorAll('.sp-map-view')).toHaveLength(1);
+    expect(venue.mounts).toBe(1);
+    expect(venue.disposes).toBe(0);
+    expect(panel.querySelectorAll('.fake-venue')).toHaveLength(1);
+    // Taken back through the handle: out of the panel, and not disposed.
+    act(() => box.handle?.setVenuePanel(null));
+    expect(panel.childNodes).toHaveLength(0);
+    expect(venue.disposes).toBe(0);
+    // Given again: the same view.
+    act(() => box.handle?.setVenuePanel(panel));
+    expect(panel.querySelectorAll('.fake-venue')).toHaveLength(1);
+    expect(venue.mounts).toBe(1);
+    view.unmount();
+    expect(venue.disposes).toBe(1);
+  });
+
+  it('onVenueStatus passes through setOptions', async () => {
+    drawable(true);
+    const service = mock();
+    const venue = fakeVenue();
+    const first: string[] = [];
+    const second: string[] = [];
+    const ref = createRef<SeatPickerHandle>();
+    const adapter = service.adapter('buyer-1');
+    const load = venue.load;
+    const view = render(<SeatPicker ref={ref} adapter={adapter} venue3d={{ load }} onVenueStatus={(status) => first.push(status)} />);
+    await advance();
+    view.rerender(<SeatPicker ref={ref} adapter={adapter} venue3d={{ load }} onVenueStatus={(status, code) => second.push(code === undefined ? status : `${status} ${code}`)} />);
+    act(() => ref.current?.showView('venue3d'));
+    await advance();
+    expect(first).toEqual([]);
+    expect(second).toEqual(['loading']);
+    act(() => venue.fail('WEBGL_CONTEXT_LOST'));
+    await advance();
+    expect(second).toEqual(['loading', 'failed WEBGL_CONTEXT_LOST']);
+    // Taken away by a drawing without it; and none is said for a picker without the option.
+    view.rerender(<SeatPicker ref={ref} adapter={adapter} venue3d={{ load }} />);
+    expect(second).toEqual(['loading', 'failed WEBGL_CONTEXT_LOST']);
+    view.unmount();
+    const none: string[] = [];
+    render(<SeatPicker adapter={adapter} onVenueStatus={(status) => none.push(status)} />);
+    await advance();
+    expect(none).toEqual(['none']);
+  });
+
+  it("the handle's toggleSeat reaches the picker that runs", async () => {
+    const service = mock();
+    const ref = createRef<SeatPickerHandle>();
+    const view = render(
+      <StrictMode>
+        <SeatPicker ref={ref} adapter={service.adapter('buyer-1')} />
+      </StrictMode>,
+    );
+    await advance();
+    view.container.querySelector<HTMLButtonElement>('button[data-place]')?.click();
+    await advance();
+    act(() => ref.current?.toggleSeat('S1-B-3'));
+    await advance();
+    expect(ids(ref.current?.getHold() ?? null)).toEqual(['S1-B-3']);
+    // And the others, each to the same picker: the cart's Remove, and its Give up all seats.
+    act(() => ref.current?.toggleSeat('S1-B-4'));
+    await advance();
+    act(() => ref.current?.removeSeat('S1-B-3'));
+    await advance();
+    expect(ids(ref.current?.getHold() ?? null)).toEqual(['S1-B-4']);
+    act(() => ref.current?.giveUpHold());
+    await advance();
+    expect(ref.current?.getHold()).toBeNull();
+    expect(service.calls.filter((call) => call.method === 'releaseHold')).toHaveLength(1);
+  });
+
+  it("the handle's closeBestAvailable closes Best available in the picker that runs, and does nothing before there is a picker", async () => {
+    drawable();
+    const service = mock();
+    const ref = createRef<SeatPickerHandle>();
+    const asked: boolean[] = [];
+    const thrown: unknown[] = [];
+    function Host() {
+      // A layout effect runs before the component's own effect has made its picker: the handle is there, the picker not.
+      useLayoutEffect(() => {
+        asked.push(ref.current !== null);
+        try {
+          ref.current?.closeBestAvailable();
+        } catch (error) {
+          thrown.push(error);
+        }
+      }, []);
+      return <SeatPicker ref={ref} adapter={service.adapter('buyer-1')} />;
+    }
+    const view = render(<Host />);
+    expect(asked).toEqual([true]);
+    expect(thrown).toEqual([]);
+    await advance();
+    // Nothing held, no hold asked of the service, and the picker made as ever.
+    expect(ref.current?.getHold()).toBeNull();
+    expect(ref.current?.getState()?.bestAvailableOpen).toBe(false);
+    expect(service.calls.filter((call) => ['createHold', 'changeHold', 'releaseHold'].includes(call.method))).toEqual([]);
+    const pop = view.container.querySelector<HTMLElement>('.sp-map > .sp-best-pop');
+    if (pop === null) throw new Error('no popover');
+    act(() => ref.current?.openBestAvailable('B'));
+    expect(pop.hidden).toBe(false);
+    expect(ref.current?.getState()?.bestAvailableOpen).toBe(true);
+    act(() => ref.current?.closeBestAvailable());
+    expect(pop.hidden).toBe(true);
+    expect(ref.current?.getState()?.bestAvailableOpen).toBe(false);
+  });
+
+  it("the handle's viewFromSeat shows the 3D view of the picker that runs at the view from a seat of the hold, the most recent with no id, and does nothing before there is a picker", async () => {
+    drawable(true);
+    const service = mock();
+    const venue = fakeVenue();
+    const ref = createRef<SeatPickerHandle>();
+    const asked: boolean[] = [];
+    const thrown: unknown[] = [];
+    const views: PickerView[] = [];
+    function Host() {
+      // A layout effect runs before the component's own effect has made its picker: the handle is there, the picker not.
+      useLayoutEffect(() => {
+        asked.push(ref.current !== null);
+        try {
+          ref.current?.viewFromSeat();
+          ref.current?.viewFromSeat('S1-B-3');
+        } catch (error) {
+          thrown.push(error);
+        }
+      }, []);
+      return <SeatPicker ref={ref} adapter={service.adapter('buyer-1')} venue3d={{ load: venue.load }} onViewChange={(view) => views.push(view)} />;
+    }
+    render(<Host />);
+    expect(asked).toEqual([true]);
+    expect(thrown).toEqual([]);
+    await advance();
+    expect([ref.current?.getView(), venue.mounts, views]).toEqual(['map', 0, []]);
+    for (const seat of ['S1-B-3', 'S1-B-4']) {
+      act(() => ref.current?.toggleSeat(seat));
+      await advance();
+    }
+    expect(ids(ref.current?.getHold() ?? null)).toEqual(['S1-B-3', 'S1-B-4']);
+    act(() => ref.current?.viewFromSeat());
+    await advance();
+    expect([ref.current?.getView(), venue.mounts, views, venue.shows]).toEqual(['venue3d', 1, ['venue3d'], [['seat', 'S1-B-4']]]);
+    act(() => ref.current?.viewFromSeat('S1-B-3'));
+    expect(venue.shows).toEqual([['seat', 'S1-B-4'], ['seat', 'S1-B-3']]);
+    expect(service.calls.filter((call) => call.method === 'releaseHold')).toEqual([]);
   });
 
   it('docs/picker.md names every method of the handle in "In React"', async () => {

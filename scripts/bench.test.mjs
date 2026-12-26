@@ -10,6 +10,8 @@ import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { aboutPoint, bandsOf, fitOf, lowerTier } from '../site/bench/driver.ts';
+import { generateArena } from '../src/samples/arena.ts';
 import { BUDGET, CORRECTIONS, CORRECTION_STEP, DRAWN_SHARE, EXTRA_LAUNCHES, FAST_SHARE, HEADLESS_VSYNC_MS, ONE_FRAME_SHARE, PHASE_MS, PROFILE, PROFILE_TOLERANCE, RECALIBRATIONS, REFERENCE, STEADY_BAND, STEADY_SHARE, STILL_INTERVALS, UNFINISHED, WORKLOAD_TIMEOUT_MS, CALIBRATE_PATH, calibrate, calibrateLaunch, correctedRate, decide, exitCodeOf, framesIn, graphicsFrom, intervalsOf, main, measuresOf, median, parseArguments, percentile, rateFor, verdictOf, vsyncOf, withPageErrors } from './bench.mjs';
 
 /** Frames a browser recorded: see its `about`. */
@@ -646,6 +648,53 @@ describe('the command', () => {
     expect(withPageErrors({ error: 'the page made no result' }, ['TypeError: y']).error).toBe('the page made no result');
     // An exception the page caught itself, and one the browser reported: both are kept, the page's first.
     expect(withPageErrors({ error: 'RangeError: x', pageErrors: ['RangeError: x'] }, ['TypeError: y'])).toEqual({ error: 'RangeError: x', pageErrors: ['RangeError: x', 'TypeError: y'] });
+  });
+});
+
+describe('where the fingers go', () => {
+  it("the bench's tap points are inside the band the page reports", () => {
+    // What the map reports on its element once it has fitted the level: the bands it keeps clear, in whole CSS pixels.
+    const reported = { 'data-band-top': '128', 'data-band-bottom': '64' };
+    const bands = bandsOf({ getAttribute: (name) => reported[name] ?? null });
+    expect(bands).toEqual({ top: 128, bottom: 64 });
+    const chart = generateArena();
+    const tier = lowerTier(chart);
+    expect(tier.length).toBeGreaterThan(12);
+    for (const [width, height] of [
+      [412, 915],
+      [1200, 800],
+      [1200, 400],
+    ]) {
+      const fit = fitOf(chart, width, height, bands);
+      const what = `${width} by ${height}`;
+      // The middle of each section of the lower tier, which the pinch and the pans aim at, and the points a tap tries.
+      for (const middle of tier) {
+        const { y } = fit.toCanvas(middle);
+        expect(y, what).toBeGreaterThanOrEqual(128);
+        expect(y, what).toBeLessThanOrEqual(height - 64);
+      }
+      for (const point of aboutPoint(fit.toCanvas(tier[0]), 4, 16)) {
+        expect(point.y, what).toBeGreaterThanOrEqual(128);
+        expect(point.y, what).toBeLessThanOrEqual(height - 64);
+      }
+    }
+    // Where the height holds the fit, the level fills what lies between the bands, less the padding, as the map fits it.
+    const held = fitOf(chart, 1200, 400, bands);
+    const [level] = chart.levels;
+    const tops = [
+      ...level.sections.flatMap((section) => section.rows.flatMap((row) => row.seats.map((seat) => seat.y - 50))),
+      ...level.areas.flatMap((area) => area.shape.map(([, y]) => y)),
+      ...level.shapes.flatMap((shape) => shape.points.map(([, y]) => y)),
+    ];
+    const bottoms = [...level.sections.flatMap((section) => section.rows.flatMap((row) => row.seats.map((seat) => seat.y + 50))), ...tops];
+    expect(held.toCanvas([0, Math.min(...tops)]).y).toBeCloseTo(128 + 24, 6);
+    expect(held.toCanvas([0, Math.max(...bottoms)]).y).toBeCloseTo(400 - 64 - 24, 6);
+    // The driver has no band of its own: a page that reports none fails the run.
+    expect(() => bandsOf({ getAttribute: () => null })).toThrow(/band/);
+    expect(() => bandsOf({ getAttribute: (name) => (name === 'data-band-top' ? '12.5' : '64') })).toThrow(/band/);
+    expect(() => bandsOf(null)).toThrow(/band/);
+    const source = readFileSync(new URL('../site/bench/driver.ts', import.meta.url), 'utf8');
+    expect(source).not.toMatch(/LINE_BAND_PX|\b32\b/);
   });
 });
 

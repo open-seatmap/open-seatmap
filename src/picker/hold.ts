@@ -63,8 +63,13 @@ export function holdPart(core: Core): Pick<Core, 'locate' | 'dropHold' | 'takeHo
     clock();
   }
 
-  /** The buyer has no hold any more. `gone`: the host is told so though the store had none, of a hold it asked to be read. */
-  function dropHold(gone = false): void {
+  /**
+   * The buyer has no hold any more: it has ended, and its seats are free as a release's are (`freed`), its time up or
+   * the service saying so. `gone`: the host is told so though the store had none, of a hold it asked to be read.
+   * `keep`: the seats are not freed here, freed by the release already, or sold.
+   */
+  function dropHold(gone = false, keep = false): void {
+    if (!keep) freed(core.held);
     core.holdBase = undefined;
     core.held = NO_SEATS;
     core.heldPlaces = NO_PLACES;
@@ -99,23 +104,27 @@ export function holdPart(core: Core): Pick<Core, 'locate' | 'dropHold' | 'takeHo
     for (const sectionId of touched) core.rebuildTaken(sectionId);
   }
 
-  /** Seats the buyer gave up, by an answer of the service: free at once, though the document read before lists them. */
+  /**
+   * Seats the buyer gave up, by an answer of the service: free at once, though the document read before lists them,
+   * until a document of their section asked for after that answer (`Watch.freed`), which is read at the next poll
+   * (`Watch.again`), whatever availability says of it: one asked for before it, while they were held, and answered
+   * after it lists them too. Availability alone never makes them taken again: it may be served from a document built
+   * while they were held, with the `v` of the document that listed them; and the same free counts, which are all a
+   * service with no `v` gives, do not say that nobody took them. A seat's section is the one the chart's read sections
+   * say, else the one the hold found it in: a split chart's section closed and opened again has no seats until its
+   * document of the chart is read again, while its taken seats, asked for meanwhile, may list the seat.
+   */
   function freed(seats: Iterable<string>): void {
-    const changed = new Map<string, Set<string>>();
+    const changed = new Set<string>();
     for (const seat of seats) {
-      const sectionId = refs.get(seat)?.sectionId;
+      const sectionId = refs.get(seat)?.sectionId ?? heldInfo.get(seat)?.sectionId;
       const watch = sectionId === undefined ? undefined : watches.get(sectionId);
-      if (sectionId === undefined || watch?.listed === undefined || !watch.listed.has(seat)) continue;
-      // One copy of a section's set, however many of its seats were given up.
-      let listed = changed.get(sectionId);
-      if (listed === undefined) {
-        listed = new Set(watch.listed);
-        changed.set(sectionId, listed);
-        watch.listed = listed;
-      }
-      listed.delete(seat);
+      if (sectionId === undefined || watch === undefined) continue;
+      watch.again = true;
+      watch.freed.set(seat, watch.track.sent);
+      if (watch.listed?.has(seat) === true) changed.add(sectionId);
     }
-    for (const sectionId of changed.keys()) core.rebuildTaken(sectionId);
+    for (const sectionId of changed) core.rebuildTaken(sectionId);
   }
 
   /** A hold the service answered, which holds its seats: it is the buyer's hold from now. `sentAt`: when its request was sent. */
@@ -179,7 +188,7 @@ export function holdPart(core: Core): Pick<Core, 'locate' | 'dropHold' | 'takeHo
       // Released, here or somewhere else: another window of the buyer, or whoever runs the sale.
       core.notice = codeMessage('HOLD_ENDED');
     }
-    dropHold(quiet);
+    dropHold(quiet, hold.state === 'booked');
     if (hold.state === 'booked') mark(seats);
     clock();
     return false;
@@ -251,8 +260,10 @@ export function holdPart(core: Core): Pick<Core, 'locate' | 'dropHold' | 'takeHo
           else step();
           return;
         }
+        // The flags are frozen as the store freezes a seat it reads: the state hands them to every view and to the host,
+        // and an adapter may answer this same document when the section is read, whose seat then has these flags.
         for (const row of answer.section.rows) {
-          for (const seat of row.seats) if (core.held.has(seat.id)) heldInfo.set(seat.id, { sectionId: next, levelId, flags: seat.flags });
+          for (const seat of row.seats) if (core.held.has(seat.id)) heldInfo.set(seat.id, { sectionId: next, levelId, flags: Object.freeze(seat.flags) });
         }
         step();
       });

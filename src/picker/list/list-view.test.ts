@@ -11,9 +11,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { validateChart, type Chart } from '../../format/index';
 import type { AdapterResult, Hold, SeatingAdapter } from '../adapter';
 import type { MockService } from '../../mock/index';
+import { markSvg, type MarkColours } from '../canvas/marks';
 import type { PickerState, PickerStore } from '../store';
 import { formatString, type StringKey } from '../strings';
-import { BALCONY, HALL, MIXED, T0S, THEATRE, failing, flagged, fresh, ids, ok, override, rig, sample } from '../rig.test';
+import { BALCONY, HALL, MIXED, T0S, THEATRE, deferred, failing, flagged, fresh, heldBack, ids, ok, override, rig, sample } from '../rig.test';
 import { applyTheme } from './apply-theme';
 import { cleanUp, heard, listRig, liveRegions, regionChanges, said, shown, type ListRig } from './list-rig.test';
 import { mountListView } from './list-view';
@@ -32,7 +33,7 @@ const levelHeadings = (r: ListRig, starts: string): HTMLElement[] =>
 
 /** The heading buttons of the sections and tables inside an element, by the first part of their names. */
 const placesIn = (element: HTMLElement): string[] =>
-  [...element.querySelectorAll('button[aria-expanded]')].map((button) => (button.getAttribute('aria-label') ?? '').split(', ')[0] ?? '');
+  [...element.querySelectorAll('button[data-place]')].map((button) => (button.getAttribute('aria-label') ?? '').split(', ')[0] ?? '');
 
 /** The part of the list that a heading heads. */
 const under = (heading: HTMLElement): HTMLElement => {
@@ -661,6 +662,82 @@ describe('what the buyer asks for', () => {
     expect(toFoot).toHaveLength(1);
   });
 
+  it("the Escape key on the wheelchair question answers no, as its second button does: the question closes, nothing is held, the host's own question is not asked, and the key is taken, so that a host's listener sees it prevented", async () => {
+    let hostAsked = 0;
+    const r = await listRig({
+      picker: {
+        confirmAccessibleRequest: () => {
+          hostAsked += 1;
+          return true;
+        },
+      },
+    });
+    await r.open('Stalls');
+    const question = r.container.querySelector<HTMLElement>('.sp-question');
+    if (question === null) throw new Error('no question');
+    // A host's own listener of the key, as a step back is: it hears whether the key was taken.
+    const host: boolean[] = [];
+    const listen = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') host.push(event.defaultPrevented);
+    };
+    document.addEventListener('keydown', listen);
+    try {
+      await r.user.click(r.seat('S1-A-1'));
+      expect(question.hidden).toBe(false);
+      expect(document.activeElement).toBe(question);
+      expect(r.state().confirmation).toEqual({ kind: 'wheelchair', seatId: 'S1-A-1' });
+      await r.user.keyboard('{Escape}');
+      await r.settle();
+      expect(question.hidden).toBe(true);
+      expect(r.state().confirmation).toBeNull();
+      expect(r.state().awaitingHost).toBeNull();
+      expect(r.state().hold).toBeNull();
+      expect(writes(r)).toEqual([]);
+      expect(hostAsked).toBe(0);
+      expect(host).toEqual([true]);
+      expect(document.activeElement).toBe(r.seat('S1-A-1'));
+      // Asked again: another key in it is no answer, Tab moves to its first answer, and the Escape key there is the same no.
+      await r.user.click(r.seat('S1-A-1'));
+      expect(document.activeElement).toBe(question);
+      await r.user.tab();
+      expect(document.activeElement).toBe(within(question).getByRole('button', { name: text('wheelchair.confirm') }));
+      await r.user.keyboard('{ArrowDown}');
+      await r.settle();
+      expect([question.hidden, r.state().confirmation, host]).toEqual([false, { kind: 'wheelchair', seatId: 'S1-A-1' }, [true]]);
+      await r.user.keyboard('{Escape}');
+      await r.settle();
+      expect([question.hidden, r.state().confirmation, r.state().hold, hostAsked, host]).toEqual([true, null, null, 0, [true, true]]);
+      expect(writes(r)).toEqual([]);
+      // The question closed, the key on the seat is the host's.
+      await r.user.keyboard('{Escape}');
+      expect(host).toEqual([true, true, false]);
+    } finally {
+      document.removeEventListener('keydown', listen);
+    }
+  });
+
+  it("the Escape key on the wheelchair question once it has closed, while the host's own question is open after its yes, is not taken and withdraws nothing: the host's yes still holds the seat", async () => {
+    const answer = deferred<boolean>();
+    const r = await listRig({ picker: { confirmAccessibleRequest: () => answer.promise } });
+    await r.open('Stalls');
+    const question = r.container.querySelector<HTMLElement>('.sp-question');
+    if (question === null) throw new Error('no question');
+    await r.user.click(r.seat('S1-A-1'));
+    await r.user.click(within(question).getByRole('button', { name: text('wheelchair.confirm') }));
+    await r.settle();
+    expect(question.hidden).toBe(true);
+    expect(r.state().awaitingHost).toEqual({ kind: 'seat', seatId: 'S1-A-1', flags: ['wheelchair'], rule: 'reserved' });
+    // A key on the closed question, where a page left the focus on it.
+    const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    question.dispatchEvent(event);
+    await r.settle();
+    expect(event.defaultPrevented).toBe(false);
+    expect(r.state().awaitingHost).toEqual({ kind: 'seat', seatId: 'S1-A-1', flags: ['wheelchair'], rule: 'reserved' });
+    answer.resolve(true);
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-A-1']);
+  });
+
   it("the foot's new height is the controls' scroll margin as soon as the view draws it, before any observer says so", async () => {
     const r = await listRig();
     await r.open('Stalls');
@@ -1095,7 +1172,7 @@ describe('the status region and the countdown', () => {
       },
     };
     const unmount = mountListView(container, store, { adapter: r.window });
-    container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click();
+    container.querySelector<HTMLButtonElement>('button[data-place]')?.click();
     await r.settle();
     const before = container.querySelector<HTMLButtonElement>('button[data-seat="S1-B-3"]');
     before?.focus();
@@ -1152,7 +1229,7 @@ describe('mounting and unmounting', () => {
     document.body.append(opener, container);
     opener.focus();
     const unmount = mountListView(container, r.store, { adapter: r.window });
-    container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click();
+    container.querySelector<HTMLButtonElement>('button[data-place]')?.click();
     await r.settle();
     container.querySelector<HTMLButtonElement>('button[data-seat]')?.focus();
     expect(container.contains(document.activeElement)).toBe(true);
@@ -1198,7 +1275,7 @@ describe('mounting and unmounting', () => {
     spy.mockRestore();
     expect(live).toBe(1);
     expect(added.length).toBeGreaterThan(0);
-    const toggle = container.querySelector<HTMLButtonElement>('button[aria-expanded]');
+    const toggle = container.querySelector<HTMLButtonElement>('button[data-place]');
     toggle?.click();
     await r.settle();
     const seat = container.querySelector<HTMLButtonElement>('button[data-seat]');
@@ -1217,5 +1294,376 @@ describe('mounting and unmounting', () => {
     await r.settle();
     expect(container.childNodes).toHaveLength(0);
     r.store.stop();
+  });
+});
+
+describe('the headers of the places, the seats and the top of the list', () => {
+  /** The names 0.2.0's list gave these seats, free, in the default texts. */
+  const NAME_AT_V0_2_0: Record<string, string> = {
+    'S1-A-1': 'Stalls, Row A, Seat 1, Wheelchair space, Free',
+    'S1-A-2': 'Stalls, Row A, Seat 2, Companion seat, Free',
+    'S1-B-3': 'Stalls, Row B, Seat 3, Free',
+  };
+
+  /** The accessible name of a button of the document, as the queries of testing-library compute it. */
+  function accessibleName(element: HTMLElement): string {
+    let name: string | undefined;
+    within(document.body).getByRole('button', {
+      name: (computed, found) => {
+        if (found === element) name = computed;
+        return found === element;
+      },
+    });
+    if (name === undefined) throw new Error('no name');
+    return name;
+  }
+
+  /** What an SVG draws, element by element: its name, its attributes and the colours set through its style. */
+  const drawn = (svg: Element | null): unknown[] =>
+    [...(svg?.children ?? [])].map((child) => ({
+      tag: child.tagName,
+      attributes: Object.fromEntries([...child.attributes].map((attribute) => [attribute.name, attribute.value])),
+    }));
+
+  it('a section header is one button with aria-expanded, holding the name and "Band A · $25.00 · Free: 22"', async () => {
+    const r = await listRig({ picker: { strings: { 'section.free': 'Free: {count}' }, categoryText: { A: { price: '$25.00' } } } });
+    r.service.takeAsOther(Array.from({ length: 8 }, (_, index) => `S1-C-${index + 3}`));
+    // The next read of availability.
+    await r.advance(2 * SECOND);
+    const head = r.toggle('Stalls');
+    const heading = head.parentElement;
+    expect(heading?.tagName).toBe('H2');
+    expect(heading?.querySelectorAll('button')).toHaveLength(1);
+    expect(head.className).toBe('sp-section-head');
+    expect(head.getAttribute('aria-expanded')).toBe('false');
+    // The name, then the band's dot and its line; nothing of it is a control of its own.
+    expect([...head.children].map((child) => child.getAttribute('class'))).toEqual(['sp-section-name', 'sp-section-line']);
+    expect(head.querySelector('.sp-section-name')?.textContent).toBe('Stalls');
+    const line = head.querySelector('.sp-section-line');
+    expect(line?.textContent).toBe('Band A · $25.00 · Free: 22');
+    const dot = line?.firstElementChild;
+    expect(dot?.getAttribute('class')).toBe('sp-section-dot');
+    expect(dot?.tagName.toLowerCase()).toBe('svg');
+    expect(dot?.getAttribute('aria-hidden')).toBe('true');
+    // The dot is a free seat's mark in the band's colour, the chart's for band A.
+    expect(drawn(dot ?? null)).toEqual(drawn(markSvg(document, { state: 'free', flags: [], colours: { fill: '#1F6FEB' } as MarkColours }, 13)));
+    // Its name is what 0.2.0 named it: the name and the words of each category, the line adding nothing to hear.
+    expect(head.getAttribute('aria-label')).toBe('Stalls, Band A, $25.00, Free: 22');
+    expect(accessibleName(head)).toBe('Stalls, Band A, $25.00, Free: 22');
+    // A band the host gives no price is its name alone.
+    expect(r.toggle('Circle').querySelector('.sp-section-line')?.textContent).toBe('Band B · Free: 20');
+    // Without the colours of categories, the dot is a free seat's of the theme.
+    const plain = await listRig({ picker: { theme: { noCategoryColors: true } } });
+    expect(drawn(plain.toggle('Stalls').querySelector('.sp-section-dot'))).toEqual(drawn(markSvg(document, { state: 'free', flags: [], colours: { fill: 'var(--sp-seat-free, #57606A)' } as MarkColours }, 13)));
+    await r.open('Stalls');
+    expect(head.getAttribute('aria-expanded')).toBe('true');
+    expect(document.getElementById(head.getAttribute('aria-controls') ?? '')?.contains(r.seat('S1-B-3'))).toBe(true);
+  });
+
+  it("a wheelchair space's button carries the wheelchair glyph before its number, hidden from assistive technology, and its accessible name is as before", async () => {
+    const r = await listRig();
+    await r.open('Stalls');
+    const seatButton = (seatId: string): HTMLButtonElement => r.seat(seatId);
+    const button = seatButton('S1-A-1');
+    expect(button.querySelector('.sp-seat-glyph')!.getAttribute('aria-hidden')).toBe('true');
+    expect(accessibleName(button)).toBe(NAME_AT_V0_2_0['S1-A-1']);
+    // The glyph, then the number: the map's mark of a free wheelchair space, in the button's own colour, its figure
+    // cut out in the background's.
+    const glyph = button.querySelector('.sp-seat-glyph');
+    const number = button.querySelector('.sp-seat-number');
+    expect(number?.textContent).toBe('1');
+    expect(glyph!.compareDocumentPosition(number!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const own = { fill: 'currentColor', text: 'currentColor', background: 'var(--sp-background, #FFFFFF)' } as MarkColours;
+    expect(drawn(glyph)).toEqual(drawn(markSvg(document, { state: 'free', flags: ['wheelchair'], colours: own }, 16)));
+    // A companion seat has the map's diamond; a seat with no flag has no glyph. Each is named as before.
+    expect(drawn(seatButton('S1-A-2').querySelector('.sp-seat-glyph'))).toEqual(drawn(markSvg(document, { state: 'free', flags: ['companion'], colours: own }, 16)));
+    expect(seatButton('S1-B-3').querySelector('.sp-seat-glyph')).toBeNull();
+    for (const seatId of ['S1-A-2', 'S1-B-3']) expect(accessibleName(seatButton(seatId))).toBe(NAME_AT_V0_2_0[seatId]);
+    // Taken, held and on its way, the glyph stays and the name ends as before.
+    r.service.takeAsOther(['S1-A-2']);
+    await r.advance(2 * SECOND);
+    expect(seatButton('S1-A-2').querySelector('.sp-seat-glyph')).not.toBeNull();
+    expect(accessibleName(seatButton('S1-A-2'))).toBe('Stalls, Row A, Seat 2, Companion seat, Taken');
+    // A restricted view has the map's bar over its mark.
+    const mixed = await listRig({ chart: MIXED });
+    await mixed.open('Front rows');
+    expect(drawn(mixed.seat('S1-2-8').querySelector('.sp-seat-glyph'))).toEqual(drawn(markSvg(document, { state: 'free', flags: ['restricted_view'], colours: own }, 16)));
+  });
+
+  it('a seat on its way into the hold keeps the ARIA 0.2.0 gave it: pressed, named with the word of a seat on its way, and not busy', async () => {
+    const r = await listRig();
+    await r.open('Stalls');
+    r.seat('S1-B-3').click();
+    expect(r.state().pending.add).toEqual(['S1-B-3']);
+    const button = r.seat('S1-B-3');
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(button.hasAttribute('aria-busy')).toBe(false);
+    expect(accessibleName(button)).toBe(`Stalls, Row B, Seat 3, ${text('seat.pending')}`);
+    await r.settle();
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(accessibleName(button)).toBe(`Stalls, Row B, Seat 3, ${text('seat.yours')}`);
+  });
+
+  it('a seat on its way out of the hold shows Releasing, and its name says so, until the service answers: free once it has, held again where it refused', async () => {
+    const r = await listRig();
+    await r.open('Stalls');
+    for (const seatId of ['S1-B-3', 'S1-B-4', 'S1-B-5']) r.seat(seatId).click();
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-B-3', 'S1-B-4', 'S1-B-5']);
+    // The removal is on its way: the seat is neither free nor held, and is not pressed.
+    r.seat('S1-B-4').click();
+    expect(r.state().pending.remove).toEqual(['S1-B-4']);
+    const button = r.seat('S1-B-4');
+    expect(button.className).toBe('sp-seat sp-seat--releasing');
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    expect(accessibleName(button)).toBe(`Stalls, Row B, Seat 4, ${text('seat.releasing')}`);
+    expect(text('seat.releasing')).not.toBe(text('seat.free'));
+    // The service answers: free.
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-B-3', 'S1-B-5']);
+    expect(button.className).toBe('sp-seat sp-seat--free');
+    expect(accessibleName(button)).toBe(`Stalls, Row B, Seat 4, ${text('seat.free')}`);
+    // A removal the service refuses (the hold is locked meanwhile): Releasing while it is on its way, then held again.
+    r.service.lock(r.state().hold?.holdId ?? '');
+    r.seat('S1-B-5').click();
+    expect(r.state().pending.remove).toEqual(['S1-B-5']);
+    expect(r.seat('S1-B-5').className).toBe('sp-seat sp-seat--releasing');
+    expect(accessibleName(r.seat('S1-B-5'))).toBe(`Stalls, Row B, Seat 5, ${text('seat.releasing')}`);
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-B-3', 'S1-B-5']);
+    expect(r.state().pending.remove).toEqual([]);
+    expect(r.seat('S1-B-5').className).toBe('sp-seat sp-seat--yours');
+    expect(r.seat('S1-B-5').getAttribute('aria-pressed')).toBe('true');
+    expect(accessibleName(r.seat('S1-B-5'))).toBe(`Stalls, Row B, Seat 5, ${text('seat.yours')}`);
+  });
+
+  it("a seat whose category differs from its section's shows its price on a second line; no other seat shows a price", async () => {
+    const r = await listRig({ chart: MIXED, picker: { categoryText: { A: { price: '10.00' }, B: { price: '20.00' }, P: { price: '30.00' }, R: { price: '5.00' } } } });
+    await r.open('Front rows');
+    await r.open('Table 1');
+    // Row 1 is of P in a section of A, but its seat 8, which is of A; row 2's seat 8 is of R; T1-1 is of P at a table of B.
+    const priced = (seatId: string): string | null => r.seat(seatId).querySelector('.sp-seat-price')?.textContent ?? null;
+    const expected: Record<string, string> = { 'S1-1-1': '30.00', 'S1-1-2': '30.00', 'S1-1-3': '30.00', 'S1-1-4': '30.00', 'S1-1-5': '30.00', 'S1-1-6': '30.00', 'S1-1-7': '30.00', 'S1-2-8': '5.00', 'T1-1': '30.00' };
+    const seats = [...r.container.querySelectorAll<HTMLButtonElement>('button[data-seat]')].map((seat) => seat.getAttribute('data-seat') ?? '');
+    expect(seats).toHaveLength(22);
+    for (const seatId of seats) expect(priced(seatId), seatId).toBe(expected[seatId] ?? null);
+    // The second line, after the number and its words; the name holds the price as before.
+    const button = r.seat('S1-1-3');
+    expect(button.lastElementChild?.className).toBe('sp-seat-price');
+    expect(button.getAttribute('aria-label')).toBe('Front rows, Row Row 1, Seat 3, 30.00, Free');
+    // With no price for the category, there is no line.
+    const plain = await listRig({ chart: MIXED });
+    await plain.open('Front rows');
+    expect(plain.container.querySelector('.sp-seat-price')).toBeNull();
+    // The rows a place keeps while its taken seats are not read have the same prices, so that their coming moves nothing.
+    let fail = true;
+    const waiting = await listRig({ chart: MIXED, picker: { categoryText: { P: { price: '30.00' }, R: { price: '5.00' } } }, wrap: failing('readSectionTaken', 'NETWORK', () => fail) });
+    await waiting.open('Front rows');
+    await waiting.advance(3 * SECOND);
+    const prices = (): (string | null)[][] =>
+      [...waiting.container.querySelectorAll('.sp-row')].map((row) => [...row.querySelectorAll('.sp-seat')].map((seat) => seat.querySelector('.sp-seat-price')?.textContent ?? null));
+    expect(waiting.container.querySelector('.sp-row--reserve')).not.toBeNull();
+    const kept = prices();
+    expect(kept.flat().filter((price) => price !== null)).toEqual([...Array.from({ length: 7 }, () => '30.00'), '5.00']);
+    fail = false;
+    await waiting.advance(10 * SECOND);
+    expect(waiting.container.querySelector('.sp-row--reserve')).toBeNull();
+    expect(prices()).toEqual(kept);
+  });
+
+  it('Best available seats is a disclosure row with aria-expanded that opens the form inline, then the key, at the top of the list', async () => {
+    const r = await listRig();
+    const root = r.container.querySelector<HTMLElement>('.sp-list');
+    if (root === null) throw new Error('no list');
+    expect([...root.children].map((child) => child.className.split(' ')[0])).toEqual(['sp-best-row', 'sp-best', 'sp-legend', 'sp-places', 'sp-cart', 'sp-foot']);
+    const row = root.querySelector<HTMLButtonElement>(':scope > button.sp-best-row');
+    const form = root.querySelector<HTMLFormElement>(':scope > form.sp-best');
+    if (row === null || form === null) throw new Error('no row');
+    expect(row.getAttribute('type')).toBe('button');
+    expect(accessibleName(row)).toBe(text('best.heading'));
+    expect(row.getAttribute('aria-controls')).toBe(form.id);
+    expect(row.nextElementSibling).toBe(form);
+    // Open at first, so that the form is a few presses of Tab from the top; a press closes it, and another opens it.
+    expect(row.getAttribute('aria-expanded')).toBe('true');
+    expect(within(r.container).getByRole('form', { name: text('best.heading') })).toBe(form);
+    await r.user.click(row);
+    expect(row.getAttribute('aria-expanded')).toBe('false');
+    expect(within(r.container).queryByRole('form', { name: text('best.heading') })).toBeNull();
+    expect(document.activeElement).toBe(row);
+    await r.user.click(row);
+    expect(row.getAttribute('aria-expanded')).toBe('true');
+    expect(form.hidden).toBe(false);
+    // The key: the marks the list shows, never the categories, each drawn as the map draws it. The buyer's always; a
+    // wheelchair space and a companion seat, which theatre-50 has; taken and on its way keep their room and show only
+    // while a seat is so.
+    const key = root.querySelector('.sp-legend');
+    const items = [...(key?.children ?? [])] as HTMLElement[];
+    const words = items.map((item) => item.textContent);
+    expect(words).toEqual([text('seat.yours'), text('seat.taken'), text('seat.pending'), text('seat.wheelchair'), text('seat.companion'), text('seat.restrictedView')]);
+    const seen = (): string[] => items.filter((item) => !item.hidden && item.style.getPropertyValue('visibility') !== 'hidden').map((item) => item.textContent ?? '');
+    const laidOut = (): string[] => items.filter((item) => !item.hidden).map((item) => item.textContent ?? '');
+    expect(seen()).toEqual([text('seat.yours'), text('seat.wheelchair'), text('seat.companion')]);
+    expect(laidOut()).toEqual([text('seat.yours'), text('seat.taken'), text('seat.pending'), text('seat.wheelchair'), text('seat.companion')]);
+    expect(key?.textContent).not.toContain('Band');
+    // The eye's, as the marks are: each seat's name says its flags and its state in words, and nothing of the key is heard.
+    expect(key?.getAttribute('aria-hidden')).toBe('true');
+    expect(drawn(items[0]?.querySelector('svg') ?? null)).toEqual(
+      drawn(markSvg(document, { state: 'yours', flags: [], colours: { fill: 'var(--sp-seat-free, #57606A)', text: 'var(--sp-text, #1F2328)', background: 'var(--sp-background, #FFFFFF)', seatYours: 'var(--sp-seat-yours, #1A7F37)', seatPending: 'var(--sp-seat-pending, #9A6700)', seatTaken: 'var(--sp-seat-taken, #818B98)', seatTakenFill: 'var(--sp-seat-taken-fill, #D0D7DE)' } }, 16)),
+    );
+    // A taken seat shown, and a seat on its way: their entries show, and the key keeps its height.
+    r.service.takeAsOther(['S1-C-9']);
+    await r.open('Stalls');
+    expect(seen()).toEqual([text('seat.yours'), text('seat.taken'), text('seat.wheelchair'), text('seat.companion')]);
+    r.seat('S1-B-3').click();
+    expect(r.state().pending.add).toEqual(['S1-B-3']);
+    expect(seen()).toEqual([text('seat.yours'), text('seat.taken'), text('seat.pending'), text('seat.wheelchair'), text('seat.companion')]);
+    expect(laidOut()).toEqual([text('seat.yours'), text('seat.taken'), text('seat.pending'), text('seat.wheelchair'), text('seat.companion')]);
+    await r.settle();
+    expect(seen()).toEqual([text('seat.yours'), text('seat.taken'), text('seat.wheelchair'), text('seat.companion')]);
+    // Where nothing can be asked for, the row goes with the form, and comes back with it.
+    const lost = await listRig({
+      setup: (service: MockService) => {
+        service.failNext('readMap', { ok: false, code: 'BAD_REQUEST' });
+        return {};
+      },
+    });
+    const lostRow = lost.container.querySelector<HTMLElement>('.sp-best-row');
+    expect(lost.state().status).toBe('unavailable');
+    expect(lostRow?.hidden).toBe(true);
+    await lost.user.click(within(lost.container).getByRole('button', { name: text('status.retry') }));
+    await lost.settle();
+    expect(lostRow?.hidden).toBe(false);
+    expect(lostRow?.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it("on a split chart the key keeps the room of each flag's entry, unseen, until a section read has a seat of the flag, so that its height changes with no press of a seat", async () => {
+    const r = await listRig({ mock: { split: true } });
+    const items = [...(r.container.querySelector('.sp-list > .sp-legend')?.children ?? [])] as HTMLElement[];
+    const seen = (): string[] => items.filter((item) => !item.hidden && item.style.getPropertyValue('visibility') !== 'hidden').map((item) => item.textContent ?? '');
+    const laidOut = (): string[] => items.filter((item) => !item.hidden).map((item) => item.textContent ?? '');
+    const every = [text('seat.yours'), text('seat.taken'), text('seat.pending'), text('seat.wheelchair'), text('seat.companion'), text('seat.restrictedView')];
+    // No section read yet: no flag is known, and each flag's entry keeps its room, as a taken seat's does.
+    expect(r.state().sections).toEqual({});
+    expect(seen()).toEqual([text('seat.yours')]);
+    expect(laidOut()).toEqual(every);
+    // The stalls read, with their wheelchair space and companion seat: those entries show, in the room they had.
+    await r.open('Stalls');
+    expect(r.state().sections.S1).toBeDefined();
+    expect(seen()).toEqual([text('seat.yours'), text('seat.wheelchair'), text('seat.companion')]);
+    expect(laidOut()).toEqual(every);
+    // Every section read: a restricted view's entry, which no seat has, keeps its room still.
+    await r.open('Circle');
+    expect(Object.keys(r.state().sections).sort()).toEqual(['S1', 'S2']);
+    expect(laidOut()).toEqual(every);
+    // A chart that came whole knows its flags with its index: an entry no seat has is left out.
+    const whole = await listRig();
+    const wholeItems = [...(whole.container.querySelector('.sp-list > .sp-legend')?.children ?? [])] as HTMLElement[];
+    expect(wholeItems.filter((item) => !item.hidden).map((item) => item.textContent ?? '')).toEqual(every.slice(0, 5));
+  });
+
+  it("the key shows no Taken where the only taken seat of the places read is the buyer's own, held, which the section's document lists, as every document does, and shows it once another's seat is taken", async () => {
+    const r = await listRig();
+    const items = [...(r.container.querySelector('.sp-list > .sp-legend')?.children ?? [])] as HTMLElement[];
+    const seen = (): string[] => items.filter((item) => !item.hidden && item.style.getPropertyValue('visibility') !== 'hidden').map((item) => item.textContent ?? '');
+    await r.open('Stalls');
+    await r.user.click(r.seat('S1-A-5'));
+    await r.advance(6000);
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-A-5']);
+    expect([...(r.state().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+    expect(seen()).not.toContain(text('seat.taken'));
+    r.service.takeAsOther(['S1-C-1']);
+    await r.advance(6000);
+    await r.settle();
+    expect(r.state().taken.S1?.has('S1-C-1')).toBe(true);
+    expect(seen()).toContain(text('seat.taken'));
+  });
+
+  it("the key shows no Taken for a seat on its way into the buyer's hold that the section's document lists, read after the request reached the service and before its answer came, nor once the hold is answered; where the request is refused, the seat being another buyer's, it shows Taken after the next read: Stalls Row A Seat 5", async () => {
+    const keyNow = async (wrap: ReturnType<typeof heldBack>) => {
+      const r = await listRig({ wrap });
+      const items = [...(r.container.querySelector('.sp-list > .sp-legend')?.children ?? [])] as HTMLElement[];
+      await r.open('Stalls');
+      return { r, seen: (): string[] => items.filter((item) => !item.hidden && item.style.getPropertyValue('visibility') !== 'hidden').map((item) => item.textContent ?? '') };
+    };
+    const answer = deferred<undefined>();
+    const { r, seen } = await keyNow(heldBack(answer.promise));
+    r.store.toggleSeat('S1-A-5');
+    await r.advance(6000);
+    await r.settle();
+    expect(r.state().hold).toBeNull();
+    expect(r.state().pending.add).toEqual(['S1-A-5']);
+    expect([...(r.state().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+    expect(seen()).not.toContain(text('seat.taken'));
+    answer.resolve(undefined);
+    await r.settle();
+    expect(ids(r.state().hold)).toEqual(['S1-A-5']);
+    expect(seen()).not.toContain(text('seat.taken'));
+    // Another buyer took the seat before the request reached the service, which refuses it.
+    const refusal = deferred<undefined>();
+    const lost = await keyNow(heldBack(refusal.promise));
+    lost.r.service.takeAsOther(['S1-A-5']);
+    lost.r.store.toggleSeat('S1-A-5');
+    await lost.r.advance(6000);
+    await lost.r.settle();
+    expect(lost.r.state().pending.add).toEqual(['S1-A-5']);
+    expect([...(lost.r.state().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+    expect(lost.seen()).not.toContain(text('seat.taken'));
+    refusal.resolve(undefined);
+    await lost.r.advance(6000);
+    await lost.r.settle();
+    expect(lost.r.state().hold).toBeNull();
+    expect(lost.r.state().pending.add).toEqual([]);
+    expect([...(lost.r.state().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+    expect(lost.seen()).toContain(text('seat.taken'));
+  });
+
+  it("a seat the buyer gave up that another buyer takes before the next poll is shown taken from that poll, which reads its section, though the section's v is what it was when its document listed the buyer's seat; one nobody takes is shown free after it: Stalls Row A Seat 5", async () => {
+    /** A list with Stalls Row A Seat 5 held, the stalls read while it was, and given up. */
+    const givenUp = async (): Promise<ListRig> => {
+      const made = await listRig();
+      await made.open('Stalls');
+      made.store.toggleSeat('S1-A-5');
+      await made.advance(6000);
+      await made.settle();
+      expect([...(made.state().taken.S1 ?? [])]).toEqual(['S1-A-5']);
+      made.store.toggleSeat('S1-A-5');
+      await made.settle();
+      expect(made.state().hold).toBeNull();
+      expect(made.seat('S1-A-5').classList.contains('sp-seat--free')).toBe(true);
+      return made;
+    };
+    const r = await givenUp();
+    r.service.takeAsOther(['S1-A-5']);
+    await r.advance(2000);
+    expect(r.state().taken.S1?.has('S1-A-5')).toBe(true);
+    expect(r.seat('S1-A-5').classList.contains('sp-seat--taken')).toBe(true);
+    // Nobody takes it.
+    const plain = await givenUp();
+    await plain.advance(2000);
+    expect(plain.state().taken.S1?.has('S1-A-5')).toBe(false);
+    expect(plain.seat('S1-A-5').classList.contains('sp-seat--free')).toBe(true);
+  });
+
+  it('a standing area is a card with its summary line, the stepper and Reserve places; a table is a card of its seats', async () => {
+    const r = await listRig({ chart: sample('club-12'), picker: { strings: { 'section.free': 'Free: {count}', 'area.submit': 'Reserve places' }, categoryText: { B: { price: 'CA$15.00' } } } });
+    const area = r.container.querySelector<HTMLElement>('[data-area="GA1"]');
+    if (area === null) throw new Error('no area');
+    expect(area.className).toBe('sp-place sp-area');
+    expect(within(area).getByRole('heading', { name: 'Floor' })).toBeTruthy();
+    const line = area.querySelector('.sp-section-line');
+    expect(line?.textContent).toBe('Standing · CA$15.00 · Free: 2');
+    expect(line?.firstElementChild?.getAttribute('class')).toBe('sp-section-dot');
+    expect(within(area).getByRole('spinbutton', { name: `Floor ${text('area.quantity')}` })).toBeTruthy();
+    const submit = within(area).getByRole('button', { name: 'Reserve places' });
+    expect(submit.getAttribute('type')).toBe('submit');
+    // A table: a card with its header, and its seats in it once it is open.
+    const head = r.toggle('Table 1');
+    expect(head.className).toBe('sp-section-head');
+    const card = head.closest('.sp-place');
+    expect(card?.tagName).toBe('SECTION');
+    await r.open('Table 1');
+    expect([...(card?.querySelectorAll('button[data-seat]') ?? [])].map((seat) => seat.getAttribute('data-seat'))).toEqual(['T1-1', 'T1-2']);
+    expect(within(card as HTMLElement).getByRole('group', { name: 'Table 1' })).toBeTruthy();
   });
 });

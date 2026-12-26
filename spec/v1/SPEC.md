@@ -1,6 +1,6 @@
 # The seat map format, version 1
 
-Specification version 1.0.0.
+Specification version 1.1.0.
 
 A chart is the seating plan of a venue, as one JSON document: price categories, and levels that hold sections of rows of seats, tables with seats, standing areas, and shapes that are only drawn. This folder is the whole format. Everything in it can be copied as it is and used without the rest of the repository.
 
@@ -165,7 +165,12 @@ Registered keys:
 
 | Key | On | Meaning | Since |
 |---|---|---|---|
-| (none in 1.0) | | | |
+| `elevation` | level, section | A number: the height of the floor under the place's front row above the floor of the first level, in the chart's units. A section's value is used instead of its level's. | 1.1.0 |
+| `rake` | section, level | A number: how much the floor rises from one row to the next, in the chart's units. A section's value is used instead of its level's. | 1.1.0 |
+| `height` | shape of kind `stage` or `wall` | A number: the height of a stage's deck, or of a wall, in the chart's units. | 1.1.0 |
+| `depth` | shape of kind `stage` | A number: how far a stage's deck reaches past its drawn shape, away from the seats, in the chart's units. | 1.1.0 |
+
+A reader that draws heights uses its own value for a key that is absent, is not a number, or lies outside what it supports.
 
 ## Ceilings
 
@@ -384,7 +389,7 @@ An implementation says which level it claims. There are two because they are nee
 
 ```json
 {
-  "spec": "1.0.0",
+  "spec": "1.1.0",
   "files": {
     "SPEC.md": "<sha256>",
     "samples/club-12.chart.json": "<sha256>"

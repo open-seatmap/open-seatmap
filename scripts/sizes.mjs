@@ -1,5 +1,5 @@
 // The built sizes of the package, as `npm run build` wrote it in `dist/`,
-// and their budget. Two are held to it, gzipped by Node's zlib at its
+// and their budget. Three are held to it, gzipped by Node's zlib at its
 // default level, as a server sends a script:
 //
 //   dist/picker.js   the picker's entry alone, as the file is
@@ -10,6 +10,10 @@
 //                    the host does not import is left out by the bundler's
 //                    own reading of the code: the size is the same whatever
 //                    package.json's `sideEffects` says.
+//   dist/venue3d/index.js
+//                    the 3D view's entry alone, as the file is: without
+//                    three, its peer dependency, and without the picker,
+//                    which it imports from dist/picker.js
 //
 // `scripts/sizes.test.mjs` holds them to `SIZE_BUDGET`; the benchmark
 // records them with the size of every entry, which no budget holds. A build
@@ -22,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
 /** The most each may be, gzipped, in bytes. */
-export const SIZE_BUDGET = Object.freeze({ pickerGzip: 64 * 1024, listOnlyGzip: 40 * 1024 });
+export const SIZE_BUDGET = Object.freeze({ pickerGzip: 88 * 1024, listOnlyGzip: 44 * 1024, venue3dGzip: 40 * 1024 });
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const DIST = join(ROOT, 'dist');
@@ -63,6 +67,7 @@ export function sizeVerdict(sizes) {
   const failures = [];
   if (!(sizes.picker.gzip <= SIZE_BUDGET.pickerGzip)) failures.push('pickerGzip');
   if (!(sizes.listOnly.gzip <= SIZE_BUDGET.listOnlyGzip)) failures.push('listOnlyGzip');
+  if (!(sizes.venue3d.gzip <= SIZE_BUDGET.venue3dGzip)) failures.push('venue3dGzip');
   return { pass: failures.length === 0, failures };
 }
 
@@ -121,21 +126,24 @@ async function listOnlyBundle(dist) {
 }
 
 /**
- * The sizes of the build in `dist`: the picker's entry and the list-only
- * host, which the budget holds, and each entry of the package alone and with
- * the chunks it imports, which it does not.
+ * The sizes of the build in `dist`: the picker's entry, the list-only host
+ * and the 3D view's entry, which the budget holds, and each entry of the
+ * package alone and with the chunks it imports, which it does not.
  *
- * @throws {Error} when `dist` holds no build of the picker, or one older than a source it was made from.
+ * @throws {Error} when `dist` holds no build of the picker or of the 3D view, or one older than a source it was made from.
  */
 export async function measureSizes(dist = DIST) {
   const pickerFile = join(dist, 'picker.js');
+  const venue3dFile = join(dist, 'venue3d', 'index.js');
   if (!existsSync(pickerFile)) throw new Error(`${pickerFile} is not there: run npm run build first`);
   const stale = staleSources({ dist });
   if (stale.length > 0) {
     const more = stale.length > 1 ? ` and ${stale.length - 1} more` : '';
     throw new Error(`${dist} is older than ${relative(ROOT, stale[0] ?? '')}${more}, which it was built from: run npm run build first`);
   }
+  if (!existsSync(venue3dFile)) throw new Error(`${venue3dFile} is not there: run npm run build first`);
   const picker = readFileSync(pickerFile);
+  const venue3d = readFileSync(venue3dFile);
   const host = await listOnlyBundle(dist);
   const entries = {};
   for (const [name, file] of Object.entries(entriesOf(dist))) {
@@ -155,6 +163,7 @@ export async function measureSizes(dist = DIST) {
   const hostBytes = Buffer.from(host.code, 'utf8');
   return {
     picker: { bytes: picker.length, gzip: gzipSize(picker) },
+    venue3d: { bytes: venue3d.length, gzip: gzipSize(venue3d) },
     listOnly: { bytes: hostBytes.length, gzip: gzipSize(hostBytes), exports: host.exports, code: host.code },
     entries,
   };

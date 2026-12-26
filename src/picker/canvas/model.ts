@@ -9,7 +9,17 @@
 // its seats are read: the convex hull of the three seats the index gives of
 // each row, widened by one seat pitch on every side so that it holds the
 // seats and the room for a row's label at each end. The pitch is the distance
-// from seat to seat along a row, from the same three seats.
+// from seat to seat along a row, from the same three seats. The wedge is what
+// is hit and what names are fitted in.
+//
+// What a section is drawn on, from the dots level in, is its plate, made from
+// the same three seats of each row: their box in the frame of the section's
+// front row (along it, and across it), so that a section turned on the floor
+// has a plate turned with it; 1.6 pitches past the ends of the rows, for
+// their labels, and 0.8 in front of the first row and behind the last. Where
+// the level has a stage, the edge of the box farthest from it is the back,
+// and is 0.45 pitch longer at each end: the plate is a fan that faces the
+// stage, sideways for a section beside it.
 //
 // Where two places stand closer than two pitches, as tables of a floor may,
 // their wedges overlap; the one later in `places` is drawn over the other,
@@ -40,6 +50,13 @@ export const DEFAULT_PITCH = { cm: 50, m: 0.5 } as const;
  * neighbours.
  */
 export const MARK_CAP = 1.5;
+
+/** How far a plate reaches past the ends of its section's rows, as a share of its pitch: room for a row's label at each end. */
+export const PLATE_END = 1.6;
+/** How far a plate reaches in front of its section's first row and behind its last, as a share of its pitch. */
+export const PLATE_EDGE = 0.8;
+/** How much longer a plate's back edge is than its front at each end, as a share of its pitch, where its level has a stage. */
+export const PLATE_FLARE = 0.45;
 
 /** A row of a section, as the index gives it: its label, and three of its seats. */
 export interface ModelRow {
@@ -72,7 +89,18 @@ export interface ModelSection {
   pitch: number;
   /** The wedge: a convex outline, as flat x, y pairs in chart units. Empty where nothing tells where the place is. */
   outline: Float64Array;
-  /** `[minX, minY, maxX, maxY]` of the outline and of the seats: what a viewport is compared with. */
+  /**
+   * What the section is drawn on at the `dots` and `seats` levels: four corners, as flat x, y pairs in chart units, in
+   * the order front-left, front-right, back-right, back-left. The front edge, the first two, is the side of the seats'
+   * box that faces the stage (with no stage, the first row's side): along the rows where the stage is in front of them
+   * or behind them, and across them, at one end of the rows, where it is beside them. Left and right are as the seats
+   * face out of the front edge, away from the back: with the stage above the seats on the screen, the front-left
+   * corner is the plate's top-left, and with it below them, the plate's bottom-right. So the corners run clockwise on
+   * the screen, wherever the stage is and whichever way the seats are numbered.
+   * `null` for a table, whose top is drawn from its seats (`tableTop`), and for a section of no row.
+   */
+  plate: Float64Array | null;
+  /** `[minX, minY, maxX, maxY]` of the outline, of the plate and of the seats: what a viewport is compared with. */
   bounds: [number, number, number, number];
   /** The seats, or `null` until they are added. */
   seats: SeatBlock | null;
@@ -223,6 +251,9 @@ function union(a: Bounds | undefined, b: Bounds | undefined): Bounds | undefined
 
 const finite = (...values: number[]): boolean => values.every((value) => typeof value === 'number' && Number.isFinite(value));
 
+/** A seat's label as a mark shows it: the chart's, and none where that is no text. */
+const labelOf = (label: unknown): string => (typeof label === 'string' ? label : '');
+
 /**
  * The objects of a list: none where it is no list, and never an item that is
  * `null` or no object. The store hands over an index of its own reading's
@@ -318,7 +349,74 @@ function rowGapOf(rows: ModelRow[]): number | undefined {
   return median(gaps);
 }
 
-function sectionPlace(section: IndexSection, pitch: number): ModelSection {
+/**
+ * The plate of a section from the three seats the index gives of each row (`ModelSection.plate`), `stage` the middle
+ * of its level's stage, where the level has one. `null` where no row has a seat with a place.
+ */
+function plateOf(rows: ModelRow[], pitch: number, stage: readonly [number, number] | undefined): Float64Array | null {
+  const points: number[] = [];
+  for (const row of rows) {
+    for (let index = 0; index + 1 < 6; index += 2) {
+      const px = row.span[index] as number;
+      const py = row.span[index + 1] as number;
+      if (finite(px, py)) points.push(px, py);
+    }
+  }
+  if (points.length === 0) return null;
+  // The frame: `u` along the front row, the first whose ends are apart, from its first seat to its last (else along
+  // x); `v` a quarter turn from it.
+  let [ux, uy] = [1, 0];
+  let front: ModelRow | undefined;
+  for (const row of rows) {
+    const [fx, fy, , , lx, ly] = row.span;
+    const length = Math.hypot(lx - fx, ly - fy);
+    if (length > 0 && Number.isFinite(length)) {
+      [ux, uy] = [(lx - fx) / length, (ly - fy) / length];
+      front = row;
+      break;
+    }
+  }
+  const [vx, vy] = [-uy, ux];
+  let [u0, u1, v0, v1] = [Infinity, -Infinity, Infinity, -Infinity];
+  let [cx, cy] = [0, 0];
+  for (let index = 0; index + 1 < points.length; index += 2) {
+    const px = points[index] as number;
+    const py = points[index + 1] as number;
+    const u = px * ux + py * uy;
+    const v = px * vx + py * vy;
+    [u0, u1, v0, v1] = [Math.min(u0, u), Math.max(u1, u), Math.min(v0, v), Math.max(v1, v)];
+    cx += px;
+    cy += py;
+  }
+  const count = points.length / 2;
+  [cx, cy] = [cx / count, cy / count];
+  [u0, u1, v0, v1] = [u0 - PLATE_END * pitch, u1 + PLATE_END * pitch, v0 - PLATE_EDGE * pitch, v1 + PLATE_EDGE * pitch];
+  // Which edge of the box is the back: the one whose outward side faces most nearly away from the stage, with a
+  // flare; with no stage, the one behind the front row, with none. The edges by their outward side: -v, +u, +v, -u.
+  const awayX = stage === undefined ? 0 : cx - stage[0];
+  const awayY = stage === undefined ? 0 : cy - stage[1];
+  const flared = (awayX !== 0 || awayY !== 0) && Number.isFinite(awayX) && Number.isFinite(awayY);
+  let back = 2;
+  if (flared) {
+    const outward = [-(awayX * vx + awayY * vy), awayX * ux + awayY * uy, awayX * vx + awayY * vy, -(awayX * ux + awayY * uy)];
+    back = outward.indexOf(Math.max(...outward));
+  } else if (front !== undefined) {
+    const [, , mx, my] = front.span;
+    // The front row's middle seat is on the -v side of the seats' middle, or on it: the back is +v.
+    back = finite(mx, my) && mx * vx + my * vy > cx * vx + cy * vy ? 0 : 2;
+  }
+  const flare = flared ? PLATE_FLARE * pitch : 0;
+  // The corners in the frame: front-left, front-right, back-right, back-left, left and right as the seats face out of
+  // the front edge. On the screen, whose y runs down, `v` is `u` turned a quarter clockwise, so these run clockwise.
+  const corners: [number, number][] =
+    back === 2 ? [[u0, v0], [u1, v0], [u1 + flare, v1], [u0 - flare, v1]]
+    : back === 0 ? [[u1, v1], [u0, v1], [u0 - flare, v0], [u1 + flare, v0]]
+    : back === 1 ? [[u0, v1], [u0, v0], [u1, v0 - flare], [u1, v1 + flare]]
+    : [[u1, v0], [u1, v1], [u0, v1 + flare], [u0, v0 - flare]];
+  return Float64Array.from(corners.flatMap(([u, v]) => [u * ux + v * vx, u * uy + v * vy]));
+}
+
+function sectionPlace(section: IndexSection, pitch: number, stage: readonly [number, number] | undefined): ModelSection {
   const rows = modelRows(section);
   const points: number[] = [];
   for (const row of rows) {
@@ -334,6 +432,7 @@ function sectionPlace(section: IndexSection, pitch: number): ModelSection {
     points.push(minX, minY, maxX, minY, maxX, maxY, minX, maxY);
   }
   const outline = widen(hull(points), pitch);
+  const plate = plateOf(rows, pitch, stage);
   const counts = record<number>();
   Object.assign(counts, section.seatsByCategory);
   return {
@@ -348,7 +447,8 @@ function sectionPlace(section: IndexSection, pitch: number): ModelSection {
     rowGap: rowGapOf(rows) ?? pitch,
     pitch,
     outline,
-    bounds: boundsOf(outline) ?? [0, 0, 0, 0],
+    plate,
+    bounds: union(boundsOf(outline), plate === null ? undefined : boundsOf(plate)) ?? [0, 0, 0, 0],
     seats: null,
     area: areaOf(outline),
     nameClass: -1,
@@ -362,7 +462,7 @@ function tablePlace(table: Table, pitch: number): ModelSection {
   const block: BlockSeat[] = seats.map((seat) => {
     const category = seatCategory(seat, undefined, table);
     counts[category] = (own(counts, category) ? (counts[category] as number) : 0) + 1;
-    return { id: seat.id, x: seat.x, y: seat.y, flags: flagBits(Array.isArray(seat.flags) ? seat.flags : []), category };
+    return { id: seat.id, label: labelOf(seat.label), x: seat.x, y: seat.y, flags: flagBits(Array.isArray(seat.flags) ? seat.flags : []), category };
   });
   const made = blockOf(block, pitch);
   return {
@@ -377,11 +477,61 @@ function tablePlace(table: Table, pitch: number): ModelSection {
     rowGap: pitch,
     pitch,
     outline,
+    plate: null,
     bounds: union(boundsOf(outline), made.count > 0 ? made.bounds : undefined) ?? [0, 0, 0, 0],
     seats: made,
     area: areaOf(outline),
     nameClass: -1,
   };
+}
+
+/** How far a table's top keeps from the middles of its seats, as a share of its pitch. */
+export const TABLE_CLEAR = 0.6;
+/** How far from the mean of their distances from its middle a table's seats may lie and still be on a circle, as a share of its pitch. */
+export const ON_CIRCLE = 0.1;
+
+/** A table's top, in chart units: a disc, or a rectangle of four corners in order round it, as flat x, y pairs. */
+export type TableTop = { kind: 'disc'; x: number; y: number; r: number } | { kind: 'box'; corners: Float64Array };
+
+/**
+ * A table's top, as its seats leave room for it, `TABLE_CLEAR` of its pitch clear of each seat's middle. Where three
+ * seats or more lie on a circle about their mean, within `ON_CIRCLE` of the pitch, a disc about it, of their mean
+ * distance from it less that; else a rectangle, the box of the seats in the frame of their spread (along the line
+ * they lie widest along, and across it) less that on every side. `undefined` where the seats leave no room: one seat,
+ * two a pitch apart, or seats in a line. The map then draws the table on its outline.
+ */
+export function tableTop(place: ModelSection): TableTop | undefined {
+  const block = place.seats;
+  if (block === null || block.count < 2) return undefined;
+  let [mx, my] = [0, 0];
+  for (let at = 0; at < block.count; at += 1) [mx, my] = [mx + (block.x[at] as number), my + (block.y[at] as number)];
+  [mx, my] = [mx / block.count, my / block.count];
+  const clear = TABLE_CLEAR * place.pitch;
+  let mean = 0;
+  for (let at = 0; at < block.count; at += 1) mean += Math.hypot((block.x[at] as number) - mx, (block.y[at] as number) - my);
+  mean /= block.count;
+  let round = block.count >= 3;
+  for (let at = 0; at < block.count && round; at += 1) round = Math.abs(Math.hypot((block.x[at] as number) - mx, (block.y[at] as number) - my) - mean) <= ON_CIRCLE * place.pitch;
+  if (round) return mean - clear > 0 ? { kind: 'disc', x: mx, y: my, r: mean - clear } : undefined;
+  // The line the seats lie widest along: the first axis of their spread.
+  let [sxx, syy, sxy] = [0, 0, 0];
+  for (let at = 0; at < block.count; at += 1) {
+    const [dx, dy] = [(block.x[at] as number) - mx, (block.y[at] as number) - my];
+    [sxx, syy, sxy] = [sxx + dx * dx, syy + dy * dy, sxy + dx * dy];
+  }
+  const angle = Math.atan2(2 * sxy, sxx - syy) / 2;
+  const [ux, uy] = [Math.cos(angle), Math.sin(angle)];
+  const [vx, vy] = [-uy, ux];
+  let [u0, u1, v0, v1] = [Infinity, -Infinity, Infinity, -Infinity];
+  for (let at = 0; at < block.count; at += 1) {
+    const [dx, dy] = [(block.x[at] as number) - mx, (block.y[at] as number) - my];
+    const [u, v] = [dx * ux + dy * uy, dx * vx + dy * vy];
+    [u0, u1, v0, v1] = [Math.min(u0, u), Math.max(u1, u), Math.min(v0, v), Math.max(v1, v)];
+  }
+  [u0, u1, v0, v1] = [u0 + clear, u1 - clear, v0 + clear, v1 - clear];
+  if (!(u1 > u0) || !(v1 > v0)) return undefined;
+  const corners: [number, number][] = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
+  return { kind: 'box', corners: Float64Array.from(corners.flatMap(([u, v]) => [mx + u * ux + v * vx, my + u * uy + v * vy])) };
 }
 
 /** The pitch a level of the chart falls back to: the middle of the pitches every row and table of the chart tells, else the default of its unit. */
@@ -393,7 +543,8 @@ function modelLevel(level: IndexLevel, fallback: number, chartColors: Record<str
   // The level's own pitch first: what a place that tells none is given, and what every place is held to.
   const pitch = median(levelPitches(level)) ?? fallback;
   const pitchOf = (own: number | undefined): number => Math.min(own ?? pitch, MARK_CAP * pitch);
-  const sections = items(level.sections).map((section) => sectionPlace(section, pitchOf(median(rowPitches(section)))));
+  const stage = stageMiddle(items(level.shapes));
+  const sections = items(level.sections).map((section) => sectionPlace(section, pitchOf(median(rowPitches(section))), stage));
   const tables = items(level.tables);
   const tablePlaces = tables.map((table) => tablePlace(table, pitchOf(tablePitch(placedSeats(table)))));
   const areas: ModelArea[] = items(level.areas).map((area) => ({ ...area, bounds: boundsOf(flatPoints(area.shape)) ?? [0, 0, 0, 0] }));
@@ -404,6 +555,19 @@ function modelLevel(level: IndexLevel, fallback: number, chartColors: Record<str
   for (const shape of shapes) bounds = union(bounds, boundsOf(flatPoints(shape.points)));
   const places = [...sections, ...tablePlaces];
   return { id: level.id, name: level.name, bounds: bounds ?? [0, 0, 0, 0], pitch, sections, areas, tables, shapes, places, chartColors, nameClasses: nameClassesOf(places) };
+}
+
+/** The middle of a level's first stage, the mean of its corners, or `undefined` where it has no stage of three corners. */
+function stageMiddle(shapes: readonly Shape[]): [number, number] | undefined {
+  for (const shape of shapes) {
+    if (shape.kind !== 'stage') continue;
+    const flat = flatPoints(shape.points);
+    if (flat.length < 6) continue;
+    let [x, y] = [0, 0];
+    for (let index = 0; index + 1 < flat.length; index += 2) [x, y] = [x + (flat[index] as number), y + (flat[index + 1] as number)];
+    return [x / (flat.length / 2), y / (flat.length / 2)];
+  }
+  return undefined;
 }
 
 /** The area of an outline of flat pairs, by the shoelace formula. */
@@ -497,13 +661,14 @@ export function addSection(model: CanvasModel, part: SectionDocument): void {
   for (const row of items(section.rows)) {
     for (const seat of items(row.seats)) {
       if (!finite(seat.x, seat.y)) continue;
-      seats.push({ id: seat.id, x: seat.x, y: seat.y, flags: flagBits(Array.isArray(seat.flags) ? seat.flags : []), category: seatCategory(seat, row, section) });
+      seats.push({ id: seat.id, label: labelOf(seat.label), x: seat.x, y: seat.y, flags: flagBits(Array.isArray(seat.flags) ? seat.flags : []), category: seatCategory(seat, row, section) });
     }
   }
   place.seats = blockOf(seats, place.pitch);
   if (place.seats.count > 0) {
-    // What was read is what is drawn: where the seats lie outside the wedge the index gave, the box holds them too.
-    place.bounds = union(boundsOf(place.outline), place.seats.bounds) ?? place.bounds;
+    // What was read is what is drawn: where the seats lie outside the wedge and the plate the index gave, the box holds
+    // them too.
+    place.bounds = union(union(boundsOf(place.outline), place.plate === null ? undefined : boundsOf(place.plate)), place.seats.bounds) ?? place.bounds;
     level.bounds = union(level.bounds, place.bounds) ?? level.bounds;
   }
 }

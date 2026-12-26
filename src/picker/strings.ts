@@ -25,20 +25,24 @@ export const STRING_KEYS = [
   'code.INTERNAL_ERROR',
   'code.NETWORK',
   'code.unknown',
-  // The two views.
+  // The views.
   'view.list',
   'view.map',
+  'view.venue3d',
   // Levels, sections, rows and seats.
   'level.name',
   'level.switch',
   'section.name',
   'section.free',
+  'section.category',
+  'section.summary',
   'row.name',
   'seat.name',
   'seat.free',
   'seat.taken',
   'seat.yours',
   'seat.pending',
+  'seat.releasing',
   'seat.wheelchair',
   'seat.companion',
   'seat.restrictedView',
@@ -80,11 +84,20 @@ export const STRING_KEYS = [
   // Another hold of the same buyer, which is in payment.
   'other.heading',
   'other.release',
-  // The controls of the map.
+  // The controls of the map, and the word on a stage the chart does not name.
   'map.zoomIn',
   'map.zoomOut',
   'map.fit',
   'map.line',
+  'map.stage',
+  // The 3D view of the venue: its caption, its toggle, what a drag does, why it is gone, its name, and the note for a
+  // keyboard and a screen reader.
+  'venue3d.fromSeat',
+  'venue3d.wholeVenue',
+  'venue3d.dragHint',
+  'venue3d.unavailable',
+  'venue3d.description',
+  'venue3d.keyboardNote',
   // What the picker as a whole is doing, and the states of a map in which seats cannot be chosen.
   'status.loading',
   'status.unavailable',
@@ -111,7 +124,10 @@ export type PickerStrings = Record<StringKey, string | ((vars: Record<string, st
 /**
  * The English texts. The values a text is given: `{max}` in the two limits;
  * `{seconds}` in `code.HOLD_RATE_LIMITED`; `{name}` in the names of a level,
- * a section, a row and a seat; `{count}` in `section.free`, in `cart.places`
+ * a section, a row and a seat; in `section.category`, a category's `{name}`
+ * and `{price}`, as the host's `categoryText` gives them; in
+ * `section.summary`, `{category}`, a category's words, and `{free}`, the
+ * words of what is free; `{count}` in `section.free`, in `cart.places`
  * how many places of a standing area are held, in `cart.count` how many
  * tickets the hold has (its seats and its places to stand, each one), and in
  * `companion.removedWith` how many companion seats went with the wheelchair
@@ -144,16 +160,20 @@ export const defaultStrings: PickerStrings = Object.freeze({
   'code.unknown': 'That did not work. Please try again.',
   'view.list': 'List',
   'view.map': 'Map',
+  'view.venue3d': '3D',
   'level.name': 'Level: {name}',
   'level.switch': 'Choose a level',
   'section.name': '{name}',
   'section.free': '{count} free',
+  'section.category': '{name} · {price}',
+  'section.summary': '{category} · {free}',
   'row.name': 'Row {name}',
   'seat.name': 'Seat {name}',
   'seat.free': 'Free',
   'seat.taken': 'Taken',
   'seat.yours': 'Yours',
   'seat.pending': 'Being held for you',
+  'seat.releasing': 'Being given up',
   'seat.wheelchair': 'Wheelchair space',
   'seat.companion': 'Companion seat',
   'seat.restrictedView': 'Restricted view',
@@ -193,6 +213,13 @@ export const defaultStrings: PickerStrings = Object.freeze({
   'map.zoomOut': 'Zoom out',
   'map.fit': 'Show the whole map',
   'map.line': 'Map details',
+  'map.stage': 'Stage',
+  'venue3d.fromSeat': 'View from your seat',
+  'venue3d.wholeVenue': 'Whole venue',
+  'venue3d.dragHint': 'Drag to look around',
+  'venue3d.unavailable': '3D view is not available here. The seat map still works.',
+  'venue3d.description': 'A 3D picture of the venue. The seat map and the list show the same seats.',
+  'venue3d.keyboardNote': 'This 3D map works with a pointer or touch. To choose seats with a keyboard or a screen reader, use the List view.',
   'status.loading': 'Loading the seat map',
   'status.unavailable': 'This seat map is not available.',
   'status.viewOnly': 'Seats cannot be chosen right now. You can look at the map.',

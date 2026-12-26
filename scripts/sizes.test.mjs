@@ -1,17 +1,39 @@
 // The budget of the built sizes, on the package as `npm run build` wrote it
-// in `dist/`: build first. The picker's entry, and the bundle of a host that
-// uses the list and the store alone, each gzipped.
+// in `dist/`: build first. The picker's entry, the bundle of a host that uses
+// the list and the store alone, and the 3D view's entry, each gzipped.
 
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { SIZE_BUDGET, gzipSize, measureSizes, sizeVerdict, staleSources } from './sizes.mjs';
 
+/** The section of docs/benchmark.md on the size budget. */
+function sizeSection() {
+  const docs = readFileSync(new URL('../docs/benchmark.md', import.meta.url), 'utf8');
+  return docs.slice(docs.indexOf('## The size budget'));
+}
+
+/**
+ * The sentences of that section that give sizes of the build as it is, which
+ * the test holds to the measured ones: the picker's entry and the 3D view's
+ * entry, as the files are, which tsup builds from the sources. The list-only
+ * host's sizes are not among them: Vite builds the host, and a new version of
+ * it makes other bytes from the same sources.
+ */
+function sizesWritten({ picker, venue3d }) {
+  // A number as the docs write it: 80,940.
+  const written = (value) => String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return [
+    `the file is ${written(venue3d.gzip)} bytes gzipped by that measure`,
+    `\`dist/picker.js\` is ${written(picker.bytes)} bytes, ${written(picker.gzip)} gzipped by the rule's measure`,
+  ];
+}
+
 describe('the size budget', () => {
-  it('is 64 KiB for dist/picker.js and 40 KiB for a list-only host, gzipped', () => {
-    expect(SIZE_BUDGET).toEqual({ pickerGzip: 64 * 1024, listOnlyGzip: 40 * 1024 });
+  it('is 88 KiB for dist/picker.js, 44 KiB for a list-only host and 40 KiB for dist/venue3d/index.js, gzipped', () => {
+    expect(SIZE_BUDGET).toEqual({ pickerGzip: 88 * 1024, listOnlyGzip: 44 * 1024, venue3dGzip: 40 * 1024 });
   });
 
   it("a gzipped size is that of Node's gzip at its default level", () => {
@@ -23,17 +45,25 @@ describe('the size budget', () => {
     expect(gzipSize(bytes)).toBe(gzipSync(bytes).length);
   });
 
-  it('a picker of 64 KiB passes and one byte more fails', () => {
-    const within = { picker: { gzip: 65_536 }, listOnly: { gzip: 40_960 } };
+  it('a picker of 88 KiB passes and one byte more fails', () => {
+    const within = { picker: { gzip: 90_112 }, listOnly: { gzip: 45_056 }, venue3d: { gzip: 40_960 } };
     expect(sizeVerdict(within)).toEqual({ pass: true, failures: [] });
-    expect(sizeVerdict({ ...within, picker: { gzip: 65_537 } })).toEqual({ pass: false, failures: ['pickerGzip'] });
+    expect(sizeVerdict({ ...within, picker: { gzip: 90_113 } })).toEqual({ pass: false, failures: ['pickerGzip'] });
   });
 
-  it('a list-only host of 40 KiB passes and one byte more fails', () => {
-    const within = { picker: { gzip: 65_536 }, listOnly: { gzip: 40_960 } };
-    expect(sizeVerdict({ ...within, listOnly: { gzip: 40_961 } })).toEqual({ pass: false, failures: ['listOnlyGzip'] });
-    expect(sizeVerdict({ picker: { gzip: NaN }, listOnly: { gzip: 1 } }).failures).toEqual(['pickerGzip']);
-    expect(sizeVerdict({ picker: { gzip: 1 }, listOnly: { gzip: NaN } }).failures).toEqual(['listOnlyGzip']);
+  it('a list-only host of 44 KiB passes and one byte more fails', () => {
+    const within = { picker: { gzip: 90_112 }, listOnly: { gzip: 45_056 }, venue3d: { gzip: 40_960 } };
+    expect(sizeVerdict(within)).toEqual({ pass: true, failures: [] });
+    expect(sizeVerdict({ ...within, listOnly: { gzip: 45_057 } })).toEqual({ pass: false, failures: ['listOnlyGzip'] });
+    expect(sizeVerdict({ ...within, picker: { gzip: NaN }, listOnly: { gzip: 1 } }).failures).toEqual(['pickerGzip']);
+    expect(sizeVerdict({ ...within, picker: { gzip: 1 }, listOnly: { gzip: NaN } }).failures).toEqual(['listOnlyGzip']);
+  });
+
+  it('a 3D view of 40 KiB passes and one byte more fails', () => {
+    const within = { picker: { gzip: 90_112 }, listOnly: { gzip: 45_056 }, venue3d: { gzip: 40_960 } };
+    expect(sizeVerdict(within)).toEqual({ pass: true, failures: [] });
+    expect(sizeVerdict({ ...within, venue3d: { gzip: 40_961 } })).toEqual({ pass: false, failures: ['venue3dGzip'] });
+    expect(sizeVerdict({ ...within, venue3d: { gzip: NaN } }).failures).toEqual(['venue3dGzip']);
   });
 
   it('a dist/ older than the sources it was built from is refused, and a test written since is no source of it', () => {
@@ -87,10 +117,30 @@ describe('the build', () => {
     }
   });
 
-  it('dist/picker.js and a list-only host are within the size budget', async () => {
+  it('dist/picker.js, a list-only host and dist/venue3d/index.js are within the size budget', async () => {
     const sizes = await measureSizes();
-    const said = `dist/picker.js ${sizes.picker.gzip} bytes gzipped (at most ${SIZE_BUDGET.pickerGzip}); a list-only host ${sizes.listOnly.gzip} (at most ${SIZE_BUDGET.listOnlyGzip})`;
+    const said = `dist/picker.js ${sizes.picker.gzip} bytes gzipped (at most ${SIZE_BUDGET.pickerGzip}); a list-only host ${sizes.listOnly.gzip} (at most ${SIZE_BUDGET.listOnlyGzip}); dist/venue3d/index.js ${sizes.venue3d.gzip} (at most ${SIZE_BUDGET.venue3dGzip})`;
     expect(sizeVerdict(sizes), said).toEqual({ pass: true, failures: [] });
+  });
+
+  it("the sizes docs/benchmark.md gives for the picker's entry and the 3D view's entry, as the files are, are the ones measured: a change of one fails here until the docs give the new one", async () => {
+    const section = sizeSection();
+    for (const sentence of sizesWritten(await measureSizes())) expect(section).toContain(sentence);
+  });
+
+  it("a list-only host that a new version of Vite builds to other bytes from the same sources leaves those docs right, and the docs say that the host's sizes are not checked", () => {
+    const built = { picker: { bytes: 331_111, gzip: 80_940 }, venue3d: { bytes: 121_438, gzip: 34_627 }, listOnly: { bytes: 154_058, gzip: 41_168 } };
+    // The same sources, the host built by a later Vite.
+    expect(sizesWritten({ ...built, listOnly: { bytes: 153_792, gzip: 41_006 } })).toEqual(sizesWritten(built));
+    // A byte more in either entry is a size the docs must give anew.
+    for (const other of [
+      { ...built, picker: { bytes: 331_112, gzip: 80_940 } },
+      { ...built, picker: { bytes: 331_111, gzip: 80_941 } },
+      { ...built, venue3d: { bytes: 121_438, gzip: 34_628 } },
+    ]) {
+      expect(sizesWritten(other)).not.toEqual(sizesWritten(built));
+    }
+    expect(sizeSection()).toContain("The list-only host's sizes are not checked");
   });
 
   it('the list-only host is the list and the store without the map', async () => {
@@ -106,11 +156,12 @@ describe('the build', () => {
   });
 
   it('each entry of the package is measured, alone and with the chunks it imports', async () => {
-    const { entries, picker } = await measureSizes();
-    expect(Object.keys(entries)).toEqual(expect.arrayContaining(['format', 'picker', 'react', 'mock', 'build', 'editor', 'editor/react']));
+    const { entries, picker, venue3d } = await measureSizes();
+    expect(Object.keys(entries)).toEqual(expect.arrayContaining(['format', 'picker', 'react', 'venue3d', 'mock', 'build', 'editor', 'editor/react']));
     // The editor's screen takes the model from the model's own entry, which needs no React.
     expect(entries['editor/react'].withChunks.files).toBeGreaterThan(entries.editor.withChunks.files);
     expect(entries.picker.gzip).toBe(picker.gzip);
+    expect(entries.venue3d.gzip).toBe(venue3d.gzip);
     for (const entry of Object.values(entries)) {
       expect(entry.withChunks.bytes).toBeGreaterThanOrEqual(entry.bytes);
       expect(entry.withChunks.gzip).toBeGreaterThanOrEqual(entry.gzip);

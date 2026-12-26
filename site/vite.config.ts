@@ -1,5 +1,6 @@
-// The site: the pages that show the picker on the mock seating service, a
-// chart shown with no server, the page of its benchmark, and the chart editor.
+// The site: the pages that show the picker on the mock seating service, its
+// 3D view of the venue, a chart shown with no server, the page of its
+// benchmark, and the chart editor.
 // It is a workspace of its own and no part of the package. Its pages import
 // the package by its published names, which point here at what
 // `npm run build` wrote, so the pages run the built code a host would run:
@@ -52,6 +53,7 @@ export default defineConfig({
       'open-seatmap/picker': here('../dist/picker.js'),
       'open-seatmap/mock': here('../dist/mock.js'),
       'open-seatmap/react': here('../dist/react/index.js'),
+      'open-seatmap/venue3d': here('../dist/venue3d/index.js'),
       // Before the model's: an alias of a name also takes the names under it.
       'open-seatmap/editor/react': here('../dist/editor/react.js'),
       'open-seatmap/editor': here('../dist/editor.js'),
@@ -71,6 +73,7 @@ export default defineConfig({
         benchCalibrate: here('bench/calibrate/index.html'),
         editor: here('editor/index.html'),
         view: here('view/index.html'),
+        venue3d: here('venue3d/index.html'),
       },
     },
   },

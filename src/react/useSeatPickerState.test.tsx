@@ -34,7 +34,7 @@ describe('useSeatPickerState', () => {
     await advance(100);
     await advance(100);
     expect(view.getByTestId('busy').textContent).toBe('false');
-    await act(async () => { view.container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click(); });
+    await act(async () => { view.container.querySelector<HTMLButtonElement>('button[data-place]')?.click(); });
     await advance(100);
     await act(async () => { view.container.querySelector<HTMLButtonElement>('button[data-seat="S1-B-3"]')?.click(); });
     expect(view.getByTestId('busy').textContent).toBe('true');
@@ -75,7 +75,7 @@ describe('useSeatPickerState', () => {
     const view = render(<StrictMode><Inline adapter={service.adapter('buyer-1')} /></StrictMode>);
     await advance();
     expect(view.getByTestId('seats').textContent).toBe('');
-    await act(async () => { view.container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click(); });
+    await act(async () => { view.container.querySelector<HTMLButtonElement>('button[data-place]')?.click(); });
     await advance();
     await act(async () => { view.container.querySelector<HTMLButtonElement>('button[data-seat="S1-B-3"]')?.click(); });
     await advance();

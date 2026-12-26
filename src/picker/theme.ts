@@ -15,11 +15,25 @@ export interface PickerTheme {
   seatPending: string;
   sectionStroke: string;
   focusRing: string;
+  /** Text that says less than `text`: a caption, a count, a seat's number. */
+  textMuted: string;
+  /** The fill of a seat that is taken. */
+  seatTakenFill: string;
+  /** The fill of the stage. */
+  stageFill: string;
+  /** The words on the stage. */
+  stageText: string;
+  /** A seat's radius on the map, as a share of the pitch between seats: between 0.2 and 0.45, and else the nearer of them; the default where it is no finite number. */
+  seatRadius: number;
+  /** How strongly a section's plate takes its category's colour, over the map's background: between 0 and 0.3, and else the nearer of them; the default where it is no finite number, and 0 under forced colours. */
+  plateAlpha: number;
   /**
    * A colour for a category, by the seller's category id. A category that has
    * none here is drawn in the colour the chart gives the category of that id.
    */
   categoryColors?: Record<string, string>;
+  /** A colour for the chairs of a category in the venue's 3D view, by the seller's category id. */
+  venueColors?: Record<string, string>;
   /**
    * Whether the drawn map leaves the colours of categories out: places and
    * standing areas are filled with `background`, a free seat with `seatFree`,
@@ -42,4 +56,10 @@ export const defaultTheme: PickerTheme = Object.freeze({
   seatPending: '#9A6700',
   sectionStroke: '#8C959F',
   focusRing: '#0969DA',
+  textMuted: '#57606A',
+  seatTakenFill: '#D0D7DE',
+  stageFill: '#D0D7DE',
+  stageText: '#424A53',
+  seatRadius: 0.38,
+  plateAlpha: 0.08,
 });

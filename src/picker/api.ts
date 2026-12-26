@@ -6,6 +6,8 @@
 
 import type { ChartIndex, SeatFlag, Section } from '../format/index';
 import type { Hold, MapDocument, SeatingAdapter } from './adapter';
+import type { MarkColours } from './canvas/marks';
+import type { Caption } from './canvas/renderer';
 import type { PickerStrings, StringKey } from './strings';
 import type { PickerTheme } from './theme';
 
@@ -82,6 +84,13 @@ export type AccessibleRequest =
   | { kind: 'seat'; seatId: string; flags: readonly SeatFlag[]; rule: 'reserved' | 'released' }
   | { kind: 'bestAvailable'; category: string; quantity: number; wheelchair: number };
 
+/**
+ * A view of a picker: the map, the 3D view of the venue, the list. A picker
+ * has the map and the list where the page has a 2D context, and the list
+ * alone where it has none; the 3D view only where it is given one.
+ */
+export type PickerView = 'map' | 'venue3d' | 'list';
+
 export interface PickerOptions {
   adapter: SeatingAdapter;
   /** The host's texts. The store shows none: it names a text by its key, in `PickerState.message`. */
@@ -91,11 +100,37 @@ export interface PickerOptions {
   /** `view` shows the map and makes no hold call of any kind. Default `select`. */
   mode?: 'select' | 'view';
   /**
-   * Which of its two views a picker shows first. `createPicker` shows the map
-   * unless this is `list`, where the page has a 2D context, and the list
-   * alone where it has none. The store does not read it.
+   * Which of its views a picker shows first. `createPicker` shows the view
+   * named, where it has it, and else the map, where the page has a 2D
+   * context; the list alone where it has none. Read once. The store does not
+   * read it.
    */
-  initialView?: 'list' | 'map';
+  initialView?: PickerView;
+  /**
+   * Who draws the cart. `toolkit`, the default: each view draws the toolkit's
+   * cart and the line of the hold in its foot. `host`: neither is drawn, in
+   * any view, for a host that draws its own from the state (`cartOffers`
+   * says when it offers what); the foot, its question, its notices and its
+   * status region stay, and say what they say with the toolkit's cart. Read
+   * once. The store does not read it.
+   */
+  cart?: 'toolkit' | 'host';
+  /**
+   * Whether a tap of a finger or a pen on a seat, where the map draws seats
+   * 44 CSS pixels apart or more, focuses the seat (`PickerState.focused`)
+   * rather than choosing it: the host shows the seat, and chooses it with a
+   * control of its own. Below 44 pixels such a tap only zooms in, whatever
+   * this says. It changes nothing of a click of a mouse. Read once.
+   * Default `false`. The store does not read it.
+   */
+  touchPreview?: boolean;
+  /**
+   * Whether the map's key lists each category after the marks, with its
+   * colour, its name and its price. `false` leaves the categories out, for a
+   * host that draws its own key of them. Read once. Default `true`. The
+   * store does not read it.
+   */
+  legendCategories?: boolean;
   /** The most seats and places together the buyer may choose. The map's `rules.maxSeatsPerOrder` applies as well, and the smaller wins. */
   maxSeats?: number;
   /** Whether a tap on a seat of another category than the hold's is not sent. The service has the rule; this spares the call. */
@@ -166,6 +201,30 @@ export interface PickerOptions {
    * that will not pass by itself.
    */
   onError?(error: { code: string }): void;
+  /**
+   * Called with the view a picker shows, each time it shows another: by a
+   * press of the switch, by `showView`, or by a 3D view that failed while it
+   * was shown, which shows the map. Not for the view it shows first, and
+   * never for the view it shows already. The store does not read it.
+   */
+  onViewChange?(view: PickerView): void;
+  /**
+   * The 3D view of the venue, for `createPicker`: a loader of the module
+   * `open-seatmap/venue3d` (an `import()` of it, say), and the tier it is
+   * drawn at, where the host chooses it (`probeVenueTier`). With it, on a
+   * device that can draw it, the picker has a third view, between the map
+   * and the list, and loads the module when it is first needed: the 3D
+   * view shown, or a panel given (`setVenuePanel`). Read once. The store
+   * does not read it.
+   */
+  venue3d?: { load(): Promise<Venue3dModule>; tier?: 'full' | 'lite' };
+  /**
+   * Called with what the 3D view is doing: `none` once, when the picker is
+   * made, where it has no 3D view; `loading` when its module is first
+   * asked for; `ready` once its first frame is drawn; `failed`, with the
+   * code, once, when it can no longer be shown. The store does not read it.
+   */
+  onVenueStatus?(status: VenueStatus, code?: VenueFailureCode): void;
 }
 
 /** A text to show, by its key, with the values its placeholders stand for. */
@@ -181,6 +240,115 @@ export interface CategoryText {
   color?: string;
 }
 
+/**
+ * The colours the venue's 3D view draws with, as the page resolved them: a
+ * colour a canvas reads, never a `var()`. `chairs` is the colour of the
+ * chairs of each category, by its id, and `chairDefault` that of a category
+ * it has none for; `yours` is the buyer's seats'; `marks` are the colours of
+ * the marks it shows over the seats, as the map draws them.
+ */
+export interface VenueColours {
+  chairs: Record<string, string>;
+  chairDefault: string;
+  yours: string;
+  marks: MarkColours;
+}
+
+export type { Caption };
+
+/** Where the 3D view is shown: the whole of a large frame, a panel beside the map, or a phone's frame. Each has its own pose of the whole venue. */
+export type CameraPreset = 'desktop' | 'panel' | 'phone';
+
+/** How far the host's own controls reach in over each edge of the 3D view, in CSS pixels: the whole venue is fitted inside what they leave. */
+export interface VenueInsets {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+/**
+ * Every word the 3D view shows, in the host's language: the view holds none
+ * of its own. `caption` is a place's caption (`null` for none), `stage` the
+ * stage's name from the chart's label of it (`undefined` where it has none),
+ * `yours` the word over each of the buyer's seats, `row` a row's letter by
+ * the row's id, and `tooltip` what is said of the seat under a mouse.
+ */
+export interface VenueWords {
+  caption(placeId: string): Caption | null;
+  stage(label: string | undefined): string;
+  yours: string;
+  row(rowId: string): string;
+  tooltip(seatId: string): string;
+}
+
+/** Why the 3D view is not shown: its module could not be loaded, its context was lost, the device is too slow for it, or its scene could not be built. */
+export type VenueFailureCode = 'LOAD_FAILED' | 'WEBGL_CONTEXT_LOST' | 'TOO_SLOW' | 'BUILD_FAILED';
+
+/** What a picker's 3D view is doing (`onVenueStatus`): there is none, its module is loading, its first frame is drawn, or it failed. */
+export type VenueStatus = 'none' | 'loading' | 'ready' | 'failed';
+
+/** What `mountVenueView` is handed besides its element and its store. */
+export interface VenueViewOptions {
+  tier: 'full' | 'lite';
+  colours: VenueColours;
+  words: VenueWords;
+  reducedMotion(): boolean;
+  /** A tap or a click on a seat, while picking is on and the whole venue is shown: by what pointer, and how far apart the seats are drawn there, in CSS pixels. */
+  onSeatTap(seatId: string, pointerType: string, pitchPx: number): void;
+  /** The seat under a mouse, or none: at most once a frame. */
+  onSeatHover(seatId: string | null): void;
+  /** A tap on a standing area, at any pitch. */
+  onAreaTap(areaId: string): void;
+  /** A tap or a click on no seat and no standing area, while picking is on and the whole venue is shown: by what pointer. */
+  onGroundTap(pointerType: string): void;
+  /** The camera's mode, and whether the buyer has moved it from its fitted pose of the whole venue. */
+  onCamera(camera: { mode: 'overview' | 'seat'; moved: boolean }): void;
+  /** Once, when the view can no longer be shown. */
+  onFailure(code: Exclude<VenueFailureCode, 'LOAD_FAILED'>): void;
+  /** Once, after the first frame is drawn. */
+  onReady(): void;
+}
+
+/** The 3D view of a venue, as `mountVenueView` answers it. */
+export interface VenueView {
+  /** The canvas and its layer of labels, which the host puts where it shows the view. */
+  readonly element: HTMLElement;
+  /** Draws the seats as the store's state says, with the seats of the hold in `held`. */
+  update(state: PickerState, held: ReadonlySet<string>): void;
+  /** The pose of the whole venue, whether a tap picks a seat, and the host's insets. */
+  setPlacement(placement: { preset: CameraPreset; picking: boolean; insets: VenueInsets }): void;
+  /** Flies to the whole venue, or to the view from a seat. */
+  show(mode: 'overview' | 'seat', seatId?: string): void;
+  /** One step in (1) or out (-1). */
+  zoom(direction: 1 | -1): void;
+  /** Flies back to the fitted pose of the whole venue. */
+  refit(): void;
+  /** Zooms in about a seat until the seats there are drawn `pitchPx` apart. */
+  zoomToPitch(seatId: string, pitchPx: number): void;
+  /** Where a seat is drawn, in CSS pixels from the element's top left corner; `null` where it is off the screen. */
+  project(seatId: string): { x: number; y: number } | null;
+  /**
+   * What the view shows and draws now, for a host's tests and its measures: the draw calls and triangles are its last
+   * frame's picture's, what that frame drew into the full tier's shadow maps left out.
+   */
+  inspect(): { mode: 'overview' | 'seat'; fovDeg: number; yaw: number; pitch: number; frames: number; drawCalls: number; triangles: number; tier: 'full' | 'lite' };
+  /** `false`: draws nothing and keeps everything. */
+  setActive(active: boolean): void;
+  /** Measures the element again. */
+  resize(): void;
+  /** Frees everything it made, then the renderer and its context. */
+  dispose(): void;
+}
+
+/**
+ * What `open-seatmap/venue3d` exports, as a host's loader hands it over. A picker hands `mountVenueView` only the two
+ * calls of its store that the view makes, `openSection` and `closeSection`, in a frozen object.
+ */
+export interface Venue3dModule {
+  mountVenueView(element: HTMLElement, store: Pick<PickerStore, 'openSection' | 'closeSection'>, options: VenueViewOptions): VenueView;
+}
+
 export interface PickerState {
   /** `loading` until the map, the chart and availability are read; `unavailable` when there is no map to show. */
   status: 'loading' | 'ready' | 'unavailable';
@@ -193,6 +361,28 @@ export interface PickerState {
   levels: { id: string; name: string }[];
   /** The level a view of one level shows. */
   level: string | null;
+  /**
+   * The seat a view shows with the focus, by id, or `null`: one a host or a
+   * tap of the map's focused (`focusSeat`), a taken seat among them. The
+   * store sets it always; it is left out only of a state a host made itself,
+   * where it reads as `null`.
+   */
+  focused?: string | null;
+  /**
+   * The seller's category a view brings forward, by id, or `null`: the views
+   * draw the others fainter (`setHighlight`). The store sets it always; it is
+   * left out only of a state a host made itself, where it reads as `null`.
+   */
+  highlight?: string | null;
+  /**
+   * Whether the best-available form of the view shown is open: the map's
+   * popover, or the list's row of Best available seats, expanded. For a
+   * host's own button that opens it (`openBestAvailable`), whose
+   * `aria-expanded` says so. The store sets it always, `false` at first; it
+   * is left out only of a state a host made itself, where it reads as
+   * `false`.
+   */
+  bestAvailableOpen?: boolean;
   /** The sections loaded so far, by id: all of them for a chart that came whole, the open ones for a split chart. */
   sections: Record<string, Section | undefined>;
   /** For each section, table and standing area: the free places of each of the seller's categories. */
@@ -361,8 +551,30 @@ export interface PickerStore {
   openSection(sectionId: string): void;
   /** Forgets what `openSection` read. */
   closeSection(sectionId: string): void;
-  /** Changes the level shown. An id the chart does not have changes nothing. */
+  /** Changes the level shown. An id the chart does not have changes nothing. A move to another level takes the focus away (`focused`). */
   setLevel(levelId: string): void;
+  /**
+   * Puts the focus on a seat (`PickerState.focused`), which a view then draws
+   * with the focused mark: a seat of a section that is loaded, a taken one
+   * among them, so that a host can show what it is and that it is taken. An
+   * id of no such seat changes nothing; `null` takes the focus away. The
+   * focus also goes when its seat joins the buyer's hold, when the level
+   * shown changes to another, and at `stop()`. Nothing is sent.
+   */
+  focusSeat(seatId: string | null): void;
+  /**
+   * Brings one of the seller's categories forward (`PickerState.highlight`):
+   * the views draw the seats, places and captions of the others fainter. An
+   * id that `categories` does not have changes nothing; `null` ends it.
+   * Nothing is sent.
+   */
+  setHighlight(categoryId: string | null): void;
+  /**
+   * What the view shown says of its best-available form, open or not
+   * (`PickerState.bestAvailableOpen`): the views call it, and a host does
+   * not. A store of a host's own may leave it out. Nothing is sent.
+   */
+  setBestAvailableOpen?(open: boolean): void;
   /** Whether the picker is on screen. Nothing is read while it is not; the countdown of a hold goes on. */
   setVisible(visible: boolean): void;
 }

@@ -161,6 +161,19 @@ export function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => voi
 /** An adapter that is `inner` but for the methods given. */
 export const override = (inner: SeatingAdapter, methods: Partial<SeatingAdapter>): SeatingAdapter => ({ ...inner, ...methods });
 
+/**
+ * An adapter whose answers of `createHold` are held back until `gate` settles: the service carries each request out
+ * as it arrives, and the store hears what became of it only then, so that a document read meanwhile lists the seat.
+ */
+export const heldBack = (gate: Promise<unknown>) => (inner: SeatingAdapter): SeatingAdapter =>
+  override(inner, {
+    createHold: async (request, options) => {
+      const answer = await inner.createHold(request, options);
+      await gate;
+      return answer;
+    },
+  });
+
 /** An object without one of its keys. */
 export function without<T extends object, K extends keyof T>(value: T, key: K): Omit<T, K> {
   const rest = { ...value };

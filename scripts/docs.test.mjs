@@ -40,7 +40,12 @@ describe('docs/picker.md', () => {
       const placeholders = [...new Set([...value.matchAll(/\{(\w+)\}/g)].map((match) => `\`{${match[1]}}\``))].join(', ');
       expect(texts, key).toMatch(new RegExp(`\\n\\| \`${escape(key)}\` \\| ${escape(shown)} \\| ${escape(placeholders)} \\|\\n`));
     }
-    expect(read('CHANGELOG.md')).toContain(`the ${STRING_KEYS.length} that \`docs/picker.md\` lists`);
+    // The first version says how many it lists; each later one names the keys it adds, under "New string keys".
+    const changelog = read('CHANGELOG.md');
+    const first = changelog.indexOf('\n## 0.1.0\n');
+    const added = [...changelog.slice(0, first).matchAll(/\n### New string keys\n\n((?:- .*\n)+)/g)].flatMap((match) => [...match[1].matchAll(/`([^`]+)`/g)].map((key) => key[1]));
+    expect(added.filter((key) => !STRING_KEYS.includes(key))).toEqual([]);
+    expect(changelog.slice(first)).toContain(`the ${STRING_KEYS.length - new Set(added).size} that \`docs/picker.md\` lists`);
     // And no row for a key the picker does not have.
     const rows = [...texts.matchAll(/^\| `([^`]+)` \|/gm)].map((match) => match[1]);
     expect(rows.filter((key) => !STRING_KEYS.includes(key))).toEqual([]);
@@ -50,24 +55,40 @@ describe('docs/picker.md', () => {
   it('lists every field of the theme, with its custom property and its default', () => {
     const theme = section(picker, '## The theme');
     for (const [field, value] of Object.entries(defaultTheme)) {
-      const property = `--sp-${field.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
-      expect(theme, field).toMatch(new RegExp(`\\n\\| \`${field}\` \\| \`${escape(property)}\` \\| \`${escape(String(value))}\` \\|`));
+      // A number of the theme is no custom property: `applyTheme` sets texts alone, and the cell of its property is empty.
+      const property = typeof value === 'number' ? '' : ` \`--sp-${field.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}\``;
+      expect(theme, field).toMatch(new RegExp(`\\n\\| \`${field}\` \\|${escape(property)} \\| \`${escape(String(value))}\` \\|`));
     }
-    for (const field of ['categoryColors', 'noCategoryColors']) expect(theme).toContain(`| \`${field}\` |`);
+    const optional = ['categoryColors', 'noCategoryColors', 'venueColors'];
+    for (const field of optional) expect(theme).toContain(`| \`${field}\` |`);
     // And no row for a field the theme does not have.
-    const fields = [...Object.keys(defaultTheme), 'categoryColors', 'noCategoryColors'];
+    const fields = [...Object.keys(defaultTheme), ...optional];
     const rows = [...theme.matchAll(/^\| `([^`]+)` \|/gm)].map((match) => match[1]);
     expect(rows.filter((field) => !fields.includes(field))).toEqual([]);
     expect(rows).toHaveLength(fields.length);
   });
 
-  it("says when the map reads a theme of the page's custom properties, which the list and the map's styled parts follow at once", () => {
+  it("says when the map reads a theme of the page's custom properties, which the list and the map's styled parts follow at once, and the canvas and the key's marks when the map is next shown", () => {
     const theme = section(picker, '## The theme');
     for (const words of [
       'The map resolves them when it is shown, the first time and each time again, and when forced colours turn on or off',
-      "reaches at once the list and everything of the map's mode that `picker.css` styles (its buttons, its legend, the cart and the foot), and the canvas only when the map is next shown",
+      "reaches at once the list and everything of the map's mode that `picker.css` styles (its buttons, the cart and the foot), and the canvas and the marks of the key, which are drawn in the colours the map resolved, only when the map is next shown",
     ])
       expect(theme).toContain(words);
+    expect(theme).not.toContain('its legend, the cart and the foot');
+  });
+
+  it('names every member of the store, and says which fields of the state are for the views, with the calls that set them', () => {
+    const api = read('src/picker/api.ts');
+    const start = api.indexOf('export interface PickerStore {');
+    const members = [...api.slice(start, api.indexOf('\n}\n', start)).matchAll(/^ {2}(\w+)\??\(/gm)].map((match) => match[1]);
+    expect(members).toEqual(expect.arrayContaining(['getState', 'focusSeat', 'setHighlight', 'setBestAvailableOpen']));
+    for (const member of members) expect(picker, member).toContain(member);
+    const views = section(picker, '### The focused seat and the highlighted category');
+    expect(views).toContain('Three fields of the state are for the views');
+    for (const words of ['`focused`', '`highlight`', '`bestAvailableOpen`', '`setBestAvailableOpen(open)`']) expect(views).toContain(words);
+    // The switch's order in the changes of the version, with the 3D view.
+    expect(read('CHANGELOG.md')).toContain('\n- The view switch reads Map, then 3D where the picker has the 3D view, then List.\n');
   });
 
   it("says that declineConfirmation() withdraws a question of the host's own, where acceptConfirmation() does nothing", () => {
@@ -157,4 +178,13 @@ it('docs/accessibility.md: the eight steps of the pass by hand, and its record, 
   expect(steps).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
   for (const words of ['section `101`', 'best 2 in `UPPER`', '`?others=on`', 'Give up all seats']) expect(pass.replace(/\n/g, ' ')).toContain(words);
   expect(pass).toMatch(/\n\| Not yet run \| \| \| \| \| \|\n/);
+});
+
+it("docs/accessibility.md: the limit of the popover of Best available seats says the order of Tab with a mouse and with a finger, which the map's tests hold", () => {
+  const limits = section(read('docs/accessibility.md'), '## Known limits');
+  const limit = limits.split('\n').find((line) => line.startsWith('- **The popover of Best available seats'));
+  expect(limit).toBeDefined();
+  // With a mouse the foot's zoom buttons come between the button and the form; with a finger at the fit nothing does.
+  expect(limit).toContain('With a mouse, from Best available seats, Tab goes on to the line and the zoom buttons in the foot');
+  expect(limit).toContain("With a finger the foot has no zoom buttons: at the fit, Tab from Best available seats goes straight into the popover's form, and Shift+Tab from the form comes back to the button");
 });

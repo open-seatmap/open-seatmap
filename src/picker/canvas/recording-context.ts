@@ -13,6 +13,8 @@ export interface Recorded {
   globalAlpha: number;
   lineWidth: number;
   lineDash: number[];
+  lineCap: string;
+  lineJoin: string;
   font: string;
   textAlign: string;
   textBaseline: string;
@@ -29,6 +31,8 @@ interface Values {
   globalAlpha: number;
   lineWidth: number;
   lineDash: number[];
+  lineCap: CanvasLineCap;
+  lineJoin: CanvasLineJoin;
   font: string;
   textAlign: CanvasTextAlign;
   textBaseline: CanvasTextBaseline;
@@ -43,6 +47,8 @@ const initial = (): Values => ({
   globalAlpha: 1,
   lineWidth: 1,
   lineDash: [],
+  lineCap: 'butt',
+  lineJoin: 'miter',
   font: '10px sans-serif',
   textAlign: 'start',
   textBaseline: 'alphabetic',
@@ -69,6 +75,8 @@ export class RecordingContext {
       globalAlpha: v.globalAlpha,
       lineWidth: v.lineWidth,
       lineDash: [...v.lineDash],
+      lineCap: v.lineCap,
+      lineJoin: v.lineJoin,
       font: v.font,
       textAlign: v.textAlign,
       textBaseline: v.textBaseline,
@@ -105,6 +113,20 @@ export class RecordingContext {
   set lineWidth(value: number) {
     this.values.lineWidth = value;
     this.note('set lineWidth', [value]);
+  }
+  get lineCap(): CanvasLineCap {
+    return this.values.lineCap;
+  }
+  set lineCap(value: CanvasLineCap) {
+    this.values.lineCap = value;
+    this.note('set lineCap', [value]);
+  }
+  get lineJoin(): CanvasLineJoin {
+    return this.values.lineJoin;
+  }
+  set lineJoin(value: CanvasLineJoin) {
+    this.values.lineJoin = value;
+    this.note('set lineJoin', [value]);
   }
   get font(): string {
     return this.values.font;
@@ -163,6 +185,12 @@ export class RecordingContext {
   }
   arc(x: number, y: number, radius: number, startAngle: number, endAngle: number, counterclockwise?: boolean): void {
     this.note('arc', counterclockwise === undefined ? [x, y, radius, startAngle, endAngle] : [x, y, radius, startAngle, endAngle, counterclockwise]);
+  }
+  arcTo(x1: number, y1: number, x2: number, y2: number, radius: number): void {
+    this.note('arcTo', [x1, y1, x2, y2, radius]);
+  }
+  quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void {
+    this.note('quadraticCurveTo', [cpx, cpy, x, y]);
   }
   rect(x: number, y: number, w: number, h: number): void {
     this.note('rect', [x, y, w, h]);

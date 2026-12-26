@@ -4,7 +4,8 @@
 // from a tag `v*` alone, as a draft that a maintainer publishes. Neither
 // publishes anything to the npm registry. GitHub reads a workflow's triggers
 // from its `on:` block, which is held here as text, line for line, so that
-// no other trigger can be added without this test saying so.
+// no other trigger can be added without this test saying so. And the limit of
+// the browser tests' job in ci.yml, the workflow of every push.
 
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -150,5 +151,14 @@ describe('the workflows that publish', () => {
     expect(runsOnPush(both, 'refs/heads/v0.1')).toBe(true);
     expect(runsOnPush(['on:', '  push:', "    tags: ['v*']"].join('\n'), 'refs/tags/v2')).toBe(true);
     expect(runsOnPush(['on:', '  push:', "    tags: ['v*']"].join('\n'), 'refs/heads/v0.1')).toBe(false);
+  });
+});
+
+describe('the workflow of every push, ci.yml', () => {
+  it("gives the browser tests' job 30 minutes: installing the browsers' system packages from a slow mirror once took 7 minutes for one package, and the job was cancelled at 15", () => {
+    const ci = workflow('ci.yml');
+    const job = ci.slice(ci.indexOf('\n  e2e:\n'), ci.indexOf('\n  bench:\n'));
+    expect(job).toMatch(/\n {6}- run: npm run e2e\n/);
+    expect(/\n {4}timeout-minutes: (\d+)\n/.exec(job)?.[1]).toBe('30');
   });
 });

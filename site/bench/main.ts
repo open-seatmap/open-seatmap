@@ -19,8 +19,10 @@
 //             a circle and back
 //   zoom      ten seconds of a pinch from the fit to the seats and back, twice
 //   pan       ten seconds at the seats level, along the lower tier
-//   tap       a seat of the middle of the lower tier, timed from the lift of
-//             the finger to the frame after the draw that shows it pending
+//   tap       a click of a mouse on a seat of the middle of the lower tier,
+//             after a short zoom in past 20 px from seat to seat (below that
+//             a click zooms and holds nothing), timed from the release of the
+//             button to the frame after the draw that shows it pending
 //
 // The mock answers at once, so that what is timed is the page's own work;
 // only its answer to a hold is kept back, for a second, so that the frame
@@ -31,7 +33,7 @@ import { createPicker, defaultTheme, formatString, type SeatingAdapter } from 'o
 import { BUDGET, measuresOf, median, percentile, verdictOf, type RawRun, type RecordedPhase, type Rule } from '../../scripts/bench-budget.mjs';
 import type { Chart } from '../../src/format/index';
 import { arenaText, generateArena } from '../../src/samples/arena';
-import { NO_DRAWS, PHASE_MS, SEATS_PITCH_PX, SEAT_PITCH, aboutPoint, along, fitOf, idle, inAndOut, lowerTier, nextFrame, pan, pinch, pixelsOf, record, tap, watchDraws, zoomIn, type Point } from './driver';
+import { NO_DRAWS, PHASE_MS, SEATS_PITCH_PX, SEAT_PITCH, TAP_PITCH_PX, aboutPoint, along, bandsOf, fitOf, idle, inAndOut, lowerTier, nextFrame, pan, pinch, pixelsOf, record, tap, watchDraws, zoomIn, type Point } from './driver';
 
 /** What the page records beside what the budget holds. */
 interface Unbudgeted {
@@ -207,8 +209,8 @@ async function run(): Promise<Result> {
   result.device = await deviceOf(canvas);
   await idle(500);
 
-  // ——— Where the fingers go: the fit, the lower tier, the middle of its first section.
-  const fit = fitOf(chart, canvas.clientWidth, canvas.clientHeight);
+  // ——— Where the fingers go: the fit, inside the bands the map reports, the lower tier, the middle of its first section.
+  const fit = fitOf(chart, canvas.clientWidth, canvas.clientHeight, bandsOf(container.querySelector('.sp-map')));
   const tier = lowerTier(chart);
   const middle = tier[0];
   if (middle === undefined) throw new Error('the arena has no lower tier');
@@ -255,8 +257,12 @@ async function run(): Promise<Result> {
   result.phases.panSeats = await timed('panSeats', () => pan(canvas, draws, PHASE_MS, alongTier));
   await idle(800);
 
-  // ——— A tap on a seat of the middle of the section the pan ended at.
-  say('Tapping a seat…');
+  // ——— A click of a mouse on a seat of the middle of the section the pan ended at. A finger there would only zoom in to a
+  // pitch of 44 px, and a mouse below 20 px to 20 px: first a short zoom in, not recorded, past 20 px, which the fit
+  // worked out from the chart lands near and may land a little short of.
+  say(`Clicking a seat with a mouse, at a pitch of ${TAP_PITCH_PX} px…`);
+  await pinch(canvas, draws, 300, aim, zoomIn(TAP_PITCH_PX / SEATS_PITCH_PX, 300));
+  await idle(800);
   const line = container.querySelector('.sp-map-line');
   const pending = formatString(undefined, 'seat.pending');
   // Nothing is drawn pending before the tap, anywhere a tap below may try and look.
@@ -267,10 +273,15 @@ async function run(): Promise<Result> {
     attempts += 1;
     let lifted = 0;
     let drawn: Promise<{ shownAt: number }> | undefined;
-    await tap(canvas, point, () => {
-      drawn = draws.next();
-      lifted = performance.now();
-    });
+    await tap(
+      canvas,
+      point,
+      () => {
+        drawn = draws.next();
+        lifted = performance.now();
+      },
+      'mouse',
+    );
     // The store answers a tap at once: the line over the map says the seat and how it is.
     await Promise.resolve();
     if (!(line?.textContent ?? '').endsWith(pending)) {

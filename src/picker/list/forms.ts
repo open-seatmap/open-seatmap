@@ -7,7 +7,7 @@
 
 import type { Area } from '../../format/index';
 import type { PickerState } from '../api';
-import { button, label, make, setAttribute, setText, show, spaced, type ListContext } from './dom';
+import { button, freeLines, label, make, setAttribute, setText, show, spaced, type ListContext } from './dom';
 
 /** A number input with a label of its own: `<label for>` beside it, so that the label holds its text and nothing else. */
 function numberField(ctx: ListContext, text: string, attributes: Record<string, string>): { field: HTMLElement; input: HTMLInputElement; labelId: string } {
@@ -34,7 +34,10 @@ export interface AreaForm {
   update: (state: PickerState) => void;
 }
 
-/** A standing area: its name, its free places, how many places the buyer wants in all, and a button that asks for them. */
+/**
+ * A standing area, a card as a section is: its name, a line for each category with what is free of it, as a section's
+ * heading shows it (`freeLines`), how many places the buyer wants in all, and a button that asks for them.
+ */
 export function createAreaForm(ctx: ListContext, area: Area, heading: 'h2' | 'h3'): AreaForm {
   const { doc } = ctx;
   const nameId = ctx.id();
@@ -67,18 +70,7 @@ export function createAreaForm(ctx: ListContext, area: Area, heading: 'h2' | 'h3
     const from = [state.free[area.id], state.categories, state.map];
     if (!from.every((value, index) => value === freeFrom[index])) {
       freeFrom = from;
-      const counts = state.free[area.id] ?? {};
-      free.replaceChildren(
-        ...spaced(
-          Object.keys(counts).map((category) => {
-            const known = state.categories[category];
-            const words = [known?.name, known?.price, ctx.text('section.free', { count: counts[category] ?? 0 })].filter((word): word is string => word !== undefined);
-            const item = make(doc, 'span', 'sp-free-item');
-            item.append(...spaced(words.map((word) => label(doc, 'span', 'sp-free-word', word))));
-            return item;
-          }),
-        ),
-      );
+      free.replaceChildren(...spaced(freeLines(ctx, state, state.free[area.id]).lines));
     }
     setAttribute(input, 'max', String(Math.max(0, state.maxSeats)));
     // Nothing can be asked for while seats cannot be chosen: the button says so, and a press on it says why.
@@ -97,6 +89,10 @@ export function createAreaForm(ctx: ListContext, area: Area, heading: 'h2' | 'h3
 export interface BestForm {
   element: HTMLFormElement;
   update: (state: PickerState) => void;
+  /** Chooses a category, where the form offers it, and leaves the one chosen as it is otherwise. */
+  choose: (category?: string) => void;
+  /** The form's first control, which takes the focus where the form is opened. */
+  first: HTMLElement;
 }
 
 /** The best seats of one of the seller's categories: a category, how many, how many of them wheelchair spaces. */
@@ -157,7 +153,11 @@ export function createBestForm(ctx: ListContext): BestForm {
     if (options.some((option) => option.value === chosen)) select.value = chosen;
   }
 
-  return { element, update };
+  function choose(category?: string): void {
+    if (category !== undefined && [...select.options].some((option) => option.value === category)) select.value = category;
+  }
+
+  return { element, update, choose, first: select };
 }
 
 export interface Question {
@@ -172,7 +172,9 @@ export interface Question {
  * that it is read and answered where the buyer is, and gives the focus back
  * to the seat it was about when it closes. The view it is in scrolls it to
  * the top of the foot as it opens, from what `update` answers, and the page
- * only where the foot is out of sight.
+ * only where the foot is out of sight. The Escape key in it, while it is
+ * open, is its no, and is taken (`preventDefault`), so that a host's own use
+ * of the key (a step back that gives up the hold) does nothing more.
  */
 export function createQuestion(ctx: ListContext): Question {
   const { doc } = ctx;
@@ -180,14 +182,25 @@ export function createQuestion(ctx: ListContext): Question {
   const element = make(doc, 'div', 'sp-question', { role: 'group', 'aria-labelledby': noticeId, tabindex: '-1' });
   const notice = label(doc, 'p', 'sp-question-text', ctx.text('wheelchair.notice'), { id: noticeId });
   const answers = make(doc, 'div', 'sp-answers');
+  const no = (): void => ctx.act(() => ctx.store.declineConfirmation());
   answers.append(
     button(ctx, 'sp-answer sp-answer--yes', ctx.text('wheelchair.confirm'), () => ctx.act(() => ctx.store.acceptConfirmation())),
-    button(ctx, 'sp-answer', ctx.text('wheelchair.cancel'), () => ctx.act(() => ctx.store.declineConfirmation())),
+    button(ctx, 'sp-answer', ctx.text('wheelchair.cancel'), no),
   );
   element.append(notice, answers);
   element.hidden = true;
   /** The seat the open question is about. */
   let about: string | undefined;
+  // Only while it is open: closed, a no would withdraw the host's own question that its yes opened.
+  element.addEventListener(
+    'keydown',
+    (event) => {
+      if (event.key !== 'Escape' || about === undefined) return;
+      event.preventDefault();
+      no();
+    },
+    { signal: ctx.signal },
+  );
 
   function update(state: PickerState, seatButton: (seatId: string) => HTMLButtonElement | undefined): boolean {
     const asked = state.confirmation?.seatId;

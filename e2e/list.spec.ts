@@ -454,7 +454,7 @@ test('at 320 CSS pixels the list has no horizontal scroll with the Persian sampl
     for (const button of await list.locator('button[data-place]').all()) await button.click();
     await expect(list.locator('.sp-loading')).toHaveCount(0);
     await hold(list, 'S1-B-1');
-    for (const name of names) await expect(list.locator('.sp-place-name', { hasText: name })).toHaveCount(1);
+    for (const name of names) await expect(list.locator('.sp-section-name', { hasText: name })).toHaveCount(1);
     const widths = await page.evaluate(() => {
       const root = document.scrollingElement as Element;
       return { scroll: root.scrollWidth, client: root.clientWidth };
@@ -741,6 +741,45 @@ test("under forced colours the taken seat and the buyer's seat are told apart", 
   expect(taken.color).not.toBe(yours.color);
 });
 
+test("under forced colours the mark of a wheelchair space keeps its figure, and the list's key is drawn in the system's colours, as the seats are", async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Playwright emulates forced colours in Chromium only');
+  await page.emulateMedia({ forcedColors: 'active', colorScheme: 'dark' });
+  const list = await visit(page, '/demo/?chart=theatre-50');
+  await open(list, 'S1', 'S1-A-1');
+  await hold(list, 'S1-B-3');
+  // The mark before the space's number: its disc in the button's text colour, its figure cut out in the button's own.
+  const mark = await seat(list, 'S1-A-1').evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { text: style.color, ground: style.backgroundColor, fills: [...element.querySelectorAll('.sp-seat-glyph path')].map((path) => getComputedStyle(path).fill).filter((fill) => fill !== 'none') };
+  });
+  expect(mark.text).not.toBe(mark.ground);
+  expect(mark.fills).toEqual([mark.text, mark.ground]);
+  // The key: every colour it paints is one of the system's, never the theme's; the buyer's mark in the colour of the
+  // buyer's seat, and a wheelchair space's disc and figure in the list's text and ground, as the map's key draws them.
+  const key = await list.locator('.sp-list > .sp-legend').evaluate((legend) => {
+    const probe = document.createElement('span');
+    probe.style.setProperty('forced-color-adjust', 'none');
+    document.body.append(probe);
+    const system = ['Canvas', 'CanvasText', 'Highlight', 'GrayText'].map((colour) => {
+      probe.style.setProperty('color', colour);
+      return getComputedStyle(probe).color;
+    });
+    probe.remove();
+    const owner = getComputedStyle(legend.closest('.sp-list') as Element);
+    const items = [...legend.querySelectorAll('.sp-legend-item')].map((item) => ({
+      words: item.textContent ?? '',
+      fills: [...item.querySelectorAll('path')].map((path) => getComputedStyle(path).fill).filter((fill) => fill !== 'none'),
+      paints: [...item.querySelectorAll('path')].flatMap((path) => [getComputedStyle(path).fill, getComputedStyle(path).stroke]).filter((paint) => paint !== 'none'),
+    }));
+    return { system, text: owner.color, ground: owner.backgroundColor, items };
+  });
+  const yours = await seat(list, 'S1-B-3').evaluate((element) => getComputedStyle(element).borderTopColor);
+  const entry = (words: string) => key.items.find((item) => item.words === words);
+  for (const item of key.items) for (const paint of item.paints) expect(key.system, `${item.words}: ${paint}`).toContain(paint);
+  expect(entry(text('seat.yours'))?.fills[0]).toBe(yours);
+  expect(entry(text('seat.wheelchair'))?.fills).toEqual([key.text, key.ground]);
+});
+
 test('the border of a taken seat has a contrast of at least 3:1 against its background', async ({ page }) => {
   const list = await visit(page, '/demo/');
   await page.evaluate(() => window.demo?.service.takeAsOther(['S101-R1-3']));
@@ -753,6 +792,32 @@ test('the border of a taken seat has a contrast of at least 3:1 against its back
   }));
   expect(contrast(colours.border, colours.seat), JSON.stringify(colours)).toBeGreaterThanOrEqual(3);
   expect(contrast(colours.border, colours.list), JSON.stringify(colours)).toBeGreaterThanOrEqual(3);
+});
+
+test("the list's key keeps the gap of the list's parts below Best available seats, the form shown or hidden, and the map's key in its foot keeps none", async ({ page }) => {
+  const list = await visit(page, '/demo/?chart=theatre-50');
+  const row = list.locator('.sp-best-row');
+  // The gap between the key and what is shown above it: the form, or the row where the form is hidden.
+  const gap = (): Promise<{ margin: string; gap: number }> =>
+    list.locator('.sp-list > .sp-legend').evaluate((key) => {
+      const form = key.parentElement?.querySelector(':scope > .sp-best') as HTMLElement;
+      const above = form.hidden ? (key.parentElement?.querySelector(':scope > .sp-best-row') as HTMLElement) : form;
+      return { margin: getComputedStyle(key).marginTop, gap: key.getBoundingClientRect().top - above.getBoundingClientRect().bottom };
+    });
+  const rem = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
+  await expect(row).toHaveAttribute('aria-expanded', 'true');
+  const shown = await gap();
+  expect(shown.margin).toBe(`${0.75 * rem}px`);
+  expect(shown.gap).toBeGreaterThanOrEqual(0.75 * rem - 0.5);
+  await row.click();
+  await expect(row).toHaveAttribute('aria-expanded', 'false');
+  const hidden = await gap();
+  expect(hidden.gap, JSON.stringify(hidden)).toBeGreaterThanOrEqual(0.75 * rem - 0.5);
+  // The map's key sits in the row of its foot, with no margin of its own.
+  await page.goto('/demo/?chart=theatre-50');
+  const foot = page.locator('#picker .sp-map-foot .sp-legend');
+  await expect(foot).toBeVisible({ timeout: 20_000 });
+  expect(await foot.evaluate((key) => getComputedStyle(key).marginTop)).toBe('0px');
 });
 
 test('with ?split=on a section whose read gets no answer stays open, says so, and shows its seats once a read is answered', async ({ page }) => {
@@ -831,10 +896,13 @@ test("at a phone's width a hold moves none of the list's rows of seats", async (
 });
 
 for (const font of FONTS) {
-  test(`a section's seats coming once its taken seats are read move nothing below it: to the pixel for a whole chart, and for a split chart within the line of the flags its index does not give${font.name}`, async ({ page }) => {
+  test(`a section's seats coming once its taken seats are read move nothing below it, at a desktop's width and at a phone's, where the key takes two lines: to the pixel for a whole chart, and for a split chart within the line of the prices its index does not give${font.name}`, async ({ page }) => {
     await inFont(page, font.family);
-    for (const split of [false, true]) {
+    for (const [width, split] of [[null, false], [null, true], [390, false], [390, true]] as const) {
+      if (width !== null) await page.setViewportSize({ width, height: 844 });
       const list = await visit(page, `/demo/?chart=theatre-50${split ? '&split=on' : ''}`);
+      // At a phone's width the key is more than one line: an entry that came with the section's read would move it.
+      if (width !== null) expect(await list.locator('.sp-list > .sp-legend').evaluate((key) => key.getBoundingClientRect().height > 1.5 * parseFloat(getComputedStyle(key).lineHeight))).toBe(true);
       // From inside the page, at every frame from the press on the stalls' heading for a second and a half: where the
       // circle's heading is in the document, whether the stalls show that they are loading, and how many of their
       // seats are drawn. The mock answers each read after 80 ms, the section's document first where the chart is split.
@@ -856,15 +924,15 @@ for (const font of FONTS) {
       const last = frames[frames.length - 1];
       if (first === undefined || last === undefined) throw new Error('no frame');
       // Seen on its way, and then with its thirty seats.
-      expect(frames.some((frame) => frame.loading && frame.seats === 0), `split ${split}`).toBe(true);
-      expect(last, `split ${split}`).toMatchObject({ loading: false, seats: 30 });
-      expect(frames.every((frame) => frame.unseen), `split ${split}`).toBe(true);
+      expect(frames.some((frame) => frame.loading && frame.seats === 0), `width ${width ?? 'desktop'}, split ${split}`).toBe(true);
+      expect(last, `width ${width ?? 'desktop'}, split ${split}`).toMatchObject({ loading: false, seats: 30 });
+      expect(frames.every((frame) => frame.unseen), `width ${width ?? 'desktop'}, split ${split}`).toBe(true);
       // A whole chart: the rows it keeps are its own, and nothing moves. A split chart: the rows its index gives are
-      // as tall as its own but by the line of a flag's words (0.75rem at a line height of 1.4: 7.2 px of a seat's 44
-      // at this size of text), in each row with a flagged seat.
-      const flagged = split ? await list.locator('[data-place="S1"]').locator('xpath=ancestor::section[1]').locator('.sp-row:has(.sp-seat-flag)').count() : 0;
-      const most = flagged * 7.2 + (split ? 0.5 : 0);
-      for (const frame of frames) expect(Math.abs(frame.top - first.top), `split ${split}: ${JSON.stringify(frame)}`).toBeLessThanOrEqual(most);
+      // as tall as its own, the mark of a flag standing on the line of its seat's number, but by the line of a price
+      // (0.75rem at a line height of 1.4: 16.8 px at this size of text), in each row with a seat that shows one.
+      const priced = split ? await list.locator('[data-place="S1"]').locator('xpath=ancestor::section[1]').locator('.sp-row:has(.sp-seat-price)').count() : 0;
+      const most = priced * 16.8 + (split ? 0.5 : 0);
+      for (const frame of frames) expect(Math.abs(frame.top - first.top), `width ${width ?? 'desktop'}, split ${split}: ${JSON.stringify(frame)}`).toBeLessThanOrEqual(most);
     }
   });
 }

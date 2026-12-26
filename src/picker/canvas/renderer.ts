@@ -15,44 +15,100 @@
 // (`lod.ts`, `detailOf`): a caller has a section's taken seats before its
 // seats are shown, so that a seat that is sold is never drawn free.
 //
-// At the `sections` level a section or a table is its wedge, filled in its
-// category's colour: at full strength where all of it is free or availability
-// says nothing of it, and down to a quarter where nothing of it is free; a
-// place or a standing area with nothing free has a dashed outline too. At
-// the `dots` and `seats` levels the wedge is a faint plate under the seats.
+// At the `sections` level a section or a table is its wedge, its corners
+// rounded, filled in its category's colour: at full strength where all of it
+// is free or availability says nothing of it, and down to a quarter where
+// nothing of it is free; a place or a standing area with nothing free has a
+// dashed outline too. At the `dots` and `seats` levels a section is drawn on
+// its plate (`ModelSection.plate`) and a table on its top (`tableTop`), or on
+// its outline where its seats leave no room for a top, each its category's
+// colour at the theme's `plateAlpha`, its corners rounded and with no
+// outline, but a dashed one where nothing of it is free. A standing
+// area is drawn as a place is, by the level's pitch: whole at the `sections`
+// level, else as a plate. A stage is filled in the theme's `stageFill`, its
+// corners rounded, and the edge of it that faces the level's seats bulges
+// toward them; it is named by the chart's label, else by the host's word
+// (`DrawState.stageLabel`), in `stageText`, in the middle of the part of it
+// on the canvas and below the bar over the canvas's top (`DrawState.bandTop`).
+// A wall is filled in `stageFill`, and decor is a line in `seatTaken`. Under
+// `noCategoryColors` a stage and a wall have a 1 px line in `sectionStroke`
+// too: under forced colours `stageFill` is the colour of the canvas.
 //
 // A seat's state is never in its colour alone. At the `seats` level, which is
-// where a buyer chooses:
-//
-//   free        filled, in its category's colour
-//   taken       hollow, with a stroke across it: the canvas's form of the
-//               list's dashed border and strike, solid, because a dash does
-//               not read on a mark a few pixels across
-//   yours       filled, with a tick in the background colour
-//   pending     hollow, its edge dotted, with a dot in the middle
-//   releasing   filled in its category's colour, with a dashed ring about it:
-//               still held, on its way to being free
-//
-// and its flags are in its outline, whatever its state: a wheelchair space is
-// a square, a companion seat a diamond, any other seat a circle; a seat with
-// a restricted view has a short bar just over it. At the `dots` level a free
-// seat is a small square, a taken one a stroke, the buyer's a larger square,
-// a pending one a hollow square, and one being given up a square with a ring.
+// where a buyer chooses, a seat is its mark (`marks.ts`): free, under a
+// pointer (`DrawState.hover`), with the focus (`DrawState.focused`), the
+// buyer's, on its way in, on its way out, or taken, each with a fill, a ring,
+// a tick, a dot or an × of its own; and its flags are in its shape, whatever
+// its state: a wheelchair space is a rounded square with a figure of a
+// wheelchair, a companion seat a rounded diamond, any other seat a circle; a
+// seat with a restricted view has a bar over it. The radius of a mark is the
+// share of the pitch `DrawState.seatRadius` gives. From a pitch of 44 CSS
+// pixels (`NUMBERS_FROM_PX`), the mark of a free, hovered, focused or
+// releasing seat that is not a wheelchair space carries the seat's number,
+// as `drawMark` draws it: 600 at 0.9 of the radius, from 10 to 13 pixels, in
+// the ink that stands out on the seat's colour; only where it fits inside
+// the mark (`numberFits`) and meets no other number. A place whose marks
+// carried their numbers in the frame before (`DrawState.numbered`) keeps
+// them down to a tenth below 44. At the `dots` level a free seat is a small
+// square, a taken one a stroke, the buyer's a larger square, a pending one a
+// hollow square, and one being given up a square with a dashed ring.
 //
 // The theme's `noCategoryColors` leaves the colours of categories out: places
 // and standing areas are filled with the theme's background, a free seat with
 // `seatFree`, and everything above is told by its shape. A host turns it on
 // with a theme of system colours, under forced colours.
 //
+// A highlight (`DrawState.highlight`) brings one category forward: at its full
+// strength, the seats of every other category are drawn at 0.26 of their
+// opacity (`SEAT_DIM`), their numbers and bars with them, and the places and
+// standing areas of every other category, whole or as plates, with their
+// captions, at 0.40 (`PLACE_DIM`); between no strength and full, as far
+// between. A place's category is what the overlay sells it as, else its own;
+// a seat's, what the overlay sells the seat as, else the chart's. The names,
+// the stage and the shapes are drawn as they are.
+//
 // The labels: the names of sections and tables at the `sections` level, and
-// a table's in its middle at the others where its seats leave room; the
-// labels of a place's rows beyond each end of them at the `seats` level; and
-// the names of standing areas and the labels of shapes at every level.
+// a table's in its middle at the others where its seats leave room; a
+// section's caption above its plate at the `dots` and `seats` levels, and a
+// standing area's inside the area, where the draw is handed one
+// (`DrawState.captions`, in the host's words: the renderer writes no word of
+// its own); the letters of a place's rows beyond each end of them at the
+// `seats` level; the names of standing areas, at every level where no caption
+// of theirs is drawn; and the labels of shapes at every level.
 //
 //   - Each is drawn whole or not at all: whole where the box the canvas
 //     measures for it lies inside the outline it names, and it is clipped to
 //     that outline as well, so that what the measure misses of a glyph stays
-//     inside.
+//     inside. A row's letter names its place's plate. A caption stands
+//     outside its plate: it is drawn where every part of it lies on the
+//     canvas, below the bar over its top, and clear of every seat drawn as a
+//     dot or a mark, its own place's or another's, by as far as the seat's
+//     dot or mark reaches in any state and 2.5 pixels more; and it is clipped
+//     to the canvas.
+//   - A caption is one line above the edge of the plate that faces up the
+//     canvas most nearly, the plate's front where its seats face up it: the
+//     title from the edge's left end, at 650 and 14 pixels (12.5 at a
+//     phone's size, `DrawState.compact`), then 6 pixels on the detail, at 500
+//     and 13, and the free count at 500 and 13 to the edge's right end; the
+//     foot of each 12 pixels above the edge's higher end, 9 at a phone's
+//     size. Where the parts, 6 pixels apart, do not fit between the edge's
+//     ends, none of it is drawn: a caption is never cut.
+//   - A standing area's caption is one line inside the area: the title, the
+//     detail and the free count in those sizes, 6 pixels apart, their feet
+//     level, the line's middle at the area's centroid or, where it does not
+//     fit there, where the area's name would stand beside the shapes over
+//     it. It is drawn whole or not at all: where every part lies inside the
+//     area, on the canvas below the bar, clear of every shape and of every
+//     seat as a section's caption is; and it is clipped to the area. Where
+//     it is not drawn, for any of those or because it meets a label placed
+//     before it, the area's name stands where it fits, as it does with no
+//     caption and at the `sections` level.
+//   - A row's letter is 600, a quarter of the pitch from 11 to 13 pixels,
+//     its middle 0.92 of the pitch past the end seat of its row. A place's
+//     rows are lettered at both ends or at neither, by every row of it and
+//     its widest letter: where a letter would reach the end seat's mark, its
+//     ring held or focused among it, or would not lie inside the plate, no
+//     row of the place is lettered.
 //   - A name is never put over a shape that is not its own: not on a stage or
 //     a wall, and not across the line of decor. A shape's label stays inside
 //     its shape. A standing area's name stands at the area's centroid, or,
@@ -65,17 +121,20 @@
 //   - Some are decided together. The names of places drawn whole are drawn
 //     a class at a time (`NameClass`, places of like size): all of a class
 //     or none, by whether every one of it on the canvas fits, and its
-//     tightest place, wherever it is. The rows of a place are labelled at an
-//     end all together or not at all, by the box of the widest of their
-//     labels.
+//     tightest place, wherever it is. The rows of a place are lettered at
+//     both ends all together or not at all, by the box of the widest of
+//     their letters. A caption's parts are drawn all together or none.
 //   - No two labels of a draw meet. They are placed in the order of
-//     `LABEL_ORDER`: the names of sections and tables, then the label of a
-//     stage, then the names of standing areas, then the labels of rows, then
-//     those of walls and decor. A group whose box meets one placed before is
-//     not drawn, none of it.
+//     `LABEL_ORDER`: the names of sections and tables, then the captions,
+//     then the label of a stage, then the names of standing areas, then the
+//     letters of rows, then the labels of walls and decor. A group whose box
+//     meets one placed before is not drawn, none of it.
 //   - Its colour is the theme's text or its background, whichever stands out
 //     more from what is painted under the middle of it, where that is 4.5 to 1
-//     or more; else black or white (`inkOn`). A colour is read in the forms of
+//     or more; else black or white (`inkOn`). A row's letter, and a
+//     caption's detail and free count, are in the theme's `textMuted` where
+//     that stands out 4.5 to 1 from what is under them, and else so too; a
+//     stage's label is in `stageText`. A colour is read in the forms of
 //     `parseColour`, and else as the context reads it, which knows every form
 //     CSS has.
 //   - Its direction is its own: that of its first letter, as the
@@ -86,10 +145,25 @@
 //     an English one.
 
 import { defaultTheme, type PickerTheme } from '../theme';
-import { SEAT_RADIUS, detailOf, type Lod } from './lod';
-import { NAME_PX, type ModelLevel, type ModelSection } from './model';
-import { COMPANION, RESTRICTED_VIEW, WHEELCHAIR, querySeats, type SeatBlock } from './seat-index';
+import { LABEL_CONTRAST, contrastOf, inkOn, parseColour, type Ground } from './colour';
+import { SEAT_RADIUS, detailOf, lodFor, numbersAt, type Lod } from './lod';
+import { barPaint, markExtent, markPaints, numberFits, numberSize, numbered, shapeOf, type MarkColours, type MarkPaint, type MarkShape, type MarkState } from './marks';
+import { NAME_PX, tableTop, type ModelLevel, type ModelSection } from './model';
+import { RESTRICTED_VIEW, querySeats, type SeatBlock } from './seat-index';
 import { usable, viewRect, type Viewport } from './viewport';
+
+export { LABEL_CONTRAST, contrastOf, inkOn, parseColour, type Ground } from './colour';
+
+/**
+ * A place's caption, in the host's words (`captionOf` of `words.ts` makes it):
+ * its name, its category's name and price, and what is free in it. A part
+ * that is an empty text is left out of it.
+ */
+export interface Caption {
+  title: string;
+  detail: string;
+  free: string;
+}
 
 /**
  * What a draw shows of the buyer and of the sale. Each field is the store's
@@ -115,6 +189,28 @@ export interface DrawState {
   dpr: number;
   /** The level of detail each place was drawn at in the frame before, by id, for a caller that draws frame after frame (`lodAfter`). */
   lods?: Readonly<Record<string, Lod>>;
+  /** The seat with the focus, drawn with the focused mark where it is free; none where absent or `null`. */
+  focused?: string | null;
+  /** The seat under a fine pointer, drawn with the hover ring where it is free; none where absent or `null`. */
+  hover?: string | null;
+  /** A seat's radius as a share of its place's pitch (the theme's `seatRadius`); 0.38 where absent or no number above zero. */
+  seatRadius?: number;
+  /** The word on a stage the chart gives no label (the host's text `map.stage`); where absent, a stage is named by the chart's label alone. */
+  stageLabel?: string;
+  /** How many CSS pixels at the top of the canvas a bar lies over, which the stage's label keeps below; 0 where absent or no number above zero. */
+  bandTop?: number;
+  /** Whether the map is at a phone's size, where the stage's label and a caption's title are smaller and a caption nearer its plate; `false` where absent. */
+  compact?: boolean;
+  /** Each place's caption, by id, drawn above its plate at the `dots` and `seats` levels, and each standing area's, drawn inside it there; none where absent, as in the editor's draw. */
+  captions?: Readonly<Record<string, Caption>>;
+  /** The places whose seats' marks carried their numbers in the frame before, by id, for a caller that draws frame after frame (`numbersAt`). */
+  numbered?: Readonly<Record<string, boolean>>;
+  /**
+   * The category brought forward (`PickerState.highlight`), and how far, from 0 to 1, as a caller that eases it in
+   * frame after frame has it: the others are drawn fainter by that much. None where absent or `null`, or where the
+   * strength is no number above zero; a strength above 1 is 1.
+   */
+  highlight?: { category: string; strength: number } | null;
 }
 
 /** The part of a 2D context a draw uses: what a canvas of the page, a worker's canvas and a test's stand-in all have. */
@@ -128,6 +224,8 @@ export type DrawContext = Pick<
   | 'moveTo'
   | 'lineTo'
   | 'arc'
+  | 'arcTo'
+  | 'quadraticCurveTo'
   | 'rect'
   | 'fill'
   | 'stroke'
@@ -140,6 +238,8 @@ export type DrawContext = Pick<
   | 'strokeStyle'
   | 'globalAlpha'
   | 'lineWidth'
+  | 'lineCap'
+  | 'lineJoin'
   | 'font'
   | 'textAlign'
   | 'textBaseline'
@@ -155,25 +255,66 @@ export interface DrawCounts {
 /** The size of a label of a section, an area or a shape, in CSS pixels (`model.ts`, which sizes the classes of names by it). */
 export { NAME_PX };
 export { SEAT_RADIUS };
-/** The least and the most size of a row's label, in CSS pixels; between them it is 45% of the pitch. */
-export const ROW_LABEL_PX = [8, 12] as const;
-/** The width of a seat's ring and stroke, in CSS pixels. */
+/** The least and the most size of a row's letter, in CSS pixels; between them it is a quarter of the pitch (`ROW_LETTER_SHARE`). */
+export const ROW_LETTER_PX = [11, 13] as const;
+const ROW_LETTER_SHARE = 0.25;
+/** How far past the end seat of its row a row's letter stands, from the seat's middle to its own, as a share of the pitch. */
+const ROW_LETTER_OFFSET = 0.92;
+const ROW_LETTER_WEIGHT = 600;
+/** The size and weight of a caption's title, in CSS pixels, and at a phone's size. */
+const CAPTION_TITLE_PX = 14;
+const CAPTION_TITLE_COMPACT_PX = 12.5;
+const CAPTION_TITLE_WEIGHT = 650;
+/** The size and weight of a caption's detail and free count. */
+const CAPTION_TEXT_PX = 13;
+const CAPTION_TEXT_WEIGHT = 500;
+/** How far a caption's foot stands above its plate, in CSS pixels, and at a phone's size. */
+const CAPTION_GAP = 12;
+const CAPTION_GAP_COMPACT = 9;
+/** The least room between two parts of a caption, in CSS pixels. */
+const CAPTION_SPACE = 6;
+/** The weight of a seat's number. */
+const NUMBER_WEIGHT = 600;
+/** The side of a cell of the grid the boxes of a draw's numbers are kept in, in CSS pixels: about a number's box at 44 px. */
+const NUMBER_CELL = 32;
+/** The width of the outline of a dot on its way in or out, and of the stroke of a taken dot, in CSS pixels. */
 const LINE = 1.5;
-/** The width of the bar over a seat with a restricted view, in CSS pixels. */
-const BAR_WIDTH = 1;
-/** The width of the tick on the buyer's seat, in CSS pixels: the same on every seat. */
-export const TICK_WIDTH = 2;
+/** The dash of the ring of a dot being given up, in CSS pixels. */
+const RELEASING_DASH: readonly number[] = [3, 2];
+/**
+ * How far a dot of half side r reaches from its middle, whatever its seat's state: to the corner of the larger of the
+ * buyer's square, 1.6 times the dot, and the dashed ring about one being given up, 1.5 px out with half its line, each
+ * side a pixel and a quarter farther out for the snap to the device's pixels.
+ */
+const dotExtent = (r: number): number => (Math.max(1.6 * r, r + 1.5 + LINE / 2) + 1.25) * Math.SQRT2;
 /** The most parts of a standing area clear of its shapes that are kept, the largest, while they are worked out. */
 const FREE_PARTS = 64;
 /** The dash of the outline of a place or a standing area that has nothing free, in CSS pixels. */
 const SOLD_OUT_DASH: readonly number[] = [4, 3];
-/** How far the ring of a seat being given up stands off it, and the bar of a restricted view above it, in CSS pixels. */
+/** How far a table's name keeps from the marks of its seats, in CSS pixels, beyond as far as a mark reaches with its ring (`markExtent`). */
 const OFFSET = 2.5;
-
-type SeatState = 'free' | 'taken' | 'yours' | 'pending' | 'releasing';
-type Outline = 'circle' | 'square' | 'diamond';
+/** The width of the dashed outline of a plate, a table's top or a standing area that has nothing free, at the `dots` and `seats` levels, in CSS pixels. */
+const SOLD_OUT_LINE = 1.5;
+/** The most a plate's corner, a table's top's or a standing area's is rounded by: 22 CSS pixels, and half the pitch on the screen. */
+const PLATE_CORNER: readonly [number, number] = [22, 0.5];
+/** The most a stage's corner is rounded by: 16 CSS pixels, and 0.32 of its level's pitch on the screen. */
+const STAGE_CORNER: readonly [number, number] = [16, 0.32];
+/** How far the middle of the edge of a stage that faces the seats bulges toward them, as a share of the stage's width. */
+const APRON = 0.12;
+/** The size of the stage's label, in CSS pixels, and at a phone's size; and its weight. */
+const STAGE_LABEL_PX = 15;
+const STAGE_LABEL_COMPACT_PX = 13;
+const STAGE_LABEL_WEIGHT = 600;
+/** A corner is drawn rounded where its rounding is at least this many CSS pixels: less is not seen, and a draw is shorter without it. */
+const LEAST_ROUNDING = 0.5;
+/** The opacity a seat of a category that is not brought forward is drawn at, under a highlight at its full strength. */
+const SEAT_DIM = 0.26;
+/** The opacity a place, a standing area and a caption of a category that is not brought forward are drawn at, so. */
+const PLACE_DIM = 0.4;
 
 const own = (object: object, key: string): boolean => Object.prototype.hasOwnProperty.call(object, key);
+/** A size in CSS pixels to a thousandth, as a font is written with it. */
+const tidy = (value: number): number => Math.round(value * 1000) / 1000;
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** The code points of the scripts written from right to left: Hebrew, Arabic, Syriac, Thaana, N'Ko and their kin. */
@@ -212,33 +353,19 @@ export function overlayOf(overlay: unknown): (placeId: string, seatId: string | 
   }
 }
 
-/** The state of a seat, as the list says it: on its way in, on its way out, held, taken, or free. */
-function stateOf(state: DrawState, taken: ReadonlySet<string> | undefined, seatId: string): SeatState {
+/**
+ * The state of a seat, as the list says it: on its way in, on its way out,
+ * held, taken, or free; and a free seat with the focus or under the pointer
+ * is drawn so.
+ */
+function stateOf(state: DrawState, taken: ReadonlySet<string> | undefined, seatId: string): MarkState {
   if (state.pending.has(seatId)) return 'pending';
   if (state.releasing.has(seatId)) return 'releasing';
   if (state.yours.has(seatId)) return 'yours';
   if (taken !== undefined && taken.has(seatId)) return 'taken';
+  if (state.focused === seatId) return 'focused';
+  if (state.hover === seatId) return 'hover';
   return 'free';
-}
-
-const outlineOf = (flags: number): Outline => ((flags & WHEELCHAIR) !== 0 ? 'square' : (flags & COMPANION) !== 0 ? 'diamond' : 'circle');
-
-/** Adds the outline of a seat to the path. */
-function seatPath(context: DrawContext, outline: Outline, x: number, y: number, r: number): void {
-  if (outline === 'square') {
-    const half = 0.86 * r;
-    context.rect(x - half, y - half, 2 * half, 2 * half);
-  } else if (outline === 'diamond') {
-    const half = 1.2 * r;
-    context.moveTo(x, y - half);
-    context.lineTo(x + half, y);
-    context.lineTo(x, y + half);
-    context.lineTo(x - half, y);
-    context.closePath();
-  } else {
-    context.moveTo(x + r, y);
-    context.arc(x, y, r, 0, 2 * Math.PI);
-  }
 }
 
 /** A closed outline of flat CSS-pixel pairs as the path. */
@@ -247,6 +374,142 @@ function polygonPath(context: DrawContext, points: readonly number[]): void {
   context.moveTo(points[0] as number, points[1] as number);
   for (let index = 2; index + 1 < points.length; index += 2) context.lineTo(points[index] as number, points[index + 1] as number);
   context.closePath();
+}
+
+/**
+ * A closed outline of flat CSS-pixel pairs as the path, each corner rounded by `radius` (`arcTo`), or by less where the
+ * edges beside it are short: a corner takes no more than half of either edge. Where `radius` is less than
+ * `LEAST_ROUNDING`, the outline as it is. `curve`, where given, is the edge from corner `curve.edge` to the next drawn as
+ * one `quadraticCurveTo` through the point (`curve.x`, `curve.y`).
+ */
+function roundedPath(context: DrawContext, points: readonly number[], radius: number, curve?: { edge: number; x: number; y: number }): void {
+  const count = Math.floor(points.length / 2);
+  if (!(radius >= LEAST_ROUNDING) && curve === undefined) {
+    polygonPath(context, points);
+    return;
+  }
+  const at = (index: number): [number, number] => {
+    const k = ((index % count) + count) % count;
+    return [points[2 * k] as number, points[2 * k + 1] as number];
+  };
+  // Each corner's rounding, and how far from the corner along each edge it begins.
+  const radii: number[] = [];
+  const reach: number[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const [px, py] = at(index);
+    const [ax, ay] = at(index - 1);
+    const [bx, by] = at(index + 1);
+    const [before, after] = [Math.hypot(ax - px, ay - py), Math.hypot(bx - px, by - py)];
+    const half = before > 0 && after > 0 ? Math.acos(Math.max(-1, Math.min(1, ((ax - px) * (bx - px) + (ay - py) * (by - py)) / (before * after)))) / 2 : 0;
+    const tan = Math.tan(half);
+    const r = radius >= LEAST_ROUNDING && tan > 1e-9 && Number.isFinite(tan) ? Math.min(radius, (tan * Math.min(before, after)) / 2) : 0;
+    radii.push(r);
+    reach.push(r > 0 ? r / tan : 0);
+  }
+  /** The point `distance` along the edge from corner `from` toward corner `to`. */
+  const along = (from: number, to: number, distance: number): [number, number] => {
+    const [fx, fy] = at(from);
+    const [tx, ty] = at(to);
+    const length = Math.hypot(tx - fx, ty - fy);
+    return length > 0 ? [fx + ((tx - fx) * distance) / length, fy + ((ty - fy) * distance) / length] : [fx, fy];
+  };
+  context.beginPath();
+  context.moveTo(...along(0, 1, reach[0] as number));
+  for (let step = 1; step <= count; step += 1) {
+    const index = step % count;
+    // The edge into this corner, up to where its rounding begins; then the rounding, which ends on the edge out of it.
+    const [ex, ey] = along(index, index - 1, reach[index] as number);
+    if (curve !== undefined && curve.edge === step - 1) context.quadraticCurveTo(curve.x, curve.y, ex, ey);
+    else context.lineTo(ex, ey);
+    const [cx, cy] = at(index);
+    const [nx, ny] = at(index + 1);
+    if ((radii[index] as number) > 0) context.arcTo(cx, cy, nx, ny, radii[index] as number);
+  }
+  context.closePath();
+}
+
+/**
+ * The edge of a stage's outline (flat pairs) that faces a point: of the edges the point lies beyond, the one whose
+ * outward normal points most nearly at it, by its first corner's index, with that normal. `undefined` where the point
+ * lies beyond no edge, as the middle of seats all round a stage does.
+ */
+function facingEdge(points: readonly number[], px: number, py: number): { edge: number; nx: number; ny: number } | undefined {
+  const count = Math.floor(points.length / 2);
+  let twice = 0;
+  for (let index = 0; index < count; index += 1) {
+    const next = (index + 1) % count;
+    twice += (points[2 * index] as number) * (points[2 * next + 1] as number) - (points[2 * next] as number) * (points[2 * index + 1] as number);
+  }
+  if (!(Math.abs(twice) > 0)) return undefined;
+  // The outward side of an edge is to its right where the corners run so that the area is positive, else to its left.
+  const side = twice > 0 ? 1 : -1;
+  let found: { edge: number; nx: number; ny: number } | undefined;
+  let best = 0;
+  for (let index = 0; index < count; index += 1) {
+    const next = (index + 1) % count;
+    const [ax, ay, bx, by] = [points[2 * index] as number, points[2 * index + 1] as number, points[2 * next] as number, points[2 * next + 1] as number];
+    const length = Math.hypot(bx - ax, by - ay);
+    const [mx, my] = [(ax + bx) / 2, (ay + by) / 2];
+    const distance = Math.hypot(px - mx, py - my);
+    if (!(length > 0) || !(distance > 0)) continue;
+    const [nx, ny] = [(side * (by - ay)) / length, (side * -(bx - ax)) / length];
+    const facing = ((px - mx) * nx + (py - my) * ny) / distance;
+    if (facing > best) {
+      best = facing;
+      found = { edge: index, nx, ny };
+    }
+  }
+  return found;
+}
+
+/**
+ * The edge of a convex outline (flat pairs) whose outer side faces most nearly up the canvas, as the x of its left end
+ * and of its right end and the y of its higher end, which is the outline's highest point; `undefined` where the
+ * outline has no area. A caption stands above it.
+ */
+function topEdge(points: readonly number[]): { left: number; right: number; top: number } | undefined {
+  const count = Math.floor(points.length / 2);
+  let twice = 0;
+  for (let index = 0; index < count; index += 1) {
+    const next = (index + 1) % count;
+    twice += (points[2 * index] as number) * (points[2 * next + 1] as number) - (points[2 * next] as number) * (points[2 * index + 1] as number);
+  }
+  if (!(Math.abs(twice) > 0)) return undefined;
+  // The outward side of an edge is to its right where the corners run so that the area is positive, else to its left.
+  const side = twice > 0 ? 1 : -1;
+  let found: { left: number; right: number; top: number } | undefined;
+  let best = 0;
+  for (let index = 0; index < count; index += 1) {
+    const next = (index + 1) % count;
+    const [ax, ay, bx, by] = [points[2 * index] as number, points[2 * index + 1] as number, points[2 * next] as number, points[2 * next + 1] as number];
+    const length = Math.hypot(bx - ax, by - ay);
+    if (!(length > 0)) continue;
+    // How far up the canvas the edge's outward normal points: the y of the canvas runs down.
+    const up = (side * (bx - ax)) / length;
+    if (up > best) {
+      best = up;
+      found = { left: Math.min(ax, bx), right: Math.max(ax, bx), top: Math.min(ay, by) };
+    }
+  }
+  return found;
+}
+
+/** The middle of a level's seats, from the index: the middle seat of each row as many times as the row has seats, and each seat of a table. */
+function seatsMiddle(level: ModelLevel): [number, number] | undefined {
+  let [x, y, count] = [0, 0, 0];
+  for (const place of level.places) {
+    if (place.kind === 'table') {
+      const block = place.seats;
+      for (let at = 0; block !== null && at < block.count; at += 1) [x, y, count] = [x + (block.x[at] as number), y + (block.y[at] as number), count + 1];
+      continue;
+    }
+    for (const row of place.rows) {
+      const [, , mx, my] = row.span;
+      const seats = row.seatCount;
+      if (Number.isFinite(mx) && Number.isFinite(my) && typeof seats === 'number' && seats > 0 && Number.isFinite(seats)) [x, y, count] = [x + mx * seats, y + my * seats, count + seats];
+    }
+  }
+  return count > 0 ? [x / count, y / count] : undefined;
 }
 
 /** Whether a point lies in a convex outline of flat pairs, or on its edge. */
@@ -323,7 +586,12 @@ function boxInside(points: readonly number[], convex: boolean, cx: number, cy: n
   return true;
 }
 
-/** A label to draw: its text, where its middle is, its size, its width as measured in that size, and the outline it names, which it is clipped to. */
+/**
+ * A label to draw: its text, where it is (`x` its middle, or its left or right end as `align` says, `y` its middle),
+ * its size, its width as measured in that size, and the outline it names or the canvas, which it is clipped to; its
+ * weight, where it has one, and its colour, where it is not the ink that stands out on what is under it (`inkOn`):
+ * `ink`, or the theme's `textMuted` where `muted` and that stands out 4.5 to 1.
+ */
 interface Label {
   text: string;
   x: number;
@@ -331,22 +599,34 @@ interface Label {
   size: number;
   width: number;
   clip: number[];
+  weight?: number;
+  ink?: string;
+  muted?: boolean;
+  align?: 'left' | 'right';
+  /** Its opacity, where it is drawn fainter than 1: a caption of a category that is not brought forward. */
+  alpha?: number;
 }
 
 /**
  * The order in which labels are placed, first first: the names of sections
- * and tables, which a buyer chooses; then the label of a stage, which nothing
- * else names; then the names of standing areas; then the labels of rows;
- * then the labels of walls and decor. A group of labels whose box meets the
- * box of one placed before it in the same draw is not drawn, none of it.
+ * and tables, which a buyer chooses; then the captions of the places, which
+ * say what each is and costs; then the label of a stage, which nothing else
+ * names; then the names of standing areas; then the letters of rows; then the
+ * labels of walls and decor. A group of labels whose box meets the box of one
+ * placed before it in the same draw is not drawn, none of it.
  */
-export const LABEL_ORDER = ['place', 'stage', 'area', 'row', 'shape'] as const;
+export const LABEL_ORDER = ['place', 'caption', 'stage', 'area', 'row', 'shape'] as const;
 type LabelKind = (typeof LABEL_ORDER)[number];
 
-/** Labels that are placed together or not at all: one name, the labels at one end of a place's rows, or the names of a level's places drawn whole. */
+/**
+ * Labels that are placed together or not at all: one name, a caption, the letters of a place's rows, or the names of a
+ * level's places drawn whole. One that stands in for another, a standing area's name for its caption, is placed only
+ * where that one was not (`unless`), which comes before it in the order.
+ */
 interface LabelGroup {
   kind: LabelKind;
   labels: Label[];
+  unless?: LabelGroup;
 }
 
 /** A shape as it is painted: its outline on the canvas and the box of it; a stage and a wall are filled, decor is only its line. */
@@ -358,16 +638,23 @@ interface Ink {
 }
 
 type Box = [number, number, number, number];
-const boxOfLabel = (label: Label): Box => [label.x - label.width / 2, label.y - label.size / 2, label.x + label.width / 2, label.y + label.size / 2];
+const boxOfLabel = (label: Label): Box => {
+  const left = label.align === 'left' ? label.x : label.align === 'right' ? label.x - label.width : label.x - label.width / 2;
+  return [left, label.y - label.size / 2, left + label.width, label.y + label.size / 2];
+};
 /** Whether two boxes meet: overlap, or touch. */
 const boxesMeet = (a: Box, b: Box): boolean => a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3];
 
-/** The groups to draw, in the order of `LABEL_ORDER` and else in the order they were made: each whole, and none of whose boxes meets another's. */
+/**
+ * The groups to draw, in the order of `LABEL_ORDER` and else in the order they were made: each whole, none of whose
+ * boxes meets another's, and none whose `unless` is drawn.
+ */
 function placeLabels(groups: LabelGroup[]): LabelGroup[] {
   const ranked = groups.map((group, at) => ({ group, at })).sort((a, b) => LABEL_ORDER.indexOf(a.group.kind) - LABEL_ORDER.indexOf(b.group.kind) || a.at - b.at);
   const placed: Box[] = [];
   const kept: LabelGroup[] = [];
   for (const { group } of ranked) {
+    if (group.unless !== undefined && kept.includes(group.unless)) continue;
     const boxes = group.labels.map(boxOfLabel);
     const clear = boxes.every((box, at) => !placed.some((other) => boxesMeet(box, other)) && !boxes.some((other, k) => k !== at && boxesMeet(box, other)));
     if (!clear) continue;
@@ -375,79 +662,6 @@ function placeLabels(groups: LabelGroup[]): LabelGroup[] {
     kept.push(group);
   }
   return kept;
-}
-
-/** A number of a colour function: a number, or a percentage of `full`; `undefined` for anything else. */
-function amount(text: string, full: number): number | undefined {
-  const match = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(%?)$/.exec(text);
-  if (match === null) return undefined;
-  const value = Number(match[1]);
-  return match[2] === '%' ? (value / 100) * full : value;
-}
-
-/** A hue in degrees, written as a number or with `deg`, `grad`, `rad` or `turn`. */
-function hueOf(text: string): number | undefined {
-  const match = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(deg|grad|rad|turn)?$/.exec(text);
-  if (match === null) return undefined;
-  const value = Number(match[1]);
-  const unit = match[2] ?? 'deg';
-  return unit === 'deg' ? value : unit === 'grad' ? value * 0.9 : unit === 'rad' ? (value * 180) / Math.PI : value * 360;
-}
-
-const clamp = (value: number, most: number): number => Math.min(most, Math.max(0, value));
-
-/**
- * A colour as its three channels from 0 to 255 and its opacity from 0 to 1,
- * where it is written in one of these forms, as a theme may hold it: `#RGB`,
- * `#RGBA`, `#RRGGBB` or `#RRGGBBAA`; `rgb()` or `rgba()`, with commas or with
- * spaces and an optional `/ alpha`, each channel a number or a percentage;
- * `hsl()` or `hsla()` the same way, the hue a number or in `deg`, `grad`,
- * `rad` or `turn`. Values out of range are clamped, as CSS clamps them.
- * `undefined` for any other form: a named colour, a system colour, a newer
- * function. A draw has the context read those for it (`readColour`).
- */
-export function parseColour(colour: string): [number, number, number, number] | undefined {
-  const text = typeof colour === 'string' ? colour.trim().toLowerCase() : '';
-  const hex = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/.exec(text);
-  if (hex !== null) {
-    const digits = hex[1] as string;
-    const full = digits.length <= 4 ? [...digits].map((digit) => digit + digit).join('') : digits;
-    const [r, g, b, a] = [0, 2, 4, 6].map((at) => parseInt(full.slice(at, at + 2), 16));
-    return [r as number, g as number, b as number, full.length === 8 ? (a as number) / 255 : 1];
-  }
-  const call = /^(rgba?|hsla?)\((.*)\)$/.exec(text);
-  if (call === null) return undefined;
-  const inner = (call[2] as string).trim();
-  let parts: string[];
-  if (inner.includes(',')) parts = inner.split(',').map((part) => part.trim());
-  else {
-    const [main, alpha, extra] = inner.split('/');
-    if (extra !== undefined || main === undefined) return undefined;
-    parts = main.trim().split(/\s+/);
-    if (alpha !== undefined) parts.push(alpha.trim());
-  }
-  if (parts.length !== 3 && parts.length !== 4) return undefined;
-  const alpha = parts.length === 4 ? amount(parts[3] as string, 1) : 1;
-  if (alpha === undefined) return undefined;
-  if ((call[1] as string).startsWith('rgb')) {
-    const values = parts.slice(0, 3).map((part) => amount(part, 255));
-    if (values.some((value) => value === undefined)) return undefined;
-    const [r, g, b] = values.map((value) => Math.round(clamp(value as number, 255)));
-    return [r as number, g as number, b as number, clamp(alpha, 1)];
-  }
-  const hue = hueOf(parts[0] as string);
-  const saturation = /%$/.test(parts[1] as string) ? amount(parts[1] as string, 1) : undefined;
-  const lightness = /%$/.test(parts[2] as string) ? amount(parts[2] as string, 1) : undefined;
-  if (hue === undefined || saturation === undefined || lightness === undefined) return undefined;
-  const [h, sat, light] = [(((hue % 360) + 360) % 360) / 360, clamp(saturation, 1), clamp(lightness, 1)];
-  const q = light < 0.5 ? light * (1 + sat) : light + sat - light * sat;
-  const p = 2 * light - q;
-  const channel = (t: number): number => {
-    const u = t < 0 ? t + 1 : t > 1 ? t - 1 : t;
-    const value = u < 1 / 6 ? p + (q - p) * 6 * u : u < 1 / 2 ? q : u < 2 / 3 ? p + (q - p) * (2 / 3 - u) * 6 : p;
-    return Math.round(value * 255);
-  };
-  return sat === 0 ? [Math.round(light * 255), Math.round(light * 255), Math.round(light * 255), clamp(alpha, 1)] : [channel(h + 1 / 3), channel(h), channel(h - 1 / 3), clamp(alpha, 1)];
 }
 
 /**
@@ -483,7 +697,7 @@ export function colourOn(context: Pick<CanvasRenderingContext2D, 'fillStyle'>, c
 }
 
 /** The colours of a theme. */
-const THEME_COLOURS = ['background', 'text', 'seatFree', 'seatTaken', 'seatYours', 'seatPending', 'sectionStroke', 'focusRing'] as const;
+const THEME_COLOURS = ['background', 'text', 'seatFree', 'seatTaken', 'seatYours', 'seatPending', 'sectionStroke', 'focusRing', 'textMuted', 'seatTakenFill', 'stageFill', 'stageText'] as const;
 
 /** Whether the context takes a colour (`answerOf`). It leaves the fill style as it sets it: it is asked before a draw sets any value. */
 const takes = (context: Pick<CanvasRenderingContext2D, 'fillStyle'>, colour: string): boolean => parseColour(colour) !== undefined || answerOf(context, colour) !== undefined;
@@ -502,52 +716,6 @@ export function themeOn(context: Pick<CanvasRenderingContext2D, 'fillStyle'>, th
     mended[key] = defaultTheme[key];
   }
   return mended ?? theme;
-}
-
-/** The relative luminance of a colour, as WCAG 2 defines it. */
-const luminanceOf = (rgb: readonly number[]): number => {
-  const [r, g, b] = rgb.map((value) => {
-    const c = value / 255;
-    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  }) as [number, number, number];
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-};
-
-/** The contrast ratio of two colours, from 1 to 21, as WCAG 2 defines it. */
-export function contrastOf(a: readonly number[], b: readonly number[]): number {
-  const [la, lb] = [luminanceOf(a), luminanceOf(b)];
-  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
-}
-
-/** The contrast a label has against what is under it, at the least. */
-export const LABEL_CONTRAST = 4.5;
-
-/**
- * The colour of a label on a ground: the theme's text or its background,
- * whichever has the more contrast with the ground, where that is 4.5 to 1 or
- * more; else black or white, whichever has the more, which is always more
- * than 4.5 to 1. Where the ground cannot be read but the fill the label is on
- * can, black or white against that fill. Where neither can be read, the
- * theme's text, which the theme pairs with its background.
- */
-export function inkOn(ground: Ground, theme: PickerTheme, read: (colour: string) => readonly number[] | undefined = parseColour): string {
-  const under = ground.ground ?? ground.fill;
-  if (under === undefined) return theme.text;
-  if (ground.ground !== undefined) {
-    let best: string | undefined;
-    let most = 0;
-    for (const token of [theme.text, theme.background]) {
-      const rgb = read(token);
-      if (rgb === undefined || (rgb[3] ?? 1) < 1) continue;
-      const ratio = contrastOf(rgb, under);
-      if (ratio > most) {
-        best = token;
-        most = ratio;
-      }
-    }
-    if (best !== undefined && most >= LABEL_CONTRAST) return best;
-  }
-  return contrastOf([0, 0, 0], under) >= contrastOf([255, 255, 255], under) ? '#000000' : '#FFFFFF';
 }
 
 /** The points of an outline of the format as flat pairs, those of them that are two numbers; a list that is none is no point. */
@@ -619,16 +787,6 @@ interface Layer {
 }
 
 /**
- * What is painted under a point: `ground`, the colour there, where it can be
- * read; and `fill`, the topmost fill there whose colour can be read, as a
- * fallback where the ground cannot.
- */
-export interface Ground {
-  ground: number[] | undefined;
-  fill: number[] | undefined;
-}
-
-/**
  * The colour painted at a point of the canvas: the background, with each
  * layer that holds the point laid over it in turn. A layer whose colour
  * cannot be read leaves the ground unknown, and an opaque layer whose colour
@@ -664,8 +822,12 @@ class Pen {
   private alpha = -1;
   private width = -1;
   private dash = '';
+  /** Butt caps and mitred joins: a draw sets them first. */
+  private cap: CanvasLineCap | '' = 'butt';
+  private join: CanvasLineJoin | '' = 'miter';
   private font = '';
   private direction = '';
+  private align = '';
   private readonly context: DrawContext;
 
   constructor(context: DrawContext) {
@@ -696,6 +858,14 @@ class Pen {
     this.context.setLineDash(value as number[]);
   }
 
+  lineCap(value: CanvasLineCap): void {
+    if (this.cap !== value) this.context.lineCap = this.cap = value;
+  }
+
+  lineJoin(value: CanvasLineJoin): void {
+    if (this.join !== value) this.context.lineJoin = this.join = value;
+  }
+
   fontOf(value: string): void {
     if (this.font !== value) this.context.font = this.font = value;
   }
@@ -704,11 +874,15 @@ class Pen {
     if (this.direction !== value) this.context.direction = this.direction = value;
   }
 
+  textAlign(value: 'center' | 'left' | 'right'): void {
+    if (this.align !== value) this.context.textAlign = this.align = value;
+  }
+
   /** What `save` and `restore` change: forgotten, so that it is set again. */
   forget(): void {
     this.fill = this.stroke = undefined;
     this.alpha = this.width = -1;
-    this.dash = this.font = this.direction = '';
+    this.dash = this.cap = this.join = this.font = this.direction = this.align = '';
   }
 }
 
@@ -725,8 +899,11 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
   const dpr = Number.isFinite(state.dpr) && state.dpr > 0 ? state.dpr : 1;
   context.setTransform(dpr, 0, 0, dpr, 0, 0);
   if (!usable(viewport)) return counts;
-  // Whatever dash the context was left with is not this draw's: the pen takes the context to be without one.
+  // Whatever dash, caps and joins the context was left with are not this draw's: the pen takes the context to be without
+  // a dash, with butt caps and mitred joins, as a new context is.
   context.setLineDash([]);
+  context.lineCap = 'butt';
+  context.lineJoin = 'miter';
 
   const theme = themeOn(context, state.theme);
   const pen = new Pen(context);
@@ -737,6 +914,12 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
   const meets = (bounds: readonly number[], margin: number): boolean =>
     !((bounds[2] as number) < vx0 - margin || (bounds[0] as number) > vx1 + margin || (bounds[3] as number) < vy0 - margin || (bounds[1] as number) > vy1 + margin);
   const soldAs = overlayOf(state.overlay);
+  // The category brought forward, and how far: none where the draw was handed none, or no strength above zero.
+  const given: unknown = state.highlight;
+  const lit =
+    isObject(given) && typeof given.category === 'string' && typeof given.strength === 'number' && given.strength > 0 ? { category: given.category, strength: Math.min(1, given.strength) } : undefined;
+  /** The opacity of a seat (`SEAT_DIM`) or a place (`PLACE_DIM`) of a category under the highlight: 1 for the category brought forward, and with none. */
+  const dimOf = (category: string, least: number): number => (lit === undefined || category === lit.category ? 1 : least + (1 - least) * (1 - lit.strength));
   const colours = new Map<string, string>();
   const themed = isObject(theme.categoryColors) ? theme.categoryColors : undefined;
   /** A category's colour: the theme's for it, else the store's, else the chart's, else the theme's colour of a free seat. */
@@ -768,7 +951,7 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
     for (let index = 0; index + 1 < points.length; index += 2) out.push(toX(points[index] as number), toY(points[index + 1] as number));
     return out;
   };
-  const fontOf = (size: number): string => `${size}px ${theme.font}`;
+  const fontOf = (size: number, weight?: number): string => (weight === undefined ? `${size}px ${theme.font}` : `${weight} ${size}px ${theme.font}`);
   const nameWidths = new Map<string, number>();
   /** The width of a name in the size of names, measured once a draw. */
   const nameWidth = (text: string): number => {
@@ -841,8 +1024,15 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
     if (!read.has(colour)) read.set(colour, colourOn(context, colour));
     return read.get(colour);
   };
+  /** The theme's `textMuted`, where it can be read, is opaque and stands out 4.5 to 1 from a ground that can be read; else `undefined`. */
+  const mutedOn = (ground: Ground): string | undefined => {
+    const muted = readColour(theme.textMuted);
+    if (ground.ground === undefined || muted === undefined || (muted[3] ?? 1) < 1) return undefined;
+    return contrastOf(muted, ground.ground) >= LABEL_CONTRAST ? theme.textMuted : undefined;
+  };
 
-  // Without the colours of categories, places and areas are the background, and a free seat the theme's own colour.
+  // Without the colours of categories, places and areas drawn whole are the background, a plate the theme's colour of a
+  // free seat at the plates' strength, and a free seat that colour.
   const plain = theme.noCategoryColors === true;
   // What is filled, in the order it is painted, for the colour of the labels over it.
   const layers: Layer[] = [];
@@ -850,6 +1040,154 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
     const box = boundsOfPoints(points);
     if (box !== undefined) layers.push({ points, convex, box, colour, alpha });
   };
+  // How strongly a plate takes its colour: the theme's (which the map holds to its range), the default where it is none.
+  const plateAlpha = typeof theme.plateAlpha === 'number' && theme.plateAlpha >= 0 && Number.isFinite(theme.plateAlpha) ? Math.min(1, theme.plateAlpha) : defaultTheme.plateAlpha;
+  /** How much a plate's corners are rounded at a pitch on the screen. */
+  const plateCorner = (pitchPx: number): number => Math.min(PLATE_CORNER[0], PLATE_CORNER[1] * pitchPx);
+  /**
+   * A plate on the path just made: filled at the plates' strength, unless that is none, and outlined dashed where
+   * nothing of it is free; both at `dim` of their opacity, under a highlight of another category.
+   */
+  const plateOn = (points: number[], convex: boolean, colour: string, soldOut: boolean, dim: number): void => {
+    if (plateAlpha > 0) {
+      pen.globalAlpha(plateAlpha * dim);
+      pen.fillStyle(colour);
+      context.fill();
+      layer(points, convex, colour, plateAlpha * dim);
+    }
+    pen.globalAlpha(1);
+    if (!soldOut) return;
+    pen.globalAlpha(dim);
+    pen.strokeStyle(theme.seatTaken);
+    pen.lineWidth(SOLD_OUT_LINE);
+    pen.lineDash(SOLD_OUT_DASH);
+    context.stroke();
+    pen.lineDash([]);
+    pen.globalAlpha(1);
+  };
+  // The level's pitch on the screen: a standing area is drawn whole at the sections level of it, and a stage's corners
+  // are rounded by it.
+  const levelPitchPx = level.pitch * scale;
+  const bandTop = typeof state.bandTop === 'number' && state.bandTop > 0 && Number.isFinite(state.bandTop) ? state.bandTop : 0;
+  /**
+   * A stage's name, in the middle of the part of the stage's box that is on the canvas and below the bar, where it fits
+   * there whole: inside the stage, below the bar, on the canvas, and clear of every other shape.
+   */
+  const stageName = (groups: LabelGroup[], text: string, points: number[], shape: object): void => {
+    const box = boundsOfPoints(points);
+    if (box === undefined) return;
+    const [x0, y0, x1, y1] = [Math.max(box[0], 0), Math.max(box[1], bandTop), Math.min(box[2], viewport.width), Math.min(box[3], viewport.height)];
+    if (!(x1 > x0) || !(y1 > y0)) return;
+    const size = state.compact === true ? STAGE_LABEL_COMPACT_PX : STAGE_LABEL_PX;
+    pen.fontOf(fontOf(size, STAGE_LABEL_WEIGHT));
+    const width = context.measureText(text).width;
+    const [x, y, hw, hh] = [(x0 + x1) / 2, (y0 + y1) / 2, width / 2, size / 2];
+    if (x - hw < 0 || x + hw > viewport.width || y - hh < bandTop || y + hh > viewport.height) return;
+    if (!boxInside(points, false, x, y, hw, hh) || !clearOfShapes([x - hw, y - hh, x + hw, y + hh], shape)) return;
+    groups.push({ kind: 'stage', labels: [{ text, x, y, size, width, clip: points, weight: STAGE_LABEL_WEIGHT, ink: theme.stageText }] });
+  };
+
+  // The canvas, which a caption is clipped to: it stands outside the outline it names.
+  const canvasClip = [0, 0, viewport.width, 0, viewport.width, viewport.height, 0, viewport.height];
+  const captionGap = state.compact === true ? CAPTION_GAP_COMPACT : CAPTION_GAP;
+  const titlePx = state.compact === true ? CAPTION_TITLE_COMPACT_PX : CAPTION_TITLE_PX;
+  const captions = isObject(state.captions) ? state.captions : undefined;
+  /** The caption the draw was handed for a place, its parts as texts (an empty one for a part that is none); `undefined` where it has none. */
+  const captionFor = (placeId: string): Caption | undefined => {
+    const given: unknown = captions !== undefined && own(captions, placeId) ? captions[placeId] : undefined;
+    if (!isObject(given)) return undefined;
+    const part = (value: unknown): string => (typeof value === 'string' ? value : '');
+    return { title: part(given.title), detail: part(given.detail), free: part(given.free) };
+  };
+  /**
+   * A place's caption, one line above its plate (flat CSS-pixel pairs, convex), along the edge of the plate that faces
+   * up the canvas most nearly: its title from the edge's left end, its detail `CAPTION_SPACE` after it, its free count
+   * to the edge's right end, the foot of each `captionGap` above the edge's higher end. Placed whole or not at all:
+   * where the parts, `CAPTION_SPACE` apart, do not fit between the edge's ends, or one of them is not on the canvas below
+   * the bar, or is on a shape, none of it.
+   */
+  const captioned = (groups: LabelGroup[], caption: Caption, plate: number[], alpha: number): void => {
+    const edge = topEdge(plate);
+    if (edge === undefined) return;
+    const foot = edge.top - captionGap;
+    const parts: Label[] = [];
+    let end = edge.left;
+    for (const [text, size, weight, muted] of [
+      [caption.title, titlePx, CAPTION_TITLE_WEIGHT, false],
+      [caption.detail, CAPTION_TEXT_PX, CAPTION_TEXT_WEIGHT, true],
+    ] as const) {
+      if (text === '') continue;
+      pen.fontOf(fontOf(size, weight));
+      const width = context.measureText(text).width;
+      const x = parts.length === 0 ? end : end + CAPTION_SPACE;
+      parts.push({ text, x, y: foot - size / 2, size, width, clip: canvasClip, weight, align: 'left', ...(muted ? { muted } : {}) });
+      end = x + width;
+    }
+    if (caption.free !== '') {
+      pen.fontOf(fontOf(CAPTION_TEXT_PX, CAPTION_TEXT_WEIGHT));
+      const width = context.measureText(caption.free).width;
+      // Room for it beside the rest, with the space between, or between the edge's ends alone: else the caption does not
+      // fit, and none of it is drawn.
+      if ((parts.length > 0 ? end + CAPTION_SPACE : end) > edge.right - width) return;
+      parts.push({ text: caption.free, x: edge.right, y: foot - CAPTION_TEXT_PX / 2, size: CAPTION_TEXT_PX, width, clip: canvasClip, weight: CAPTION_TEXT_WEIGHT, align: 'right', muted: true });
+    }
+    if (parts.length === 0 || end > edge.right) return;
+    for (const label of parts) {
+      const box = boxOfLabel(label);
+      if (box[0] < 0 || box[2] > viewport.width || box[1] < bandTop || box[3] > viewport.height || !clearOfShapes(box)) return;
+    }
+    groups.push({ kind: 'caption', labels: alpha < 1 ? parts.map((label) => ({ ...label, alpha })) : parts });
+  };
+  /**
+   * A standing area's caption, one line inside the area (flat CSS-pixel pairs): its title, its detail `CAPTION_SPACE`
+   * after it and its free count `CAPTION_SPACE` after that, their feet level, the line's middle at the area's centroid
+   * or, where it does not fit there, beside the shapes painted over the area, where the area's name would stand. Placed
+   * whole or not at all: at the first of those points where every part lies inside the area, on the canvas below the
+   * bar, and clear of every shape; else none of it, and `undefined`.
+   */
+  const areaCaption = (caption: Caption, outline: number[]): LabelGroup | undefined => {
+    const parts: { text: string; size: number; weight: number; muted: boolean; width: number }[] = [];
+    for (const [text, size, weight, muted] of [
+      [caption.title, titlePx, CAPTION_TITLE_WEIGHT, false],
+      [caption.detail, CAPTION_TEXT_PX, CAPTION_TEXT_WEIGHT, true],
+      [caption.free, CAPTION_TEXT_PX, CAPTION_TEXT_WEIGHT, true],
+    ] as const) {
+      if (text === '') continue;
+      pen.fontOf(fontOf(size, weight));
+      parts.push({ text, size, weight, muted, width: context.measureText(text).width });
+    }
+    if (parts.length === 0 || outline.length < 6) return undefined;
+    const span = parts.reduce((sum, part) => sum + part.width, CAPTION_SPACE * (parts.length - 1));
+    const tall = Math.max(...parts.map((part) => part.size));
+    for (const [cx, cy] of [centroidOf(outline), ...besideShapes(outline)]) {
+      const labels: Label[] = [];
+      let x = cx - span / 2;
+      for (const part of parts) {
+        const y = cy + tall / 2 - part.size / 2;
+        const label: Label = { text: part.text, x, y, size: part.size, width: part.width, clip: outline, weight: part.weight, align: 'left', ...(part.muted ? { muted: true } : {}) };
+        const box = boxOfLabel(label);
+        if (!boxInside(outline, false, x + part.width / 2, y, part.width / 2, part.size / 2) || box[0] < 0 || box[2] > viewport.width || box[1] < bandTop || box[3] > viewport.height || !clearOfShapes(box)) break;
+        labels.push(label);
+        x += part.width + CAPTION_SPACE;
+      }
+      if (labels.length === parts.length) return { kind: 'caption', labels };
+    }
+    return undefined;
+  };
+  // The seats drawn as dots or marks, by place, and how far from a seat's middle a caption keeps: as far as its dot or
+  // its mark reaches, whatever its state, and `OFFSET` beyond. Known once every place is drawn.
+  const seated: { block: SeatBlock; keep: number }[] = [];
+  /** Whether a box on the canvas keeps clear of every seat drawn: none of them lies within its `keep` of the box. */
+  const clearOfSeats = (box: Box): boolean =>
+    seated.every(({ block, keep }) => {
+      let clear = true;
+      querySeats(block, viewport.x + (box[0] - keep) / scale, viewport.y + (box[1] - keep) / scale, viewport.x + (box[2] + keep) / scale, viewport.y + (box[3] + keep) / scale, (index) => {
+        const [x, y] = [toX(block.x[index] as number), toY(block.y[index] as number)];
+        const [dx, dy] = [Math.max(box[0] - x, 0, x - box[2]), Math.max(box[1] - y, 0, y - box[3])];
+        if (dx * dx + dy * dy < keep * keep) clear = false;
+      });
+      return clear;
+    });
 
   // The background, then from the bottom up: standing areas, shapes (a stage stands in a standing area), places, seats,
   // labels.
@@ -857,85 +1195,207 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
   pen.fillStyle(theme.background);
   context.fillRect(0, 0, viewport.width, viewport.height);
   const groups: LabelGroup[] = [];
+  // The captions, kept apart until every place's seats are drawn: then those clear of every seat join the labels.
+  const captionGroups: LabelGroup[] = [];
+  // The standing areas' captions, kept apart as the places' are.
+  const areaCaptions: LabelGroup[] = [];
 
+  // A standing area: whole at the sections level of the level's pitch, as a place is, its corners rounded as a plate's;
+  // from the dots level in, a plate.
+  const areasWhole = lodFor(levelPitchPx) === 'sections';
   for (const area of level.areas) {
     if (!meets(area.bounds, 0)) continue;
     const points = pixels(pairs(area.shape));
     if (points.length < 6) continue;
-    polygonPath(context, points);
+    roundedPath(context, points, plateCorner(levelPitchPx));
     const share = freeShare(area.id, area.capacity);
-    const fill = plain ? theme.background : colourOf(soldAs(area.id, undefined) ?? area.defaultCategory);
-    const alpha = plain ? 1 : shareAlpha(share);
-    pen.globalAlpha(alpha);
-    pen.fillStyle(fill);
-    context.fill();
-    layer(points, false, fill, alpha);
-    pen.globalAlpha(1);
-    pen.strokeStyle(theme.sectionStroke);
-    pen.lineWidth(1);
-    pen.lineDash(share === 0 ? SOLD_OUT_DASH : []);
-    context.stroke();
-    pen.lineDash([]);
-    named(groups, 'area', area.name, points, false);
-  }
-
-  for (const shape of level.shapes) {
-    if (!meets(shape.bounds, 0)) continue;
-    const points = pixels(pairs(shape.points));
-    if (points.length < 6) continue;
-    polygonPath(context, points);
-    if (shape.kind === 'stage') {
-      pen.globalAlpha(0.12);
-      pen.fillStyle(theme.text);
+    const areaCategory = soldAs(area.id, undefined) ?? area.defaultCategory;
+    const dim = dimOf(areaCategory, PLACE_DIM);
+    if (areasWhole) {
+      const fill = plain ? theme.background : colourOf(areaCategory);
+      const alpha = (plain ? 1 : shareAlpha(share)) * dim;
+      pen.globalAlpha(alpha);
+      pen.fillStyle(fill);
       context.fill();
-      layer(points, false, theme.text, 0.12);
-      pen.globalAlpha(1);
+      layer(points, false, fill, alpha);
+      pen.globalAlpha(dim);
       pen.strokeStyle(theme.sectionStroke);
       pen.lineWidth(1);
+      pen.lineDash(share === 0 ? SOLD_OUT_DASH : []);
       context.stroke();
-    } else if (shape.kind === 'wall') {
-      pen.fillStyle(theme.sectionStroke);
+      pen.lineDash([]);
+      pen.globalAlpha(1);
+    } else plateOn(points, false, plain ? theme.seatFree : colourOf(areaCategory), share === 0, dim);
+    // From the dots level in, its caption inside it, where the draw has one and it fits whole; and its name, which
+    // stands wherever the caption is not drawn: it does not fit, seats keep it out, or it gives way to a label placed
+    // before it.
+    const caption = areasWhole ? undefined : captionFor(area.id);
+    const found = caption === undefined ? undefined : areaCaption(caption, points);
+    const group = found === undefined || dim >= 1 ? found : { ...found, labels: found.labels.map((label) => ({ ...label, alpha: dim })) };
+    if (group !== undefined) areaCaptions.push(group);
+    const names: LabelGroup[] = [];
+    named(names, 'area', area.name, points, false);
+    for (const name of names) groups.push(group === undefined ? name : { ...name, unless: group });
+  }
+
+  /**
+   * Without the colours of categories, a 1 px line in `sectionStroke` round the stage or the wall on the path just made:
+   * under forced colours `stageFill` is the colour of the canvas, and the line is what shows it.
+   */
+  const shapeLine = (): void => {
+    if (!plain) return;
+    pen.strokeStyle(theme.sectionStroke);
+    pen.lineWidth(1);
+    pen.lineDash([]);
+    context.stroke();
+  };
+  // The middle of the level's seats, which a stage's front faces: worked out once, for the first stage on the canvas.
+  let middle: [number, number] | undefined | null = null;
+  for (const shape of level.shapes) {
+    // A stage's curved front reaches beyond its box by half of `APRON` times its width along the edge that faces the
+    // seats, a width no more than its box's diagonal: it is culled that far out, so that the curve does not come and go.
+    const [s0, t0, s1, t1] = shape.bounds;
+    if (!meets(shape.bounds, shape.kind === 'stage' ? APRON * Math.hypot(s1 - s0, t1 - t0) : 0)) continue;
+    const points = pixels(pairs(shape.points));
+    if (points.length < 6) continue;
+    if (shape.kind === 'stage') {
+      if (middle === null) middle = seatsMiddle(level);
+      const facing = middle === undefined ? undefined : facingEdge(points, toX(middle[0]), toY(middle[1]));
+      let curve: { edge: number; x: number; y: number } | undefined;
+      if (facing !== undefined) {
+        // The edge's middle, moved toward the seats by 12% of the stage's width along that edge.
+        const next = (facing.edge + 1) % (points.length / 2);
+        const [ax, ay, bx, by] = [points[2 * facing.edge] as number, points[2 * facing.edge + 1] as number, points[2 * next] as number, points[2 * next + 1] as number];
+        const length = Math.hypot(bx - ax, by - ay);
+        let [low, high] = [Infinity, -Infinity];
+        for (let at = 0; at + 1 < points.length; at += 2) {
+          const along = ((points[at] as number) * (bx - ax) + (points[at + 1] as number) * (by - ay)) / length;
+          [low, high] = [Math.min(low, along), Math.max(high, along)];
+        }
+        const bulge = APRON * (high - low);
+        curve = { edge: facing.edge, x: (ax + bx) / 2 + facing.nx * bulge, y: (ay + by) / 2 + facing.ny * bulge };
+      }
+      roundedPath(context, points, Math.min(STAGE_CORNER[0], STAGE_CORNER[1] * levelPitchPx), curve);
+      pen.globalAlpha(1);
+      pen.fillStyle(theme.stageFill);
       context.fill();
-      layer(points, false, theme.sectionStroke, 1);
+      shapeLine();
+      layer(points, false, theme.stageFill, 1);
+      const word = typeof shape.label === 'string' && shape.label !== '' ? shape.label : state.stageLabel;
+      if (typeof word === 'string' && word !== '') stageName(groups, word, points, shape);
+      continue;
+    }
+    polygonPath(context, points);
+    pen.globalAlpha(1);
+    if (shape.kind === 'wall') {
+      pen.fillStyle(theme.stageFill);
+      context.fill();
+      shapeLine();
+      layer(points, false, theme.stageFill, 1);
     } else {
-      pen.strokeStyle(theme.sectionStroke);
+      pen.strokeStyle(theme.seatTaken);
       pen.lineWidth(1);
       context.stroke();
     }
-    named(groups, shape.kind === 'stage' ? 'stage' : 'shape', shape.label, points, false, shape);
+    named(groups, 'shape', shape.label, points, false, shape);
   }
 
-  const seats = new SeatMarks(dpr);
+  const marks = new SeatMarks(dpr);
+  const numberedBefore = isObject(state.numbered) ? state.numbered : undefined;
+  const numberWidths = new Map<string, number>();
+  // The boxes of the numbers drawn so far, by cells of `NUMBER_CELL` CSS pixels.
+  const numberCells = new Map<string, Box[]>();
+  /** Whether a number's box meets no number placed before it in the draw; if so, it is placed. */
+  const numberClear = (box: Box): boolean => {
+    const keys: string[] = [];
+    for (let cx = Math.floor(box[0] / NUMBER_CELL); cx <= Math.floor(box[2] / NUMBER_CELL); cx += 1) {
+      for (let cy = Math.floor(box[1] / NUMBER_CELL); cy <= Math.floor(box[3] / NUMBER_CELL); cy += 1) keys.push(`${cx},${cy}`);
+    }
+    if (keys.some((key) => numberCells.get(key)?.some((other) => boxesMeet(box, other)) === true)) return false;
+    for (const key of keys) {
+      const list = numberCells.get(key);
+      if (list === undefined) numberCells.set(key, [box]);
+      else list.push(box);
+    }
+    return true;
+  };
+  /**
+   * A seat's label as the number its mark carries about (x, y): where the mark of its state and flags shows one
+   * (`numbered`), the label, measured in the size it is drawn in once a draw, fits inside the mark (`numberFits`), and
+   * its box meets no other number's, as on seats that stand on one another; else `undefined`.
+   */
+  const numberOn = (label: string | undefined, mark: MarkState, flags: number, r: number, x: number, y: number): string | undefined => {
+    const shape = shapeOf(flags);
+    if (typeof label !== 'string' || label === '' || !numbered(mark, shape)) return undefined;
+    const size = numberSize(r);
+    const key = `${size}|${label}`;
+    let width = numberWidths.get(key);
+    if (width === undefined) {
+      pen.fontOf(fontOf(size, NUMBER_WEIGHT));
+      width = context.measureText(label).width;
+      numberWidths.set(key, width);
+    }
+    if (!numberFits(width, shape, r)) return undefined;
+    return numberClear([x - width / 2, y - size / 2, x + width / 2, y + size / 2]) ? label : undefined;
+  };
   // The places drawn whole on the canvas, by their class of names.
   const whole = new Map<number, { place: ModelSection; outline: number[] }[]>();
   for (const place of level.places) {
     const block = place.seats !== null && place.seats.count > 0 ? place.seats : null;
     if (!meets(place.bounds, 0) || (place.outline.length < 6 && block === null)) continue;
     // Whole where its seats or their state are not known: `detailOf` says when.
-    const { lod, pitchPx, radius } = detailOf(place, scale, state.taken, state.lods);
+    const { lod, pitchPx, radius } = detailOf(place, scale, state.taken, state.lods, state.seatRadius);
     const outline = pixels(place.outline);
     const placeCategory = soldAs(place.id, undefined) ?? place.category;
-    if (outline.length >= 6) {
-      polygonPath(context, outline);
-      // Whole: the place's colour, as strong as it is free. Under its seats: a faint plate, or none without colours.
-      const share = lod === 'sections' ? freeShare(place.id, place.seatCount) : undefined;
-      const fill = plain ? theme.background : colourOf(placeCategory);
-      const alpha = lod === 'sections' ? (plain ? 1 : shareAlpha(share)) : plain ? 0 : 0.08;
-      if (alpha > 0) {
+    const dim = dimOf(placeCategory, PLACE_DIM);
+    const share = freeShare(place.id, place.seatCount);
+    // A section's plate on the canvas, from the dots level in: what its caption stands above and its rows' letters lie in.
+    let sectionPlate: number[] | undefined;
+    if (lod === 'sections') {
+      // Whole: its wedge, the place's colour as strong as it is free.
+      if (outline.length >= 6) {
+        roundedPath(context, outline, plateCorner(pitchPx));
+        const fill = plain ? theme.background : colourOf(placeCategory);
+        const alpha = (plain ? 1 : shareAlpha(share)) * dim;
         pen.globalAlpha(alpha);
         pen.fillStyle(fill);
         context.fill();
         layer(outline, true, fill, alpha);
+        pen.globalAlpha(dim);
+        pen.strokeStyle(theme.sectionStroke);
+        pen.lineWidth(1);
+        // Nothing free: told by the outline's dash as well as by the tint, which a theme without colours has not.
+        pen.lineDash(share === 0 ? SOLD_OUT_DASH : []);
+        context.stroke();
+        pen.lineDash([]);
+        pen.globalAlpha(1);
       }
-      pen.globalAlpha(1);
-      pen.strokeStyle(theme.sectionStroke);
-      pen.lineWidth(1);
-      // Nothing free: told by the outline's dash as well as by the tint, which a theme without colours has not.
-      pen.lineDash(share === 0 ? SOLD_OUT_DASH : []);
-      context.stroke();
-      pen.lineDash([]);
-      counts.sections += 1;
+    } else {
+      // Under its seats: a section's plate, or a table's top where its seats leave room for one, else its outline, so that a
+      // table always has its category's tint and its seats are seen together.
+      const colour = plain ? theme.seatFree : colourOf(placeCategory);
+      const top = place.kind === 'table' ? tableTop(place) : undefined;
+      if (top !== undefined && top.kind === 'disc') {
+        const [x, y, r] = [toX(top.x), toY(top.y), top.r * scale];
+        context.beginPath();
+        context.arc(x, y, r, 0, 2 * Math.PI);
+        // What the labels over it see of it: the octagon inside it.
+        const ring: number[] = [];
+        for (let at = 0; at < 8; at += 1) ring.push(x + r * Math.cos((at * Math.PI) / 4), y + r * Math.sin((at * Math.PI) / 4));
+        plateOn(ring, true, colour, share === 0, dim);
+      } else {
+        const plate = top !== undefined ? pixels(top.corners) : place.plate !== null ? pixels(place.plate) : outline;
+        if (plate.length >= 6) {
+          roundedPath(context, plate, plateCorner(pitchPx));
+          plateOn(plate, true, colour, share === 0, dim);
+          if (place.kind === 'section' && place.plate !== null) sectionPlate = plate;
+        }
+      }
+      // Its caption above its plate, where the draw was handed one.
+      const caption = sectionPlate === undefined ? undefined : captionFor(place.id);
+      if (caption !== undefined && sectionPlate !== undefined) captioned(captionGroups, caption, sectionPlate, dim);
     }
+    if (outline.length >= 6) counts.sections += 1;
     if (lod === 'sections' || block === null) {
       // Its name, with those of its class: below.
       if (outline.length >= 6 && place.nameClass >= 0) {
@@ -946,8 +1406,11 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
       continue;
     }
     // As far beyond the edge as a mark reaches: its ring, or the bar over it.
-    const margin = (radius * 1.2 + OFFSET + LINE) / scale;
+    const margin = markExtent(radius) / scale;
+    seated.push({ block, keep: (lod === 'seats' ? markExtent(radius) : dotExtent(radius)) + OFFSET });
     const taken = own(state.taken, place.id) ? state.taken[place.id] : undefined;
+    // Its seats' numbers on their marks, from 44 px; down to a tenth below where its marks carried them in the frame before.
+    const numbersOn = lod === 'seats' && numbersAt(pitchPx, numberedBefore !== undefined && own(numberedBefore, place.id) ? numberedBefore[place.id] === true : undefined);
     querySeats(block, vx0 - margin, vy0 - margin, vx1 + margin, vy1 + margin, (index) => {
       const x = block.x[index] as number;
       const y = block.y[index] as number;
@@ -955,14 +1418,26 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
       const id = block.ids[index] as string;
       // What the seat is sold as: the overlay's for the seat, else for its place, else the chart's for the seat.
       const category = soldAs(place.id, id) ?? (block.categories[block.category[index] as number] as string);
-      seats.add(lod, stateOf(state, taken, id), block.flags[index] as number, plain ? theme.seatFree : colourOf(category), toX(x), toY(y), radius);
+      const mark = stateOf(state, taken, id);
+      const flags = block.flags[index] as number;
+      const [px, py] = [toX(x), toY(y)];
+      marks.add(lod, mark, flags, plain ? theme.seatFree : colourOf(category), px, py, radius, numbersOn ? numberOn(block.labels[index], mark, flags, radius, px, py) : undefined, dimOf(category, SEAT_DIM));
       counts.seats += 1;
     });
-    if (lod === 'seats') rowLabels(context, pen, groups, place, outline, pitchPx, place.rowGap * scale, radius, fontOf, toX, toY, meets, clearOfShapes);
+    if (lod === 'seats') rowLabels(context, pen, groups, place, sectionPlate ?? outline, pitchPx, radius, fontOf, toX, toY, meets, clearOfShapes);
     // A table's name in its middle, where its seats leave room for it.
     if (place.kind === 'table') tableName(context, pen, groups, place.name, block, outline, radius, nameWidth, toX, toY, clearOfShapes);
   }
-  seats.draw(context, pen, theme);
+  marks.draw(context, pen, theme, fontOf, readColour);
+  // A caption over a seat would hide it, and its ink is chosen for the plate or the background under it, not for the
+  // seat's colour: one that comes near any seat drawn, its own place's or another's, is left out, all of it.
+  for (const group of captionGroups) if (group.labels.every((label) => clearOfSeats(boxOfLabel(label)))) groups.push(group);
+  // A standing area's caption after the places', so that a place's is placed first where two would meet; where it is
+  // not drawn, its area's name stands (`unless`).
+  for (const group of areaCaptions) if (group.labels.every((label) => clearOfSeats(boxOfLabel(label)))) groups.push(group);
+  // Caps and joins as a new context has them, for a caller that strokes over the draw.
+  pen.lineCap('butt');
+  pen.lineJoin('miter');
 
   // The names of the places drawn whole, a class of like size all together or none: every place of the class on the
   // canvas, and the class's tightest place wherever it is, must have its name fit its wedge clear of every shape. So a
@@ -987,7 +1462,7 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
       if (boxesMeet(boxOfLabel(label), [0, 0, viewport.width, viewport.height])) labels.push(label);
     }
     const tightest = level.nameClasses[index]?.tightest;
-    if (every && tightest !== undefined && !members.some((member) => member.place === tightest) && detailOf(tightest, scale, state.taken, state.lods).lod === 'sections') {
+    if (every && tightest !== undefined && !members.some((member) => member.place === tightest) && detailOf(tightest, scale, state.taken, state.lods, state.seatRadius).lod === 'sections') {
       every = tightest.name !== '' && fits(tightest, pixels(tightest.outline)) !== undefined;
     }
     if (every && labels.length > 0) groups.push({ kind: 'place', labels });
@@ -1003,13 +1478,18 @@ export function draw(context: DrawContext, level: ModelLevel, viewport: Viewport
         pen.forget();
         polygonPath(context, label.clip);
         context.clip();
-        context.textAlign = 'center';
         context.textBaseline = 'middle';
         clipped = label.clip;
       }
-      // In whichever of the theme's text and background stands out from what is painted under it.
-      pen.fillStyle(inkOn(groundAt(theme.background, layers, label.x, label.y, readColour), theme, readColour));
-      pen.fontOf(fontOf(label.size));
+      // In its own colour, or muted where that stands out from what is painted under its middle, or else whichever of
+      // the theme's text and background stands out from it.
+      const [left, , right] = boxOfLabel(label);
+      const ground = groundAt(theme.background, layers, (left + right) / 2, label.y, readColour);
+      pen.fillStyle(label.ink ?? (label.muted === true ? mutedOn(ground) : undefined) ?? inkOn(ground, theme, readColour));
+      // Under a highlight, a caption of another category fainter; and every other label at full strength.
+      if (lit !== undefined) pen.globalAlpha(label.alpha ?? 1);
+      pen.fontOf(fontOf(label.size, label.weight));
+      pen.textAlign(label.align ?? 'center');
       pen.directionOf(textDirection(label.text));
       context.fillText(label.text, label.x, label.y);
     }
@@ -1042,12 +1522,13 @@ function tableName(
   const [hw, hh] = [width / 2, NAME_PX / 2];
   if (!boxInside(outline, true, x, y, hw, hh) || !clearOfShapes([x - hw, y - hh, x + hw, y + hh])) return;
   for (let index = 0; index < block.count; index += 1) {
-    // The nearest point of the box to the seat, and whether the seat's mark reaches it.
+    // The nearest point of the box to the seat, and whether the seat's mark reaches it, its ring held or focused among it,
+    // whatever its state: so that the name does not come and go as a seat is held or focused.
     const sx2 = toX(block.x[index] as number);
     const sy2 = toY(block.y[index] as number);
     const dx = Math.max(Math.abs(sx2 - x) - hw, 0);
     const dy = Math.max(Math.abs(sy2 - y) - hh, 0);
-    if (dx * dx + dy * dy <= (1.2 * radius + OFFSET) ** 2) return;
+    if (dx * dx + dy * dy <= (markExtent(radius) + OFFSET) ** 2) return;
   }
   groups.push({ kind: 'place', labels: [{ text: name, x, y, size: NAME_PX, width, clip: outline }] });
 }
@@ -1059,31 +1540,34 @@ function away(ax: number, ay: number, bx: number, by: number): [number, number] 
 }
 
 /**
- * The labels of a place's rows at each end of them, beyond the end seat. Each
- * end is decided once, for every row of the place, by its widest label: the
- * labels of an end are drawn where a box as wide as the widest, at every row,
- * lies inside the outline, and none of them where one does not, so that rows
- * are never labelled one here and one not. Their size is 45% of the pitch,
- * and no more than 70% of the distance between rows, from 8 to 12 pixels.
+ * The letters of a place's rows at both ends of them, beyond the end seats,
+ * in `plate`, the outline they name: its plate, or its wedge where it has
+ * none. Decided once for every row of the place and both ends, by its widest
+ * letter: each stands 0.92 of the pitch past its end seat, from the seat's
+ * middle to its own, and where one would reach that seat's mark (its ring
+ * held or focused among it), lie outside the plate or on a shape, none is
+ * drawn, so that rows are never lettered one here and one not, nor at one
+ * end only. They are 600, a quarter of the pitch from 11 to 13 pixels, in
+ * the theme's `textMuted` where it stands out (`muted`). The letters are
+ * one group: placed together or not at all.
  */
 function rowLabels(
   context: DrawContext,
   pen: Pen,
   groups: LabelGroup[],
   place: ModelSection,
-  outline: number[],
+  plate: number[],
   pitchPx: number,
-  gapPx: number,
   radius: number,
-  fontOf: (size: number) => string,
+  fontOf: (size: number, weight?: number) => string,
   toX: (x: number) => number,
   toY: (y: number) => number,
   meets: (bounds: readonly number[], margin: number) => boolean,
   clearOfShapes: (box: Box) => boolean,
 ): void {
-  if (outline.length < 6) return;
-  const size = Math.max(ROW_LABEL_PX[0], Math.min(ROW_LABEL_PX[1], Math.round(Math.min(0.45 * pitchPx, 0.7 * gapPx))));
-  pen.fontOf(fontOf(size));
+  if (plate.length < 6) return;
+  const size = tidy(Math.max(ROW_LETTER_PX[0], Math.min(ROW_LETTER_PX[1], ROW_LETTER_SHARE * pitchPx)));
+  pen.fontOf(fontOf(size, ROW_LETTER_WEIGHT));
   const widths = new Map<string, number>();
   const widthOf = (text: string): number => {
     let width = widths.get(text);
@@ -1097,37 +1581,47 @@ function rowLabels(
   let widest = 0;
   for (const row of rows) widest = Math.max(widest, widthOf(row.label));
   if (rows.length === 0 || !(widest > 0)) return;
-  // Clear of the end seat's mark at its widest shape, a diamond's point, by a pixel. The margin of a wedge is one pitch,
-  // so a label needs about half of it and its own width: from about 17 pixels from seat to seat for one letter.
-  const clear = 1.2 * radius + 1;
+  // Clear by a pixel of as far as the end seat's mark reaches, whatever its state: its ring held or focused, about a
+  // wheelchair space's corner (`markExtent`), so that a letter does not move or go as a seat is held or focused.
+  const clear = markExtent(radius) + 1;
+  const offset = ROW_LETTER_OFFSET * pitchPx;
+  const labels: Label[] = [];
   for (const end of ['first', 'last'] as const) {
-    const labels: Label[] = [];
-    let fits = true;
     for (const row of rows) {
       const [fx, fy, mx, my, lx, ly] = row.span;
       // Beyond the end seat, away from the middle of the row; for a row of one seat, to its left and to its right.
       const [ex, ey, [ux, uy]] =
         end === 'first' ? [fx, fy, away(fx, fy, mx, my) ?? away(fx, fy, lx, ly) ?? [-1, 0]] : [lx, ly, away(lx, ly, mx, my) ?? away(lx, ly, fx, fy) ?? [1, 0]];
-      // As far out as the half of the widest box that faces the seat.
-      const reach = clear + (Math.abs(ux) * widest) / 2 + (Math.abs(uy) * size) / 2;
-      const x = toX(ex) + ux * reach;
-      const y = toY(ey) + uy * reach;
-      if (!boxInside(outline, true, x, y, widest / 2, size / 2) || !clearOfShapes([x - widest / 2, y - size / 2, x + widest / 2, y + size / 2])) {
-        fits = false;
-        break;
-      }
+      // The half of the widest box that faces the seat: at 0.92 pitch, its near side must clear the seat's mark.
+      const half = (Math.abs(ux) * widest + Math.abs(uy) * size) / 2;
+      if (offset - half < clear) return;
+      const x = toX(ex) + ux * offset;
+      const y = toY(ey) + uy * offset;
+      if (!boxInside(plate, true, x, y, widest / 2, size / 2) || !clearOfShapes([x - widest / 2, y - size / 2, x + widest / 2, y + size / 2])) return;
       const box = [Math.min(fx, mx, lx), Math.min(fy, my, ly), Math.max(fx, mx, lx), Math.max(fy, my, ly)];
-      if (meets(box, 2 * place.pitch)) labels.push({ text: row.label, x, y, size, width: widthOf(row.label), clip: outline });
+      if (meets(box, 2 * place.pitch)) labels.push({ text: row.label, x, y, size, width: widthOf(row.label), clip: plate, weight: ROW_LETTER_WEIGHT, muted: true });
     }
-    if (fits && labels.length > 0) groups.push({ kind: 'row', labels });
   }
+  if (labels.length > 0) groups.push({ kind: 'row', labels });
 }
 
-/** The marks of the seats of a draw, gathered by how they are drawn, so that each kind is one path. */
+/**
+ * The marks of the seats of a draw, gathered by how they are drawn, so that
+ * each kind is one path. At the `seats` level a kind is a state, a shape, a
+ * colour and a radius, and each of its paths is a path of `markPaints`, the
+ * one code `drawMark` draws a single mark with: so a seat on the map is the
+ * mark a host's key shows. A seat's number, where it is handed one and its
+ * mark shows one (`numbered`), is drawn over every mark as `drawMark` draws
+ * it. At the `dots` level a dot is a square, and the focused and the hovered
+ * seat are free ones.
+ */
 class SeatMarks {
-  /** By kind, outline and colour: the x and y of each seat, and its radius. */
-  private readonly groups = new Map<string, { lod: 'dots' | 'seats'; state: SeatState; outline: Outline; colour: string; points: number[] }>();
-  private readonly bars: number[] = [];
+  /** By kind, and by opacity under a highlight: the x and y of each seat, and at the `dots` level its radius. */
+  private readonly groups = new Map<string, { lod: 'dots' | 'seats'; state: MarkState; shape: MarkShape; colour: string; radius: number; alpha: number; points: number[] }>();
+  /** The bars of the seats with a restricted view, by state, shape, radius and opacity: the x and y of each. */
+  private readonly bars = new Map<string, { state: MarkState; shape: MarkShape; radius: number; alpha: number; points: number[] }>();
+  /** The seats' numbers, by the colour of their seats, the radius of their marks and their opacity: the x and y of each, and its number. */
+  private readonly numbers = new Map<string, { colour: string; radius: number; alpha: number; points: number[]; labels: string[] }>();
   private readonly dpr: number;
 
   constructor(dpr: number) {
@@ -1139,68 +1633,112 @@ class SeatMarks {
     return Math.round(value * this.dpr) / this.dpr;
   }
 
-  add(lod: 'dots' | 'seats', state: SeatState, flags: number, colour: string, x: number, y: number, radius: number): void {
-    const outline = lod === 'dots' ? 'square' : outlineOf(flags);
+  /** A seat's mark; `label`, its number, where its mark is to carry it; `alpha`, the opacity of all of it. */
+  add(lod: 'dots' | 'seats', state: MarkState, flags: number, colour: string, x: number, y: number, radius: number, label: string | undefined, alpha: number): void {
+    const dots = lod === 'dots';
+    const drawn: MarkState = dots && (state === 'focused' || state === 'hover') ? 'free' : state;
+    const shape = dots ? 'square' : shapeOf(flags);
     // Only a free seat and one being given up are in their category's colour: the others are in the colour of their state.
-    const tinted = state === 'free' || state === 'releasing';
-    const key = `${lod}|${state}|${outline}|${tinted ? colour : ''}`;
+    const tinted = drawn === 'free' || drawn === 'releasing' || drawn === 'focused' || drawn === 'hover';
+    const key = dots ? `dots|${drawn}|${tinted ? colour : ''}|${alpha}` : `seats|${drawn}|${shape}|${tinted ? colour : ''}|${radius}|${alpha}`;
     let group = this.groups.get(key);
     if (group === undefined) {
-      group = { lod, state, outline, colour: tinted ? colour : '', points: [] };
+      group = { lod, state: drawn, shape, colour: tinted ? colour : '', radius, alpha, points: [] };
       this.groups.set(key, group);
     }
-    group.points.push(x, y, radius);
-    // How far the mark reaches above its middle, as a share of its radius: a circle, a square, a diamond's point.
-    if (lod === 'seats' && (flags & RESTRICTED_VIEW) !== 0) this.bars.push(x, y, radius, outline === 'square' ? 0.86 : outline === 'diamond' ? 1.2 : 1);
+    if (dots) group.points.push(x, y, radius);
+    else group.points.push(x, y);
+    if (!dots && typeof label === 'string' && label !== '' && numbered(drawn, shape)) {
+      const numberKey = `${colour}|${radius}|${alpha}`;
+      let numbers = this.numbers.get(numberKey);
+      if (numbers === undefined) {
+        numbers = { colour, radius, alpha, points: [], labels: [] };
+        this.numbers.set(numberKey, numbers);
+      }
+      numbers.points.push(x, y);
+      numbers.labels.push(label);
+    }
+    if (dots || (flags & RESTRICTED_VIEW) === 0) return;
+    const barKey = `${drawn}|${shape}|${radius}|${alpha}`;
+    let bar = this.bars.get(barKey);
+    if (bar === undefined) {
+      bar = { state: drawn, shape, radius, alpha, points: [] };
+      this.bars.set(barKey, bar);
+    }
+    bar.points.push(x, y);
   }
 
-  draw(context: DrawContext, pen: Pen, theme: PickerTheme): void {
-    const order: SeatState[] = ['free', 'releasing', 'taken', 'pending', 'yours'];
+  draw(context: DrawContext, pen: Pen, theme: PickerTheme, fontOf: (size: number, weight?: number) => string, read: (colour: string) => readonly number[] | undefined): void {
+    const order: MarkState[] = ['free', 'releasing', 'taken', 'pending', 'yours', 'hover', 'focused'];
     const groups = [...this.groups.values()].sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state));
+    const colours = (fill: string): MarkColours => ({ fill, text: theme.text, background: theme.background, seatYours: theme.seatYours, seatPending: theme.seatPending, seatTaken: theme.seatTaken, seatTakenFill: theme.seatTakenFill });
     for (const group of groups) {
+      pen.globalAlpha(group.alpha);
       if (group.lod === 'dots') this.dots(context, pen, theme, group.state, group.colour, group.points);
-      else this.seats(context, pen, theme, group.state, group.outline, group.colour, group.points);
+      else for (const paint of markPaints(group.state, group.shape, group.radius, colours(group.colour))) this.paint(context, pen, paint, group.points);
     }
-    if (this.bars.length > 0) {
-      // A restricted view: a bar over the seat, in the colour of text, whatever the seat's state: a pixel above the top
-      // of its own mark, whatever the mark's shape, a pixel wide and shorter than the seat. Where rows stand one pitch
-      // apart it stays clear of the seat before it from the seats level up; but for a diamond under a diamond, whose two
-      // points are less than a pixel and a half apart below 17 pixels from seat to seat.
-      pen.lineDash([]);
-      pen.strokeStyle(theme.text);
-      pen.lineWidth(BAR_WIDTH);
-      context.beginPath();
-      for (let index = 0; index < this.bars.length; index += 4) {
-        const [x, y, r, reach] = [this.bars[index] as number, this.bars[index + 1] as number, this.bars[index + 2] as number, this.bars[index + 3] as number];
-        const top = y - reach * r - 1;
-        context.moveTo(x - 0.7 * r, top);
-        context.lineTo(x + 0.7 * r, top);
-      }
-      context.stroke();
+    // A restricted view: a bar over the seat, in the colour of text, whatever the seat's state, over every mark.
+    for (const bar of this.bars.values()) {
+      pen.globalAlpha(bar.alpha);
+      this.paint(context, pen, barPaint(bar.state, bar.shape, bar.radius, colours('')), bar.points);
     }
     pen.lineDash([]);
+    if (this.numbers.size === 0) {
+      pen.globalAlpha(1);
+      return;
+    }
+    // The seats' numbers, over every mark, in the middle of each: in the ink that stands out on the seat's colour, as
+    // `drawMark` draws one, and read left to right, as a number.
+    pen.globalAlpha(1);
+    pen.textAlign('center');
+    context.textBaseline = 'middle';
+    pen.directionOf('ltr');
+    for (const group of this.numbers.values()) {
+      pen.globalAlpha(group.alpha);
+      const rgb = read(group.colour);
+      pen.fillStyle(inkOn({ ground: rgb === undefined || (rgb[3] ?? 1) < 1 ? undefined : [rgb[0] as number, rgb[1] as number, rgb[2] as number], fill: undefined }, theme, read));
+      pen.fontOf(fontOf(numberSize(group.radius), NUMBER_WEIGHT));
+      for (let index = 0; index < group.labels.length; index += 1) context.fillText(group.labels[index] as string, group.points[2 * index] as number, group.points[2 * index + 1] as number);
+    }
+    pen.globalAlpha(1);
+  }
+
+  /** One path of a mark, about every seat of `points` (x and y pairs), painted as `drawMark` paints it. */
+  private paint(context: DrawContext, pen: Pen, paint: MarkPaint, points: number[]): void {
+    if (paint.fill) pen.fillStyle(paint.colour);
+    else {
+      pen.strokeStyle(paint.colour);
+      pen.lineWidth(paint.width);
+      pen.lineDash(paint.dash);
+      pen.lineCap(paint.cap);
+      pen.lineJoin(paint.join);
+    }
+    context.beginPath();
+    for (let index = 0; index + 1 < points.length; index += 2) paint.path(context, points[index] as number, points[index + 1] as number);
+    if (paint.fill) context.fill();
+    else context.stroke();
   }
 
   private each(points: number[], mark: (x: number, y: number, r: number) => void): void {
     for (let index = 0; index < points.length; index += 3) mark(points[index] as number, points[index + 1] as number, points[index + 2] as number);
   }
 
-  private dots(context: DrawContext, pen: Pen, theme: PickerTheme, state: SeatState, colour: string, points: number[]): void {
-    // On the device's pixels: the corner and the side of a dot, and an outline a whole number of device pixels wide,
-    // which is sharp where its edge is on a pixel's middle for an odd width and on a pixel's edge for an even one.
-    const device = Math.max(1, Math.round(this.dpr));
-    const outlineWidth = device / this.dpr;
-    const shift = device % 2 === 1 ? 0.5 / this.dpr : 0;
-    const square = (grow: number, stroked: boolean) => (x: number, y: number, r: number): void => {
-      const side = Math.max(1 / this.dpr, this.snap(2 * r + grow));
+  private dots(context: DrawContext, pen: Pen, theme: PickerTheme, state: MarkState, colour: string, points: number[]): void {
+    // On the device's pixels: the corner and the side of a dot; and an outline, 1.5 px wide, has its edge on a device
+    // pixel's middle where it is an odd number of device pixels wide, so that it is sharp where it can be.
+    const shift = Math.round(LINE * this.dpr) % 2 === 1 ? 0.5 / this.dpr : 0;
+    const square = (side: (r: number) => number, stroked: boolean) => (x: number, y: number, r: number): void => {
+      const length = Math.max(1 / this.dpr, this.snap(side(r)));
       const offset = stroked ? shift : 0;
-      context.rect(this.snap(x - side / 2) + offset, this.snap(y - side / 2) + offset, side, side);
+      context.rect(this.snap(x - length / 2) + offset, this.snap(y - length / 2) + offset, length, length);
     };
     pen.lineDash([]);
+    pen.lineCap('butt');
+    pen.lineJoin('miter');
     if (state === 'taken') {
       // A stroke across where the dot would be, and no dot.
       pen.strokeStyle(theme.seatTaken);
-      pen.lineWidth(1);
+      pen.lineWidth(LINE);
       context.beginPath();
       this.each(points, (x, y, r) => {
         context.moveTo(x - r, y + r);
@@ -1210,76 +1748,27 @@ class SeatMarks {
       return;
     }
     if (state === 'pending') {
+      // A hollow square, a pixel larger than the dot.
       pen.strokeStyle(theme.seatPending);
-      pen.lineWidth(outlineWidth);
+      pen.lineWidth(LINE);
       context.beginPath();
-      this.each(points, square(1, true));
+      this.each(points, square((r) => 2 * r + 1, true));
       context.stroke();
       return;
     }
+    // The buyer's: a square 1.6 times the dot's side.
     pen.fillStyle(state === 'yours' ? theme.seatYours : colour);
     context.beginPath();
-    this.each(points, square(state === 'yours' ? 2 : 0, false));
+    this.each(points, square((r) => (state === 'yours' ? 1.6 * 2 * r : 2 * r), false));
     context.fill();
     if (state === 'releasing') {
-      pen.strokeStyle(theme.seatYours);
-      pen.lineWidth(outlineWidth);
-      context.beginPath();
-      this.each(points, square(3, true));
-      context.stroke();
-    }
-  }
-
-  private seats(context: DrawContext, pen: Pen, theme: PickerTheme, state: SeatState, outline: Outline, colour: string, points: number[]): void {
-    const path = (grow: number) => (x: number, y: number, r: number): void => seatPath(context, outline, x, y, r + grow);
-    if (state === 'free' || state === 'releasing' || state === 'yours') {
-      pen.fillStyle(state === 'yours' ? theme.seatYours : colour);
-      context.beginPath();
-      this.each(points, path(0));
-      context.fill();
-    }
-    if (state === 'yours') {
-      // A tick, in the colour of the background on the colour of the buyer's seats.
-      pen.lineDash([]);
-      pen.strokeStyle(theme.background);
-      context.beginPath();
-      this.each(points, (x, y, r) => {
-        context.moveTo(x - 0.45 * r, y);
-        context.lineTo(x - 0.1 * r, y + 0.35 * r);
-        context.lineTo(x + 0.45 * r, y - 0.35 * r);
-      });
-      pen.lineWidth(TICK_WIDTH);
-      context.stroke();
-    } else if (state === 'releasing') {
-      pen.lineDash([3, 2]);
-      pen.strokeStyle(theme.seatYours);
-      pen.lineWidth(LINE);
-      context.beginPath();
-      this.each(points, path(OFFSET));
-      context.stroke();
-    } else if (state === 'taken') {
-      pen.lineDash([]);
       pen.strokeStyle(theme.seatTaken);
       pen.lineWidth(LINE);
+      pen.lineDash(RELEASING_DASH);
       context.beginPath();
-      this.each(points, path(0));
-      // The stroke across, from the lower left to the upper right.
-      this.each(points, (x, y, r) => {
-        context.moveTo(x - 0.75 * r, y + 0.75 * r);
-        context.lineTo(x + 0.75 * r, y - 0.75 * r);
-      });
+      this.each(points, square((r) => 2 * r + 3, true));
       context.stroke();
-    } else if (state === 'pending') {
-      pen.lineDash([1.5, 2]);
-      pen.strokeStyle(theme.seatPending);
-      pen.lineWidth(LINE);
-      context.beginPath();
-      this.each(points, path(0));
-      context.stroke();
-      pen.fillStyle(theme.seatPending);
-      context.beginPath();
-      this.each(points, (x, y, r) => seatPath(context, 'circle', x, y, 0.3 * r));
-      context.fill();
+      pen.lineDash([]);
     }
   }
 }

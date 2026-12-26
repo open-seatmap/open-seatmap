@@ -197,7 +197,7 @@ export interface CoreParts {
 
   // hold.ts
   locate: () => void;
-  dropHold: (gone?: boolean) => void;
+  dropHold: (gone?: boolean, keep?: boolean) => void;
   takeHold: (hold: Hold, sentAt: number, steadyAt: number | undefined) => void;
   freed: (seats: Iterable<string>) => void;
   mark: (seats: readonly string[]) => void;
@@ -258,13 +258,17 @@ export function createCore(options: PickerOptions): CoreState & CoreTools {
   const track = (): Track => ({ sent: 0, applied: 0, flying: 0, fails: 0 });
 
   const core: CoreState = {
-    state: {
+    // Frozen, as every state after it is (`publish`).
+    state: Object.freeze<PickerState>({
       status: 'loading',
       selectable: false,
       map: null,
       index: null,
       levels: [],
       level: null,
+      focused: null,
+      highlight: null,
+      bestAvailableOpen: false,
       sections: record(),
       free: record(),
       taken: record(),
@@ -282,7 +286,7 @@ export function createCore(options: PickerOptions): CoreState & CoreTools {
       accessibleSeats: 'reserved',
       confirmation: null,
       awaitingHost: null,
-    },
+    }),
     listeners: new Set<() => void>(),
     started: false,
     run: 0,

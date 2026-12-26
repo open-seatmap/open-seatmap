@@ -14,11 +14,20 @@ import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CEILINGS, validateChart, type Chart, type Problem, type Shape } from '../../format/index';
 import { RecordingContext } from '../../picker/canvas/recording-context';
+import { draw } from '../../picker/canvas/renderer';
 import { fit } from '../../picker/canvas/viewport';
 import { serializeChart } from '../index';
 import { ChartEditor, type ChartEditorProps } from './ChartEditor';
 import { DRAFT_DELAY_MS, DRAFT_KEY } from './draft';
 import { drawingOf } from './drawing';
+
+// The renderer as it is, watched: the theme the canvas hands it is read from its calls.
+vi.mock('../../picker/canvas/renderer', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../picker/canvas/renderer')>();
+  return { ...actual, draw: vi.fn(actual.draw) };
+});
+
+const drawMock = vi.mocked(draw);
 
 // Node's URL: the document's own, which jsdom puts in its place, does not read a file's address.
 const sampleText = (name: string): string => readFileSync(new NodeUrl(`../../../spec/v1/samples/${name}.chart.json`, import.meta.url), 'utf8');
@@ -1185,6 +1194,51 @@ describe('the canvas, more', () => {
     const plain = fills();
     expect(plain[0]?.toUpperCase()).toBe('#FFFFFF');
     expect(plain.map((fill) => fill.toUpperCase())).toContain('#1F6FEB');
+  });
+
+  it("under forced colours every colour of the theme is the system's and no plate is drawn, and otherwise muted text, a taken seat's fill and the stage are the page's custom properties", () => {
+    let forced = true;
+    const listeners = new Set<() => void>();
+    vi.stubGlobal('matchMedia', (media: string) => ({
+      get matches() {
+        return media === '(forced-colors: active)' && forced;
+      },
+      media,
+      addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
+    }));
+    /** A colour as the page computes it. */
+    const computed = (colour: string): string => {
+      const probe = document.createElement('span');
+      document.body.append(probe);
+      probe.style.color = colour;
+      const value = getComputedStyle(probe).color;
+      probe.remove();
+      return value;
+    };
+    /** The theme of the last frame the canvas drew. */
+    const drawnTheme = () => {
+      act(() => {
+        vi.advanceTimersByTime(50);
+      });
+      const theme = drawMock.mock.lastCall?.[3].theme;
+      if (theme === undefined) throw new Error('nothing drawn');
+      return theme;
+    };
+    drawMock.mockClear();
+    mount(sample('theatre-50'));
+    expect(drawnTheme()).toMatchObject({ textMuted: computed('CanvasText'), seatTakenFill: computed('Canvas'), stageFill: computed('Canvas'), stageText: computed('CanvasText'), plateAlpha: 0, noCategoryColors: true });
+    const canvas = document.querySelector('canvas') as HTMLCanvasElement;
+    canvas.style.setProperty('--sp-text-muted', '#010203');
+    canvas.style.setProperty('--sp-seat-taken-fill', '#040506');
+    canvas.style.setProperty('--sp-stage-fill', '#070809');
+    canvas.style.setProperty('--sp-stage-text', '#0A0B0C');
+    drawMock.mockClear();
+    forced = false;
+    act(() => {
+      for (const listener of listeners) listener();
+    });
+    expect(drawnTheme()).toMatchObject({ textMuted: 'rgb(1, 2, 3)', seatTakenFill: 'rgb(4, 5, 6)', stageFill: 'rgb(7, 8, 9)', stageText: 'rgb(10, 11, 12)', plateAlpha: 0.08 });
   });
 });
 

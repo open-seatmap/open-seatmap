@@ -60,11 +60,22 @@ export interface Watch {
   track: Track;
   /** The taken seats its document listed, or `undefined` before the first one. */
   listed: ReadonlySet<string> | undefined;
-  /** What availability said of it when its document was last asked for. */
+  /**
+   * Seats the buyer gave up, by an answer of the service, shown free though `listed` has them, each with the number of the
+   * last document asked for then (`Track.sent`): until a document asked for after it, of a higher number, is answered.
+   */
+  freed: Map<string, number>;
+  /**
+   * What availability said of it when its document was last asked for; once a read of availability sent after that
+   * document was answered is answered, with the document's own `v` in place of availability's, where it gave one
+   * (`own`): the section is read again where availability gives another.
+   */
   seen: SectionSeen | undefined;
+  /** The `v` of the document last answered and the number of the last read of availability sent then, until `seen` takes it. */
+  own: readonly [string, number] | undefined;
   /** This device's clock when its document was last asked for. */
   sentAt: number;
-  /** The last read failed in a way that is worth another at the next poll. */
+  /** A read is owed at the next poll: the last one failed in a way that is worth another, or a seat of it was given up since that one was asked for. */
   again: boolean;
 }
 
@@ -207,6 +218,27 @@ export function jsonOf(value: unknown): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The value frozen, and every object and list in it, without a call for each level: a document may be nested deeper
+ * than the stack goes. An object that throws as it is read or frozen is left as it is: JSON makes none.
+ */
+export function frozenAll<T>(value: T): T {
+  const seen = new Set<object>();
+  const left: unknown[] = [value];
+  while (left.length > 0) {
+    const item = left.pop();
+    if (typeof item !== 'object' || item === null || seen.has(item)) continue;
+    seen.add(item);
+    try {
+      for (const key of Object.keys(item)) left.push((item as Record<string, unknown>)[key]);
+      Object.freeze(item);
+    } catch {
+      // Not a value JSON could have made, such as a proxy of the adapter's: what can be frozen of it is.
+    }
+  }
+  return value;
 }
 
 /** The value of an answer that says it is one, or `undefined` for a refusal and for what is neither. */

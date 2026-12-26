@@ -13,10 +13,12 @@
 // once the component is gone. The listeners a host gave it are kept by the
 // component and not by a picker: a host subscribes as early as a layout effect
 // or the ref itself, before the component's own effect has made a picker, and
-// strict mode makes two. Each picker the component makes is given them all.
+// strict mode makes two. Each picker the component makes is given them all,
+// and so the host's elements given to `setOverlay` and `setVenuePanel`. The handle's other calls of
+// the view shown reach the picker that runs, and do nothing while none does.
 
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
-import { SettleError, createPicker, type Hold, type Picker, type PickerOptions, type PickerState } from '../picker/index';
+import { SettleError, createPicker, type Hold, type Picker, type PickerOptions, type PickerState, type PickerView } from '../picker/index';
 
 /**
  * What a ref of the component holds: one object for as long as the component is mounted. One that is kept after the
@@ -48,6 +50,36 @@ export interface SeatPickerHandle {
    * picker, it is rejected with a `SettleError` whose code is `STOPPED`: there is no picker that runs to ask.
    */
   settle(): Promise<Hold | null>;
+  /** The picker's `toggleSeat`: a seat toggled as a tap on it in the view shown does. Nothing before there is a picker. */
+  toggleSeat(seatId: string): void;
+  /** The picker's `removeSeat`: what the cart's Remove does. Nothing before there is a picker. */
+  removeSeat(seatId: string): void;
+  /** The picker's `giveUpHold`: what the cart's Give up all seats does. Nothing before there is a picker. */
+  giveUpHold(): void;
+  /** The picker's `focusSeat`. Nothing before there is a picker. */
+  focusSeat(seatId: string | null): void;
+  /** The picker's `setHighlight`. Nothing before there is a picker. */
+  setHighlight(categoryId: string | null): void;
+  /** The picker's `showView`. Nothing before there is a picker. */
+  showView(view: PickerView): void;
+  /** The view the picker shows; before there is a picker, the view it is to show first (`initialView`, else the map). */
+  getView(): PickerView;
+  /** The picker's `viewFromSeat`: the 3D view at the view from a seat of the hold. Nothing before there is a picker. */
+  viewFromSeat(seatId?: string): void;
+  /** The picker's `openBestAvailable`. Nothing before there is a picker. */
+  openBestAvailable(category?: string): void;
+  /** The picker's `closeBestAvailable`. Nothing before there is a picker. */
+  closeBestAvailable(): void;
+  /**
+   * The picker's `setOverlay`. Given before there is a picker, or between strict mode's two, the element is kept and
+   * given to the picker that runs.
+   */
+  setOverlay(element: HTMLElement | null): void;
+  /**
+   * The picker's `setVenuePanel`. Given before there is a picker, or between strict mode's two, the element is kept and
+   * given to the picker that runs.
+   */
+  setVenuePanel(element: HTMLElement | null): void;
 }
 
 export type SeatPickerProps = PickerOptions & {
@@ -88,6 +120,11 @@ export const SeatPicker = forwardRef<SeatPickerHandle, SeatPickerProps>(function
   const running = useRef<Picker | null>(null);
   // The host's listeners, each with the end of its subscription to the picker that runs, where one runs.
   const listeners = useRef(new Map<() => void, (() => void) | undefined>());
+  // The host's element for the slot under the map's bar, and its panel for the 3D view, which each picker made is given.
+  const overlay = useRef<HTMLElement | null>(null);
+  const panel = useRef<HTMLElement | null>(null);
+  // The view the picker is to show first, of the first drawing: what getView() answers before there is a picker.
+  const firstView = useRef<PickerView>(options.initialView ?? 'map');
 
   // Made once, with the options of the first drawing; strict mode runs this twice, with a destroy() between.
   useEffect(() => {
@@ -97,6 +134,8 @@ export const SeatPicker = forwardRef<SeatPickerHandle, SeatPickerProps>(function
     const heard = listeners.current;
     picker.current = made;
     running.current = made;
+    if (overlay.current !== null) made.setOverlay(overlay.current);
+    if (panel.current !== null) made.setVenuePanel(panel.current);
     const waiting = [...heard.keys()];
     for (const listener of waiting) heard.set(listener, made.subscribe(listener));
     // The state was null, or a destroyed picker's: each is told that there is another to read.
@@ -121,6 +160,8 @@ export const SeatPicker = forwardRef<SeatPickerHandle, SeatPickerProps>(function
       newIdempotencyKey: options.newIdempotencyKey,
       oneCategoryPerHold: options.oneCategoryPerHold,
       confirmAccessibleRequest: options.confirmAccessibleRequest,
+      onViewChange: options.onViewChange,
+      onVenueStatus: options.onVenueStatus,
     });
   });
 
@@ -143,6 +184,24 @@ export const SeatPicker = forwardRef<SeatPickerHandle, SeatPickerProps>(function
         };
       },
       settle: () => picker.current?.settle() ?? Promise.reject(new SettleError('STOPPED')),
+      toggleSeat: (seatId) => running.current?.toggleSeat(seatId),
+      removeSeat: (seatId) => running.current?.removeSeat(seatId),
+      giveUpHold: () => running.current?.giveUpHold(),
+      focusSeat: (seatId) => running.current?.focusSeat(seatId),
+      setHighlight: (categoryId) => running.current?.setHighlight(categoryId),
+      showView: (view) => running.current?.showView(view),
+      getView: () => picker.current?.getView() ?? firstView.current,
+      viewFromSeat: (seatId) => running.current?.viewFromSeat(seatId),
+      openBestAvailable: (category) => running.current?.openBestAvailable(category),
+      closeBestAvailable: () => running.current?.closeBestAvailable(),
+      setOverlay: (element) => {
+        overlay.current = element;
+        running.current?.setOverlay(element);
+      },
+      setVenuePanel: (element) => {
+        panel.current = element;
+        running.current?.setVenuePanel(element);
+      },
     };
   }
   const stable = handle.current;

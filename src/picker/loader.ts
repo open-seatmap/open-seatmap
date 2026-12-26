@@ -5,14 +5,14 @@
 // too, which is one call into `owed-read.ts`. This module makes no hold call
 // and decides nothing about a hold.
 
-import { splitChart, type ChartIndex, type Section, type SectionDocument } from '../format/index';
+import { splitChart, type ChartIndex, type Seat, type Section, type SectionDocument } from '../format/index';
 import type { AdapterResult, MapDocument } from './adapter';
 import { RESEND_DELAYS_MS, type PickerMessage, type PickerState } from './api';
 import { actionFor } from './codes';
 import type { Core } from './core';
 import { UNREADABLE, readAvailabilityDocument, readChartIndex, readMapDocument, readRefusal, readSectionDocument, readSectionTakenDocument, record, saysIndex, type Refusal } from './documents';
 import { MAP_EVERY, POLL_SECONDS, pollSecondsOf, sameFree, sectionChanged, type SectionSeen } from './polling';
-import { NO_ANSWER, NO_SEATS, SECTION_TROUBLE, codeMessage, jsonOf, own, sameJson, valueOf, verdictOf, type Track, type Watch } from './shared';
+import { NO_ANSWER, NO_SEATS, SECTION_TROUBLE, codeMessage, frozenAll, jsonOf, own, sameJson, valueOf, verdictOf, type Track, type Watch } from './shared';
 
 /**
  * The least wait, in milliseconds, before the map, the chart and availability are asked for again after one of them
@@ -20,6 +20,15 @@ import { NO_ANSWER, NO_SEATS, SECTION_TROUBLE, codeMessage, jsonOf, own, sameJso
  * longer.
  */
 const NOT_FOUND_AGAIN_MS = 5000;
+
+/**
+ * A seat as the store keeps it: frozen, with its flags, where it is read. The state hands the same seat to every view
+ * and to the host, and the questions before an accessible seat are asked by its flags: none of them can write those.
+ */
+function kept(seat: Seat): Seat {
+  if (seat.flags !== undefined) Object.freeze(seat.flags);
+  return Object.freeze(seat);
+}
 
 /** Makes the functions of this module on the core they share, and hands back those that another module calls: `store.ts` adds them to the core. Nothing runs here. */
 export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 'readAvailabilityNow' | 'readMapNow' | 'checkSections' | 'schedule' | 'openSection' | 'closeSection'> {
@@ -45,7 +54,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
     asked !== generation && !(valueOf(result) === undefined && verdictOf(readRefusal(result).code) === 'stop');
 
   function addRefs(section: Section, levelId: string): void {
-    for (const row of section.rows) for (const seat of row.seats) refs.set(seat.id, { sectionId: section.id, levelId, place: section, row, seat });
+    for (const row of section.rows) for (const seat of row.seats) refs.set(seat.id, { sectionId: section.id, levelId, place: section, row, seat: kept(seat) });
   }
 
   /** What a chart answer is to the store: the index, with every section for a chart that came whole. */
@@ -81,7 +90,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
       for (const section of level.sections ?? []) places.set(section.id, { kind: 'section', levelId: level.id, name: section.name });
       for (const table of level.tables ?? []) {
         places.set(table.id, { kind: 'table', levelId: level.id, name: table.name });
-        for (const seat of table.seats) refs.set(seat.id, { sectionId: table.id, levelId: level.id, place: table, row: undefined, seat });
+        for (const seat of table.seats) refs.set(seat.id, { sectionId: table.id, levelId: level.id, place: table, row: undefined, seat: kept(seat) });
       }
       for (const area of level.areas ?? []) places.set(area.id, { kind: 'area', levelId: level.id, name: area.name });
     }
@@ -231,12 +240,12 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
 
   /**
    * Asks for a document, unless a read of it is in flight. `apply` is handed
-   * the answer and when it was asked for, unless a newer answer was applied
-   * before this one came. A read that takes longer than the deadline is
-   * answered as one that got no answer, and no longer stands in the way of
-   * the next one.
+   * the answer, when it was asked for and its number on the track, unless a
+   * newer answer was applied before this one came. A read that takes longer
+   * than the deadline is answered as one that got no answer, and no longer
+   * stands in the way of the next one.
    */
-  function ask(tracked: Track, call: () => Promise<AdapterResult<unknown>>, apply: (result: unknown, sentAt: number) => void): void {
+  function ask(tracked: Track, call: () => Promise<AdapterResult<unknown>>, apply: (result: unknown, sentAt: number, number: number) => void): void {
     if (tracked.flying !== 0) return;
     const number = (tracked.sent += 1);
     const mine = core.run;
@@ -246,7 +255,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
     const taken = (result: unknown): void => {
       if (mine !== core.run || number < tracked.applied) return;
       tracked.applied = number;
-      apply(result, sentAt);
+      apply(result, sentAt, number);
     };
     // At the deadline the read is what a read is that got no answer: counted, and asked for again. It stands in the
     // way of the next one no longer. Should its answer come after all, with no newer one applied, it is taken.
@@ -286,7 +295,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
 
   function readAvailabilityNow(): void {
     const asked = generation;
-    ask(core.availabilityTrack, () => adapter.readAvailability(), (result) => {
+    ask(core.availabilityTrack, () => adapter.readAvailability(), (result, _sentAt, number) => {
       if (stale(asked, result)) return;
       const got = valueOf(result);
       const answer = got === undefined ? undefined : readAvailabilityDocument(got.value);
@@ -297,6 +306,11 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
       core.availabilityTrack.fails = 0;
       troubles.delete('availability');
       applyAvailability(answer.sections);
+      for (const watch of watches.values()) {
+        if (watch.own === undefined || watch.own[1] >= number) continue;
+        watch.seen = { free: watch.seen?.free ?? {}, v: watch.own[0] };
+        watch.own = undefined;
+      }
       checkSections();
     });
   }
@@ -343,9 +357,10 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
       core.notOnSaleAt = undefined;
       if (core.notice?.key === 'code.NOT_ON_SALE') core.notice = null;
     }
-    // Compared as texts, and the new one written once: a map may carry a large overlay.
+    // Compared as texts, and the new one written once: a map may carry a large overlay. A new one is frozen, as the
+    // first is: the state hands it to every view and to the host, and the rule of accessible seats is read from it.
     const text = jsonOf(answer);
-    const map = core.state.map !== null && text !== undefined && text === core.mapText ? core.state.map : answer;
+    const map = core.state.map !== null && text !== undefined && text === core.mapText ? core.state.map : frozenAll(answer);
     core.mapText = text;
     core.publish({ map });
     if (core.state.status === 'ready' && map.chartHash !== core.loadedHash) reloadChart(map);
@@ -353,11 +368,12 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
 
   const entryOf = (id: string): SectionSeen | undefined => (own(core.availability, id) ? core.availability[id] : undefined);
 
-  /** The taken seats of a section as the picker shows them: what its document listed, and the seats a refusal named. */
+  /** The taken seats of a section as the picker shows them: what its document listed, but the seats given up, and the seats a refusal named. */
   function rebuildTaken(id: string): void {
     const watch = watches.get(id);
     if (watch === undefined) return;
     const set = new Set(watch.listed);
+    for (const seat of watch.freed.keys()) set.delete(seat);
     // By the section the seat was in when it was marked: its section may not be loaded now.
     for (const [seat, marked] of marks) if ((marked.sectionId ?? refs.get(seat)?.sectionId) === id) set.add(seat);
     if (watch.listed === undefined && set.size === 0) return;
@@ -371,10 +387,11 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
     if (noDocument.has(id) || watch.track.flying !== 0) return;
     watch.sentAt = deviceNow();
     watch.seen = entryOf(id);
+    watch.own = undefined;
     watch.again = false;
     const due = forced.get(id);
     if (due !== undefined && watch.sentAt >= due) forced.delete(id);
-    ask(watch.track, () => adapter.readSectionTaken(id), (result, sentAt) => {
+    ask(watch.track, () => adapter.readSectionTaken(id), (result, sentAt, number) => {
       // A section the buyer has left, or left and opened again: this answer is not for it.
       if (watches.get(id) !== watch) return;
       const got = valueOf(result);
@@ -398,6 +415,12 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
       }
       troubles.delete('section');
       watch.listed = new Set(answer.taken);
+      // A seat given up after this document was asked for stays free: the document may be of while it was held.
+      for (const [seat, asked] of watch.freed) if (asked < number) watch.freed.delete(seat);
+      // The section's own v, which availability's is compared with once a read of availability sent after this answer
+      // is answered: where a hold and its release bring availability's back to what it gave when this document was asked
+      // for, the two differ, and the section is read again.
+      watch.own = answer.v === undefined ? undefined : [answer.v, core.availabilityTrack.sent];
       // A seat a refusal named stays marked until a document that was asked for pollSeconds after the refusal: an
       // earlier one may be older than the refusal, and show the seat free.
       for (const [seat, marked] of marks) if (sentAt >= marked.at + pollMs() && (marked.sectionId ?? refs.get(seat)?.sectionId) === id) marks.delete(seat);
@@ -419,7 +442,8 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
       // An open section of a split chart whose seats could not be had yet, and that is not being read, is read again
       // with one send, once its wait is over.
       if (unread(id) && now >= (sectionWaits.get(id)?.at ?? -Infinity)) readSection(id, false);
-      if (now - watch.sentAt < pollMs()) continue;
+      // Never sooner than pollSeconds after its last read by this device's clock, but where the clock was set back since.
+      if (now >= watch.sentAt && now - watch.sentAt < pollMs()) continue;
       const due = forced.get(id);
       if (watch.sentAt === -Infinity || watch.again || (due !== undefined && now >= due) || sectionChanged(watch.seen, entryOf(id))) readTaken(id, watch);
     }
@@ -510,9 +534,10 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
         // A load after NOT_FOUND that found all three: the map is no longer unavailable, and is polled again.
         core.halted = false;
         core.mapText = jsonOf(map);
-        // Ready in one step: nobody is shown a map that is ready and has no chart or no counts.
+        // Ready in one step: nobody is shown a map that is ready and has no chart or no counts. The map is frozen
+        // first: the state hands it to every view and to the host, and the rule of accessible seats is read from it.
         applyAvailability(sections);
-        applyModel(model, map.chartHash, { map, status: 'ready' });
+        applyModel(model, map.chartHash, { map: frozenAll(map), status: 'ready' });
         schedule();
         core.pump();
         return;
@@ -542,7 +567,7 @@ export function loaderPart(core: Core): Pick<Core, 'rebuildTaken' | 'load' | 're
     const place = places.get(sectionId);
     // A standing area has no seats to show and no document of taken seats.
     if (place === undefined || place.kind === 'area') return;
-    const watch: Watch = { track: track(), listed: undefined, seen: undefined, sentAt: -Infinity, again: false };
+    const watch: Watch = { track: track(), listed: undefined, freed: new Map(), seen: undefined, own: undefined, sentAt: -Infinity, again: false };
     watches.set(sectionId, watch);
     if (!core.whole && place.kind === 'section' && !own(core.state.sections, sectionId)) {
       if (noSection.has(sectionId)) {

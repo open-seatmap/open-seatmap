@@ -26,11 +26,11 @@ import { flightPart } from './flight';
 import { holdPart } from './hold';
 import { loaderPart } from './loader';
 import { owedReadPart } from './owed-read';
-import { SECTION_TROUBLE, STOPPED, isName } from './shared';
+import { SECTION_TROUBLE, STOPPED, isName, own } from './shared';
 import { viewPart } from './view';
 
 export { CURRENT_HOLD_DEADLINE_MS, HAND_OVER_MAX_AGE_SECONDS, HOLD_POLL_SECONDS, HOLD_POLL_SECONDS_MIN, MAX_WAIT_SECONDS, RATE_WAITS, READ_DEADLINE_MS, RESEND_DELAYS_MS, SettleError, WRITE_DEADLINE_MS } from './api';
-export type { AccessibleRequest, CategoryText, PickerMessage, PickerOptions, PickerState, PickerStore } from './api';
+export type { AccessibleRequest, CategoryText, PickerMessage, PickerOptions, PickerState, PickerStore, PickerView } from './api';
 
 /**
  * Makes a store for one event. Nothing is read until `start()`.
@@ -152,7 +152,8 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     for (const source of [...troubles.keys()]) if (source.startsWith(SECTION_TROUBLE)) troubles.delete(source);
     // The store reads nothing more by itself: its timers are gone.
     core.retry = undefined;
-    core.publish();
+    // The focus is of the run, and goes with it.
+    core.publish({ focused: null });
     core.resolveAll(releaseWaiters, false);
     core.resolveAll(otherWaiters);
     core.tellWaiters();
@@ -207,8 +208,19 @@ export function createPickerStore(options: PickerOptions): PickerStore {
     setLevel: (levelId) => {
       if (!core.state.levels.some((level) => level.id === levelId)) return;
       core.levelChosen = true;
-      core.publish({ level: levelId });
+      // Another level: the seat with the focus is not shown on it.
+      core.publish(levelId === core.state.level ? { level: levelId } : { level: levelId, focused: null });
     },
+    focusSeat: (seatId) => {
+      // A seat the store can place: one of a section that is loaded, by the store's own lookup.
+      if (seatId !== null && (typeof seatId !== 'string' || !refs.has(seatId))) return;
+      core.publish({ focused: seatId });
+    },
+    setHighlight: (categoryId) => {
+      if (categoryId !== null && (typeof categoryId !== 'string' || !own(core.state.categories, categoryId))) return;
+      core.publish({ highlight: categoryId });
+    },
+    setBestAvailableOpen: (open) => core.publish({ bestAvailableOpen: open === true }),
     setVisible,
   };
 }
